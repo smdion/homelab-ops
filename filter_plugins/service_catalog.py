@@ -579,6 +579,46 @@ def homepage_layout(tiles, layout):
     return out
 
 
+# ---------------------------------------------------------------------------
+# Self-hosted icons
+#
+# Homepage resolves "<name>.png|svg|webp" from the dashboard-icons CDN and "sh-<name>.<ext>" from selfh.st's, in the
+# viewer's browser. On 2026-11-30 dashboard-icons deleted every icon selfh.st also has (homarr-labs/dashboard-icons
+# #3014: plex, tautulli, home-assistant, airtrail…), and jsDelivr's edges served old copies to some requests and 404s
+# to others, so icons broke at random. The deploy downloads each such icon from the GitHub origin (no CDN edge) —
+# dashboard-icons first, then selfh.st under the same name — into the homepage icons dir (mounted at
+# /app/public/icons) and points the tiles at /icons/<file>. mdi-/si- icons and full URLs are untouched; an icon that
+# can't be downloaded keeps its CDN form.
+# ---------------------------------------------------------------------------
+
+_ICON_RE = re.compile(r'^(sh-)?([a-z0-9][a-z0-9._-]*)\.(png|svg|webp)$')
+_ICON_ORIGINS = {
+    'dashboard-icons': 'https://raw.githubusercontent.com/homarr-labs/dashboard-icons/main/%(ext)s/%(name)s.%(ext)s',
+    'selfhst': 'https://raw.githubusercontent.com/selfhst/icons/main/%(ext)s/%(name)s.%(ext)s',
+}
+
+
+def homepage_icon_sources(tiles):
+    """[{file, urls}] for every tile icon Homepage would fetch from an icon CDN, deduplicated. ``urls`` are tried in
+    order: an sh- icon is selfh.st only; a plain name is dashboard-icons, then selfh.st (where removed icons went)."""
+    out, seen = [], set()
+    for t in tiles:
+        m = _ICON_RE.match(str(t.get('icon') or ''))
+        if not m or t['icon'] in seen:
+            continue
+        seen.add(t['icon'])
+        selfhst, name, ext = m.groups()
+        order = ['selfhst'] if selfhst else ['dashboard-icons', 'selfhst']
+        out.append({'file': t['icon'], 'urls': [_ICON_ORIGINS[o] % {'name': name, 'ext': ext} for o in order]})
+    return out
+
+
+def homepage_localize_icons(tiles, available):
+    """Tiles whose CDN icon was downloaded point at the local copy (/icons/<file>)."""
+    have = set(available or [])
+    return [dict(t, icon='/icons/%s' % t['icon']) if t.get('icon') in have else t for t in tiles]
+
+
 def homepage_secret_vars(tiles):
     """Every HOMEPAGE_VAR_* the generated services.yaml references."""
     return sorted({v for t in tiles for v in t['secret_vars'].values()})
@@ -648,6 +688,8 @@ class FilterModule(object):
             'homepage_services': homepage_services,
             'homepage_layout': homepage_layout,
             'homepage_secret_vars': homepage_secret_vars,
+            'homepage_icon_sources': homepage_icon_sources,
+            'homepage_localize_icons': homepage_localize_icons,
             'unraid_presence': unraid_presence,
             'unraid_hosts': unraid_hosts,
         }
