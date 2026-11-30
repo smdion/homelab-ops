@@ -479,9 +479,10 @@ def _amp_query_port(instance):
 def amp_game_tiles(instances, amp_addr, domain='', config=None):
     """Games-group tiles, one per AMP game instance (the ADS panel itself excluded).
 
-    ``config`` (vars/configs/homepage.yaml homepage_amp): group, href, description,
-    and ``widgets``: a game display name -> gamedig serverType map. A game with no
-    mapping still gets a tile, just no widget — gamedig can't query every game.
+    ``config`` (vars/configs/homepage.yaml homepage_amp): group, href, description, and either
+    ``feed_url`` — every instance gets a customapi widget reading its entry (instances.<InstanceName>) in the amp-feed
+    JSON: Status, Players, CPU, Memory, straight from AMP — or, without it, ``widgets``: a game display name ->
+    gamedig serverType map (needs the game to answer queries; a game with no mapping gets a tile without a widget).
     """
     cfg = config or {}
     widget_map = {str(k).lower(): v for k, v in (cfg.get('widgets') or {}).items()}
@@ -501,7 +502,16 @@ def amp_game_tiles(instances, amp_addr, domain='', config=None):
         }
         server_type = widget_map.get(str(game).lower())
         port = _amp_query_port(inst)
-        if server_type and port:
+        instance_key = inst.get('InstanceName')
+        if cfg.get('feed_url') and instance_key:
+            # AMP's own view of the instance (amp-feed container, files/amp_feed.py): works for every game, public or
+            # not — gamedig needs the game to answer queries, and non-public servers don't.
+            dash['widget'] = {'type': 'customapi', 'url': cfg['feed_url'],
+                              'refreshInterval': cfg.get('refresh_ms', 60000),
+                              'mappings': [{'field': 'instances.%s.%s' % (instance_key, f), 'label': label}
+                                           for f, label in (('status', 'Status'), ('players', 'Players'),
+                                                            ('cpu', 'CPU'), ('memory', 'Memory'))]}
+        elif server_type and port:
             dash['widget'] = {'type': 'gamedig', 'serverType': server_type,
                               'url': 'udp://%s:%s' % (amp_addr, port)}
         tiles.append(_tile(str(name).lower(), dash, '', amp_addr, port or '', '', 'udp', domain, 'amp'))
