@@ -6,7 +6,8 @@
 # Creates the Ansible-Logging MySQL datasource if it doesn't exist.
 # Syncs thresholds from Ansible vars into the dashboard before importing:
 #   - Stale Backups: health_backup_stale_days (SQL query + panel thresholds + title)
-#   - Stale Updates: health_update_stale_days (SQL query + title)
+#   (The Needs Attention row reads the v_attention view, whose thresholds maintain_health.yaml renders from
+#    vars/configs/semaphore_check.yaml — nothing to sync here.)
 #
 # Runs from the Semaphore controller (localhost) — no SSH required.
 # Grafana must be reachable via vault_grafana_url from the controller.
@@ -99,16 +100,12 @@
               {{ lookup('file', 'grafana/grafana.json')
                  | replace('> 216\\nORDER',
                            '> ' ~ (health_backup_stale_days * 24) | string ~ '\\nORDER')
-                 | replace('"value": 216 }',
-                           '"value": ' ~ (health_backup_stale_days * 24) | string ~ ' }')
-                 | replace('"value": 168 }',
-                           '"value": ' ~ (health_backup_stale_days * 24 - 48) | string ~ ' }')
+                 | replace('"value": 216',
+                           '"value": ' ~ (health_backup_stale_days * 24) | string)
+                 | replace('"value": 168',
+                           '"value": ' ~ (health_backup_stale_days * 24 - 48) | string)
                  | replace('Stale Backups (9+ Days)',
                            'Stale Backups (' ~ health_backup_stale_days | string ~ '+ Days)')
-                 | replace('INTERVAL 14 DAY',
-                           'INTERVAL ' ~ health_update_stale_days | string ~ ' DAY')
-                 | replace('Stale Updates (14+ Days)',
-                           'Stale Updates (' ~ health_update_stale_days | string ~ '+ Days)')
                  | from_json }}
 
         - name: Set dashboard id to null for import
