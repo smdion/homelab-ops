@@ -1,0 +1,76 @@
+---
+# Collect an unRAID host's VM/libvirt state and hardware snapshot into the run-scoped
+# staging dir, so the weekly config archive (backup_hosts.yaml, config_file=unraid_os)
+# carries it under unraid-system/ next to boot/.
+#
+# What and why: files/unraid/collect_unraid_system.sh (header). Read-only on the host;
+# it only writes under the staging dir. Runs through ansible.builtin.script, so it does
+# not depend on Python being installed on unRAID.
+#
+# Check mode: runs the script with --preview (writes nothing) and prints what would be
+# collected.
+#
+# Expects (from caller scope):
+#   backup_tmp_dir — run-scoped temp dir on the host (.../run_<ts>)
+# Sets:
+#   _unraid_sys_dir       — staging dir to add to the archive ('' in check mode)
+#   _unraid_sys_manifest  — parsed manifest
+#   _unraid_sys_files     — number of files in the staging dir (archive check)
+
+- name: Preview unRAID VM/libvirt + hardware snapshot (check mode)
+  become: true
+  ansible.builtin.script:
+    cmd: "{{ playbook_dir }}/files/unraid/collect_unraid_system.sh --preview"
+  register: _unraid_sys_preview
+  changed_when: false
+  check_mode: false
+  when: ansible_check_mode
+
+- name: Collect and verify unRAID VM/libvirt + hardware snapshot
+  become: true
+  ansible.builtin.script:
+    cmd: "{{ playbook_dir }}/files/unraid/collect_unraid_system.sh {{ backup_tmp_dir }}/unraid-system"
+  register: _unraid_sys_collect
+  changed_when: true
+  when: not ansible_check_mode
+
+- name: Parse unRAID system snapshot manifest
+  vars:
+    # Separate registers: a skipped task would overwrite a shared one
+    _unraid_sys_run: "{{ _unraid_sys_preview if ansible_check_mode else _unraid_sys_collect }}"
+  ansible.builtin.set_fact:
+    _unraid_sys_manifest: >-
+      {{ (_unraid_sys_run.stdout
+          | regex_search('===MANIFEST===\s*(\{.*\})\s*===END===', '\1', multiline=true)
+          | first) | from_json }}
+    _unraid_sys_files: >-
+      {{ (_unraid_sys_run.stdout | regex_search('===FILES=== (\d+)', '\1') | default(['0'], true) | first) | int }}
+    _unraid_sys_dir: "{{ '' if ansible_check_mode else backup_tmp_dir ~ '/unraid-system' }}"
+
+- name: Report unRAID system snapshot
+  ansible.builtin.debug:
+    msg:
+      mode: "{{ _unraid_sys_manifest.mode }}"
+      system_uuid: "{{ _unraid_sys_manifest.system_uuid }}"
+      vm_service: "{{ _unraid_sys_manifest.vm_service }}"
+      vms: >-
+        {{ _unraid_sys_manifest.vms | map(attribute='name')
+           | zip(_unraid_sys_manifest.vms | map(attribute='state'))
+           | map('join', ': ') | list }}
+      counts: "{{ _unraid_sys_manifest.counts }}"
+      orphans: >-
+        {{ (_unraid_sys_manifest.orphans.nvram | length) }} nvram file(s),
+        {{ (_unraid_sys_manifest.orphans.tpm | length) }} TPM state dir(s) match no defined VM
+      libvirt_image_bytes: "{{ _unraid_sys_manifest.libvirt_image.size_bytes }}"
+      staging_files: "{{ _unraid_sys_files if not ansible_check_mode else 'n/a (check mode)' }}"
+
+- name: Assert unRAID system snapshot counts match the source
+  ansible.builtin.assert:
+    that:
+      - _unraid_sys_manifest.counts.nvram_backup | int == _unraid_sys_manifest.counts.nvram_source | int
+      - _unraid_sys_manifest.counts.tpm_files_backup | int == _unraid_sys_manifest.counts.tpm_files_source | int
+      - _unraid_sys_files | int > 0
+    fail_msg: >-
+      unRAID system snapshot incomplete on {{ inventory_hostname }}:
+      {{ _unraid_sys_manifest.counts }} (staging files: {{ _unraid_sys_files }})
+  when: not ansible_check_mode
