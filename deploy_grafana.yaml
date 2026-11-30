@@ -4,10 +4,8 @@
 # Deploy Grafana dashboard and Ansible-Logging datasource via API.
 # Reads grafana/grafana.json and pushes it to the Grafana instance.
 # Creates the Ansible-Logging MySQL datasource if it doesn't exist.
-# Syncs thresholds from Ansible vars into the dashboard before importing:
-#   - Stale Backups: health_backup_stale_days (SQL query + panel thresholds + title)
-#   (The Needs Attention row reads the v_attention view, whose thresholds maintain_health.yaml renders from
-#    vars/configs/semaphore_check.yaml — nothing to sync here.)
+# No threshold sync: the Needs Attention row reads the v_attention view, whose thresholds maintain_health.yaml
+# renders from vars/configs/semaphore_check.yaml.
 #
 # Runs from the Semaphore controller (localhost) — no SSH required.
 # Grafana must be reachable via vault_grafana_url from the controller.
@@ -92,21 +90,13 @@
               else ('exists' if not ansible_check_mode else 'check mode') }}
 
         # ═══════════════════════════════════════════════════════════════════
-        # DASHBOARD — sync thresholds and import grafana/grafana.json
+        # DASHBOARD — import grafana/grafana.json
+        # No threshold sync: the alert thresholds live in the v_attention view (maintain_health renders it from
+        # vars/configs/semaphore_check.yaml), which the Needs Attention row reads.
         # ═══════════════════════════════════════════════════════════════════
-        - name: Read dashboard JSON and sync thresholds from Ansible vars
+        - name: Read dashboard JSON
           ansible.builtin.set_fact:
-            _dashboard_json: >-
-              {{ lookup('file', 'grafana/grafana.json')
-                 | replace('> 216\\nORDER',
-                           '> ' ~ (health_backup_stale_days * 24) | string ~ '\\nORDER')
-                 | replace('"value": 216',
-                           '"value": ' ~ (health_backup_stale_days * 24) | string)
-                 | replace('"value": 168',
-                           '"value": ' ~ (health_backup_stale_days * 24 - 48) | string)
-                 | replace('Stale Backups (9+ Days)',
-                           'Stale Backups (' ~ health_backup_stale_days | string ~ '+ Days)')
-                 | from_json }}
+            _dashboard_json: "{{ lookup('file', 'grafana/grafana.json') | from_json }}"
 
         - name: Set dashboard id to null for import
           ansible.builtin.set_fact:
