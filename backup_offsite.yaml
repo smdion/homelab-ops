@@ -12,6 +12,10 @@
 #
 # Sends notification + logs to MariaDB.
 #
+# Bucket retention: after the sync, both methods make sure the bucket has one B2
+# lifecycle rule that deletes hidden (deleted/overwritten) file versions after
+# b2_days_from_hiding_to_deleting days (group_vars/all.yaml). Skipped with dry_run.
+#
 # What gets backed up: every share in backup_definitions.shares
 # (vars/definitions/backup_definitions.yaml) under src_base_path — the same list the
 # Synology offline backup (backup_offline.yaml) syncs. Requires the offsite host to
@@ -22,7 +26,8 @@
 #
 # Prerequisites:
 #   restic: Docker installed on target host, B2 S3-compatible bucket,
-#           vault keys vault_restic_repository/vault_restic_password/vault_b2_account_id/vault_b2_application_key
+#           vault keys vault_restic_repository/vault_restic_password/vault_b2_account_id/vault_b2_application_key/vault_b2_bucket_name
+#   both:   the B2 application key needs the writeBuckets capability (lifecycle rule)
 #   rclone: rclone installed on target host,
 #           B2 bucket created, vault keys vault_b2_account_id/vault_b2_application_key/vault_b2_bucket_name
 #
@@ -82,6 +87,10 @@
     _restic_excludes: "{% for e in backup_definitions.exclude | default([]) %}--exclude /data/{{ e }} {% endfor %}"
     _cache_dir: "{{ offsite_restic_cache_dir | default(restic_cache_dir | default('/opt/restic-cache')) }}"
     _restic_image: "restic/restic:latest"
+    _rclone_image: "rclone/rclone:latest"
+    _rclone_env:
+      RCLONE_B2_ACCOUNT: "{{ vault_b2_account_id }}"
+      RCLONE_B2_KEY: "{{ vault_b2_application_key }}"
     _no_log: "{{ not (debug_no_log | default(false) | bool) and (ansible_verbosity | default(0) | int < 3) }}"
     _restic_env:
       AWS_ACCESS_KEY_ID: "{{ vault_b2_account_id }}"
@@ -174,7 +183,8 @@
           - vault_restic_password is defined and vault_restic_password | length > 0
           - vault_b2_account_id is defined and vault_b2_account_id | length > 0
           - vault_b2_application_key is defined and vault_b2_application_key | length > 0
-        fail_msg: "Restic credentials missing from vault — set vault_restic_repository, vault_restic_password, vault_b2_account_id, vault_b2_application_key"
+          - vault_b2_bucket_name is defined and vault_b2_bucket_name | length > 0
+        fail_msg: "Restic credentials missing from vault — set vault_restic_repository, vault_restic_password, vault_b2_account_id, vault_b2_application_key, vault_b2_bucket_name"
       when: offsite_method == 'restic'
 
   tasks:
@@ -309,6 +319,48 @@
                 sync_failed: true
 
           when: offsite_method == 'rclone'
+
+        # ═════════════════════════════════════════════════════════════════════
+        # Bucket retention (B2 lifecycle rule) — both methods
+        # ═════════════════════════════════════════════════════════════════════
+        # B2 keeps a hidden version of every deleted or overwritten file until a
+        # lifecycle rule removes it. Restic prune and rclone sync both delete files,
+        # so without this rule the bucket only grows. Runs after the sync so a
+        # failure here alerts without blocking the backup.
+        - name: Read B2 bucket lifecycle rules
+          become: true
+          ansible.builtin.command: >-
+            docker run --rm
+            -e RCLONE_B2_ACCOUNT -e RCLONE_B2_KEY
+            {{ _rclone_image }}
+            backend lifecycle :b2:{{ vault_b2_bucket_name }}
+          environment: "{{ _rclone_env }}"
+          register: _b2_lifecycle
+          changed_when: false
+          check_mode: false
+          no_log: "{{ _no_log }}"
+
+        - name: Set B2 bucket lifecycle rule (hidden versions kept {{ b2_days_from_hiding_to_deleting }} days)
+          become: true
+          ansible.builtin.command: >-
+            docker run --rm
+            -e RCLONE_B2_ACCOUNT -e RCLONE_B2_KEY
+            {{ _rclone_image }}
+            backend lifecycle :b2:{{ vault_b2_bucket_name }}
+            -o daysFromHidingToDeleting={{ b2_days_from_hiding_to_deleting }}
+          environment: "{{ _rclone_env }}"
+          when:
+            - not (dry_run | default(false) | bool)
+            - not (_b2_lifecycle_ok | bool)
+          changed_when: true
+          no_log: "{{ _no_log }}"
+          vars:
+            _b2_rules: "{{ _b2_lifecycle.stdout | from_json }}"
+            _b2_lifecycle_ok: >-
+              {{ _b2_rules | length == 1
+                 and (_b2_rules[0].daysFromHidingToDeleting | default(0) | int) == (b2_days_from_hiding_to_deleting | int)
+                 and (_b2_rules[0].daysFromUploadingToHiding | default(none)) is none
+                 and (_b2_rules[0].fileNamePrefix | default('')) == '' }}
 
       rescue:
         - name: Set sync failed flag (unexpected)
