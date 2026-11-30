@@ -1315,6 +1315,39 @@ container_definitions:
         timeout: "10s"
         retries: 3
         start_period: "10s"
+  # AMP game-server status for Homepage's Games tiles: files/amp_feed.py asks the AMP panel for every instance's state,
+  # players, CPU and memory each minute and writes amp.json next to attention.json (attention-feed serves both).
+  # Logs in as a local AMP user whose role has only Core.Special + Instances.* (no in-instance permissions).
+  amp-feed:
+    image: "python"
+    tag: "alpine"          # rolling: the script is stdlib-only, so any current Python 3 works
+    stack: apps
+    copy_files:
+      - src: files/amp_feed.py
+        dest: "${APPSDIR}/amp-feed/amp_feed.py"
+    env:
+      AMP_FEED_URL: "http://{{ vault_vm_amp_ip }}:{{ amp_web_port | default(8080) }}"
+      AMP_FEED_USERNAME: "{{ vault_amp_monitor_username }}"
+      AMP_FEED_PASSWORD: "{{ vault_amp_monitor_password }}"
+    compose:
+      base: base
+      command: "python -u /app/amp_feed.py"
+      environment:
+        AMP_URL: "${AMP_FEED_URL}"
+        AMP_USERNAME: "${AMP_FEED_USERNAME}"
+        AMP_PASSWORD: "${AMP_FEED_PASSWORD}"
+        INTERVAL: "60"
+        OUT: "/data/amp.json"
+      volumes:
+        - "${APPSDIR}/amp-feed/amp_feed.py:/app/amp_feed.py:ro"
+        - "${APPSDIR}/attention:/data"
+      healthcheck:
+        # Healthy while amp.json is fresh (written every INTERVAL, even on an AMP error).
+        test: ["CMD-SHELL", "python -c \"import os,sys,time; sys.exit(0 if time.time()-os.path.getmtime('/data/amp.json')<300 else 1)\""]
+        interval: "60s"
+        timeout: "10s"
+        retries: 3
+        start_period: "90s"
   # Seerr (Jellyseerr + Overseerr merged upstream). Renamed from `jellyseerr` 2026-09-18;
   # the appdata dir (/opt/jellyseerr) and Postgres DB (jellyseerr) intentionally keep
   # the legacy name so existing data and backups need no migration.
