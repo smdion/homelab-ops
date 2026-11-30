@@ -17,7 +17,7 @@ maintenance, deployment, and provisioning — orchestrated via
 | **Verify** | Restores each database to a temp instance and validates config archives |
 | **Restore** | Safety-gated database and appdata restore with pre-restore snapshots |
 | **Rollback** | Revert Docker containers to previous image versions |
-| **Health** | 34 scheduled checks — disk, memory, CPU, Docker, SSL, ZFS, BTRFS, SMART, NTP, DNS, plus platform-specific |
+| **Health** | 35 scheduled checks — disk, memory, CPU, Docker, SSL, ZFS, BTRFS, SMART, NTP, DNS, plus platform-specific |
 | **Updates** | OS package and Docker container updates with version tracking |
 | **Maintenance** | Docker pruning, cache clearing, Semaphore cleanup, service restarts |
 | **Deploy** | Docker stacks from Git — `.env` templating, compose validation, dependency-ordered start |
@@ -87,16 +87,17 @@ for platforms you don't have are automatically skipped.
 | `dns_resolution` | All SSH hosts | DNS resolver working |
 | `docker_http` | Configured hosts | HTTP endpoint checks for Docker containers |
 | `opt_orphan_entries` | `[docker_stacks]` only | Unexpected files/directories in `/opt` |
+| `reboot_required` | All SSH hosts | A reboot is pending (Ubuntu and Proxmox hosts only) |
 | Docker image updates | All SSH hosts | A version-pinned container has a newer release upstream (see below) |
 | `pve_cluster` | `[pve]` only | Proxmox cluster quorum |
 | `ceph_health` | `[pve]` only | Ceph cluster status |
 | `unraid_array` | `[unraid]` only | Array state + disabled/missing disks |
 | `pbs_datastore` | `[pbs]` only | PBS datastore accessibility |
 | `semaphore_tasks` | localhost | Failed Semaphore tasks since last check |
-| `stale_backup` | localhost | Hosts with no backup in 10+ days |
-| `backup_size_anomaly` | localhost | Backups significantly smaller than 30-day average |
+| `stale_backup` | localhost | Inventory hosts with no backup in 10+ days |
+| `backup_size_anomaly` | localhost | Backups significantly smaller than 30-day average (offline NAS syncs excluded) |
 | `failed_maintenance` | localhost | Failed maintenance runs since last check |
-| `stale_maintenance` | localhost | Hosts with no maintenance in 3+ days |
+| `stale_maintenance` | localhost | Inventory hosts with no maintenance in 3+ days |
 | `mariadb_health` | localhost | Connection count + crashed tables |
 | `wan_connectivity` | localhost | Outbound internet check |
 | `appliance_reachable` | localhost | TCP connectivity to network appliances (PiKVM, UDMP, UNVR) |

@@ -1,0 +1,78 @@
+-- Needs Attention — the one list of open problems, read by Grafana ("Needs Attention" row) and Homepage.
+-- Rendered and applied by maintain_health.yaml at the start of every run (thresholds from
+-- vars/configs/semaphore_check.yaml), so a fresh install gets it from its first health run.
+-- The playbook splits this file on every semicolon, so use one only to end a statement (never in a comment or string).
+
+-- Hosts that exist now: the inventory plus the Semaphore controller, replaced on every health run.
+-- History tables keep retired hosts forever, and joining against this keeps them out of "stale" results.
+CREATE TABLE IF NOT EXISTS estate_hosts (
+  hostname   VARCHAR(255) NOT NULL PRIMARY KEY,
+  synced_at  DATETIME     NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- Deliberate holds from attention_holds in vars/configs/semaphore_check.yaml, replaced on every health run.
+-- A held item stays off v_attention until hold_until (NULL = indefinitely). Discord alerts are not affected.
+CREATE TABLE IF NOT EXISTS attention_holds (
+  id          INT AUTO_INCREMENT PRIMARY KEY,
+  source      VARCHAR(50)  NOT NULL,
+  host        VARCHAR(255) NOT NULL,
+  item        VARCHAR(255) NOT NULL,
+  reason      VARCHAR(500) NOT NULL,
+  hold_until  DATE NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- One row per open item. Sources:
+--   health        non-ok results of the latest health run (all rows of one run share a timestamp)
+--   image_update  a pinned container with a newer release, still running (checked within 2 days)
+--   stale_update  a host + update subtype that no update run has seen for health_update_stale_days
+-- Only hosts in estate_hosts, minus active holds (host = short name or *).
+CREATE OR REPLACE VIEW v_attention AS
+SELECT
+  a.severity,
+  a.source,
+  a.hostname,
+  SUBSTRING_INDEX(a.hostname, '.', 1) AS host,
+  a.item,
+  CONCAT(SUBSTRING_INDEX(a.hostname, '.', 1), ' · ', REPLACE(a.item, '_', ' ')) AS title,
+  a.value,
+  a.detail,
+  a.checked
+FROM (
+  SELECT
+    CASE WHEN h.check_status = 'critical' THEN 'critical' ELSE 'warning' END AS severity,
+    'health' AS source,
+    h.hostname,
+    h.check_name AS item,
+    h.check_value AS value,
+    h.check_detail AS detail,
+    h.timestamp AS checked
+  FROM health_checks h
+  WHERE h.check_status <> 'ok'
+    AND h.timestamp >= (SELECT MAX(timestamp) FROM health_checks) - INTERVAL 10 MINUTE
+  UNION ALL
+  SELECT
+    'warning', 'image_update', i.hostname, i.container,
+    CONCAT(i.current_version, ' → ', i.latest_version),
+    i.image,
+    i.last_checked
+  FROM image_updates i
+  WHERE i.update_available = 1
+    AND i.last_checked > UTC_TIMESTAMP() - INTERVAL 2 DAY
+  UNION ALL
+  SELECT
+    'warning', 'stale_update', u.hostname, u.update_subtype,
+    CONCAT(TIMESTAMPDIFF(DAY, MAX(u.last_seen), UTC_TIMESTAMP()), 'd'),
+    CONCAT('no ', u.update_subtype, ' update seen since ', DATE(MAX(u.last_seen)), ' UTC'),
+    MAX(u.last_seen)
+  FROM updates u
+  GROUP BY u.hostname, u.update_subtype
+  HAVING MAX(u.last_seen) < UTC_TIMESTAMP() - INTERVAL {{ health_update_stale_days | int }} DAY
+) a
+WHERE a.hostname IN (SELECT hostname FROM estate_hosts)
+  AND NOT EXISTS (
+    SELECT 1 FROM attention_holds x
+    WHERE x.source = a.source
+      AND x.item = a.item
+      AND (x.host = '*' OR x.host = SUBSTRING_INDEX(a.hostname, '.', 1))
+      AND (x.hold_until IS NULL OR x.hold_until >= UTC_DATE())
+  );
