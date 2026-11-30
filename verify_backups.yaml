@@ -515,6 +515,38 @@
             - inventory_hostname not in groups["docker_stacks"] | default([])
             - not ansible_check_mode
 
+        # unRAID config archives carry unraid-system/ (VM XML, nvram, TPM state, hardware
+        # snapshot; tasks/collect_unraid_system.yaml). Fail if it is missing or a VM file is.
+        - name: Check unRAID system snapshot in config archive
+          ansible.builtin.shell: |
+            set -o pipefail
+            d="{{ backup_base_dir }}/tmp/verify_staging_{{ inventory_hostname }}/unraid-system"
+            test -s "$d/manifest.json" || { echo "missing unraid-system/manifest.json"; exit 1; }
+            python3 - "$d" <<'PY'
+            import json, os, sys
+            d = sys.argv[1]
+            m = json.load(open(os.path.join(d, "manifest.json")))
+            bad = [v["xml_file"] for v in m["vms"] if not os.path.getsize(os.path.join(d, v["xml_file"]))]
+            c = m["counts"]
+            if c["nvram_backup"] != c["nvram_source"] or c["tpm_files_backup"] != c["tpm_files_source"]:
+                bad.append("counts %s" % c)
+            if m["vms"] and not os.path.getsize(os.path.join(d, "libvirt/etc-libvirt-qemu.tar")):
+                bad.append("libvirt/etc-libvirt-qemu.tar empty")
+            print("%d VM(s), nvram %s, TPM files %s" % (len(m["vms"]), c["nvram_backup"], c["tpm_files_backup"]))
+            sys.exit("problems: %s" % bad if bad else 0)
+            PY
+          args:
+            executable: /bin/bash
+          register: _unraid_sys_verify
+          delegate_to: localhost
+          become: false
+          changed_when: false
+          failed_when: false  # reported through the verification result below, not as a task failure
+          when:
+            - config_file == 'unraid_os'
+            - not (_is_db_verify | bool)
+            - not ansible_check_mode
+
         - name: Clean up staging directory
           ansible.builtin.file:
             path: "{{ backup_base_dir }}/tmp/verify_staging_{{ inventory_hostname }}"
@@ -534,7 +566,10 @@
                   'db_name': backup_name,
                   'source_file': _config_backup_file.stdout | basename,
                   'table_count': _extracted_count.stdout | default('0') | trim,
-                  'status': '{{ "failed" if (_extracted_count.stdout | default("0") | trim | int) == 0 else "success" }}'
+                  'status': ('failed'
+                             if (_extracted_count.stdout | default('0') | trim | int) == 0
+                                or (_unraid_sys_verify.rc | default(0)) != 0
+                             else 'success')
                 }]
               }}
           when:

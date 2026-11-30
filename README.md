@@ -167,6 +167,33 @@ ansible-playbook verify_backups.yaml -e hosts_variable=db_primary_postgres
 See the [extra vars reference](https://homelab-docs/playbooks/extra-vars/) for the full list
 and the [playbook docs](https://homelab-docs/playbooks/) for detailed per-playbook documentation.
 
+## unRAID VM and config backup
+
+The weekly unRAID config backup (`backup_hosts.yaml -e hosts_variable=unraid -e config_file=unraid_os`)
+writes one archive per host, `backup_<host>_config_<date>.tar.gz`, holding:
+
+- `boot/` — the whole flash drive: `config/` (super.dat, disk/network/share/docker/domain/vfio-pci
+  configs, `go`, plugins incl. `dockerMan/templates-user/`, license key) and `syslinux/syslinux.cfg`
+- `unraid-system/` — collected read-only by [`files/unraid/collect_unraid_system.sh`](files/unraid/collect_unraid_system.sh)
+  and verified before archiving (non-empty files, XML parses, nvram/TPM file counts match the source):
+  - `vms/<name>.xml` — `virsh dumpxml --inactive` per VM
+  - `libvirt/etc-libvirt-qemu.tar` — raw VM XML, OVMF nvram (`nvram/*.fd`) and TPM state
+    (`swtpm/tpm-states/<uuid>/`), owners and modes kept
+  - `libvirt/libvirt.img` — crash-consistent fallback copy of the libvirt image
+  - `hardware/` — SMBIOS UUID, `dmidecode`, `lscpu -e`, `lspci -nnk`, IOMMU groups, `virsh list --all`,
+    unRAID version, disk assignments
+  - `manifest.json` — each VM's UUID and whether it was running (its nvram/TPM may be seconds stale),
+    plus nvram/TPM state that matches no defined VM
+
+The archive is **not encrypted** on the Backup share or the offline NAS copy, the same as every other
+archive here. Only the offsite B2 copy is encrypted (restic).
+
+**Restoring a VM.** Define it from `vms/<name>.xml` *after* putting back its nvram file and its
+`tpm-states/<uuid>/` folder (`cp -a`, keeping owners). Both are found by the VM's UUID, so the XML's
+`<uuid>` must not change. Windows activation and BitLocker also depend on the TPM state and on the host
+SMBIOS UUID (`hardware/system-uuid.txt`). Full steps: `unraid-system/RESTORE.txt` and the
+[backup & restore runbook](https://homelab-docs/runbooks/backup-restore/).
+
 ## Configuration reference
 
 | File | Purpose |
