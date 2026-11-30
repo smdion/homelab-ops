@@ -99,6 +99,47 @@
     - vault_discord_webhook_token is defined
   no_log: "{{ _no_log }}"
 
+# --- Alert log (ansible_logging.alert_log) ---
+# Every failed / partial / warning notification is also recorded with its full content, so the findings aren't only in
+# Discord: the Needs Attention view (Grafana + Homepage) shows them for failed runs and maintenance warnings, and the
+# table is a searchable history of every alert. Successful notifications are not recorded. task_id comes from
+# _semaphore_task_url (resolve_semaphore_task.yaml). Never blocks or fails the alert: failed_when false, and the table
+# is created by maintain_health (templates/attention/attention.sql.j2), so a fresh install skips until then.
+- name: Record the alert in the logging DB
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _alert_fields: >-
+      {{ ((discord_fields | from_json) if (discord_fields is defined and discord_fields is string)
+          else (discord_fields | default([]))) }}
+  ansible.mysql.mysql_query:
+    login_host: "{{ vault_logging_db_host }}"
+    login_port: "{{ vault_logging_db_port }}"
+    login_user: "{{ vault_logging_db_user }}"
+    login_password: "{{ vault_logging_db_password }}"
+    login_db: "{{ vault_logging_db_name }}"
+    query: >-
+      INSERT INTO alert_log (timestamp, hostname, name, operation, status, detail, fields, task_id)
+      VALUES (UTC_TIMESTAMP(), %s, %s, %s, %s, %s, %s, NULLIF(%s, ''))
+    positional_args:
+      - "{{ discord_author | default(inventory_hostname) }}"
+      - "{{ discord_name | default(discord_title | default('')) }}"
+      - "{{ discord_operation | default('') }}"
+      - "{{ discord_status }}"
+      - "{{ discord_detail | default(discord_description | default('')) | string | truncate(2000, true) }}"
+      - >-
+        {{ _alert_fields | map(attribute='name', default='') | zip(_alert_fields | map(attribute='value', default=''))
+           | map('join', ': ') | join(' | ') | truncate(16000, true) }}
+      - "{{ _semaphore_task_url | default('') | regex_search('tasks/(\\d+)', '\\1') | default([''], true) | first }}"
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  failed_when: false  # notification-guard — the alert log must never block or fail the alert
+  when:
+    - not ansible_check_mode
+    - discord_status | default('') in ['failed', 'partial', 'warning']
+    - vault_logging_db_host is defined
+  no_log: "{{ _no_log }}"
+
 # --- Apprise notifications (optional) ---
 # Both tasks are silent if their respective vars are not set in secrets.yaml.
 
