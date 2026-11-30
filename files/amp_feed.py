@@ -71,13 +71,34 @@ def snapshot(session):
                 'players': f"{users.get('RawValue', 0)} / {users.get('MaxValue', 0)}" if running else '–',
                 'cpu': f"{cpu.get('Percent', 0)}%" if running else '–',
                 'memory': f"{gib(mem.get('RawValue', 0))} / {gib(mem.get('MaxValue', 0))} GB" if running else '–',
+                'players_online': int(users.get('RawValue', 0) or 0) if running else 0,
+                'memory_mb': int(mem.get('RawValue', 0) or 0) if running else 0,
             }
     return out
 
 
-def write(instances, error=''):
+def uptime(session):
+    """The AMP panel's uptime ("D:HH:MM:SS" from Core/GetStatus) as "2d 13h", or '–'."""
+    try:
+        raw = call('Core/GetStatus', {'SESSIONID': session}).get('Uptime') or ''
+        d, h, m, _ = (int(x) for x in raw.split(':'))
+        return f'{d}d {h}h' if d else f'{h}h {m}m'
+    except (ValueError, TypeError, AttributeError, urllib.error.URLError, OSError):
+        return '–'
+
+
+def summary(instances, panel_uptime):
+    """The AMP card: instances running / total, players online, RAM used by game servers, panel uptime."""
+    running = [i for i in instances.values() if i['status'] != 'Offline']
+    return {'running': f'{len(running)} / {len(instances)}',
+            'players': str(sum(i['players_online'] for i in instances.values())),
+            'memory': f"{gib(sum(i['memory_mb'] for i in instances.values()))} GB",
+            'uptime': panel_uptime}
+
+
+def write(instances, error='', panel_uptime='–'):
     doc = {'generated': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
-           'error': error, 'instances': instances}
+           'error': error, 'summary': summary(instances, panel_uptime), 'instances': instances}
     tmp = OUT + '.tmp'
     with open(tmp, 'w') as f:
         json.dump(doc, f, indent=1)
@@ -95,7 +116,7 @@ def main():
                 session = login()
                 data = snapshot(session) or {}
             last = data
-            write(data)
+            write(data, panel_uptime=uptime(session))
         except (urllib.error.URLError, OSError, RuntimeError, ValueError, KeyError) as e:
             session = None
             print(f'amp_feed: {type(e).__name__}: {e}', file=sys.stderr, flush=True)
