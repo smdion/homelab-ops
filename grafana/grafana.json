@@ -281,7 +281,7 @@
           },
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT \n  b1.hostname,\n  b1.application,\n  b1.backup_type,\n  b1.timestamp as last_backup,\n  TIMESTAMPDIFF(HOUR, b1.timestamp, UTC_TIMESTAMP()) as hours_ago\nFROM backups b1\nINNER JOIN (\n  SELECT hostname, application, MAX(timestamp) as max_ts\n  FROM backups\n  WHERE file_name NOT LIKE 'FAILED_%'\n  GROUP BY hostname, application\n) latest ON b1.hostname = latest.hostname\n        AND b1.application = latest.application\n        AND b1.timestamp = latest.max_ts\nWHERE b1.hostname IN ($hostname)\n  AND b1.hostname IN (SELECT hostname FROM estate_hosts)\n  AND b1.backup_level IN ($backup_level)\n  AND TIMESTAMPDIFF(HOUR, b1.timestamp, UTC_TIMESTAMP()) > 216\nORDER BY hours_ago DESC",
+          "rawSql": "-- Per host + backup level (stack / db / host / offline / instance), not per application: an app removed from a\n-- host stops being backed up and must not stay stale forever, but a whole backup run that stops still shows.\nSELECT\n  hostname,\n  backup_level,\n  COUNT(DISTINCT application) AS apps,\n  MAX(timestamp) AS last_backup,\n  TIMESTAMPDIFF(HOUR, MAX(timestamp), UTC_TIMESTAMP()) AS hours_ago\nFROM backups\nWHERE file_name NOT LIKE 'FAILED_%'\n  AND hostname IN ($hostname)\n  AND hostname IN (SELECT hostname FROM estate_hosts)\n  AND backup_level IN ($backup_level)\nGROUP BY hostname, backup_level\nHAVING hours_ago > 216\nORDER BY hours_ago DESC",
           "refId": "A"
         }
       ],

@@ -342,6 +342,21 @@
             log_subtype: "{{ maintenance_subtype }}"
             log_status: "{{ 'failed' if deploy_failed else 'success' }}"
 
+        # Its own row, so unRAID drift (a declared container missing/stopped, or an undeclared one) shows in
+        # Needs Attention as "Homepage unRAID Presence: warning" until fixed, not only in the daily Discord message.
+        - name: Log unRAID presence to MariaDB
+          include_tasks: tasks/log_mariadb.yaml
+          vars:
+            log_table: maintenance
+            log_hostname: "{{ controller_fqdn }}"
+            log_application: "{{ maintenance_name }}"
+            log_type: "{{ maintenance_type }}"
+            log_subtype: "unRAID Presence"
+            log_status: "{{ 'warning' if _unraid_findings | default([]) | length > 0 else 'success' }}"
+          when:
+            - not _dry_run
+            - _unraid_findings is defined
+
         - name: Fail play if deploy errored
           ansible.builtin.fail:
             msg: "Homepage config deploy failed — see notification for details"
