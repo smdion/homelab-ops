@@ -3,6 +3,11 @@
 -- vars/configs/semaphore_check.yaml), so a fresh install gets it from its first health run.
 -- The playbook splits this file on every semicolon, so use one only to end a statement (never in a comment or string).
 
+-- The view's string literals take the CREATING session's collation. MariaDB 11.8 defaults that to
+-- utf8mb4_uca1400_ai_ci while the tables are utf8mb4_general_ci, and Grafana (utf8mb4_unicode_ci) then failed every
+-- "hostname IN (...)" filter with Error 1271 "Illegal mix of collations" (2026-11-30). Pin the session to the tables'.
+SET NAMES utf8mb4 COLLATE utf8mb4_general_ci;
+
 -- Hosts that exist now: the inventory plus the Semaphore controller, replaced on every health run.
 -- History tables keep retired hosts forever, and joining against this keeps them out of "stale" results.
 CREATE TABLE IF NOT EXISTS estate_hosts (
@@ -32,16 +37,20 @@ CREATE TABLE IF NOT EXISTS attention_holds (
 --   stale_run     maintain_health itself has not completed for attention_health_stale_hours
 -- The failed_* and maintenance sources only look back attention_recent_days, so a job that stopped existing ages out.
 -- Only hosts in estate_hosts, minus active holds (host = short name or *).
+-- Output text columns carry an EXPLICIT collation: some values are literals (source, severity, the controller
+-- hostname), and a literal compared with a client's literal in another collation (Grafana's "hostname IN (...)") is
+-- Error 1267/1271 — explicit always wins the comparison.
 CREATE OR REPLACE VIEW v_attention AS
 SELECT
-  a.severity,
-  a.source,
-  a.hostname,
-  SUBSTRING_INDEX(a.hostname, '.', 1) AS host,
-  a.item,
-  CONCAT(SUBSTRING_INDEX(a.hostname, '.', 1), ' · ', REPLACE(a.item, '_', ' ')) AS title,
-  a.value,
-  a.detail,
+  CONVERT(a.severity USING utf8mb4) COLLATE utf8mb4_general_ci AS severity,
+  CONVERT(a.source USING utf8mb4) COLLATE utf8mb4_general_ci AS source,
+  CONVERT(a.hostname USING utf8mb4) COLLATE utf8mb4_general_ci AS hostname,
+  CONVERT(SUBSTRING_INDEX(a.hostname, '.', 1) USING utf8mb4) COLLATE utf8mb4_general_ci AS host,
+  CONVERT(a.item USING utf8mb4) COLLATE utf8mb4_general_ci AS item,
+  CONVERT(CONCAT(SUBSTRING_INDEX(a.hostname, '.', 1), ' · ', REPLACE(a.item, '_', ' ')) USING utf8mb4)
+    COLLATE utf8mb4_general_ci AS title,
+  CONVERT(a.value USING utf8mb4) COLLATE utf8mb4_general_ci AS value,
+  CONVERT(a.detail USING utf8mb4) COLLATE utf8mb4_general_ci AS detail,
   a.checked
 FROM (
   SELECT
