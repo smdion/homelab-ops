@@ -25,6 +25,12 @@ CREATE TABLE IF NOT EXISTS attention_holds (
 --   health        non-ok results of the latest health run (all rows of one run share a timestamp)
 --   image_update  a pinned container with a newer release, still running (checked within 2 days)
 --   stale_update  a host + update subtype that no update run has seen for health_update_stale_days
+--   failed_run    the latest Semaphore run of a template ended error/stopped (scheduled templates, or within
+--                 attention_unscheduled_run_days for manual ones). Cleared by its next successful run.
+--   maintenance   the latest maintenance result per host + job is warning/partial (failures are failed_run)
+--   failed_backup / failed_update / failed_restore   the latest result per host + app (+ operation) failed
+--   stale_run     maintain_health itself has not completed for attention_health_stale_hours
+-- The failed_* and maintenance sources only look back attention_recent_days, so a job that stopped existing ages out.
 -- Only hosts in estate_hosts, minus active holds (host = short name or *).
 CREATE OR REPLACE VIEW v_attention AS
 SELECT
@@ -67,6 +73,66 @@ FROM (
   FROM updates u
   GROUP BY u.hostname, u.update_subtype
   HAVING MAX(u.last_seen) < UTC_TIMESTAMP() - INTERVAL {{ health_update_stale_days | int }} DAY
+  UNION ALL
+  SELECT
+    CASE WHEN t.status = 'error' THEN 'critical' ELSE 'warning' END,
+    'failed_run', '{{ controller_fqdn }}', tp.name, t.status,
+    CONCAT('latest run #', t.id, ' ended ', t.status, ' — its next successful run clears this'),
+    t.end
+  FROM {{ semaphore_db_name }}.task t
+  JOIN (SELECT template_id, MAX(id) AS id FROM {{ semaphore_db_name }}.task GROUP BY template_id) lt ON lt.id = t.id
+  JOIN {{ semaphore_db_name }}.project__template tp ON tp.id = t.template_id
+  WHERE t.status IN ('error', 'stopped')
+    AND (EXISTS (SELECT 1 FROM {{ semaphore_db_name }}.project__schedule s WHERE s.template_id = t.template_id AND s.active = 1)
+         OR t.end > UTC_TIMESTAMP() - INTERVAL {{ attention_unscheduled_run_days | int }} DAY)
+  UNION ALL
+  SELECT
+    'warning', 'maintenance', m.hostname, CONCAT(m.application, ' ', m.subtype), m.status,
+    CONCAT('latest ', m.application, ' ', m.subtype, ' run ended ', m.status, ' — details in its Discord alert'),
+    m.timestamp
+  FROM maintenance m
+  JOIN (SELECT application, hostname, type, subtype, MAX(timestamp) AS ts FROM maintenance
+        GROUP BY application, hostname, type, subtype) lm
+    ON lm.application = m.application AND lm.hostname = m.hostname AND lm.type = m.type
+   AND lm.subtype = m.subtype AND lm.ts = m.timestamp
+  WHERE m.status IN ('warning', 'partial')
+    AND m.timestamp > UTC_TIMESTAMP() - INTERVAL {{ attention_recent_days | int }} DAY
+  UNION ALL
+  SELECT
+    'critical', 'failed_backup', b.hostname, b.application, 'failed', b.file_name, b.timestamp
+  FROM backups b
+  JOIN (SELECT application, hostname, MAX(timestamp) AS ts FROM backups GROUP BY application, hostname) lb
+    ON lb.application = b.application AND lb.hostname = b.hostname AND lb.ts = b.timestamp
+  WHERE b.file_name LIKE 'FAILED%'
+    AND b.timestamp > UTC_TIMESTAMP() - INTERVAL {{ attention_recent_days | int }} DAY
+  UNION ALL
+  SELECT
+    'critical', 'failed_update', u.hostname, u.application, 'failed',
+    CONCAT(u.update_subtype, ' update to ', u.version, ' failed'), COALESCE(u.last_seen, u.timestamp)
+  FROM updates u
+  JOIN (SELECT application, hostname, MAX(COALESCE(last_seen, timestamp)) AS ts FROM updates
+        GROUP BY application, hostname) lu
+    ON lu.application = u.application AND lu.hostname = u.hostname AND lu.ts = COALESCE(u.last_seen, u.timestamp)
+  WHERE u.status = 'failed'
+    AND COALESCE(u.last_seen, u.timestamp) > UTC_TIMESTAMP() - INTERVAL {{ attention_recent_days | int }} DAY
+  UNION ALL
+  SELECT
+    'critical', 'failed_restore', r.hostname, CONCAT(r.application, ' ', r.operation), r.status,
+    COALESCE(r.detail, r.source_file), r.timestamp
+  FROM restores r
+  JOIN (SELECT application, hostname, operation, MAX(timestamp) AS ts FROM restores
+        GROUP BY application, hostname, operation) lr
+    ON lr.application = r.application AND lr.hostname = r.hostname AND lr.operation = r.operation AND lr.ts = r.timestamp
+  WHERE r.status <> 'success'
+    AND r.timestamp > UTC_TIMESTAMP() - INTERVAL {{ attention_recent_days | int }} DAY
+  UNION ALL
+  SELECT
+    'critical', 'stale_run', '{{ controller_fqdn }}', 'health_check',
+    CONCAT(TIMESTAMPDIFF(HOUR, s.last_check, UTC_TIMESTAMP()), 'h'),
+    CONCAT('maintain_health has not completed since ', s.last_check, ' UTC — this list is out of date'),
+    s.last_check
+  FROM health_check_state s
+  WHERE s.last_check < UTC_TIMESTAMP() - INTERVAL {{ attention_health_stale_hours | int }} HOUR
 ) a
 WHERE a.hostname IN (SELECT hostname FROM estate_hosts)
   AND NOT EXISTS (
