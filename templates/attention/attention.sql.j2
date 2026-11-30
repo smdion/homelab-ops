@@ -113,7 +113,7 @@ FROM (
     COALESCE(
       (SELECT CONCAT('run #', t.id, ': ', CONCAT_WS(' | ', NULLIF(al.detail, ''), NULLIF(REPLACE(al.fields, '\n', ' | '), '')))
        FROM alert_log al WHERE al.task_id = t.id ORDER BY al.id DESC LIMIT 1),
-      CONCAT('latest run #', t.id, ' ended ', t.status, ' — its next successful run clears this')),
+      CONCAT('run #', t.id, ' ', t.status, ' ', DATE_FORMAT(t.end, '%m-%d'), ' UTC — clears on its next successful run')),
     t.end
   FROM {{ semaphore_db_name }}.task t
   JOIN (SELECT template_id, MAX(id) AS id FROM {{ semaphore_db_name }}.task GROUP BY template_id) lt ON lt.id = t.id
@@ -130,7 +130,7 @@ FROM (
        WHERE al.hostname = m.hostname AND al.name = m.application AND al.operation = m.subtype
          AND ABS(TIMESTAMPDIFF(HOUR, al.timestamp, m.timestamp)) <= 12
        ORDER BY al.id DESC LIMIT 1),
-      CONCAT('latest ', m.application, ' ', m.subtype, ' run ended ', m.status, ' — details in its Discord alert')),
+      CONCAT(m.status, ' on ', DATE_FORMAT(m.timestamp, '%m-%d'), ' UTC — findings in its Discord alert (sent before alert_log)')),
     m.timestamp
   FROM maintenance m
   JOIN (SELECT application, hostname, type, subtype, MAX(timestamp) AS ts FROM maintenance
