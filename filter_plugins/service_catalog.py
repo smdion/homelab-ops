@@ -317,6 +317,8 @@ def _tile(key, dash, subdomain, addr, port, path, proto, domain, source):
         'description': dash.get('description', ''),
         'order': dash.get('order', 1000),
         'container': dash.get('container', ''),
+        # Steam app id of a game (AMP tiles): the icon download falls back to the game's own Steam icon
+        'steam_appid': dash.get('steam_appid', ''),
         'widget': widget,
         'secret_vars': secret_vars,
     }
@@ -476,6 +478,14 @@ def _amp_query_port(instance):
     return ports[0][1]
 
 
+def _amp_steam_appid(args):
+    """The game's Steam app id from AMP's Meta.DisplayImageSource ("steam:892970", or a Steam store image URL
+    ".../steam/apps/3041230/..."), else ''. Used for the icon fallback."""
+    src = str(args.get('GenericModule.Meta.DisplayImageSource') or '')
+    m = re.match(r'^steam:(\d+)$', src) or re.search(r'/steam/apps/(\d+)/', src)
+    return m.group(1) if m else ''
+
+
 def amp_game_tiles(instances, amp_addr, domain='', config=None):
     """Games-group tiles, one per AMP game instance (the ADS panel itself excluded).
 
@@ -499,6 +509,7 @@ def amp_game_tiles(instances, amp_addr, domain='', config=None):
             'description': cfg.get('description_prefix', '') + (game.lower() if game else 'game server'),
             'icon': cfg.get('icons', {}).get(game, '%s.png' % str(game or name).lower().replace(' ', '-')),
             'href': cfg.get('href', ''),
+            'steam_appid': _amp_steam_appid(args),
         }
         server_type = widget_map.get(str(game).lower())
         port = _amp_query_port(inst)
@@ -608,10 +619,13 @@ _ICON_ORIGINS = {
 }
 
 
-def homepage_icon_sources(tiles):
+def homepage_icon_sources(tiles, steam_icons=None):
     """[{file, urls}] for every tile icon Homepage would fetch from an icon CDN, deduplicated. ``urls`` are tried in
-    order: an sh- icon is selfh.st only; a plain name is dashboard-icons, then selfh.st (where removed icons went)."""
+    order: an sh- icon is selfh.st only; a plain name is dashboard-icons, then selfh.st (where removed icons went),
+    then — for a game tile with a Steam app id — the game's own Steam icon (``steam_icons``: appid -> URL, resolved by
+    the deploy), so a game neither icon set has (Windrose) still gets its icon."""
     out, seen = [], set()
+    steam_icons = steam_icons or {}
     for t in tiles:
         m = _ICON_RE.match(str(t.get('icon') or ''))
         if not m or t['icon'] in seen:
@@ -619,8 +633,16 @@ def homepage_icon_sources(tiles):
         seen.add(t['icon'])
         selfhst, name, ext = m.groups()
         order = ['selfhst'] if selfhst else ['dashboard-icons', 'selfhst']
-        out.append({'file': t['icon'], 'urls': [_ICON_ORIGINS[o] % {'name': name, 'ext': ext} for o in order]})
+        urls = [_ICON_ORIGINS[o] % {'name': name, 'ext': ext} for o in order]
+        if steam_icons.get(str(t.get('steam_appid') or '')):
+            urls.append(steam_icons[str(t['steam_appid'])])
+        out.append({'file': t['icon'], 'urls': urls})
     return out
+
+
+def homepage_steam_appids(tiles):
+    """Distinct Steam app ids of the tiles (AMP game tiles), for resolving their icon URLs."""
+    return sorted({str(t['steam_appid']) for t in tiles if t.get('steam_appid')})
 
 
 def homepage_localize_icons(tiles, available):
@@ -699,6 +721,7 @@ class FilterModule(object):
             'homepage_layout': homepage_layout,
             'homepage_secret_vars': homepage_secret_vars,
             'homepage_icon_sources': homepage_icon_sources,
+            'homepage_steam_appids': homepage_steam_appids,
             'homepage_localize_icons': homepage_localize_icons,
             'unraid_presence': unraid_presence,
             'unraid_hosts': unraid_hosts,
