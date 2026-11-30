@@ -1721,24 +1721,31 @@
     # ── CHECK 19: SSL certificate expiry ──────────────────────────────────────
     - name: Check SSL certificate expiry
       block:
+        # Reads every cert.pem under health_ssl_cert_dirs: the host's own /etc/letsencrypt plus the proxies' appdata
+        # (SWAG, NPM). Until 2026-11-30 it read /etc/letsencrypt only and reported "no certs" on every host. Line 1 is
+        # the fewest days left (negative = expired), line 2 lists the certs within health_ssl_warn_days by subject CN
+        # (NPM's dir names are just npm-<id>).
         - name: Check SSL certificate expiry dates
           become: true
           ansible.builtin.shell: |
-            certs=$(find /etc/letsencrypt/live -name "cert.pem" 2>/dev/null)
+            certs=$(find {{ health_ssl_cert_dirs | map('quote') | join(' ') }} -name "cert.pem" 2>/dev/null)
             if [ -z "$certs" ]; then echo "no_certs"; echo ""; exit 0; fi
             days_min=9999
             expiring=""
             while IFS= read -r cert; do
               [ -z "$cert" ] && continue
-              domain=$(basename "$(dirname "$cert")")
+              name=$(openssl x509 -noout -subject -in "$cert" 2>/dev/null | sed -n 's/.*CN *= *//p')
+              [ -z "$name" ] && name=$(basename "$(dirname "$cert")")
               expiry_epoch=$(date -d "$(openssl x509 -enddate -noout -in "$cert" 2>/dev/null | cut -d= -f2)" +%s 2>/dev/null)
               [ -z "$expiry_epoch" ] && continue
               days=$(( (expiry_epoch - $(date +%s)) / 86400 ))
               [ "$days" -lt "$days_min" ] && days_min="$days"
-              expiring="${expiring}${domain}:${days}d "
+              [ "$days" -le {{ health_ssl_warn_days | int }} ] && expiring="${expiring}${name} ${days}d, "
             done <<< "$certs"
             echo "$days_min"
-            echo "${expiring:-}"
+            echo "${expiring%, }"
+          args:
+            executable: /bin/bash   # here-string below; /bin/sh is dash on Ubuntu
           register: _ssl_raw
           changed_when: false
           failed_when: false  # observational — SSL certificate expiry probe; failure recorded in host_health_issues
@@ -1762,7 +1769,11 @@
                     else ('warning' if _ssl_days | int <= health_ssl_warn_days
                     else 'ok'))
                   ),
-                  'value': 'no certs' if _ssl_no_certs else _ssl_days | string + ' days',
+                  'value': (
+                    'no certs' if _ssl_no_certs
+                    else ('expired ' ~ (0 - _ssl_days | int) | string ~ 'd ago' if _ssl_days | int < 0
+                    else _ssl_days | string + ' days')
+                  ),
                   'detail': '' if _ssl_no_certs else _ssl_detail
                 }]
               }}
