@@ -257,33 +257,12 @@
               inventory_hostname in groups["pbs"] or
               inventory_hostname in groups["pdm"] | default([])
 
-        - name: Check if a reboot is required
-          ansible.builtin.stat:
-            path: /var/run/reboot-required
-          register: _reboot_required_file
+        # Same detection as maintain_health CHECK 35 (reboot_required), so a pending reboot stays visible there.
+        - name: Check whether a reboot is needed
+          ansible.builtin.include_tasks: tasks/reboot_needed.yaml
           when:
             - _version_scope == 'os'
-            - inventory_hostname in groups["ubuntu"] or _is_pve_node | bool or inventory_hostname in groups["pbs"] or inventory_hostname in groups["pdm"] | default([])
-          changed_when: false
-
-        # Proxmox does not reliably create /var/run/reboot-required for kernel updates (homeone ran 203 days without an
-        # automatic reboot because of that), so on every Proxmox host also compare the running kernel with the newest
-        # installed one.
-        - name: Check whether a newer kernel than the running one is installed
-          ansible.builtin.shell: |
-            latest=$(ls /boot/vmlinuz-* 2>/dev/null | sed 's|/boot/vmlinuz-||' | sort -V | tail -1)
-            [ -n "$latest" ] && [ "$latest" != "$(uname -r)" ] && echo "$(uname -r) -> $latest" || true
-          register: _kernel_stale
-          changed_when: false
-          check_mode: false
-          when:
-            - _version_scope == 'os'
-            - inventory_hostname in groups["proxmox"] | default([])
-
-        - name: Set reboot-needed flag
-          ansible.builtin.set_fact:
-            _reboot_needed: "{{ (_reboot_required_file.stat.exists | default(false)) or (_kernel_stale.stdout | default('') | trim | length > 0) }}"
-          when: _version_scope == 'os'
+            - inventory_hostname in groups["ubuntu"] or _is_pve_node | bool or inventory_hostname in groups["proxmox"] | default([])
 
         - name: Record the HA services currently on this node
           ansible.builtin.shell: >-
@@ -371,7 +350,7 @@
             discord_url: "{{ backup_url }}"
             discord_fields:
               - name: "Reboot"
-                value: "{{ (_kernel_stale.stdout | default('') | trim) or 'required by package updates' }}"
+                value: "{{ _reboot_reason | default('') or 'required by package updates' }}"
                 inline: true
               - name: "Run"
                 value: "update_systems.yaml --limit {{ inventory_hostname }} -e force_reboot=true"

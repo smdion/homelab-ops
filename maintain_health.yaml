@@ -102,6 +102,91 @@
             last_check: "{{ '%Y-%m-%dT%H:%M:%SZ' | strftime(now(utc=true).timestamp() | int - 3600) }}"
           when: _state_result.query_result[0] | length == 0
 
+    # ── NEEDS ATTENTION — schema, estate and holds ───────────────────────────
+    # templates/attention/attention.sql.j2 holds estate_hosts, attention_holds and the v_attention view (Grafana's
+    # Needs Attention row, Homepage's tiles). Applied every run so threshold changes reach the view. estate_hosts =
+    # the hosts that exist now (inventory + controller), which CHECKs 2 and 5 and the view join against so retired
+    # hosts drop out. Runs before CHECK 2, which needs estate_hosts.
+    - name: Sync the Needs Attention schema, estate and holds
+      when: not ansible_check_mode
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+        _estate: "{{ (groups['all'] | reject('equalto', 'localhost') | list + [controller_fqdn]) | unique | sort }}"
+      block:
+        - name: Refuse to sync a suspiciously small estate
+          ansible.builtin.assert:
+            that: _estate | length >= attention_min_estate_hosts
+            fail_msg: "Only {{ _estate | length }} inventory hosts (minimum {{ attention_min_estate_hosts }}) — not replacing estate_hosts"
+            quiet: true
+
+        - name: Apply the Needs Attention schema (tables + view)
+          ansible.mysql.mysql_query:
+            login_host: "{{ vault_logging_db_host }}"
+            login_port: "{{ vault_logging_db_port }}"
+            login_user: "{{ vault_logging_db_user }}"
+            login_password: "{{ vault_logging_db_password }}"
+            login_db: "{{ vault_logging_db_name }}"
+            query: >-
+              {{ lookup('ansible.builtin.template', 'templates/attention/attention.sql.j2')
+                 | split(';') | map('trim') | select | list }}
+          changed_when: false
+          no_log: "{{ _no_log }}"
+
+        - name: Replace estate_hosts with the current inventory
+          ansible.mysql.mysql_query:
+            login_host: "{{ vault_logging_db_host }}"
+            login_port: "{{ vault_logging_db_port }}"
+            login_user: "{{ vault_logging_db_user }}"
+            login_password: "{{ vault_logging_db_password }}"
+            login_db: "{{ vault_logging_db_name }}"
+            query:
+              - "DELETE FROM estate_hosts"
+              - >-
+                INSERT INTO estate_hosts (hostname, synced_at) VALUES
+                {% for h in _estate %}('{{ h | regex_replace("[^A-Za-z0-9._-]", "") }}', UTC_TIMESTAMP()){% if not loop.last %}, {% endif %}{% endfor %}
+            single_transaction: true
+          changed_when: false
+          no_log: "{{ _no_log }}"
+
+        - name: Replace attention_holds with the configured holds
+          ansible.mysql.mysql_query:
+            login_host: "{{ vault_logging_db_host }}"
+            login_port: "{{ vault_logging_db_port }}"
+            login_user: "{{ vault_logging_db_user }}"
+            login_password: "{{ vault_logging_db_password }}"
+            login_db: "{{ vault_logging_db_name }}"
+            query: "DELETE FROM attention_holds"
+          changed_when: false
+          no_log: "{{ _no_log }}"
+
+        - name: Insert the configured holds
+          ansible.mysql.mysql_query:
+            login_host: "{{ vault_logging_db_host }}"
+            login_port: "{{ vault_logging_db_port }}"
+            login_user: "{{ vault_logging_db_user }}"
+            login_password: "{{ vault_logging_db_password }}"
+            login_db: "{{ vault_logging_db_name }}"
+            query: "INSERT INTO attention_holds (source, host, item, reason, hold_until) VALUES (%s, %s, %s, %s, NULLIF(%s, ''))"
+            positional_args:
+              - "{{ item.source }}"
+              - "{{ item.host | default('*') }}"
+              - "{{ item.item }}"
+              - "{{ item.reason }}"
+              - "{{ item.until | default('') | string }}"
+          loop: "{{ attention_holds | default([]) }}"
+          loop_control:
+            label: "{{ item.source }} {{ item.host | default('*') }}/{{ item.item }}"
+          changed_when: false
+          no_log: "{{ _no_log }}"
+
+      rescue:
+        - name: Set maintenance failed (Needs Attention sync error)
+          ansible.builtin.set_fact:
+            maintenance_failed: true
+        - name: Log debug check results
+          ansible.builtin.debug:
+            msg: "Needs Attention schema/estate/holds sync failed — stale checks may include retired hosts this run"
+
     # ── CHECK 1: Semaphore failed tasks ───────────────────────────────────────
     - name: Check Semaphore for failed tasks
       block:
@@ -211,15 +296,18 @@
             login_user: "{{ vault_logging_db_user }}"
             login_password: "{{ vault_logging_db_password }}"
             login_db: "{{ vault_logging_db_name }}"
+            # Only hosts that exist now (estate_hosts, synced from the inventory above): a retired host's last backup
+            # would otherwise stay stale forever.
             query: >-
-              SELECT CONCAT(hostname, '\t',
-              DATE_FORMAT(CONVERT_TZ(MAX(timestamp), '+00:00', %s), '%%m/%%d/%%Y %%l:%%i %%p'), '\t',
-              TIMESTAMPDIFF(HOUR, MAX(timestamp), UTC_TIMESTAMP()), 'h ago') AS line
-              FROM backups GROUP BY hostname
+              SELECT CONCAT(hostname, ' — ',
+              TIMESTAMPDIFF(DAY, MAX(timestamp), UTC_TIMESTAMP()), 'd ago (',
+              DATE_FORMAT(MAX(timestamp), '%%Y-%%m-%%d'), ' UTC)') AS line
+              FROM backups
+              WHERE hostname IN (SELECT hostname FROM estate_hosts)
+              GROUP BY hostname
               HAVING TIMESTAMPDIFF(HOUR, MAX(timestamp), UTC_TIMESTAMP()) > %s
               ORDER BY TIMESTAMPDIFF(HOUR, MAX(timestamp), UTC_TIMESTAMP()) DESC
             positional_args:
-              - "{{ display_timezone }}"
               - "{{ health_backup_stale_days * 24 }}"
           register: _stale_backup_result
           no_log: "{{ _no_log }}"
@@ -241,7 +329,7 @@
             discord_color: "{{ discord_color_warning }}"
             discord_author: "{{ controller_fqdn }}"
             discord_fields:
-              - name: "Host / Last backup / Age"
+              - name: "Host — last backup"
                 value: "{{ stale_backup_lines | join('\n') }}"
             discord_footer:
               text: "ansible_logging backup check"
@@ -277,6 +365,8 @@
             login_user: "{{ vault_logging_db_user }}"
             login_password: "{{ vault_logging_db_password }}"
             login_db: "{{ vault_logging_db_name }}"
+            # backup_level 'offline' rows are rsync runs to the offline NAS (backup_offline.yaml): their size is what that
+            # run transferred, not the size of a backup, so a small one is normal and never an anomaly.
             query: >-
               SELECT b.application, b.hostname, b.file_size,
                      ROUND(avg_tbl.avg_size, 2) AS avg_size
@@ -285,6 +375,7 @@
                 SELECT application, hostname, AVG(file_size) AS avg_size, COUNT(*) AS cnt
                 FROM backups
                 WHERE timestamp > UTC_TIMESTAMP() - INTERVAL {{ backup_trend_days }} DAY
+                  AND backup_level <> 'offline'
                 GROUP BY application, hostname
                 HAVING cnt >= 3
               ) avg_tbl ON b.application = avg_tbl.application AND b.hostname = avg_tbl.hostname
@@ -396,16 +487,18 @@
             login_user: "{{ vault_logging_db_user }}"
             login_password: "{{ vault_logging_db_password }}"
             login_db: "{{ vault_logging_db_name }}"
+            # Only hosts that exist now (estate_hosts): retired hosts otherwise stay stale forever.
             query: >-
-              SELECT CONCAT(hostname, ' — last: ',
-              DATE_FORMAT(CONVERT_TZ(MAX(timestamp), '+00:00', %s), '%%m/%%d %%l:%%i %%p')) AS line
+              SELECT CONCAT(hostname, ' — last ',
+              TIMESTAMPDIFF(DAY, MAX(timestamp), UTC_TIMESTAMP()), 'd ago (',
+              DATE_FORMAT(MAX(timestamp), '%%Y-%%m-%%d'), ' UTC)') AS line
               FROM maintenance WHERE status = 'success'
               AND subtype NOT IN ('Build', 'Validate Deploy')
+              AND hostname IN (SELECT hostname FROM estate_hosts)
               GROUP BY hostname
               HAVING MAX(timestamp) < UTC_TIMESTAMP() - INTERVAL %s DAY
               ORDER BY MAX(timestamp) ASC
             positional_args:
-              - "{{ display_timezone }}"
               - "{{ health_maintenance_stale_days }}"
           register: _stale_maintenance_result
           no_log: "{{ _no_log }}"
@@ -2246,6 +2339,41 @@
             host_health_issues: >-
               {{ host_health_issues + [{'check_name': 'crowdsec_bouncer_sync', 'status': 'critical', 'value': 'check_error', 'detail': 'crowdsec bouncer sync check task failed'}] }}
 
+    # ── CHECK 35: Reboot pending ─────────────────────────────────────────────
+    # update_systems.yaml announces a pending reboot once, when it upgrades packages. This keeps it visible as current
+    # state until the host actually reboots (same detection: tasks/reboot_needed.yaml). Hosts with
+    # update_auto_reboot: false (standalone Proxmox, PDM) wait for a manual force_reboot run.
+    - name: Check for a pending reboot
+      when: >-
+        inventory_hostname in groups['ubuntu'] | default([]) or
+        inventory_hostname in groups['proxmox'] | default([])
+      block:
+        - name: Detect a pending reboot
+          ansible.builtin.include_tasks: tasks/reboot_needed.yaml
+
+        - name: Record reboot-pending result
+          ansible.builtin.set_fact:
+            host_health_issues: >-
+              {{
+                host_health_issues + [{
+                  'check_name': 'reboot_required',
+                  'status': 'warning' if _reboot_needed | bool else 'ok',
+                  'value': 'pending' if _reboot_needed | bool else 'none',
+                  'detail': (
+                    (_reboot_reason ~ ' — ' ~ (
+                      'the next update run reboots it' if update_auto_reboot | default(true) | bool
+                      else 'auto-reboot off: update_systems.yaml --limit ' ~ inventory_hostname.split('.')[0] ~ ' -e force_reboot=true'))
+                    if _reboot_needed | bool else ''
+                  )
+                }]
+              }}
+
+      rescue:
+        - name: Record reboot-pending check error
+          ansible.builtin.set_fact:
+            host_health_issues: >-
+              {{ host_health_issues + [{'check_name': 'reboot_required', 'status': 'critical', 'value': 'check_error', 'detail': 'reboot-pending check task failed'}] }}
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # PLAY 3 — LOCALHOST: AGGREGATE, ALERT, LOG, SAVE STATE
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -2497,6 +2625,75 @@
         maintenance_partial: >-
           {{ (_all_results | default([]) | selectattr('value', 'equalto', 'check_error') | list | length > 0)
              and not maintenance_failed }}
+
+    # ── NEEDS ATTENTION FEED — attention.json for Homepage's list tile ────────────
+    # Read v_attention (now including this run's results) and write it where the attention-feed container (apps stack)
+    # serves it. Both Homepage tiles read it: counts (critical/warning/generated) and the item list. Homepage's
+    # customapi dynamic-list needs an array of objects, which Grafana's query API can't return, hence this file.
+    # Severity is an emoji on the title: Homepage can't colour list items.
+    - name: Write the Needs Attention feed
+      when: not ansible_check_mode
+      block:
+        - name: Read the open Needs Attention items
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          ansible.mysql.mysql_query:
+            login_host: "{{ vault_logging_db_host }}"
+            login_port: "{{ vault_logging_db_port }}"
+            login_user: "{{ vault_logging_db_user }}"
+            login_password: "{{ vault_logging_db_password }}"
+            login_db: "{{ vault_logging_db_name }}"
+            query: >-
+              SELECT severity, source, host, item, title, value, detail,
+                     DATE_FORMAT(checked, '%%Y-%%m-%%dT%%H:%%i:%%sZ') AS checked
+              FROM v_attention
+              ORDER BY severity = 'critical' DESC, source, host, item
+          register: _attention_rows
+          changed_when: false
+          no_log: "{{ _no_log }}"
+
+        # One expression, so the counts stay integers in the JSON (Homepage's counts tile formats them as numbers).
+        - name: Build the feed
+          ansible.builtin.set_fact:
+            _attention_feed: >-
+              {%- set rows = _attention_rows.query_result[0] -%}
+              {%- set items = [] -%}
+              {%- for r in rows -%}
+              {%- set _ = items.append(r | combine({'title': ('❌ ' if r.severity == 'critical' else '⚠️ ') ~ r.title,
+                                                    'value': r.value | default('', true)})) -%}
+              {%- endfor -%}
+              {%- if not items -%}
+              {%- set _ = items.append({'title': '✅ nothing needs attention', 'value': '', 'severity': 'ok'}) -%}
+              {%- endif -%}
+              {{ {'generated': now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ'),
+                  'total': rows | length,
+                  'critical': rows | selectattr('severity', 'equalto', 'critical') | list | length,
+                  'warning': rows | selectattr('severity', 'equalto', 'warning') | list | length,
+                  'items': items} }}
+
+        - name: Ensure the feed directory exists
+          ansible.builtin.file:
+            path: "{{ attention_json_dir }}"
+            state: directory
+            mode: "0755"
+          delegate_to: "{{ attention_json_host }}"
+          become: true
+
+        - name: Write attention.json
+          ansible.builtin.copy:
+            content: "{{ _attention_feed | to_nice_json }}\n"
+            dest: "{{ attention_json_dir }}/attention.json"
+            mode: "0644"
+          delegate_to: "{{ attention_json_host }}"
+          become: true
+
+      rescue:
+        - name: Set maintenance failed (Needs Attention feed error)
+          ansible.builtin.set_fact:
+            maintenance_failed: true
+        - name: Log debug feed error
+          ansible.builtin.debug:
+            msg: "Writing attention.json failed — Homepage's Needs Attention list shows the previous run"
 
     # ── FINALIZE ──────────────────────────────────────────────────────────────
     - name: Save health check state to DB
