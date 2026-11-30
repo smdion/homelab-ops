@@ -26,13 +26,32 @@ CREATE TABLE IF NOT EXISTS attention_holds (
   hold_until  DATE NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
+-- Every failed / partial / warning alert with its full content, written by tasks/notify.yaml as it sends to Discord.
+-- task_id = the Semaphore task that sent it. Pruned at retention_days by maintain_semaphore.yaml.
+CREATE TABLE IF NOT EXISTS alert_log (
+  id         INT AUTO_INCREMENT PRIMARY KEY,
+  timestamp  DATETIME     NOT NULL,
+  hostname   VARCHAR(255) NOT NULL,
+  name       VARCHAR(255) NOT NULL,
+  operation  VARCHAR(255) NOT NULL,
+  status     VARCHAR(20)  NOT NULL,
+  detail     TEXT,
+  fields     MEDIUMTEXT,
+  task_id    INT NULL,
+  INDEX idx_timestamp (timestamp),
+  INDEX idx_task (task_id),
+  INDEX idx_source (hostname, name, operation)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
 -- One row per open item. Sources:
 --   health        non-ok results of the latest health run (all rows of one run share a timestamp)
 --   image_update  a pinned container with a newer release, still running (checked within 2 days)
 --   stale_update  a host + update subtype that no update run has seen for health_update_stale_days
 --   failed_run    the latest Semaphore run of a template ended error/stopped (scheduled templates, or within
---                 attention_unscheduled_run_days for manual ones). Cleared by its next successful run.
---   maintenance   the latest maintenance result per host + job is warning/partial (failures are failed_run)
+--                 attention_unscheduled_run_days for manual ones). Cleared by its next successful run. Detail = the
+--                 alert that run sent (alert_log, matched on task_id).
+--   maintenance   the latest maintenance result per host + job is warning/partial (failures are failed_run). Detail =
+--                 its alert (alert_log: same host, name = application, operation = subtype, within 12 h).
 --   failed_backup / failed_update / failed_restore   the latest result per host + app (+ operation) failed
 --   stale_run     maintain_health itself has not completed for attention_health_stale_hours
 --   stale_backup  a host + backup level + application with no successful backup for health_backup_stale_days,
@@ -91,7 +110,10 @@ FROM (
   SELECT
     CASE WHEN t.status = 'error' THEN 'critical' ELSE 'warning' END,
     'failed_run', '{{ controller_fqdn }}', tp.name, t.status,
-    CONCAT('latest run #', t.id, ' ended ', t.status, ' — its next successful run clears this'),
+    COALESCE(
+      (SELECT CONCAT('run #', t.id, ': ', CONCAT_WS(' | ', NULLIF(al.detail, ''), NULLIF(REPLACE(al.fields, '\n', ' | '), '')))
+       FROM alert_log al WHERE al.task_id = t.id ORDER BY al.id DESC LIMIT 1),
+      CONCAT('latest run #', t.id, ' ended ', t.status, ' — its next successful run clears this')),
     t.end
   FROM {{ semaphore_db_name }}.task t
   JOIN (SELECT template_id, MAX(id) AS id FROM {{ semaphore_db_name }}.task GROUP BY template_id) lt ON lt.id = t.id
@@ -102,7 +124,13 @@ FROM (
   UNION ALL
   SELECT
     'warning', 'maintenance', m.hostname, CONCAT(m.application, ' ', m.subtype), m.status,
-    CONCAT('latest ', m.application, ' ', m.subtype, ' run ended ', m.status, ' — details in its Discord alert'),
+    COALESCE(
+      (SELECT CONCAT_WS(' | ', NULLIF(al.detail, ''), NULLIF(REPLACE(al.fields, '\n', ' | '), ''))
+       FROM alert_log al
+       WHERE al.hostname = m.hostname AND al.name = m.application AND al.operation = m.subtype
+         AND ABS(TIMESTAMPDIFF(HOUR, al.timestamp, m.timestamp)) <= 12
+       ORDER BY al.id DESC LIMIT 1),
+      CONCAT('latest ', m.application, ' ', m.subtype, ' run ended ', m.status, ' — details in its Discord alert')),
     m.timestamp
   FROM maintenance m
   JOIN (SELECT application, hostname, type, subtype, MAX(timestamp) AS ts FROM maintenance
