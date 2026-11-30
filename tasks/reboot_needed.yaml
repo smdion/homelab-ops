@@ -1,0 +1,33 @@
+---
+# Does this host need a reboot? Shared by update_systems.yaml (decides whether to reboot) and maintain_health.yaml
+# (CHECK 35 reboot_required, which keeps the pending state visible until the reboot happens).
+#
+# Needed = /var/run/reboot-required exists (Debian/Ubuntu package hooks), or, on Proxmox hosts (proxmox group: PVE,
+# standalone PVE, PBS, PDM), a newer kernel than the running one is installed. Proxmox does not reliably create
+# /var/run/reboot-required for kernel updates (homeone ran 203 days without an automatic reboot because of that).
+#
+# Sets:
+#   _reboot_needed  bool
+#   _reboot_reason  "<running> -> <newest>" for a stale kernel, "required by package updates", or ""
+
+- name: Check if a reboot is required
+  ansible.builtin.stat:
+    path: /var/run/reboot-required
+  register: _reboot_required_file
+  changed_when: false
+
+- name: Check whether a newer kernel than the running one is installed
+  ansible.builtin.shell: |
+    latest=$(ls /boot/vmlinuz-* 2>/dev/null | sed 's|/boot/vmlinuz-||' | sort -V | tail -1)
+    [ -n "$latest" ] && [ "$latest" != "$(uname -r)" ] && echo "$(uname -r) -> $latest" || true
+  register: _kernel_stale
+  changed_when: false
+  check_mode: false
+  when: inventory_hostname in groups["proxmox"] | default([])
+
+- name: Set reboot-needed flag and reason
+  ansible.builtin.set_fact:
+    _reboot_needed: "{{ (_reboot_required_file.stat.exists | default(false)) or (_kernel_stale.stdout | default('') | trim | length > 0) }}"
+    _reboot_reason: >-
+      {{ (_kernel_stale.stdout | default('') | trim)
+         or ('required by package updates' if _reboot_required_file.stat.exists | default(false) else '') }}

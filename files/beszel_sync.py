@@ -6,7 +6,7 @@
 # The hub keeps its system list in its own database, so hardware renames and rebuilds never reach it. This
 # reconciles it from a "desired" list rendered from vm_definitions/host_definitions:
 #
-#   desired.json  [{"key","name","address","port","alerts": {"CPU": {"value":90,"min":10}, ...} | null}, ...]
+#   desired.json  [{"key","name","address","port","alerts": {"CPU": {"value":90,"min":10}, ...} | null, "parked": bool}, ...]
 #
 # Matching is by ADDRESS only (the identity that survives renames — a hub entry called "HomeOne" that points at
 # the unRAID box IS the unRAID box). Names are never used to match: the hub's old "AMP" was really the Synology,
@@ -128,8 +128,10 @@ def plan(desired, systems, alerts, defaults):
                 alert_updates.append({"system_name": d["name"], "id": existing["id"], "name": name,
                                       "from": [existing.get("value"), existing.get("min")],
                                       "to": [spec["value"], spec["min"]]})
+    # parked: hub ids of systems whose definition says they are off on purpose (beszel.parked) — never "down too long"
+    parked = [hub["id"] for d, hub in matched if hub and d.get("parked")]
     return {"creates": creates, "updates": updates, "orphans": orphans,
-            "alert_creates": alert_creates, "alert_updates": alert_updates}
+            "alert_creates": alert_creates, "alert_updates": alert_updates, "parked": parked}
 
 
 def parse_version(v):
@@ -138,10 +140,11 @@ def parse_version(v):
     return tuple(int(n) for n in nums[:3]) if len(nums) >= 2 else None
 
 
-def health(systems, orphan_ids, hub_version, now, down_hours, max_minor_lag):
+def health(systems, orphan_ids, hub_version, now, down_hours, max_minor_lag, parked_ids=frozenset()):
     """Pure function: systems that have been down too long, and agents far behind the hub.
 
-    Only systems that match a definition are judged (orphans are reported as orphans already). An agent one release
+    Only systems that match a definition are judged (orphans are reported as orphans already). A parked system
+    (beszel.parked: true — off on purpose, kept on the hub for its history) is never reported down. An agent one release
     behind is NOT flagged — the weekly update job covers that window; a lag of `max_minor_lag` minor versions (or
     any major difference) means something outside the update job is holding it back."""
     down, outdated = [], []
@@ -150,6 +153,8 @@ def health(systems, orphan_ids, hub_version, now, down_hours, max_minor_lag):
         if s["id"] in orphan_ids:
             continue
         if s["status"] == "down":
+            if s["id"] in parked_ids:
+                continue
             try:
                 seen = datetime.datetime.fromisoformat(s["updated"].replace("Z", "+00:00"))
                 hours = (now - seen).total_seconds() / 3600
@@ -249,7 +254,8 @@ def main():
     st, key = hub.call("GET", "/api/beszel/getkey")
     hub_version = key.get("v", "") if st == 200 and isinstance(key, dict) else ""
     down, outdated = health(systems, {o["id"] for o in p["orphans"]}, hub_version,
-                            datetime.datetime.now(datetime.timezone.utc), args.down_hours, args.max_minor_lag)
+                            datetime.datetime.now(datetime.timezone.utc), args.down_hours, args.max_minor_lag,
+                            set(p["parked"]))
     webhook = os.environ.get("BESZEL_WEBHOOK", "")
     hooks = settings["settings"].get("webhooks", [])
     webhook_missing = bool(webhook) and webhook not in hooks
