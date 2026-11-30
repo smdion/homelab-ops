@@ -245,13 +245,27 @@
           ansible.builtin.shell: |
             cd {{ (_homepage_dir ~ '/icons') | quote }} || exit 1
             {% for i in _tiles | homepage_icon_sources %}
-            [ -s '{{ i.file }}' ] || { {% for u in i.urls %}{ curl -fsSL --max-time 20 -o '{{ i.file }}.part' '{{ u }}' && mv '{{ i.file }}.part' '{{ i.file }}'; } || {% endfor %}rm -f '{{ i.file }}.part'; }
+            [ -s '{{ i.file }}' ] || { {% for u in i.urls %}{ curl -fsSL --max-time 20 -o '{{ i.file }}.part' '{{ u }}' && mv '{{ i.file }}.part' '{{ i.file }}' && echo 'NEW {{ i.file }}'; } || {% endfor %}rm -f '{{ i.file }}.part'; }
             {% endfor %}
             chmod 644 ./* 2>/dev/null || true
           args:
             executable: /bin/bash
-          changed_when: false
+          register: _icon_download
+          changed_when: "'NEW ' in _icon_download.stdout"
           failed_when: false  # observational — a missing icon keeps its CDN form (reported below)
+          delegate_to: "{{ _homepage_host }}"
+          become: true
+          vars:
+            ansible_connection: ssh
+            ansible_user: "{{ vm_user }}"
+
+        # Homepage (Next.js) indexes /app/public at startup, so an icon added afterwards 404s until a restart
+        # (seen 2026-11-30: every new /icons/ file 404'd). Restart only when an icon was actually added.
+        - name: Restart homepage so it serves newly added icons
+          ansible.builtin.command: docker restart homepage
+          when:
+            - not _dry_run
+            - _icon_download is changed
           delegate_to: "{{ _homepage_host }}"
           become: true
           vars:
