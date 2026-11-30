@@ -35,6 +35,11 @@ CREATE TABLE IF NOT EXISTS attention_holds (
 --   maintenance   the latest maintenance result per host + job is warning/partial (failures are failed_run)
 --   failed_backup / failed_update / failed_restore   the latest result per host + app (+ operation) failed
 --   stale_run     maintain_health itself has not completed for attention_health_stale_hours
+--   stale_backup  a host + backup level + application with no successful backup for health_backup_stale_days,
+--                 but one within attention_backup_retired_days (older = the app is gone, not stale). Per application,
+--                 so the B2 and Synology syncs (both "offline" on redemption) are judged separately.
+--   stale_schedule  an active Semaphore schedule whose template has not run within its interval: monthly
+--                 (day-of-month set) 32 days, weekly (day-of-week set) 8 days, otherwise 36 hours
 -- The failed_* and maintenance sources only look back attention_recent_days, so a job that stopped existing ages out.
 -- Only hosts in estate_hosts, minus active holds (host = short name or *).
 -- Output text columns carry an EXPLICIT collation: some values are literals (source, severity, the controller
@@ -142,6 +147,34 @@ FROM (
     s.last_check
   FROM health_check_state s
   WHERE s.last_check < UTC_TIMESTAMP() - INTERVAL {{ attention_health_stale_hours | int }} HOUR
+  UNION ALL
+  SELECT
+    'warning', 'stale_backup', b.hostname, CONCAT(b.application, ' (', b.backup_level, ')'),
+    CONCAT(TIMESTAMPDIFF(DAY, MAX(b.timestamp), UTC_TIMESTAMP()), 'd'),
+    CONCAT('last ', b.backup_level, ' backup of ', b.application, ' on ', DATE(MAX(b.timestamp)), ' UTC'),
+    MAX(b.timestamp)
+  FROM backups b
+  WHERE b.file_name NOT LIKE 'FAILED%'
+  GROUP BY b.hostname, b.backup_level, b.application
+  HAVING MAX(b.timestamp) < UTC_TIMESTAMP() - INTERVAL {{ health_backup_stale_days | int }} DAY
+     AND MAX(b.timestamp) > UTC_TIMESTAMP() - INTERVAL {{ attention_backup_retired_days | int }} DAY
+  UNION ALL
+  SELECT
+    'warning', 'stale_schedule', '{{ controller_fqdn }}', tp.name,
+    CONCAT(TIMESTAMPDIFF(HOUR, lr.last_run, UTC_TIMESTAMP()), 'h'),
+    CONCAT('scheduled ', sc.cron, ' but last ran ', lr.last_run, ' UTC — is the schedule or Semaphore stuck?'),
+    lr.last_run
+  FROM (SELECT s.template_id, MIN(s.cron_format) AS cron,
+               MIN(CASE WHEN SUBSTRING_INDEX(SUBSTRING_INDEX(s.cron_format, ' ', 3), ' ', -1) <> '*' THEN 32 * 24
+                        WHEN SUBSTRING_INDEX(s.cron_format, ' ', -1) <> '*' THEN 8 * 24
+                        ELSE 36 END) AS period_h
+        FROM {{ semaphore_db_name }}.project__schedule s
+        WHERE s.active = 1
+        GROUP BY s.template_id) sc
+  JOIN {{ semaphore_db_name }}.project__template tp ON tp.id = sc.template_id
+  JOIN (SELECT template_id, MAX(created) AS last_run FROM {{ semaphore_db_name }}.task GROUP BY template_id) lr
+    ON lr.template_id = sc.template_id
+  WHERE TIMESTAMPDIFF(HOUR, lr.last_run, UTC_TIMESTAMP()) > sc.period_h
 ) a
 WHERE a.hostname IN (SELECT hostname FROM estate_hosts)
   AND NOT EXISTS (
