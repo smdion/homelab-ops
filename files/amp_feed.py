@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""amp_feed — AMP game-server status for Homepage's Games tiles.
+
+Runs in the amp-feed container (apps stack). Every INTERVAL seconds it asks the AMP panel (ADSModule/GetInstances, one
+call for all instances) and writes OUT atomically; attention-feed serves that directory, so Homepage reads
+http://attention-feed/amp.json. The Games tiles are generated from AMP's instance registry
+(filter_plugins/service_catalog.py amp_game_tiles) and map instances.<InstanceName>.* from this file.
+
+Account: a local AMP user whose role grants only Core.Special (needed to log in at all) and Instances.* (see every
+instance) — no in-instance permissions, so it can't start, stop or change anything (verified 2026-11-30). AMP's API
+only takes AMP's own logins, not OIDC tokens, so this can't be an Authentik service account.
+
+Env: AMP_URL (e.g. http://10.10.10.70:8080), AMP_USERNAME, AMP_PASSWORD, INTERVAL (default 60), OUT (default
+/data/amp.json). Standard library only (runs on the stock python image).
+"""
+import datetime
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+
+AMP_URL = os.environ['AMP_URL'].rstrip('/')
+USER, PASSWORD = os.environ['AMP_USERNAME'], os.environ['AMP_PASSWORD']
+INTERVAL = int(os.environ.get('INTERVAL', '60'))
+OUT = os.environ.get('OUT', '/data/amp.json')
+
+# AMP ApplicationState values (instance running, app state); -1 = the instance itself isn't running.
+STATES = {0: 'Stopped', 5: 'Starting', 7: 'Configuring', 10: 'Starting', 20: 'Running', 30: 'Restarting',
+          40: 'Stopping', 45: 'Sleeping', 50: 'Sleeping', 60: 'Waiting', 70: 'Installing', 75: 'Updating',
+          80: 'Updating', 100: 'Failed', 200: 'Suspended', 250: 'Maintenance', 999: 'Unknown'}
+
+
+def call(endpoint, body):
+    req = urllib.request.Request(f'{AMP_URL}/API/{endpoint}', json.dumps(body).encode(),
+                                 {'Content-Type': 'application/json', 'Accept': 'application/json'})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.load(r)
+
+
+def login():
+    resp = call('Core/Login', {'username': USER, 'password': PASSWORD, 'token': '', 'rememberMe': False})
+    if not resp.get('success'):
+        raise RuntimeError('AMP login refused (check the account and its role)')
+    return resp['sessionID']
+
+
+def gib(mb):
+    return f'{mb / 1024:.1f}'
+
+
+def snapshot(session):
+    """{InstanceName: {...}} from GetInstances; None when the session is no longer valid."""
+    res = call('ADSModule/GetInstances', {'SESSIONID': session})
+    if not isinstance(res, list):          # an error object (expired session, missing permission)
+        return None
+    out = {}
+    for target in res:
+        for i in target.get('AvailableInstances', []):
+            if i.get('Module') == 'ADS':
+                continue
+            m = i.get('Metrics') or {}
+            users, cpu, mem = m.get('Active Users') or {}, m.get('CPU Usage') or {}, m.get('Memory Usage') or {}
+            running = bool(i.get('Running'))
+            status = STATES.get(i.get('AppState'), f"State {i.get('AppState')}") if running else 'Offline'
+            out[i['InstanceName']] = {
+                'name': i.get('FriendlyName'),
+                'status': status,
+                'online': running and i.get('AppState') == 20,
+                'players': f"{users.get('RawValue', 0)} / {users.get('MaxValue', 0)}" if running else '–',
+                'cpu': f"{cpu.get('Percent', 0)}%" if running else '–',
+                'memory': f"{gib(mem.get('RawValue', 0))} / {gib(mem.get('MaxValue', 0))} GB" if running else '–',
+            }
+    return out
+
+
+def write(instances, error=''):
+    doc = {'generated': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+           'error': error, 'instances': instances}
+    tmp = OUT + '.tmp'
+    with open(tmp, 'w') as f:
+        json.dump(doc, f, indent=1)
+    os.replace(tmp, OUT)
+
+
+def main():
+    session, last = None, {}
+    while True:
+        try:
+            if session is None:
+                session = login()
+            data = snapshot(session)
+            if data is None:                       # session expired: log in again once, right away
+                session = login()
+                data = snapshot(session) or {}
+            last = data
+            write(data)
+        except (urllib.error.URLError, OSError, RuntimeError, ValueError, KeyError) as e:
+            session = None
+            print(f'amp_feed: {type(e).__name__}: {e}', file=sys.stderr, flush=True)
+            write(last, error=str(e)[:200])        # keep the last good data, flag the error
+        time.sleep(INTERVAL)
+
+
+if __name__ == '__main__':
+    main()

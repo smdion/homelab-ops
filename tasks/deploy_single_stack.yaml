@@ -228,6 +228,49 @@
     - not ansible_check_mode
     - not (dry_run | default(false) | bool)
 
+# Files from this repo a container needs (e.g. a script it runs): copy_files: [{src: files/x.py, dest: ${APPSDIR}/...}].
+# A changed copy restarts its container after the stack is up (below), since a bind-mounted script doesn't reload.
+- name: "Collect repo copy_files — {{ _current_stack }}"
+  ansible.builtin.set_fact:
+    _copy_files: >-
+      {%- set out = [] -%}
+      {%- for c in container_definitions | dict2items
+            if (c.value.stack | default('')) == _current_stack and c.value.copy_files is defined -%}
+      {%- for f in c.value.copy_files -%}{%- set _ = out.append(f | combine({'container': c.key})) -%}{%- endfor -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: "Create directories for repo files — {{ _current_stack }}"
+  become: true
+  ansible.builtin.file:
+    path: "{{ item | replace('${APPSDIR}', docker_appsdir) }}"
+    state: directory
+    owner: "{{ docker_puid | default('1000') }}"
+    group: "{{ docker_pgid | default('1000') }}"
+    mode: "0755"
+  loop: "{{ _copy_files | map(attribute='dest') | map('dirname') | unique | list }}"
+  when:
+    - _copy_files | length > 0
+    - not ansible_check_mode
+    - not (dry_run | default(false) | bool)
+
+- name: "Copy repo files — {{ _current_stack }}"
+  become: true
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/{{ item.src }}"
+    dest: "{{ item.dest | replace('${APPSDIR}', docker_appsdir) }}"
+    owner: "{{ docker_puid | default('1000') }}"
+    group: "{{ docker_pgid | default('1000') }}"
+    mode: "{{ item.mode | default('0644') }}"
+  loop: "{{ _copy_files }}"
+  loop_control:
+    label: "{{ item.dest }}"
+  register: _copy_files_result
+  when:
+    - _copy_files | length > 0
+    - not ansible_check_mode
+    - not (dry_run | default(false) | bool)
+
 - name: "Start stack — {{ _current_stack }}"
   become: true
   community.docker.docker_compose_v2:
@@ -238,6 +281,17 @@
   retries: 3
   delay: 15
   until: _compose_up_result is not failed
+  when:
+    - not ansible_check_mode
+    - not (dry_run | default(false) | bool)
+    - not (pull_only | default('') == 'yes')
+
+- name: "Restart containers whose copied files changed — {{ _current_stack }}"
+  become: true
+  ansible.builtin.command: "docker restart {{ item }}"
+  loop: >-
+    {{ (_copy_files_result.results | default([])) | selectattr('changed', 'defined') | selectattr('changed')
+       | map(attribute='item.container') | unique | list }}
   when:
     - not ansible_check_mode
     - not (dry_run | default(false) | bool)
