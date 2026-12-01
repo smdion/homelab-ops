@@ -21,7 +21,12 @@
 #              The node short name is the part before the first dot. Play 1 refuses a pattern matching more than one host.
 #
 # Optional extra vars:
-#   cluster_join=yes    — join the existing PVE cluster after bootstrap
+#   cluster_join=yes    — join the existing PVE cluster after bootstrap (Play 3: non-interactive `pvecm add --use_ssh`;
+#                         no-op on a node already in this cluster; refuses standalone nodes, the join target, a node
+#                         with guests or in another cluster, and a cluster without quorum). Ceph stays a manual step.
+#                         "Build — PVE [Cluster Join]" passes it; give the node at run time:
+#                         --extra-args '["-e","cluster_join=yes","-e","pve_host=<node group>"]' (extra args replace the
+#                         template's, so repeat cluster_join=yes)
 #   cluster_master      — cluster node to join against (default: homeone)
 #   pve_debian_release  — Debian release codename (default: bookworm)
 
@@ -38,10 +43,26 @@
   vars_files:
     - vars/secrets.yaml
     - vars/configs/proxmox.yaml
+    - vars/definitions/pve_definitions.yaml
   vars:
     pve_debian_release: "{{ ansible_facts.distribution_release | default('bookworm') }}"
+    _node_short: "{{ inventory_hostname.split('.')[0] }}"
 
   pre_tasks:
+    # Before anything changes on the node: a cluster join never targets a standalone node (Sentinel is standalone on
+    # purpose) or the node it would join through. Play 3 re-checks membership against the live cluster.
+    - name: Refuse a cluster join against a standalone node or the join target itself
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname not in (groups['pve_standalone'] | default([]))
+          - not ((pve_definitions[_node_short] | default({})).standalone | default(false) | bool)
+          - _node_short != (cluster_master | default('homeone'))
+        fail_msg: >-
+          cluster_join=yes refused for {{ _node_short }}: it is a standalone node (pve_standalone group or
+          pve_definitions standalone: true) or the join target itself ({{ cluster_master | default('homeone') }}).
+        quiet: true
+      when: (cluster_join | default('no')) == 'yes'
+
     - name: Refuse a pve_host that matches more than one host
       ansible.builtin.assert:
         that: ansible_play_hosts_all | length == 1
@@ -95,17 +116,21 @@
         _ssh_user: ansible
         _ssh_service_name: sshd
 
-    # === PVE API token ===
+    # === PVE API token (standalone nodes only) ===
+    # A joining node gets the cluster's /etc/pve on join, so a token made here would vanish; the cluster's own token
+    # (vault_pve_api_*) already covers it.
     - name: Check if API token already exists
       ansible.builtin.command: pveum user token list root@pam --output-format json
       register: _token_list
       changed_when: false
+      when: (cluster_join | default('no')) != 'yes'
 
     - name: Create PVE API token for Ansible automation
       ansible.builtin.command: pveum user token add root@pam ansible --privsep 0 --output-format json
       register: _token_create
-      when: >-
-        (_token_list.stdout | from_json | selectattr('tokenid', 'equalto', 'ansible') | list | length) == 0
+      when:
+        - (cluster_join | default('no')) != 'yes'
+        - (_token_list.stdout | from_json | selectattr('tokenid', 'equalto', 'ansible') | list | length) == 0
 
     - name: Display API token (save to vault — shown once only)
       ansible.builtin.debug:
@@ -181,9 +206,22 @@
   vars_files:
     - vars/secrets.yaml
     - vars/configs/proxmox.yaml
+    - vars/definitions/pve_definitions.yaml
   vars:
     _cluster_master: "{{ cluster_master | default('homeone') }}"
+    _node_short: "{{ inventory_hostname.split('.')[0] }}"
+    _master_host: "{{ (groups[_cluster_master] | default([])) | first | default('') }}"
+    _master_ip: "{{ vault_pve_nodes[_cluster_master] | default('') }}"
 
+  # Join flow (cluster_join=yes). Assumes: an existing, quorate cluster; the join target (cluster_master, default
+  # homeone) in the inventory as its own group and in vault_pve_nodes; a FRESH node with no guests, the same PVE major
+  # release, and its hostname resolving to its management IP (corosync link 0). Joining replaces the node's /etc/pve
+  # with the cluster's. No root password or fingerprint vault keys: `pvecm add --use_ssh` authenticates with the node's
+  # root SSH key, which this play adds to the cluster-wide /etc/pve/priv/authorized_keys first (the join adds it there
+  # anyway). Ceph is NOT set up: the node sees the cluster's storage.cfg but cannot use the RBD pool until Ceph is
+  # installed on it (pveceph install, then a monitor/OSDs if wanted) — a manual step.
+  # Re-run safety: a node already in THIS cluster is a no-op; a node in another cluster, a standalone node, the join
+  # target itself, a node with guests, or a cluster without quorum is refused. Never a re-join.
   tasks:
     - name: Skip cluster join (not requested)
       ansible.builtin.debug:
@@ -196,19 +234,116 @@
             that:
               - vault_pve_vip is defined
               - vault_pve_vrrp_password is defined
-              - vault_pve_nodes[_cluster_master] is defined
-            fail_msg: "Missing vault vars for cluster join — check vault_pve_vip, vault_pve_vrrp_password, vault_pve_nodes"
+              - _master_ip | length > 0
+              - _master_host | length > 0
+              - _node_short != _cluster_master
+              - inventory_hostname not in (groups['pve_standalone'] | default([]))
+              - not ((pve_definitions[_node_short] | default({})).standalone | default(false) | bool)
+            fail_msg: >-
+              Cluster join refused for {{ _node_short }}: needs vault_pve_vip, vault_pve_vrrp_password, the join target
+              {{ _cluster_master }} in vault_pve_nodes and as an inventory group, and a node that is neither standalone
+              nor the join target itself.
 
-        - name: Check if already part of a cluster
-          ansible.builtin.command: pvecm status
-          register: _cluster_status
+        - name: Read the cluster's members and quorum from the join target
+          ansible.builtin.command: pvesh get /cluster/status --output-format json
+          delegate_to: "{{ _master_host }}"
+          register: _master_status
           changed_when: false
-          failed_when: false  # pre-flight probe — node may not be in a cluster yet
 
-        - name: Join PVE cluster
-          ansible.builtin.command: >-
-            pvecm add {{ vault_pve_nodes[_cluster_master] }}
-          when: "'does not have quorum' in _cluster_status.stderr or _cluster_status.rc != 0"
+        - name: Index the cluster state
+          ansible.builtin.set_fact:
+            _members: "{{ _master_status.stdout | from_json | selectattr('type', 'equalto', 'node') | map(attribute='name') | list }}"
+            _quorate: "{{ (_master_status.stdout | from_json | selectattr('type', 'equalto', 'cluster') | first | default({})).quorate | default(0) | int == 1 }}"
+
+        - name: Check whether this node already has a cluster config
+          ansible.builtin.stat:
+            path: /etc/pve/corosync.conf
+          register: _corosync_conf
+
+        - name: Refuse a node whose cluster state does not match the target cluster
+          ansible.builtin.fail:
+            msg: >-
+              {{ _node_short }}: {{ 'has a corosync config but is not a member of ' ~ _cluster_master ~ "'s cluster (another cluster?)"
+              if _corosync_conf.stat.exists else 'is listed as a member of the cluster but has no corosync config (stale member: remove it with pvecm delnode first)' }}.
+              Not joining.
+          when: (_corosync_conf.stat.exists and _node_short not in _members) or (not _corosync_conf.stat.exists and _node_short in _members)
+
+        - name: Already a member of this cluster (no-op)
+          ansible.builtin.debug:
+            msg: "{{ _node_short }} is already a member of the cluster ({{ _members | join(', ') }}) — nothing to join."
+          when: _corosync_conf.stat.exists and _node_short in _members
+
+        - name: Join the cluster
+          when: not _corosync_conf.stat.exists and _node_short not in _members
+          block:
+            - name: Refuse to join while the cluster has no quorum
+              ansible.builtin.assert:
+                that: _quorate | bool
+                fail_msg: "The cluster seen from {{ _cluster_master }} is not quorate — not joining."
+                quiet: true
+
+            - name: List guests on the node (a joining node must have none)
+              ansible.builtin.shell: |
+                set -o pipefail
+                { qm list 2>/dev/null | tail -n +2; pct list 2>/dev/null | tail -n +2; } | wc -l
+              args:
+                executable: /bin/bash
+              register: _guest_count
+              changed_when: false
+
+            - name: Refuse to join a node that has guests
+              ansible.builtin.assert:
+                that: _guest_count.stdout | trim | int == 0
+                fail_msg: "{{ _node_short }} has {{ _guest_count.stdout | trim }} guest(s); pvecm add needs an empty node. Move or remove them first."
+                quiet: true
+
+            - name: Ensure the node has a root SSH key
+              ansible.builtin.command: ssh-keygen -q -t rsa -b 4096 -N "" -f /root/.ssh/id_rsa
+              args:
+                creates: /root/.ssh/id_rsa.pub
+
+            - name: Read the node's root public key
+              ansible.builtin.slurp:
+                src: /root/.ssh/id_rsa.pub
+              register: _node_root_pub
+
+            # /root/.ssh/authorized_keys on a cluster node is a symlink into pmxcfs; append to the real file (the way
+            # Proxmox itself does) instead of a module that would replace the symlink or chmod inside /etc/pve.
+            - name: Authorize the node's root key on the cluster (needed by pvecm add --use_ssh)
+              ansible.builtin.shell: |
+                grep -qxF "$NODE_KEY" /etc/pve/priv/authorized_keys || { echo "$NODE_KEY" >> /etc/pve/priv/authorized_keys && echo added; }
+              environment:
+                NODE_KEY: "{{ _node_root_pub.content | b64decode | trim }}"
+              delegate_to: "{{ _master_host }}"
+              register: _key_add
+              changed_when: "'added' in _key_add.stdout"
+
+            - name: Read the join target host key
+              ansible.builtin.command: ssh-keyscan -T 10 -t ed25519,rsa {{ _master_ip }}
+              register: _master_keys
+              changed_when: false
+
+            - name: Trust the join target host key for root
+              ansible.builtin.known_hosts:
+                path: /root/.ssh/known_hosts
+                name: "{{ _master_ip }}"
+                key: "{{ item }}"
+              loop: "{{ _master_keys.stdout_lines | reject('match', '^#') | list }}"
+              loop_control:
+                label: "{{ item.split()[1] | default('?') }}"
+
+            - name: Join PVE cluster (pvecm add over SSH, non-interactive)
+              ansible.builtin.command: pvecm add {{ _master_ip }} --use_ssh 1
+              register: _pvecm_add
+              timeout: 900
+
+            - name: Verify the node is a quorate cluster member
+              ansible.builtin.command: pvecm status
+              register: _pvecm_after
+              changed_when: false
+              retries: 12
+              delay: 10
+              until: _pvecm_after.rc == 0 and (_pvecm_after.stdout | regex_search('Quorate:\\s+Yes')) is not none
 
         - name: Install keepalived
           ansible.builtin.apt:
