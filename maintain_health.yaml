@@ -49,6 +49,7 @@
     - vars/definitions/vm_definitions.yaml
     - vars/definitions/host_definitions.yaml
     - vars/definitions/vip_definitions.yaml
+    - vars/definitions/pve_definitions.yaml
     - vars/configs/beszel.yaml
     - vars/configs/semaphore_templates.yaml
   vars:
@@ -1021,6 +1022,41 @@
         - name: Log debug check results
           ansible.builtin.debug:
             msg: "CHECK 36 FAILED: inventory coverage check error — skipping"
+
+    # ── CHECK 37: Power state of on-demand VMs ───────────────────────────────────
+    # VMs in the `on_demand` group (group_vars/on_demand.yaml) are normally stopped. Play 2 cannot reach them then, so
+    # their Proxmox state decides what Play 3 reports: stopped = ok "powered off (on demand)"; running but not answering
+    # SSH = the usual critical unreachable alert. A state that cannot be read counts as running (alert, not silence).
+    # proxmox.yaml is loaded under a name: its backup_*/update_* keys must not leak into this play.
+    - name: Read the power state of on-demand VMs
+      when: groups['on_demand'] | default([]) | length > 0
+      block:
+        - name: Load the Proxmox settings (namespaced)
+          ansible.builtin.include_vars:
+            file: vars/configs/proxmox.yaml
+            name: _proxmox_cfg
+
+        - name: Read each on-demand VM's state
+          ansible.builtin.include_tasks: tasks/on_demand_power.yaml
+          loop: "{{ groups['on_demand'] | map('regex_replace', '[.].*$', '') | list }}"
+          loop_control:
+            loop_var: _od_name
+          vars:
+            _od_action: status
+            pve_api_port: "{{ _proxmox_cfg.pve_api_port }}"
+            pve_template_node: "{{ _proxmox_cfg.pve_template_node }}"
+            pve_storage: "{{ _proxmox_cfg.pve_storage }}"
+            vault_pve_api_host: "{{ _proxmox_cfg.vault_pve_api_host }}"   # the cluster VIP, as in proxmox.yaml
+
+        # on_demand_power.yaml appends each stopped VM to _od_off_acc (a loop leaves only the last _od_status)
+        - name: Collect the on-demand VMs that are powered off
+          ansible.builtin.set_fact:
+            on_demand_off: "{{ _od_off_acc | default([]) }}"
+
+      rescue:
+        - name: Log on-demand state read failure (they count as running)
+          ansible.builtin.debug:
+            msg: "CHECK 37 FAILED: could not read on-demand VM state — unreachable ones are reported as usual"
 
     # ── CHECK 29: UniFi device health ──────────────────────────────────────────
     # Queries the UniFi Network API for adopted device status.
@@ -2311,11 +2347,13 @@
     # Active sync is handled by maintain_known_hosts.yaml.
     - name: Check SSH known_hosts completeness
       block:
+        # On-demand VMs are skipped: they are off when maintain_known_hosts.yaml usually runs, so their key may be missing
         - name: Build list of SSH hosts excluding self (same domain only)
           ansible.builtin.set_fact:
             _known_hosts_targets: >-
               {{ (health_check_groups | map('extract', groups) | map('default', []) | flatten | unique)
                  | difference([inventory_hostname])
+                 | difference(groups['on_demand'] | default([]))
                  | select('search', inventory_hostname | regex_replace('^[^.]+\\.', ''))
                  | list }}
 
@@ -2462,11 +2500,22 @@
         play1_health_results: "{{ hostvars['localhost']['play1_health_results'] | default([]) }}"
 
     # ── CHECK 28: UNREACHABLE HOST ALERTING ──────────────────────────────────────
+    # An on-demand VM that Proxmox reports stopped (CHECK 37) is off on purpose: not unreachable
     - name: Build unreachable host list
       ansible.builtin.set_fact:
         unreachable_hosts: "{{ unreachable_hosts | default([]) + [item] }}"
       loop: "{{ ssh_hosts }}"
-      when: not (hostvars[item]['host_reachable'] | default(false))
+      when:
+        - not (hostvars[item]['host_reachable'] | default(false))
+        - (item | regex_replace('[.].*$', '')) not in (on_demand_off | default([]))
+
+    - name: Build powered-off on-demand host list
+      ansible.builtin.set_fact:
+        on_demand_off_hosts: "{{ on_demand_off_hosts | default([]) + [item] }}"
+      loop: "{{ ssh_hosts | unique }}"
+      when:
+        - not (hostvars[item]['host_reachable'] | default(false))
+        - (item | regex_replace('[.].*$', '')) in (on_demand_off | default([]))
 
     - name: Initialize unreachable_hosts if all reachable
       ansible.builtin.set_fact:
@@ -2676,6 +2725,11 @@
       ansible.builtin.set_fact:
         _all_results: "{{ _all_results + [{'hostname': item, 'check_name': 'host_reachable', 'status': 'critical', 'value': 'unreachable', 'detail': 'Host did not respond to SSH'}] }}"
       loop: "{{ unreachable_hosts }}"
+
+    - name: Build unified results — powered-off on-demand hosts
+      ansible.builtin.set_fact:
+        _all_results: "{{ _all_results + [{'hostname': item, 'check_name': 'host_reachable', 'status': 'ok', 'value': 'powered off (on demand)', 'detail': 'Proxmox reports the VM stopped; it is started for its updates'}] }}"
+      loop: "{{ on_demand_off_hosts | default([]) }}"
 
     - name: Build unified results — per-host checks
       ansible.builtin.set_fact:
