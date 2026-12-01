@@ -1,12 +1,10 @@
 ---
 # Dump a single database from a Docker container.
 # PostgreSQL/MariaDB: SQL dump piped through gzip.
-# InfluxDB: portable backup -> tar.gz.
 #
 # Expects:
 #   _db_name, _db_container, _db_username, _db_password (default ''),
-#   _db_dest_file, _db_is_postgres, _db_is_mariadb, _db_is_influxdb,
-#   _db_tmp_dir (InfluxDB only)
+#   _db_dest_file, _db_is_postgres, _db_is_mariadb
 # Optional:
 #   _db_delegate_host — target host (default: inventory_hostname)
 # Registers: _db_dump_result
@@ -19,19 +17,13 @@
         docker exec {{ _db_container }} pg_dump {{ _db_name }} --clean --if-exists --username={{ _db_username }} | $_gz -1 > {{ _db_dest_file }}
         {% elif _db_is_mariadb | default(false) | bool %}
         docker exec -e MYSQL_PWD="$DB_PASSWORD" {{ _db_container }} mysqldump --opt --single-transaction --quick --user {{ _db_username }} {{ _db_name }} | $_gz -1 > {{ _db_dest_file }}
-        {% elif _db_is_influxdb | default(false) | bool %}
-        docker exec {{ _db_container }} influxd backup -portable -database {{ _db_name }} /tmp/backup_{{ _db_name }}
-        docker cp {{ _db_container }}:/tmp/backup_{{ _db_name }} {{ _db_tmp_dir }}/backup_{{ _db_name }}
-        tar -I "$_gz -1" -cf {{ _db_dest_file }} -C {{ _db_tmp_dir }} backup_{{ _db_name }}
-        rm -rf {{ _db_tmp_dir }}/backup_{{ _db_name }}
-        docker exec {{ _db_container }} rm -rf /tmp/backup_{{ _db_name }}
         {% endif %}
       environment:
         DB_PASSWORD: "{{ _db_password | default('') }}"
       register: _db_dump_result
       become: true
       delegate_to: "{{ _db_delegate_host | default(inventory_hostname) }}"
-      no_log: "{{ not (_db_is_influxdb | default(false) | bool) and (_no_log | default(true) | bool) }}"
+      no_log: "{{ _no_log | default(true) | bool }}"
       changed_when: true
   rescue:
     - ansible.builtin.fail:
