@@ -24,6 +24,9 @@
 # bounded wait = that host is skipped (no upgrade, no reboot) and reported. They are not in the `ubuntu` group, so
 # "Update — Ubuntu [OS]" never reaches them; "Update — Ledgr Runners [OS]" (hosts_variable=ledgr_runners) does.
 #
+# Hosts in the `on_demand` group (normally stopped VMs, group_vars/on_demand.yaml) are started through the Proxmox API
+# before their update and shut down again afterwards (tasks/on_demand_power.yaml); one already running is left running.
+#
 # Semaphore templates do not accept a per-run Limit, so pass it as task args (they replace the template args):
 #   task run <id> --extra-args '["-e","hosts_variable=proxmox","-e","force_reboot=true","--limit","sentinel"]'
 #
@@ -36,12 +39,13 @@
 #   ansible-playbook update_systems.yaml -e hosts_variable=unraid -e config_file=unraid_plugins
 
 - name: Update OS packages and Docker containers
-  gather_facts: true
-  gather_subset: ['!all', 'date_time', 'hardware']
+  # Facts are gathered in pre_tasks, after an on-demand VM has been started (group_vars/on_demand.yaml)
+  gather_facts: false
   serial: 1
   vars_files:
     - vars/secrets.yaml
     - vars/configs/proxmox.yaml
+    - vars/definitions/pve_definitions.yaml
     - vars/definitions/vm_definitions.yaml
     - vars/definitions/host_definitions.yaml
     - vars/configs/{{ config_file }}.yaml
@@ -72,6 +76,29 @@
   hosts: "{{ hosts_variable }}"
 
   pre_tasks:
+    # On-demand VMs (inventory group on_demand) are normally stopped: start one for its update. The always: section at
+    # the end of tasks shuts it down again, whether the update worked or not. A VM already running is left running.
+    - name: Start an on-demand VM for its update
+      ansible.builtin.include_tasks:
+        file: tasks/on_demand_power.yaml
+        apply:
+          delegate_to: localhost
+          become: false
+      vars:
+        _od_name: "{{ inventory_hostname_short }}"
+        _od_action: start
+      when: inventory_hostname in groups['on_demand'] | default([])
+
+    - name: Wait for the on-demand VM to answer SSH
+      ansible.builtin.wait_for_connection:
+        delay: 10
+        timeout: "{{ on_demand_boot_timeout_sec | default(300) }}"
+      when: _od_started | default(false) | bool
+
+    - name: Gather facts
+      ansible.builtin.setup:
+        gather_subset: ['!all', 'date_time', 'hardware']
+
     - name: Put device in RW mode
       raw: rw
       when:
@@ -1130,6 +1157,17 @@
             log_hostname: "{{ inventory_hostname }}"
             log_version: "FAILED"
             log_status: "failed"
+
+        - name: Shut down the on-demand VM again (this run started it)
+          ansible.builtin.include_tasks:
+            file: tasks/on_demand_power.yaml
+            apply:
+              delegate_to: localhost
+              become: false
+          vars:
+            _od_name: "{{ inventory_hostname_short }}"
+            _od_action: stop
+          when: _od_started | default(false) | bool
 
         - name: Fail play if update failed
           ansible.builtin.fail:
