@@ -1,0 +1,102 @@
+---
+# Reconcile the UniFi Network client records (fixed IP + local DNS record, keyed by MAC) of the IaC VMs with
+# vm_definitions. Runs on the controller (files/unifi_client_sync.py); the caller loads vars/secrets.yaml,
+# vars/definitions/vm_definitions.yaml and vars/configs/semaphore_check.yaml (health_unifi_network_url).
+#
+# Scope: every vm_definitions entry with vm_mac AND vm_ip, minus test VMs (vm_vlan_tag) and entries with
+# `unifi: { manage: false }`. FreshJams has no vm_ip (hand-managed), so it is never touched.
+# Desired record: name = unifi.name, else "Inf-<Title-cased vm_name>"; fixed IP = vm_ip; DNS record = unifi.dns, else
+# vm_hostname. See the script header for the matching and CONFLICT rules.
+#
+# Inputs (all optional):
+#   unifi_apply=true        write (POST new / PUT drifted fields). Default false = REPORT ONLY.
+#   unifi_clear=true        retire mode: remove fixed IP + DNS record from the selected VMs' records instead
+#   unifi_vm_names=[a, b]   limit to these vm_definitions keys (the build and retire hooks pass one)
+#   _unifi_write / _unifi_clear   what the build and retire hooks pass instead of unifi_apply / unifi_clear: a run-level
+#                           -e unifi_apply=true (an extra var beats include vars) must not bypass retire_vm's confirm gate
+# Sets:
+#   _unifi_sync   the script's JSON report: {mode, counts, applied, drift, items[{key, mac, action, changes, detail?}]}
+# Fails when the script errors (exit 1). Drift (exit 2) is not a failure: callers judge _unifi_sync.drift.
+# Skipped entirely when vault_unifi_network_api_key is unset (_unifi_sync = {skipped: true}).
+
+- name: Skip the UniFi client sync (no API key in the vault)
+  ansible.builtin.set_fact:
+    _unifi_sync: {skipped: true, counts: {}, applied: [], drift: [], items: []}
+  when: vault_unifi_network_api_key | default('') | length == 0
+
+- name: Reconcile UniFi client records
+  when: vault_unifi_network_api_key | default('') | length > 0
+  block:
+    - name: Render the desired UniFi client records from vm_definitions
+      ansible.builtin.set_fact:
+        _unifi_desired: >-
+          {%- set names = unifi_vm_names | default([]) -%}
+          {%- set names = names.split(',') if names is string else names -%}
+          {%- set out = [] -%}
+          {%- for key, d in vm_definitions.items()
+                if d is mapping and d.vm_mac is defined and (d.vm_ip | default('', true) | string | length > 0)
+                   and d.vm_vlan_tag is not defined and (d.unifi | default({})).manage | default(true) | bool
+                   and (names | length == 0 or key in names) -%}
+          {%- set _ = out.append({
+                'key': key,
+                'mac': d.vm_mac | lower,
+                'ip': d.vm_ip | string,
+                'name': (d.unifi | default({})).name | default('Inf-' ~ (d.vm_name | default(key)) | title, true),
+                'dns': (d.unifi | default({})).dns | default(d.vm_hostname, true)}) -%}
+          {%- endfor -%}
+          {{ out | to_json }}
+
+    - name: Write the desired state for the sync script
+      ansible.builtin.tempfile:
+        state: file
+        suffix: .unifi.json
+      register: _unifi_file
+      changed_when: false
+      check_mode: false   # a local temp file, so the report also works under --check
+
+    - name: Save the desired state
+      ansible.builtin.copy:
+        content: "{{ _unifi_desired }}"
+        dest: "{{ _unifi_file.path }}"
+        mode: "0600"
+      changed_when: false
+      check_mode: false
+
+    - name: Reconcile UniFi client records (report only unless unifi_apply is true)
+      ansible.builtin.command:
+        argv: >-
+          {{ ['python3', playbook_dir ~ '/files/unifi_client_sync.py',
+              '--url', unifi_api_base | default(health_unifi_network_url ~ '/proxy/network/api/s/default'),
+              '--desired', _unifi_file.path]
+             + (['--apply'] if (_unifi_write if _unifi_write is defined else unifi_apply | default(false)) | bool
+                               and not ansible_check_mode else [])
+             + (['--clear'] if (_unifi_clear if _unifi_clear is defined else unifi_clear | default(false)) | bool else []) }}
+      environment:
+        UNIFI_API_KEY: "{{ vault_unifi_network_api_key }}"
+      register: _unifi_res
+      changed_when: (_unifi_res.stdout | default('{}') | from_json).applied | default([]) | length > 0
+      failed_when: false  # judged below, so the script's own error line (no secrets in it) can be shown
+      check_mode: false   # runs in check mode too, but then report-only: --apply is dropped above
+      no_log: "{{ not (debug_no_log | default(false) | bool) }}"
+
+    - name: Remove the temporary desired-state file
+      ansible.builtin.file:
+        path: "{{ _unifi_file.path }}"
+        state: absent
+      changed_when: false
+      check_mode: false
+
+    - name: Fail with the sync's own error message
+      ansible.builtin.fail:
+        msg: >-
+          {{ (_unifi_res.stderr_lines | default([]) | select('match', '^ERROR') | list | first)
+             | default('UniFi client sync failed (exit ' ~ _unifi_res.rc | default('?') ~ ')') }}
+      when: _unifi_res.rc | default(1) not in [0, 2]
+
+    - name: Keep the UniFi report
+      ansible.builtin.set_fact:
+        _unifi_sync: "{{ _unifi_res.stdout | from_json }}"
+
+    - name: Show the UniFi client report
+      ansible.builtin.debug:
+        msg: "{{ _unifi_res.stderr_lines }}"
