@@ -412,3 +412,33 @@
       ansible.builtin.fail:
         msg: "App restore test failed: {{ _result_summary }}"
       when: _any_failed | bool
+
+# ═══════════════════════════════════════════════════════════════════
+# Post-build registration (tasks/post_build.yaml): the same last step as build_ubuntu.yaml and dr_rebuild.yaml.
+# For the test pool it is mostly a no-op (test VMs carry a VLAN tag and are unmanaged), but a named VM passed as
+# vm_name gets the same monitoring / UniFi / Guacamole / known_hosts / inventory treatment as a build.
+# ═══════════════════════════════════════════════════════════════════
+- name: "Post-build registration (monitoring, UniFi, Guacamole, known_hosts, inventory)"
+  hosts: localhost
+  gather_facts: true
+  gather_subset: ['!all', 'date_time']
+  vars_files:
+    - vars/secrets.yaml
+    - vars/definitions/pve_definitions.yaml
+    - vars/definitions/vm_definitions.yaml
+    - vars/definitions/host_definitions.yaml
+    - vars/definitions/container_definitions.yaml
+    - vars/definitions/vip_definitions.yaml
+    - vars/configs/proxmox.yaml
+    - vars/configs/guacamole.yaml
+    - vars/configs/beszel.yaml
+    - vars/configs/semaphore_check.yaml
+  vars:
+    playbook_name: "test_backup_restore.yaml"
+    beszel_hook_prune: false
+  tasks:
+    - name: Resolve Semaphore task URL for notifications
+      ansible.builtin.include_tasks: tasks/resolve_semaphore_task.yaml
+
+    - name: Post-build registration
+      ansible.builtin.include_tasks: tasks/post_build.yaml
