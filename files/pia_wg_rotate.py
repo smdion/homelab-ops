@@ -28,6 +28,17 @@ control probe (plain WAN, no tunnel) succeeds, so a WAN outage, a stopped
 container or one tracker being down never triggers a rotation.
 FAILS_BEFORE_ROTATE consecutive down ticks trigger one.
 
+WHEN A WHOLE REGION IS UNREACHABLE FROM OUR WAN:
+A region's servers can be fine for the rest of the internet yet unreachable
+from our ISP (2026-12-01: PIA's us_las_vegas /24 went dark from the AT&T WAN
+while answering through the SWE tunnel). No key or server in that region can
+fix it, because the UDM's tunnel itself has to cross that path. So every server is
+checked with a TCP connect to its addKey port from the host's WAN first;
+unreachable ones are skipped, and when a region has none left the tunnel's
+"fallback_regions" are tried in order. While a tunnel runs on a fallback
+region, its home region is rechecked once an hour and the tunnel moves back
+as soon as a home server answers again.
+
 AFTER A SWE ROTATION:
 pia_port_forward.py notices the endpoint changed on its next run (the wrapper
 runs it right after this) and requests a new forwarded port from the new
@@ -45,6 +56,7 @@ import json
 import os
 import random
 import re
+import socket
 import subprocess
 import sys
 import time
@@ -71,6 +83,9 @@ SERVERLIST_SAMPLES = 4         # the server list is a rotating subset; union a f
 MAX_SERVERS_PER_ROTATION = 3
 SETTLE_SECONDS = 20            # UDM re-peers after the networkconf PUT
 VERIFY_ATTEMPTS = 3
+PIA_API_PORT = 1337            # addKey; the WireGuard endpoint uses the same port (UDP)
+WAN_CONNECT_TIMEOUT = 5
+HOME_RECHECK_SECONDS = 3600    # while on a fallback region, look for the home region this often
 LOG_MAX_BYTES = 512 * 1024
 
 
@@ -196,17 +211,39 @@ def get_token(cfg):
         return json.loads(resp.read().decode())["token"]
 
 
-def region_servers(region_id):
-    """Union of the region's WireGuard servers over several server-list samples."""
-    found = {}
+def region_servers(region_ids):
+    """{region: {ip: cn}} — union of each region's WireGuard servers over several server-list samples."""
+    found = {r: {} for r in region_ids}
     for _ in range(SERVERLIST_SAMPLES):
         raw = urllib.request.urlopen(PIA_SERVERLIST_URL, timeout=20).read().decode()
         for region in json.loads(raw.split("\n", 1)[0])["regions"]:  # line 1 = payload
-            if region["id"] == region_id and not region.get("offline"):
+            if region["id"] in found and not region.get("offline"):
                 for entry in region.get("servers", {}).get("wg", []):
-                    found[entry["ip"]] = entry["cn"]
+                    found[region["id"]][entry["ip"]] = entry["cn"]
         time.sleep(1)
     return found
+
+
+def wan_reachable(ip):
+    """True when the server's API port accepts a TCP connection from the host's plain WAN.
+
+    addKey needs exactly this, and the UDM's tunnel crosses the same ISP path, so
+    a server that fails it cannot carry our tunnel whatever key it is given.
+    """
+    try:
+        with socket.create_connection((ip, PIA_API_PORT), timeout=WAN_CONNECT_TIMEOUT):
+            return True
+    except OSError:
+        return False
+
+
+def tunnel_regions(tunnel):
+    """Home region first, then the tunnel's fallback regions in order."""
+    regions = [tunnel["region"]]
+    for r in tunnel.get("fallback_regions") or []:
+        if r not in regions:
+            regions.append(r)
+    return regions
 
 
 def wg_keypair():
@@ -287,57 +324,87 @@ def notify(cfg, status, detail, fields):
 # ── Rotation ─────────────────────────────────────────────────────────────────
 
 def rotate(cfg, tunnel, reason, dry_run=False):
-    """Try servers until one carries traffic. Returns the server IP that worked, or None."""
-    name, region_id = tunnel["name"], tunnel["region"]
+    """Try servers, home region first, until one carries traffic.
+
+    Returns the region whose server worked, or None.
+    """
+    name, home = tunnel["name"], tunnel["region"]
+    regions = tunnel_regions(tunnel)
     current_ip = current_endpoint_ip(cfg, tunnel)
-    servers = region_servers(region_id)
-    if not servers:
-        raise RuntimeError(f"no online WireGuard servers listed for region '{region_id}'")
-    # Other servers first; the current one last, since PIA also drops idle keys
-    # from servers that are otherwise healthy (a fresh key on it can be the fix).
-    order = [ip for ip in servers if ip != current_ip]
-    random.shuffle(order)
-    if current_ip in servers:
-        order.append(current_ip)
+    listed = region_servers(regions)
+    if not any(listed.values()):
+        raise RuntimeError(f"no online WireGuard servers listed for {', '.join(regions)}")
 
     token = get_token(cfg)
     lans = lan_subnets(cfg)
-    for ip in order[:MAX_SERVERS_PER_ROTATION]:
-        cn = servers[ip]
-        try:
-            priv, pub = wg_keypair()
-            reg = add_key(token, ip, cn, pub)
-        except Exception as exc:
-            log(f"{name}: {ip} ({cn}) addKey failed: {exc}")
+    tried, dark = [], []
+    for region_id in regions:
+        servers = listed[region_id]
+        if not servers:
+            log(f"{name}: no online WireGuard servers listed for {region_id}")
             continue
-        clash = next((n for n in lans if ipaddress.ip_address(reg["peer_ip"]) in n), None)
-        if clash:
-            log(f"{name}: {ip} assigned {reg['peer_ip']}, inside LAN {clash}; skipping")
+        # Other servers first; the current one last, since PIA also drops idle keys
+        # from servers that are otherwise healthy (a fresh key on it can be the fix).
+        order = [ip for ip in servers if ip != current_ip]
+        random.shuffle(order)
+        if current_ip in servers:
+            order.append(current_ip)
+        reachable = [ip for ip in order if wan_reachable(ip)]
+        unreachable = [ip for ip in order if ip not in reachable]
+        if unreachable:
+            log(f"{name}: {region_id} server(s) unreachable from our WAN on port "
+                f"{PIA_API_PORT}: {', '.join(unreachable)}")
+        if not reachable:
+            dark.append(region_id)
             continue
-        conf = build_conf(priv, reg, region_id)
-        if dry_run:
-            log(f"{name}: DRY RUN — would apply {reg['server_ip']} ({cn}), peer {reg['peer_ip']}/32")
-            print(re.sub(r"(PrivateKey = ).*", r"\1<redacted>", conf))
-            return reg["server_ip"]
-        apply_to_unifi(cfg, tunnel, conf, reg["peer_ip"], f"PIA-{region_id}-{cn}.conf")
-        log(f"{name}: applied {reg['server_ip']} ({cn}), peer {reg['peer_ip']}/32; verifying")
-        for _ in range(VERIFY_ATTEMPTS):
-            time.sleep(SETTLE_SECONDS)
-            if probe(tunnel):
-                log(f"{name}: tunnel carries traffic via {reg['server_ip']}")
-                notify(cfg, "successful", name, [
-                    ("✅ Tunnel", name, True),
-                    ("Old server", current_ip or "unknown", True),
-                    ("New server", f"{reg['server_ip']} ({cn})", True),
-                    ("Detail", f"Rotated: {reason}", False),
-                ])
-                return reg["server_ip"]
-        log(f"{name}: {reg['server_ip']} applied but the probe still fails; trying the next server")
+        if region_id != home:
+            log(f"{name}: home region {home} unusable; falling back to {region_id}")
+        for ip in reachable[:MAX_SERVERS_PER_ROTATION]:
+            cn = servers[ip]
+            tried.append(ip)
+            try:
+                priv, pub = wg_keypair()
+                reg = add_key(token, ip, cn, pub)
+            except Exception as exc:
+                log(f"{name}: {ip} ({cn}) addKey failed: {exc}")
+                continue
+            clash = next((n for n in lans if ipaddress.ip_address(reg["peer_ip"]) in n), None)
+            if clash:
+                log(f"{name}: {ip} assigned {reg['peer_ip']}, inside LAN {clash}; skipping")
+                continue
+            conf = build_conf(priv, reg, region_id)
+            if dry_run:
+                log(f"{name}: DRY RUN — would apply {reg['server_ip']} ({cn}, {region_id}), "
+                    f"peer {reg['peer_ip']}/32")
+                print(re.sub(r"(PrivateKey = ).*", r"\1<redacted>", conf))
+                return region_id
+            apply_to_unifi(cfg, tunnel, conf, reg["peer_ip"], f"PIA-{region_id}-{cn}.conf")
+            log(f"{name}: applied {reg['server_ip']} ({cn}, {region_id}), peer {reg['peer_ip']}/32; verifying")
+            for _ in range(VERIFY_ATTEMPTS):
+                time.sleep(SETTLE_SECONDS)
+                if probe(tunnel):
+                    log(f"{name}: tunnel carries traffic via {reg['server_ip']} ({region_id})")
+                    detail = f"Rotated: {reason}"
+                    if region_id != home:
+                        detail += (f"; home region {home} unreachable from our WAN, so running on "
+                                   f"{region_id} until it answers again")
+                    notify(cfg, "successful", name, [
+                        ("✅ Tunnel", name, True),
+                        ("Old server", current_ip or "unknown", True),
+                        ("New server", f"{reg['server_ip']} ({cn})", True),
+                        ("Region", region_id if region_id == home else f"{region_id} (fallback for {home})", True),
+                        ("Detail", detail, False),
+                    ])
+                    return region_id
+            log(f"{name}: {reg['server_ip']} applied but the probe still fails; trying the next server")
+    detail = f"No server carried traffic ({reason})"
+    if dark:
+        detail += f"; unreachable from our WAN: {', '.join(dark)}"
     notify(cfg, "failed", name, [
         ("❌ Tunnel", name, True),
-        ("Region", region_id, True),
-        ("Tried", ", ".join(order[:MAX_SERVERS_PER_ROTATION]), True),
-        ("Detail", f"No server carried traffic ({reason}); fall back to piawg by hand", False),
+        ("Region", ", ".join(regions), True),
+        ("Tried", ", ".join(tried) or "none reachable", True),
+        ("Detail", f"{detail}; fall back to piawg by hand", False),
     ])
     return None
 
@@ -362,14 +429,19 @@ def main():
             log(f"FATAL: no tunnel named '{args.force}'")
             return 1
         try:
-            ok = rotate(cfg, tunnel, "forced", dry_run=args.dry_run)
+            region = rotate(cfg, tunnel, "forced", dry_run=args.dry_run)
         except Exception as exc:
             log(f"ERROR: {tunnel['name']}: rotation failed: {exc}")
             return 1
         if not args.dry_run:
-            state[tunnel["name"]] = {"fails": 0, "last_rotation": now}
+            st = {"fails": 0, "last_rotation": now}
+            if region:
+                st["region"] = region
+            elif state.get(tunnel["name"], {}).get("region"):
+                st["region"] = state[tunnel["name"]]["region"]
+            state[tunnel["name"]] = st
             write_state(state)
-        return 0 if ok else 1
+        return 0 if region else 1
 
     if not curl_ok(CONTROL_URL):
         log("host WAN control probe failed; skipping tunnel checks this tick")
@@ -385,6 +457,7 @@ def main():
             if st.get("fails"):
                 log(f"{name}: tunnel healthy again after {st['fails']} failed probe(s)")
             st["fails"] = 0
+            rc = max(rc, return_home(cfg, tunnel, st, now))
             continue
         st["fails"] = st.get("fails", 0) + 1
         log(f"{name}: probe failed ({st['fails']}/{FAILS_BEFORE_ROTATE})")
@@ -395,8 +468,10 @@ def main():
             continue
         st["last_rotation"] = now
         try:
-            if rotate(cfg, tunnel, f"{st['fails']} consecutive failed probes"):
+            region = rotate(cfg, tunnel, f"{st['fails']} consecutive failed probes")
+            if region:
                 st["fails"] = 0
+                st["region"] = region
             else:
                 rc = 1
         except Exception as exc:
@@ -405,6 +480,41 @@ def main():
 
     write_state(state)
     return rc
+
+
+def return_home(cfg, tunnel, st, now):
+    """Move a healthy tunnel that runs on a fallback region back home once home answers again.
+
+    Checked at most once per HOME_RECHECK_SECONDS. rotate() still tries the fallback
+    regions after home, so a failed return leaves the tunnel on a working fallback.
+    Returns an exit code (1 only when the whole rotation failed).
+    """
+    name, home = tunnel["name"], tunnel["region"]
+    if not st.get("region") or st["region"] == home:
+        return 0
+    if now - max(st.get("last_rotation", 0), st.get("last_home_check", 0)) < HOME_RECHECK_SECONDS:
+        return 0
+    st["last_home_check"] = now
+    try:
+        home_servers = region_servers([home])[home]
+        if current_endpoint_ip(cfg, tunnel) in home_servers:
+            # Moved home some other way (e.g. a piawg config uploaded by hand).
+            log(f"{name}: already back on home region {home}")
+            st["region"] = home
+            return 0
+        if not any(wan_reachable(ip) for ip in home_servers):
+            log(f"{name}: still on fallback {st['region']}; home region {home} unreachable from our WAN")
+            return 0
+        log(f"{name}: home region {home} answers again; moving back from {st['region']}")
+        st["last_rotation"] = now
+        region = rotate(cfg, tunnel, f"home region {home} reachable again")
+    except Exception as exc:
+        log(f"ERROR: {name}: return to {home} failed: {exc}")
+        return 1
+    if not region:
+        return 1
+    st["region"] = region
+    return 0
 
 
 if __name__ == "__main__":
