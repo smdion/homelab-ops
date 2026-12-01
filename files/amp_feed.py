@@ -127,7 +127,11 @@ def summary(instances, panel_uptime):
     """The AMP card: instances running / total, players online, RAM used by game servers, panel uptime."""
     running = [i for i in instances.values() if i['status'] != 'Offline']
     names = sorted({n for i in instances.values() for n in i.get('who_list', []) if n != '?'}, key=str.lower)
+    # The Online card (Homepage dynamic-list): one row per player with their server; a placeholder row when empty
+    playing = sorted(({'player': n, 'server': i['name']} for i in instances.values()
+                      for n in i.get('who_list', []) if n != '?'), key=lambda r: (r['player'].lower(), r['server']))
     return {'running': f'{len(running)} / {len(instances)}',
+            'online_list': playing or [{'player': 'Nobody online', 'server': ''}],
             'players': str(sum(i['players_online'] for i in instances.values())),
             'who': ', '.join(names) or '–',
             'memory': f"{gib(sum(i['memory_mb'] for i in instances.values()))} GB",

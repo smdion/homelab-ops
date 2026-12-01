@@ -525,7 +525,7 @@ def amp_game_tiles(instances, amp_addr, domain='', config=None):
                               'refreshInterval': cfg.get('refresh_ms', 60000),
                               'mappings': [{'field': 'instances.%s.%s' % (instance_key, f), 'label': label}
                                            for f, label in (('status', 'Status'), ('players', 'Players'),
-                                                            ('who', 'Online'), ('memory', 'Memory'))]}
+                                                            ('cpu', 'CPU'), ('memory', 'Memory'))]}
         elif server_type and port:
             dash['widget'] = {'type': 'gamedig', 'serverType': server_type,
                               'url': 'udp://%s:%s' % (amp_addr, port)}
