@@ -67,6 +67,9 @@ def snapshot(session):
             status = STATES.get(i.get('AppState'), f"State {i.get('AppState')}") if running else 'Offline'
             out[i['InstanceName']] = {
                 'name': i.get('FriendlyName'),
+                # The game, same source as the tile icons (service_catalog amp_game_tiles)
+                'game': (i.get('DeploymentArgs') or {}).get('GenericModule.App.DisplayName')
+                        or i.get('ModuleDisplayName') or '',
                 'status': status,
                 'online': running and i.get('AppState') == 20,
                 'players': f"{users.get('RawValue', 0)} / {users.get('MaxValue', 0)}" if running else '–',
@@ -127,11 +130,15 @@ def summary(instances, panel_uptime):
     """The AMP card: instances running / total, players online, RAM used by game servers, panel uptime."""
     running = [i for i in instances.values() if i['status'] != 'Offline']
     names = sorted({n for i in instances.values() for n in i.get('who_list', []) if n != '?'}, key=str.lower)
-    # The Online card (Homepage dynamic-list): one row per player with their server; a placeholder row when empty
-    playing = sorted(({'player': n, 'server': i['name']} for i in instances.values()
-                      for n in i.get('who_list', []) if n != '?'), key=lambda r: (r['player'].lower(), r['server']))
+    # The Online card (Homepage dynamic-list): one row per player with their server; a placeholder row when empty.
+    # `where` = server, newline, game (dropped when the server is named after it); the card's custom.css shows the
+    # second line as smaller subtext (homepage_custom_css).
+    playing = sorted(({'player': n, 'server': i['name'], 'game': i.get('game', ''),
+                       'where': i['name'] if i.get('game', '') in ('', i['name']) else f"{i['name']}\n{i['game']}"}
+                      for i in instances.values() for n in i.get('who_list', []) if n != '?'),
+                     key=lambda r: (r['player'].lower(), r['server']))
     return {'running': f'{len(running)} / {len(instances)}',
-            'online_list': playing or [{'player': 'Nobody online', 'server': ''}],
+            'online_list': playing or [{'player': 'Nobody online', 'server': '', 'game': '', 'where': ''}],
             'players': str(sum(i['players_online'] for i in instances.values())),
             'who': ', '.join(names) or '–',
             'memory': f"{gib(sum(i['memory_mb'] for i in instances.values()))} GB",
