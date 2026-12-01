@@ -9,11 +9,11 @@
 
 # _ledgr_runner — shared build for the Ledgr test runners (ledgr-test, ledgr-test2 below), which
 # merge it with `<<: *ledgr_runner` and add only their per-VM fields (id, name, MAC, hostname, IP,
-# disk, storage, node), so no key is defined twice (Ansible warns on duplicate mapping keys).
+# disk, storage, node, beszel), so no key is defined twice (Ansible warns on duplicate mapping keys).
 # A hidden top-level helper, not a VM: every consumer reads the vm_definitions key only.
+# `beszel:` is per VM, not here: a merge replaces the whole mapping, and each runner needs its own hub name.
 # Node pinned to the Ledgr Dockerfile, pnpm to package.json.
 _ledgr_runner: &ledgr_runner
-  beszel: { agent: none }
   vm_cores: 8
   vm_memory_mb: 12288                # owner 2026-11-12: matches the running ledgr-test VM (12 GB); 4 parallel test slots
   vm_cpu_type: host                  # Proxmox default (kvm64) lacks SSE4.2/AVX: vite 8 native binaries (rolldown, lightningcss, oxc) die with SIGILL
@@ -278,6 +278,9 @@ vm_definitions:
   # and add only their per-VM fields, so the two cannot drift.
   ledgr-test:
     <<: *ledgr_runner
+    # Binary agent (no Docker here). CPU alert off: four parallel test slots keep all 8 vCPUs near 100 % for
+    # an hour or more by design; Status, Memory and Disk alerts stay on (beszel_alert_defaults).
+    beszel: { agent: binary, name: Ledgr-Test, alerts: { CPU: false } }
     vm_id: 902
     vm_name: ledgr-test
     vm_mac: "02:00:00:00:03:86"         # static MAC — stable Unifi device identity; encodes VMID 902 (0x386)
@@ -295,6 +298,7 @@ vm_definitions:
   # Excluded from the production pool / PBS via pve_pool_exclude_vmids (disposable, rebuilt from IaC).
   ledgr-test2:
     <<: *ledgr_runner
+    beszel: { agent: binary, name: Ledgr-Test2, alerts: { CPU: false } }   # as ledgr-test (CPU saturated by design)
     vm_id: 200
     vm_name: ledgr-test2
     vm_mac: "02:00:00:00:02:00"         # static MAC — stable Unifi device identity; encodes VMID 200
