@@ -3,8 +3,9 @@
 # vm_definitions. Runs on the controller (files/unifi_client_sync.py); the caller loads vars/secrets.yaml,
 # vars/definitions/vm_definitions.yaml and vars/configs/semaphore_check.yaml (health_unifi_network_url).
 #
-# Scope: every vm_definitions entry with vm_mac AND vm_ip, minus test VMs (vm_vlan_tag) and entries with
-# `unifi: { manage: false }`. FreshJams has no vm_ip (hand-managed), so it is never touched.
+# Scope: every vm_definitions entry with vm_mac AND vm_ip, minus test VMs (vm_vlan_tag). FreshJams has no vm_ip
+# (hand-managed), so it is never touched. An entry with `unifi: { manage: false }` is listed as SKIP (never read for
+# drift, never written or cleared), so it is visible in the report but never counts as drift.
 # Desired record: name = unifi.name, else "Inf-<Title-cased vm_name>"; fixed IP = vm_ip; DNS record = unifi.dns, else
 # vm_hostname. See the script header for the matching and CONFLICT rules.
 #
@@ -35,10 +36,11 @@
           {%- set out = [] -%}
           {%- for key, d in vm_definitions.items()
                 if d is mapping and d.vm_mac is defined and (d.vm_ip | default('', true) | string | length > 0)
-                   and d.vm_vlan_tag is not defined and (d.unifi | default({})).manage | default(true) | bool
+                   and d.vm_vlan_tag is not defined
                    and (names | length == 0 or key in names) -%}
           {%- set _ = out.append({
                 'key': key,
+                'skip': not ((d.unifi | default({})).manage | default(true) | bool),
                 'mac': d.vm_mac | lower,
                 'ip': d.vm_ip | string,
                 'name': (d.unifi | default({})).name | default('Inf-' ~ (d.vm_name | default(key)) | title, true),
