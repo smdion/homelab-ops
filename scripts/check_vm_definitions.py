@@ -13,6 +13,8 @@ Checks (homelab-docs infrastructure/vmid-scheme.md):
     the static half of maintain_health CHECK 36 (tasks/inventory_coverage.yaml checks the live inventory)
   * Beszel: every `beszel: { agent: none }` in vm_definitions and host_definitions carries a non-empty reason
   * a definition is not both `parked: true` and in inventory group on_demand (left alone vs started for updates)
+  * backup: every VM (and every LXC guest in host_definitions) states its backup decision, like beszel:
+    { pbs: pool } | { pbs: { schedule, storage } } | { none: "<reason>" }; a Sentinel guest cannot use `pool`
 
 Usage: python3 scripts/check_vm_definitions.py     (exit 1 with a list when something is wrong)
 """
@@ -64,6 +66,26 @@ def _mac_ok(vmid, mac):
     decimal = xx == f"{vmid // 100:02d}" and yy == f"{vmid % 100:02d}"
     hexed = (xx + yy) == f"{vmid:04x}"
     return decimal or hexed
+
+
+def _backup_problems(label, d):
+    """A guest must state its backup: {pbs: pool} | {pbs: {schedule, storage}} | {none: "<reason>"}."""
+    b = d.get("backup")
+    if not isinstance(b, dict) or len(b) != 1 or not ({"pbs", "none"} & set(b)):
+        return [f"{label}: needs a backup decision: backup: {{ pbs: pool }}, {{ pbs: {{ schedule, storage }} }} "
+                f"or {{ none: <reason> }}"]
+    if "none" in b:
+        return [] if str(b["none"] or "").strip() else [f"{label}: backup none needs a reason"]
+    pbs = b["pbs"]
+    if pbs == "pool":
+        lxc = d.get("lxc") if isinstance(d.get("lxc"), dict) else {}
+        node = str(d.get("pve_target_node") or lxc.get("node") or "")
+        if node == "sentinel":
+            return [f"{label}: backup pbs: pool, but Sentinel is standalone (no cluster pool jobs): use a node job or none"]
+        return []
+    if isinstance(pbs, dict) and pbs.get("schedule") and pbs.get("storage"):
+        return []
+    return [f"{label}: backup pbs must be `pool` or {{ schedule, storage }}"]
 
 
 def main():
@@ -118,6 +140,10 @@ def main():
             elif unmanaged is not None and not str(unmanaged).strip():
                 problems.append(f"{name}: unmanaged needs a reason")
 
+        # Backup decision (every VM)
+        if "vm_id" in d:
+            problems.extend(_backup_problems(f"vm_definitions.{name}", d))
+
     # Beszel: agent none needs a reason. Parked and on_demand exclude each other (on_demand = started for its updates,
     # parked = left alone; tasks/parked_hosts.yaml).
     for src, defs in (("vm_definitions", vms), ("host_definitions", hosts)):
@@ -128,13 +154,18 @@ def main():
             if isinstance(d, dict) and d.get("parked") is True and "on_demand" in (d.get("inventory_groups") or []):
                 problems.append(f"{src}.{name}: both parked and on_demand (pick one)")
 
+    # Backup decision for LXC guests too (host_definitions entries with an lxc: block)
+    for name, d in hosts.items():
+        if isinstance(d, dict) and isinstance(d.get("lxc"), dict):
+            problems.extend(_backup_problems(f"host_definitions.{name}", d))
+
     if problems:
         print("vm_definitions problems:")
         for p in problems:
             print(f"  {p}")
         return 1
     print(f"ok: {sum(1 for d in vms.values() if isinstance(d, dict))} VM definition(s): "
-          f"unique VMID/name/MAC/IP, IP + MAC scheme, inventory declared, beszel none reasons")
+          f"unique VMID/name/MAC/IP, IP + MAC scheme, inventory declared, beszel none reasons, backup decisions")
     return 0
 
 
