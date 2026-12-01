@@ -508,10 +508,7 @@ def amp_game_tiles(instances, amp_addr, domain='', config=None):
             'name': name,
             'description': cfg.get('description_prefix', '') + (game.lower() if game else 'game server'),
             'icon': cfg.get('icons', {}).get(game, '%s.png' % str(game or name).lower().replace(' ', '-')),
-            # Straight to the instance's own page: the AMP panel deep-links /instance/<InstanceID> (AMP.js
-            # checkADSLogin) after its usual login. Falls back to the panel without an id.
-            'href': ('%s/instance/%s' % (cfg['href'].rstrip('/'), inst['InstanceID'])
-                     if cfg.get('href') and inst.get('InstanceID') else cfg.get('href', '')),
+            'href': cfg.get('href', ''),
             'steam_appid': _amp_steam_appid(args),
         }
         server_type = widget_map.get(str(game).lower())
