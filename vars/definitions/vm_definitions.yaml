@@ -7,6 +7,59 @@
 # were moved to vars/configs/proxmox.yaml per variable placement conventions.
 # All playbooks that use vm_definitions also load proxmox.yaml.
 
+# _ledgr_runner — shared build for the Ledgr test runners (ledgr-test, ledgr-test2 below), which
+# merge it with `<<: *ledgr_runner` and add only their per-VM fields (id, name, MAC, hostname, IP,
+# disk, storage, node), so no key is defined twice (Ansible warns on duplicate mapping keys).
+# A hidden top-level helper, not a VM: every consumer reads the vm_definitions key only.
+# Node pinned to the Ledgr Dockerfile, pnpm to package.json.
+_ledgr_runner: &ledgr_runner
+  beszel: { agent: none }
+  vm_cores: 8
+  vm_memory_mb: 12288                # owner 2026-11-12: matches the running ledgr-test VM (12 GB); 3 parallel test slots
+  vm_cpu_type: host                  # Proxmox default (kvm64) lacks SSE4.2/AVX: vite 8 native binaries (rolldown, lightningcss, oxc) die with SIGILL
+  deploy_ssh_key: true
+  install_docker: false
+  install_desktop: false
+  node_version: "26.12.1"            # match personalfinance/Dockerfile FROM node:<version>
+  pnpm_version: "10.32.1"            # match personalfinance/package.json packageManager
+  # Performance baseline: Playwright 1.64 Chromium's Ubuntu 24.04 libraries and fonts, and PostgreSQL 16 binaries
+  # (matches compose postgres:16). The script runs its own throwaway server, so the system cluster stays off.
+  extra_apt_packages:
+    - libasound2t64
+    - libatk-bridge2.0-0t64
+    - libatk1.0-0t64
+    - libatspi2.0-0t64
+    - libcairo2
+    - libcups2t64
+    - libdbus-1-3
+    - libdrm2
+    - libgbm1
+    - libglib2.0-0t64
+    - libnspr4
+    - libnss3
+    - libpango-1.0-0
+    - libx11-6
+    - libxcb1
+    - libxcomposite1
+    - libxdamage1
+    - libxext6
+    - libxfixes3
+    - libxkbcommon0
+    - libxrandr2
+    - fonts-liberation
+    - fonts-noto-color-emoji
+    - fonts-unifont
+    - fonts-ipafont-gothic
+    - fonts-wqy-zenhei
+    - fonts-tlwg-loma-otf
+    - fonts-freefont-ttf
+    - libfontconfig1
+    - libfreetype6
+    - xfonts-scalable
+    - xfonts-cyrillic
+    - postgresql-16
+  disabled_services: [postgresql, postgresql@16-main]
+
 # vm_definitions: keyed by role name (used as vm_name arg and for stack/role derivation).
 # Hostnames are derived: <role>.{{ vault_vm_search_domain }}. Per-VM secrets from vault:
 #   vault_vm_<role>_ip        — static IP for cloud-init network config
@@ -220,67 +273,22 @@ vm_definitions:
   # ledgr-test — Ledgr test runner (full test suites, mutation audits, the performance
   # baseline), so heavy runs stay off dev, which also runs prod Ledgr. No desktop, no Docker,
   # no secrets: the repo and its private .scratch docs are synced from dev. Disposable —
-  # rebuild from this definition. Node pinned to the Ledgr Dockerfile, pnpm to package.json.
-  # Anchored as &ledgr_runner: ledgr-test2 merges every field and overrides the per-VM ones,
-  # so the two runners cannot drift (cores, memory, CPU type, Node/pnpm, apt packages).
-  ledgr-test: &ledgr_runner
-    beszel: { agent: none }
+  # rebuild from this definition. The shared build (hardware, CPU type, Node/pnpm, apt packages)
+  # is the hidden top-level _ledgr_runner mapping at the top of this file; both runners merge it
+  # and add only their per-VM fields, so the two cannot drift.
+  ledgr-test:
+    <<: *ledgr_runner
     vm_id: 902
     vm_name: ledgr-test
     vm_mac: "02:00:00:00:03:86"         # static MAC — stable Unifi device identity; encodes VMID 902 (0x386)
     vm_hostname: "ledgr-test.{{ vault_vm_search_domain }}"
     vm_ip: "10.10.10.92"               # Sentinel host VMs (.9x) — derived from VMID scheme (902 → .92)
-    vm_cores: 8
-    vm_memory_mb: 12288                # owner 2026-11-12: matches the running VM (12 GB); 3 parallel test slots
-    vm_cpu_type: host                  # Proxmox default (kvm64) lacks SSE4.2/AVX: vite 8 native binaries (rolldown, lightningcss, oxc) die with SIGILL
     vm_disk_gb: 40                     # a few repo clones with node_modules (~2–3 GB each)
     pve_storage: "local-lvm"           # sentinel local storage — not replicated
     pve_target_node: "sentinel"
-    deploy_ssh_key: true
-    install_docker: false
-    install_desktop: false
-    node_version: "26.12.1"            # match personalfinance/Dockerfile FROM node:<version>
-    pnpm_version: "10.32.1"            # match personalfinance/package.json packageManager
-    # Performance baseline: Playwright 1.64 Chromium's Ubuntu 24.04 libraries and fonts, and PostgreSQL 16 binaries
-    # (matches compose postgres:16). The script runs its own throwaway server, so the system cluster stays off.
-    extra_apt_packages:
-      - libasound2t64
-      - libatk-bridge2.0-0t64
-      - libatk1.0-0t64
-      - libatspi2.0-0t64
-      - libcairo2
-      - libcups2t64
-      - libdbus-1-3
-      - libdrm2
-      - libgbm1
-      - libglib2.0-0t64
-      - libnspr4
-      - libnss3
-      - libpango-1.0-0
-      - libx11-6
-      - libxcb1
-      - libxcomposite1
-      - libxdamage1
-      - libxext6
-      - libxfixes3
-      - libxkbcommon0
-      - libxrandr2
-      - fonts-liberation
-      - fonts-noto-color-emoji
-      - fonts-unifont
-      - fonts-ipafont-gothic
-      - fonts-wqy-zenhei
-      - fonts-tlwg-loma-otf
-      - fonts-freefont-ttf
-      - libfontconfig1
-      - libfreetype6
-      - xfonts-scalable
-      - xfonts-cyrillic
-      - postgresql-16
-    disabled_services: [postgresql, postgresql@16-main]
 
   # ledgr-test2 — second Ledgr test runner on the main cluster (owner 2026-12-01). Same build as
-  # ledgr-test via the merge below; only the per-VM fields differ. VMID/IP from the reserved
+  # ledgr-test via the shared _ledgr_runner merge; only the per-VM fields differ. VMID/IP from the reserved
   # expansion range (VMID 2xx -> 10.10.10.2x). Disk on Ceph (replicated), but NOT an HA resource
   # (owner 2026-12-01; no ha_definitions entry), so it stays on defiance: onboot brings it back
   # after the Monday node reboot, and low cpu units let HA guests win under contention.
@@ -293,7 +301,7 @@ vm_definitions:
     vm_hostname: "ledgr-test2.{{ vault_vm_search_domain }}"
     vm_ip: "10.10.10.20"               # expansion range (.2x) — derived from VMID scheme (200 → .20)
     vm_disk_gb: 40                     # owner 2026-12-01: 40 GB keeps Ceph under ~80 % if it fills (ledgr-test uses ~30 GB); thin RBD (x3 raw)
-    pve_storage: "replicated"          # Ceph RBD, the cluster default — overrides the local-lvm merged from ledgr-test
+    pve_storage: "replicated"          # Ceph RBD, the cluster default (ledgr-test is on sentinel local-lvm)
     pve_target_node: "defiance"
     vm_onboot: true                    # not HA: restart after the Monday node reboot
     vm_cpu_units: 50                   # below the default 100, so HA guests on defiance win under contention
