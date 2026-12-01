@@ -13,6 +13,9 @@
 # Covers cluster VMs and VMs on standalone nodes (pve_definitions standalone: true, e.g. Sentinel): a vm_definitions entry
 # whose pve_target_node is a standalone node is read and changed through that node's own API.
 #
+# Protection flag: on VMs whose definition sets vm_protection, a different live `protection` is drift too. It is written
+# with the rest under hw_apply and takes effect at once (it never triggers a restart).
+#
 # A changed value is written to the VM config as a PENDING change; the guest only sees it after a restart. With
 # hw_restart the running VM is restarted through the API `status/reboot` call (graceful shutdown, then start; applies
 # pending changes) and the play waits until the pending change is gone. HA-managed VMs stay HA resources throughout.
@@ -50,7 +53,7 @@
     maintenance_type: "Appliances"
     maintenance_subtype: "Maintenance"
     maintenance_url: ""
-    maintenance_description: "Make existing VM cores/sockets/memory/CPU type match vm_definitions"
+    maintenance_description: "Make existing VM cores/sockets/memory/CPU type/protection match vm_definitions"
     _hw_hw_keys: [cores, sockets, memory, cpu]
 
   pre_tasks:
@@ -122,7 +125,8 @@
               {%- set cands = [] -%}
               {%- for name, d in vm_definitions.items() if d is mapping and d.vm_id is defined and d.vm_cores is defined -%}
                 {%- set api = d.pve_target_node if (d.pve_target_node | default('')) in _hw_apis and d.pve_target_node != 'cluster' else 'cluster' -%}
-                {%- set _ = cands.append({'name': name, 'api': api, 'vmid': d.vm_id, 'cores': d.vm_cores, 'sockets': d.vm_sockets | default(1), 'memory': d.vm_memory_mb, 'cpu': d.vm_cpu_type | default('')}) -%}
+                {%- set _ = cands.append({'name': name, 'api': api, 'vmid': d.vm_id, 'cores': d.vm_cores, 'sockets': d.vm_sockets | default(1), 'memory': d.vm_memory_mb, 'cpu': d.vm_cpu_type | default(''),
+                      'protection': ('' if d.vm_protection is not defined else (1 if d.vm_protection | bool else 0))}) -%}
               {%- endfor -%}
               {%- for name, d in host_definitions.items() if d is mapping and d.vm_hardware is defined -%}
                 {%- set _ = cands.append({'name': name, 'api': 'cluster', 'vmid': d.vm_hardware.vmid, 'cores': d.vm_hardware.cores, 'sockets': d.vm_hardware.sockets | default(1),
@@ -135,6 +139,8 @@
                   {%- set want = {'cores': c.cores | int, 'sockets': c.sockets | int, 'memory': c.memory | int} -%}
                   {#- CPU type is only managed when the definition sets it -#}
                   {%- if c.cpu | string | length > 0 -%}{%- set _ = want.update({'cpu': c.cpu | string}) -%}{%- endif -%}
+                  {#- Protection flag is only managed when the definition sets vm_protection; it applies at once (no restart) -#}
+                  {%- if c.protection | default('') | string | length > 0 -%}{%- set _ = want.update({'protection': c.protection | int}) -%}{%- endif -%}
                   {%- set _ = out.append({'name': c.name, 'api': c.api, 'vmid': r.vmid, 'node': r.node, 'status': r.status, 'want': want}) -%}
                 {%- endfor -%}
               {%- endfor -%}
@@ -178,14 +184,18 @@
                 {%- set pend = (_hw_reads.results | selectattr('item.vmid', 'equalto', t.vmid) | selectattr('item.what', 'equalto', 'pending') | first).json.data -%}
                 {#- cpu option is `[cputype=]<type>[,flags=...]`; compare the type only; absent = Proxmox default kvm64 -#}
                 {%- set cpu_type = (cfg.cpu | default('kvm64') | string).split(',')[0] | regex_replace('^cputype=', '') -%}
-                {%- set cur = {'cores': cfg.cores | default(1) | int, 'sockets': cfg.sockets | default(1) | int, 'memory': cfg.memory | default(0) | int, 'cpu': cpu_type} -%}
+                {%- set cur = {'cores': cfg.cores | default(1) | int, 'sockets': cfg.sockets | default(1) | int, 'memory': cfg.memory | default(0) | int, 'cpu': cpu_type,
+                               'protection': cfg.protection | default(0) | int} -%}
                 {%- set diff = {} -%}
                 {%- for k, v in t.want.items() -%}
                   {%- if cur[k] != v -%}{%- set _ = diff.update({k: v}) -%}{%- endif -%}
                 {%- endfor -%}
                 {%- set pending_keys = [] -%}
                 {%- for it in pend if it.key in _hw_hw_keys and it.pending is defined -%}{%- set _ = pending_keys.append(it.key) -%}{%- endfor -%}
-                {%- set _ = out.append(t | combine({'cur': cur, 'diff': diff, 'pending': pending_keys})) -%}
+                {#- hw_diff = the part of diff that only takes effect after a restart (protection applies at once) -#}
+                {%- set hw_diff = {} -%}
+                {%- for k, v in diff.items() if k in _hw_hw_keys -%}{%- set _ = hw_diff.update({k: v}) -%}{%- endfor -%}
+                {%- set _ = out.append(t | combine({'cur': cur, 'diff': diff, 'hw_diff': hw_diff, 'pending': pending_keys})) -%}
               {%- endfor -%}
               {{ out | to_json }}
 
@@ -195,7 +205,7 @@
 
         - name: List the running VMs that need a restart to pick up a hardware change
           ansible.builtin.set_fact:
-            _hw_restart_list: "{{ _hw_plan | selectattr('status', 'equalto', 'running') | selectattr('diff') | list + _hw_plan | selectattr('status', 'equalto', 'running') | rejectattr('diff') | selectattr('pending') | list }}"
+            _hw_restart_list: "{{ _hw_plan | selectattr('status', 'equalto', 'running') | selectattr('hw_diff') | list + _hw_plan | selectattr('status', 'equalto', 'running') | rejectattr('hw_diff') | selectattr('pending') | list }}"
 
         - name: Report
           ansible.builtin.debug:

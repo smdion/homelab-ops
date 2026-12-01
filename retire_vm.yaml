@@ -5,6 +5,8 @@
 #   * its HA resource (if any), then the VM itself (stop + delete, purged from HA/backup/replication jobs)
 #   * its Guacamole connection and the Guacamole user groups only it referenced
 #   * its PBS backups (only with retire_backups=delete — recovery data is kept by default)
+#   * its protection flag (vm_protection), cleared just before the delete
+#   * its SSH known_hosts entries (name, FQDN, IP) on every health_check_groups host and the controller
 # Report-only by default: prints exactly what exists and what would be removed. Nothing is changed without both
 # retire_apply=true and confirm=yes. The definition, registry template, vault keys and docs live in git/vault: the play prints
 # that checklist at the end (a run cannot edit its own definition).
@@ -195,6 +197,7 @@
               === RETIRE {{ vm_name }} (VMID {{ _vm.vm_id }}) — {{ 'APPLY' if retire_apply | bool else 'report only' }} ===
               VM             : {{ ('exists on ' ~ _cluster_vm.node ~ ' (' ~ _cluster_vm.status ~ ')') if _cluster_vm else 'not in the cluster (already gone)' }}
               HA resource    : {{ ('vm:' ~ _vm.vm_id ~ ' state ' ~ _ha_entry.state | default('?') ~ ' -> will be removed first') if _ha_entry else 'none' }}
+              Protection     : {{ 'vm_protection set -> cleared before the delete' if _vm.vm_protection | default(false) | bool else 'not set in the definition (cleared before the delete if set live)' }}
               PBS backups    : {{ _backup_list | length }} found{{ ' -> ' ~ ('WILL BE DELETED' if retire_backups == 'delete' else 'kept (use -e retire_backups=delete to remove)') if _backup_list | length > 0 else '' }}
               Guacamole      : {{ ('connection "' ~ _guac.name ~ '" (group ' ~ _guac.group | default('-') ~ ') id ' ~ (_guac_conn.stdout | default('') | trim or 'not found')) if _guac.name is defined else 'no connection defined' }}
               Guac user groups removed (only this VM used them): {{ _guac_groups_to_remove | default([]) }}
@@ -204,6 +207,20 @@
               {% endif %}
 
         # ── Apply ──
+        # vm_protection (vm_definitions) makes Proxmox refuse the delete; retire is the one path that lifts it.
+        - name: Clear the VM's protection flag
+          ansible.builtin.uri:
+            url: "{{ _api_base }}/nodes/{{ _cluster_vm.node }}/qemu/{{ _vm.vm_id }}/config"
+            method: PUT
+            headers:
+              Authorization: "{{ _api_auth }}"
+            body_format: form-urlencoded
+            body:
+              protection: 0
+            validate_certs: false
+          when: (retire_apply | bool) and _cluster_vm | length > 0
+          no_log: "{{ _no_log }}"
+
         - name: Remove the HA resource and destroy the VM
           include_tasks: tasks/destroy_vm.yaml
           vars:
@@ -263,9 +280,13 @@
             msg: |
               Still to do for {{ vm_name }} (repo/vault/outside the repo):
                 * remove the {{ vm_name }} entry from vars/definitions/vm_definitions.yaml (and any ha_definitions / registry template)
+                * remove {{ _vm.vm_hostname | default(vm_name) }} from every group in inventory.yaml (vault-encrypted; same procedure as the vault keys below)
                 * remove its Semaphore template from vars/configs/semaphore_templates.yaml, then run Deploy — Semaphore [Templates] with semaphore_prune=true
-                * remove vault keys vault_{{ vm_name }}_* from vars/secrets.yaml (ansible-vault edit)
+                * remove vault keys vault_{{ vm_name }}_* from vars/secrets.yaml: never ansible-vault edit from a script or a
+                  non-interactive shell (it once rewrote the vault so it no longer decrypted). Edit from an interactive
+                  terminal, or rewrite a copy with the Python VaultLib API and check it decrypts with the same key count first
                 * regenerate docs; check the Authentik group(s) by hand
+                * SSH known_hosts entries ({{ vm_name }}, {{ _vm.vm_hostname | default('-') }}, {{ _vm.vm_ip | default('-') }}): removed by the next play of this run{{ '' if retire_apply | bool else ' (report only)' }}
                 * UniFi fixed IP + DNS record (MAC {{ _vm.vm_mac | default('-') }}): {{
                     ((_unifi_sync | default({}))['items'] | default([]) | map(attribute='action') | first | default('no vm_mac/vm_ip — nothing managed'))
                     ~ (' (applied)' if (_unifi_sync | default({})).applied | default([]) | length > 0 else (' (report only)' if not (retire_apply | bool) else '')) }}
@@ -303,6 +324,48 @@
           ansible.builtin.fail:
             msg: "VM retire failed — see notification for details"
           when: maintenance_failed
+
+# ═══════════════════════════════════════════════════════════════════
+# SSH known_hosts — drop the retired VM's host keys (short name, FQDN, IP) everywhere maintain_known_hosts.yaml put
+# them, plus the controller. The IP scheme reuses an IP for the next VM with that VMID, and a stale key would make
+# that VM fail host-key checks. Report only without retire_apply. Runs only when the retire play above succeeded.
+# ═══════════════════════════════════════════════════════════════════
+- name: Remove the retired VM from SSH known_hosts
+  hosts: "{{ (health_check_groups + ['localhost']) | join(':') }}"
+  gather_facts: false
+  ignore_unreachable: true
+  vars_files:
+    - vars/secrets.yaml
+    - vars/definitions/vm_definitions.yaml
+    - vars/configs/semaphore_check.yaml
+  vars:
+    retire_apply: false
+    _kh_vm: "{{ vm_definitions[vm_name] }}"
+    _kh_names: "{{ [vm_name, _kh_vm.vm_hostname | default(''), _kh_vm.vm_ip | default('')] | select | unique | list }}"
+  tasks:
+    - name: Find the retired VM in known_hosts
+      ansible.builtin.shell: |
+        set -u
+        for n in {{ _kh_names | map('quote') | join(' ') }}; do
+          ssh-keygen -F "$n" >/dev/null 2>&1 && echo "$n"
+        done
+        exit 0
+      register: _kh_found
+      changed_when: false
+      check_mode: false
+
+    - name: Report known_hosts entries
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }}: {{ _kh_found.stdout_lines | join(', ') if _kh_found.stdout_lines else 'none' }}
+          {{ ('-> removing' if retire_apply | bool else '(report only)') if _kh_found.stdout_lines else '' }}
+
+    - name: Remove the retired VM from known_hosts
+      ansible.builtin.known_hosts:
+        name: "{{ item }}"
+        state: absent
+      loop: "{{ _kh_found.stdout_lines }}"
+      when: retire_apply | bool
 
 # ═══════════════════════════════════════════════════════════════════
 # Monitoring — register / clean up in Beszel + Dozzle (best effort, see tasks/monitoring_hook.yaml)
