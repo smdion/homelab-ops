@@ -10,7 +10,8 @@
 #   local_dns_record_enabled  true
 #   local_dns_record          the VM's FQDN (vm_hostname)
 #
-#   desired.json  [{"key", "mac", "ip", "name", "dns", "skip"}, ...]   skip = unifi.manage: false (reported as SKIP)
+#   desired.json  [{"key", "mac", "ip", "name", "dns", "skip", "unmanaged"}, ...]
+#                 skip = unifi.manage: false (SKIP); unmanaged = a host_definitions entry with no pinned MAC (UNMANAGED)
 #
 #   default    report only — prints CREATE / UPDATE / OK / CONFLICT / SKIP per VM, writes nothing
 #   --apply    POST a new record (CREATE) or PUT only the drifted fields of an existing one (UPDATE)
@@ -80,6 +81,11 @@ def plan(desired, users, networks, clear):
         mac = d["mac"].lower()
         rec = by_mac.get(mac)
         item = {"key": d["key"], "mac": mac, "name": d.get("name"), "action": "OK", "changes": {}}
+        if d.get("unmanaged"):
+            # host_definitions entry without a pinned MAC (e.g. a host installed from an ISO) — listed, never touched
+            item.update(action="UNMANAGED", detail="not managed: no pinned MAC")
+            items.append(item)
+            continue
         if d.get("skip"):
             # unifi.manage: false — listed for visibility, never compared, written or cleared (not drift)
             item.update(action="SKIP", detail="unifi.manage: false")
@@ -167,7 +173,7 @@ def main():
             what = f" -> {it['changes']['name']} {it['changes']['fixed_ip']} {it['changes']['local_dns_record']} on {it.get('network')}"
         elif it["action"] in ("UPDATE", "CLEAR"):
             what = " " + ", ".join(f"{k}: {it.get('current', {}).get(k)!r} -> {v!r}" for k, v in it["changes"].items())
-        elif it["action"] in ("CONFLICT", "SKIP"):
+        elif it["action"] in ("CONFLICT", "SKIP", "UNMANAGED"):
             what = " " + it["detail"]
         done = " (applied)" if it["key"] in applied else ""
         print(f"{it['action']:8} {it['key']} [{it['mac']}]{what}{done}", file=sys.stderr)

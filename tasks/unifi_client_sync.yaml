@@ -6,6 +6,10 @@
 # Scope: every vm_definitions entry with vm_mac AND vm_ip, minus test VMs (vm_vlan_tag). FreshJams has no vm_ip
 # (hand-managed), so it is never touched. An entry with `unifi: { manage: false }` is listed as SKIP (never read for
 # drift, never written or cleared), so it is visible in the report but never counts as drift.
+# host_definitions (non-VM hosts) are covered when their `unifi:` block pins a MAC and an IP — directly (mac, ip) or by
+# naming a vars/configs file and its keys (config, mac_var, ip_var; an IP with /prefix is stripped). Name default
+# "Inf-<Title-cased vm_hostname short name>", DNS default vm_hostname. A parked host (beszel.parked) still gets its
+# record. Every other host_definitions entry is listed as UNMANAGED ("not managed: no pinned MAC"), never drift.
 # Desired record: name = unifi.name, else "Inf-<Title-cased vm_name>"; fixed IP = vm_ip; DNS record = unifi.dns, else
 # vm_hostname. See the script header for the matching and CONFLICT rules.
 #
@@ -28,7 +32,19 @@
 - name: Reconcile UniFi client records
   when: vault_unifi_network_api_key | default('') | length > 0
   block:
-    - name: Render the desired UniFi client records from vm_definitions
+    # host_definitions entries may point at a config file that already holds their MAC and IP (bgw_syslog:
+    # unifi: { config: bgw_syslog, mac_var: bgw_ct_mgmt_mac, ip_var: bgw_ct_mgmt_ip }), so they are never written twice.
+    # Each file is read into its own namespaced fact (_unifi_cfg_<config>), so callers load nothing extra.
+    - name: Read the config files host_definitions point their UniFi MAC/IP at
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/vars/configs/{{ item }}.yaml"
+        name: "_unifi_cfg_{{ item }}"
+      loop: >-
+        {{ (host_definitions | default({})).values() | select('mapping')
+           | map(attribute='unifi') | select('defined') | select('mapping')
+           | selectattr('config', 'defined') | map(attribute='config') | unique | list }}
+
+    - name: Render the desired UniFi client records from vm_definitions and host_definitions
       ansible.builtin.set_fact:
         _unifi_desired: >-
           {%- set names = unifi_vm_names | default([]) -%}
@@ -45,6 +61,25 @@
                 'ip': d.vm_ip | string,
                 'name': (d.unifi | default({})).name | default('Inf-' ~ (d.vm_name | default(key)) | title, true),
                 'dns': (d.unifi | default({})).dns | default(d.vm_hostname, true)}) -%}
+          {%- endfor -%}
+          {%- for key, d in (host_definitions | default({})).items()
+                if d is mapping and (names | length == 0 or key in names) -%}
+          {%- set u = d.unifi | default({}) -%}
+          {%- set cfg = lookup('vars', '_unifi_cfg_' ~ u.config, default={}) if u.config is defined else {} -%}
+          {%- set mac = (cfg[u.mac_var] if u.mac_var is defined and u.mac_var in cfg else u.mac | default('')) | string -%}
+          {%- set ip = (cfg[u.ip_var] if u.ip_var is defined and u.ip_var in cfg else u.ip | default('')) | string
+                       | regex_replace('/.*$', '') -%}
+          {%- if mac | length > 0 and ip | length > 0 -%}
+          {%- set _ = out.append({
+                'key': key,
+                'skip': not (u.manage | default(true) | bool),
+                'mac': mac | lower,
+                'ip': ip,
+                'name': u.name | default('Inf-' ~ (d.vm_hostname | default(key)).split('.')[0] | title, true),
+                'dns': u.dns | default(d.vm_hostname, true)}) -%}
+          {%- else -%}
+          {%- set _ = out.append({'key': key, 'unmanaged': true, 'mac': '', 'ip': '', 'name': '', 'dns': ''}) -%}
+          {%- endif -%}
           {%- endfor -%}
           {{ out | to_json }}
 
