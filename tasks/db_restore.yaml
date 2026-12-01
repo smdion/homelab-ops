@@ -1,12 +1,10 @@
 ---
 # Restore a single database from backup.
 # When _db_target_name differs from _db_name, creates the target DB first (verify flow).
-# When _db_target_name equals _db_name, InfluxDB drops the DB first (overwrite flow).
 #
 # Expects:
 #   _db_name, _db_container, _db_username, _db_password (default ''),
-#   _db_source_file, _db_is_postgres, _db_is_mariadb, _db_is_influxdb,
-#   _db_tmp_dir (InfluxDB only)
+#   _db_source_file, _db_is_postgres, _db_is_mariadb
 # Optional:
 #   _db_target_name — target DB name (default: _db_name)
 # Registers: _db_restore_result
@@ -53,31 +51,13 @@
         echo "[db_restore] mysql complete, cleaning up..."
         docker exec {{ _db_container }} rm -f /tmp/_db_restore.sql
         rm -f /tmp/_db_restore_{{ target }}.sql
-        {% elif _db_is_influxdb | default(false) | bool %}
-        {% if target == _db_name %}
-        echo "[db_restore] Dropping existing InfluxDB database '{{ _db_name }}'..."
-        docker exec {{ _db_container }} influx -execute "DROP DATABASE \"{{ _db_name }}\""
-        {% endif %}
-        echo "[db_restore] Extracting backup archive..."
-        tar -I "$_gz" --no-same-owner --no-same-permissions -xf {{ _db_source_file }} -C {{ _db_tmp_dir }}
-        echo "[db_restore] Copying backup into container..."
-        docker cp {{ _db_tmp_dir }}/backup_{{ _db_name }} {{ _db_container }}:/tmp/db_restore_{{ _db_name }}
-        echo "[db_restore] Running influxd restore..."
-        {% if target != _db_name %}
-        docker exec {{ _db_container }} influxd restore -portable -database {{ _db_name }} -newdb {{ target }} /tmp/db_restore_{{ _db_name }}
-        {% else %}
-        docker exec {{ _db_container }} influxd restore -portable -database {{ _db_name }} /tmp/db_restore_{{ _db_name }}
-        {% endif %}
-        echo "[db_restore] influxd restore complete, cleaning up..."
-        rm -rf {{ _db_tmp_dir }}/backup_{{ _db_name }}
-        docker exec {{ _db_container }} rm -rf /tmp/db_restore_{{ _db_name }}
         {% endif %}
         echo "[db_restore] Done."
       environment:
         DB_PASSWORD: "{{ _db_password | default('') }}"
       register: _db_restore_result
       become: true
-      no_log: "{{ not (_db_is_influxdb | default(false) | bool) and (_no_log | default(true) | bool) }}"
+      no_log: "{{ _no_log | default(true) | bool }}"
   rescue:
     - ansible.builtin.fail:
         msg: "Restore database '{{ _db_target_name | default(_db_name) }}' failed. Re-run with -e debug_no_log=yes for details."
