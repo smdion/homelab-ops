@@ -221,7 +221,9 @@ vm_definitions:
   # baseline), so heavy runs stay off dev, which also runs prod Ledgr. No desktop, no Docker,
   # no secrets: the repo and its private .scratch docs are synced from dev. Disposable —
   # rebuild from this definition. Node pinned to the Ledgr Dockerfile, pnpm to package.json.
-  ledgr-test:
+  # Anchored as &ledgr_runner: ledgr-test2 merges every field and overrides the per-VM ones,
+  # so the two runners cannot drift (cores, memory, CPU type, Node/pnpm, apt packages).
+  ledgr-test: &ledgr_runner
     beszel: { agent: none }
     vm_id: 902
     vm_name: ledgr-test
@@ -276,6 +278,25 @@ vm_definitions:
       - xfonts-cyrillic
       - postgresql-16
     disabled_services: [postgresql, postgresql@16-main]
+
+  # ledgr-test2 — second Ledgr test runner on the main cluster (owner 2026-12-01). Same build as
+  # ledgr-test via the merge below; only the per-VM fields differ. VMID/IP from the reserved
+  # expansion range (VMID 2xx -> 10.10.10.2x). Disk on Ceph (replicated), but NOT an HA resource
+  # (owner 2026-12-01; no ha_definitions entry), so it stays on defiance: onboot brings it back
+  # after the Monday node reboot, and low cpu units let HA guests win under contention.
+  # Excluded from the production pool / PBS via pve_pool_exclude_vmids (disposable, rebuilt from IaC).
+  ledgr-test2:
+    <<: *ledgr_runner
+    vm_id: 200
+    vm_name: ledgr-test2
+    vm_mac: "02:00:00:00:02:00"         # static MAC — stable Unifi device identity; encodes VMID 200
+    vm_hostname: "ledgr-test2.{{ vault_vm_search_domain }}"
+    vm_ip: "10.10.10.20"               # expansion range (.2x) — derived from VMID scheme (200 → .20)
+    vm_disk_gb: 40                     # owner 2026-12-01: 40 GB keeps Ceph under ~80 % if it fills (ledgr-test uses ~30 GB); thin RBD (x3 raw)
+    pve_storage: "replicated"          # Ceph RBD, the cluster default — overrides the local-lvm merged from ledgr-test
+    pve_target_node: "defiance"
+    vm_onboot: true                    # not HA: restart after the Monday node reboot
+    vm_cpu_units: 50                   # below the default 100, so HA guests on defiance win under contention
 
   # Hosted desktop VMs — VNC-only access through Guacamole + Authentik groups.
   # Not provisioned via build_ubuntu.yaml (manually created in Proxmox).
@@ -372,6 +393,10 @@ vm_definitions:
 #                                        # if pve_args is also defined, -vnc is appended to it
 #   pve_args: "-cpu host"                # raw QEMU args — applied via PVE API during provisioning
 #                                        # prefer vnc_display over pve_args for VNC-only use cases
+#   vm_onboot: true                      # Proxmox onboot — start the VM when its node boots. Set it on non-HA
+#                                        # cluster VMs (node reboots only migrate HA guests); unset = left as is
+#   vm_cpu_units: 50                     # Proxmox cpuunits (CPU weight, default 100) — lower = yields under
+#                                        # contention; unset = left as is
 #
 #   guacamole:                           # metadata for maintain_guacamole.yaml auto-discovery
 #     name: "Display Name"              # connection name in Guacamole UI
