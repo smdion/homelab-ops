@@ -8,7 +8,8 @@
 # re-resolves the wgclt2 endpoint when its handshake goes stale.
 #
 # The CT is a managed host like the VMs:
-#   Play 1 (sentinel)  host bridge, the CT (create, pinned MACs, nesting, start), and the bootstrap that needs
+#   Play 1 (sentinel)  host bridge, the CT (create, pinned MACs, nesting, start), its weekly PBS backup job (created
+#                      only when missing: host_definitions.bgw_syslog.backup), and the bootstrap that needs
 #                      `pct exec` because nothing else can reach a fresh CT: sudo, the ansible user with the vault
 #                      SSH key, passwordless sudo
 #   Play 2 (the CT)    over SSH as ansible, like any host: tasks/ssh_hardening.yaml (incl. the CrowdSec SSH log
@@ -180,6 +181,26 @@
       retries: 12
       delay: 5
       changed_when: false
+
+    # === Backup: the weekly PBS job the owner set up (host_definitions.bgw_syslog.backup). Created only when no job
+    # covers the CT; an existing job is never changed here (template 148 reports a different one). ===
+    - name: Find the vzdump jobs on the node
+      ansible.builtin.command: pvesh get /cluster/backup --output-format json
+      register: _backup_jobs
+      changed_when: false
+      check_mode: false
+
+    - name: Create the CT's backup job (none covers it)
+      vars:
+        _bk: "{{ (host_definitions.bgw_syslog.backup | default({})).pbs | default({}) }}"
+      ansible.builtin.command: >-
+        pvesh create /cluster/backup --vmid {{ bgw_ct_vmid }} --schedule "{{ _bk.schedule }}" --storage {{ _bk.storage }}
+        --mode snapshot --enabled 1 --notes-template "{{ '{{guestname}}' }}"
+      when:
+        - _bk | length > 0
+        - >-
+          _backup_jobs.stdout | from_json | selectattr('vmid', 'defined')
+          | selectattr('vmid', 'search', '(^|,)' ~ bgw_ct_vmid ~ '(,|$)') | list | length == 0
 
     # === Bootstrap: the one part that needs pct exec (a fresh CT has no user that SSH could log in as) ===
     - name: Install the packages SSH management needs (openssh-server, sudo, python3)

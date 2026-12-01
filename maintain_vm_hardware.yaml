@@ -1,6 +1,6 @@
 ---
 # Category: Maintain
-# Schedule: none
+# Schedule: weekly (report only)
 # Make existing cluster VMs match the hardware in vars/definitions/vm_definitions.yaml: vm_cores, vm_sockets (default 1)
 # and vm_memory_mb, plus the CPU type (vm_cpu_type) on VMs whose definition sets it. Report-only by default (prints drift,
 # changes nothing). Runs through the Proxmox API.
@@ -21,12 +21,24 @@
 # pending changes) and the play waits until the pending change is gone. HA-managed VMs stay HA resources throughout.
 #
 # Optional extra vars:
-#   hw_vm_names=amp,core   — vm_definitions keys to process (comma list or YAML list). Required with hw_apply.
+#   hw_vm_names=amp,core   — vm_definitions keys (or host_definitions keys of LXC guests, e.g. bgw_syslog) to process
+#                            (comma list or YAML list). Required with hw_apply.
 #   hw_apply=true          — write drifted values to the VM config (pending until restart)
 #   hw_restart=true        — with hw_apply: also restart running VMs that have a pending hardware change
 #
+# LXC guests (Play 2): every host_definitions entry with an `lxc: { node, config, spec_var }` block (the bgw-syslog CT)
+# has its live `pct config` (read through the node's API, also while the CT is stopped) compared with the spec in its
+# vars/configs file: cores, memory, swap, rootfs storage + size, each netN (name, bridge, MAC, IP, gateway), onboot,
+# hostname, nameserver, unprivileged, features; plus, when the definition has `backup: { pbs: {schedule, storage} }`,
+# a vzdump job on the node that covers the CT with that schedule and storage. Each CT gets a maintenance row
+# ("LXC Config" / "Drift"): warning with a Discord alert while anything differs (Needs Attention), success once it
+# matches. With hw_apply and its key in hw_vm_names, cores/memory/swap/onboot/hostname/nameserver are written (an LXC
+# takes them at once; hostname/nameserver at the next start). rootfs, NICs, flags and the backup job stay report-only:
+# the build (template 134) owns the NICs and the backup job, a disk move or resize is a manual decision.
+# Scheduled weekly (Sunday 05:30), report only.
+#
 # Usage:
-#   ansible-playbook maintain_vm_hardware.yaml                                        # report drift for every cluster VM
+#   ansible-playbook maintain_vm_hardware.yaml                                        # report drift for every cluster VM + CT
 #   ansible-playbook maintain_vm_hardware.yaml -e hw_vm_names=amp -e hw_apply=true     # write, restart later
 #   ansible-playbook maintain_vm_hardware.yaml -e hw_vm_names=amp -e hw_apply=true -e hw_restart=true
 #
@@ -350,3 +362,270 @@
           ansible.builtin.fail:
             msg: "VM hardware maintenance failed — see notification for details"
           when: maintenance_failed
+
+# ═══════════════════════════════════════════════════════════════════
+# LXC guests — live `pct config` (+ backup job) vs the spec in their vars/configs file. Report only unless hw_apply.
+# ═══════════════════════════════════════════════════════════════════
+- name: Report LXC guest config drift
+  hosts: localhost
+  gather_facts: true
+  gather_subset: ['!all', 'date_time']
+  vars_files:
+    - vars/secrets.yaml
+    - vars/configs/proxmox.yaml
+    - vars/definitions/host_definitions.yaml
+    - vars/definitions/pve_definitions.yaml
+    - vars/configs/semaphore_check.yaml
+  vars:
+    hw_apply: false
+    hw_vm_names: []
+    maintenance_name: "LXC Config"
+    maintenance_type: "Servers"
+    maintenance_subtype: "Drift"
+    # Written with hw_apply (an LXC applies them at once; hostname/nameserver at the next start). The rest is report-only.
+    _lxc_apply_keys: [cores, memory, swap, onboot, hostname, nameserver]
+    _lxc_net_keys: [name, bridge, hwaddr, ip, gw]
+
+  pre_tasks:
+    - name: Run standard pre-flight assertions
+      ansible.builtin.include_tasks: tasks/pre_task_assertions.yaml
+      vars:
+        pre_playbook: "maintain_vm_hardware.yaml"
+        pre_hostname: "{{ controller_fqdn }}"
+
+  tasks:
+    - name: Initialize state
+      ansible.builtin.set_fact:
+        maintenance_failed: false
+        _lxc_plan: []
+        _lxc_names: "{{ (hw_vm_names.split(',') if hw_vm_names is string else hw_vm_names) | map('trim') | reject('equalto', '') | list }}"
+        _lxc_defs: >-
+          {{ host_definitions | dict2items | selectattr('value', 'mapping') | selectattr('value.lxc', 'defined') | list }}
+
+    - name: Filter the LXC guests by hw_vm_names
+      ansible.builtin.set_fact:
+        _lxc_defs: "{{ _lxc_defs | selectattr('key', 'in', _lxc_names) | list if _lxc_names | length > 0 else _lxc_defs }}"
+
+    - name: Check, report and log LXC guests
+      when: _lxc_defs | length > 0
+      block:
+        # Top-level, so the specs' own templates ({{ bgw_ct_vmid }}) resolve
+        - name: Load the config files that hold the CT specs
+          ansible.builtin.include_vars:
+            file: "{{ playbook_dir }}/vars/configs/{{ item }}.yaml"
+          loop: "{{ _lxc_defs | map(attribute='value.lxc.config') | unique | list }}"
+
+        - name: Resolve each CT (spec, node API, inventory name)
+          ansible.builtin.set_fact:
+            _lxc_targets: >-
+              {%- set out = [] -%}
+              {%- for e in _lxc_defs -%}
+                {%- set l = e.value.lxc -%}
+                {%- set n = pve_definitions[l.node] | default({}) -%}
+                {%- set sa = n.standalone | default(false) | bool -%}
+                {%- set spec = lookup('vars', l.spec_var) -%}
+                {%- set short = (e.value.vm_hostname | default(e.key, true) | string).split('.')[0] -%}
+                {%- set _ = out.append({'name': e.key, 'node': l.node, 'vmid': spec.vmid | int, 'spec': spec,
+                      'backup': (e.value.backup | default({})).pbs | default({}),
+                      'host': groups['all'] | select('match', '^' ~ short ~ '([.]|$)') | first | default(e.value.vm_hostname | default(e.key)),
+                      'base': 'https://' ~ (n.api_host if sa else vault_pve_api_host) ~ ':' ~ pve_api_port ~ '/api2/json',
+                      'auth': 'PVEAPIToken=' ~ ((n.api_user ~ '!' ~ n.api_token_id ~ '=' ~ n.api_token_secret) if sa
+                              else (vault_pve_api_user ~ '!' ~ vault_pve_api_token_id ~ '=' ~ vault_pve_api_token_secret))}) -%}
+              {%- endfor -%}
+              {{ out | to_json }}
+          no_log: "{{ _no_log }}"
+
+        - name: Normalise the target list
+          ansible.builtin.set_fact:
+            _lxc_targets: "{{ _lxc_targets if _lxc_targets is not string else _lxc_targets | from_json }}"
+          no_log: "{{ _no_log }}"
+
+        - name: Read each CT's config (works while it is stopped)
+          ansible.builtin.uri:
+            url: "{{ item.base }}/nodes/{{ item.node }}/lxc/{{ item.vmid }}/config"
+            method: GET
+            headers:
+              Authorization: "{{ item.auth }}"
+            validate_certs: false
+          register: _lxc_cfg
+          check_mode: false
+          loop: "{{ _lxc_targets }}"
+          loop_control:
+            label: "{{ item.name }} (CT {{ item.vmid }})"
+          no_log: "{{ _no_log }}"
+
+        - name: Read the backup jobs of each CT's node
+          ansible.builtin.uri:
+            url: "{{ item.base }}/cluster/backup"
+            method: GET
+            headers:
+              Authorization: "{{ item.auth }}"
+            validate_certs: false
+          register: _lxc_jobs
+          check_mode: false
+          loop: "{{ _lxc_targets }}"
+          loop_control:
+            label: "{{ item.name }} ({{ item.node }})"
+          no_log: "{{ _no_log }}"
+
+        # rootfs: spec "<storage>:<GB>" (pct create form) vs live "<storage>:vm-<id>-disk-0,size=<N>G".
+        # netN: compared key by key (name, bridge, hwaddr case-insensitive, ip, gw); type=veth and other extras ignored.
+        - name: Compute drift
+          ansible.builtin.set_fact:
+            _lxc_plan: >-
+              {%- set out = [] -%}
+              {%- for t in _lxc_targets -%}
+                {%- set cfg = (_lxc_cfg.results | selectattr('item.name', 'equalto', t.name) | first).json.data -%}
+                {%- set jobs = (_lxc_jobs.results | selectattr('item.name', 'equalto', t.name) | first).json.data | default([]) -%}
+                {%- set drift = [] -%}
+                {%- set fix = {} -%}
+                {%- for k, want in t.spec.items() if k != 'vmid' -%}
+                  {%- set have = cfg[k] | default('') | string -%}
+                  {%- if k == 'rootfs' -%}
+                    {%- set ws = (want | string).split(':')[0] -%}
+                    {%- set wsize = (want | string).split(':')[1] | default('') | regex_replace('[^0-9]', '') -%}
+                    {%- set hs = have.split(':')[0] -%}
+                    {%- set hsize = have | regex_search('size=([0-9]+)G', '\\1') | default([''], true) | first -%}
+                    {%- if ws != hs or wsize != hsize -%}
+                      {%- set _ = drift.append('rootfs: ' ~ hs ~ ' ' ~ (hsize or '?') ~ 'G -> ' ~ ws ~ ' ' ~ wsize ~ 'G') -%}
+                    {%- endif -%}
+                  {%- elif k is match('^net[0-9]+$') -%}
+                    {%- set wd = {} -%}{%- set hd = {} -%}
+                    {%- for kv in (want | string).split(',') if '=' in kv -%}{%- set _ = wd.update({kv.split('=')[0]: kv.split('=', 1)[1]}) -%}{%- endfor -%}
+                    {%- for kv in have.split(',') if '=' in kv -%}{%- set _ = hd.update({kv.split('=')[0]: kv.split('=', 1)[1]}) -%}{%- endfor -%}
+                    {%- for nk in _lxc_net_keys if (wd[nk] | default('') | lower) != (hd[nk] | default('') | lower) -%}
+                      {%- set _ = drift.append(k ~ '.' ~ nk ~ ': ' ~ (hd[nk] | default('(unset)')) ~ ' -> ' ~ (wd[nk] | default('(unset)'))) -%}
+                    {%- endfor -%}
+                  {%- elif have != (want | string) -%}
+                    {%- set _ = drift.append(k ~ ': ' ~ (have or '(unset)') ~ ' -> ' ~ want) -%}
+                    {%- if k in _lxc_apply_keys -%}{%- set _ = fix.update({k: want | string}) -%}{%- endif -%}
+                  {%- endif -%}
+                {%- endfor -%}
+                {#- Backup job: one vzdump job on the node whose vmid list holds the CT, with the defined schedule + storage -#}
+                {%- if t.backup -%}
+                  {%- set covering = jobs | selectattr('vmid', 'defined') | selectattr('vmid', 'search', '(^|,)' ~ t.vmid ~ '(,|$)') | list -%}
+                  {%- if covering | length == 0 -%}
+                    {%- set _ = drift.append('backup: no vzdump job covers CT ' ~ t.vmid ~ ' (want ' ~ t.backup.schedule ~ ' to ' ~ t.backup.storage ~ '; run the build)') -%}
+                  {%- elif covering | selectattr('schedule', 'equalto', t.backup.schedule) | selectattr('storage', 'equalto', t.backup.storage)
+                           | selectattr('enabled', 'defined') | selectattr('enabled', 'equalto', 1) | list | length == 0 -%}
+                    {%- set _ = drift.append('backup: job ' ~ (covering | map(attribute='id') | join(',')) ~ ' is '
+                          ~ (covering | map(attribute='schedule') | join(',')) ~ ' to ' ~ (covering | map(attribute='storage') | join(','))
+                          ~ ', enabled ' ~ (covering | map(attribute='enabled', default='?') | join(',')) ~ ' (want ' ~ t.backup.schedule ~ ' to ' ~ t.backup.storage ~ ', enabled)') -%}
+                  {%- endif -%}
+                {%- endif -%}
+                {%- set _ = out.append({'name': t.name, 'host': t.host, 'node': t.node, 'vmid': t.vmid, 'base': t.base, 'auth': t.auth,
+                      'drift': drift, 'fix': fix}) -%}
+              {%- endfor -%}
+              {{ out | to_json }}
+          no_log: "{{ _no_log }}"
+
+        - name: Normalise the plan
+          ansible.builtin.set_fact:
+            _lxc_plan: "{{ _lxc_plan if _lxc_plan is not string else _lxc_plan | from_json }}"
+          no_log: "{{ _no_log }}"
+
+        - name: Report
+          ansible.builtin.debug:
+            msg: |
+              === LXC CONFIG — spec vs live pct config ({{ 'APPLY ' ~ _lxc_apply_keys | join('/') if hw_apply | bool else 'report only' }}) ===
+              {% for p in _lxc_plan %}
+              CT {{ p.vmid }} {{ p.name }} on {{ p.node }}: {{ 'ok' if not p.drift else p.drift | length ~ ' difference(s)' }}
+              {% for d in p.drift %}
+                - {{ d }}
+              {% endfor %}
+              {% endfor %}
+
+        - name: Refuse to write without an explicit guest list
+          ansible.builtin.assert:
+            that: _lxc_names | length > 0
+            fail_msg: "hw_apply needs hw_vm_names (e.g. -e hw_vm_names=bgw_syslog) so a run never touches every guest"
+            quiet: true
+          when: hw_apply | bool
+
+        - name: Write the drifted settings an LXC takes at once
+          ansible.builtin.uri:
+            url: "{{ item.base }}/nodes/{{ item.node }}/lxc/{{ item.vmid }}/config"
+            method: PUT
+            headers:
+              Authorization: "{{ item.auth }}"
+            body_format: form-urlencoded
+            body: "{{ item.fix }}"
+            validate_certs: false
+          loop: "{{ _lxc_plan | selectattr('fix') | list }}"
+          loop_control:
+            label: "{{ item.name }} {{ item.fix }}"
+          when: hw_apply | bool
+          register: _lxc_written
+          no_log: "{{ _no_log }}"
+
+        # What is still different after this run (written keys are no longer drift)
+        - name: Work out the drift left after this run
+          ansible.builtin.set_fact:
+            _lxc_left: >-
+              {%- set out = [] -%}
+              {%- for p in _lxc_plan -%}
+                {%- set written = p.fix.keys() | list if (hw_apply | bool) else [] -%}
+                {%- set _ = out.append(p | combine({'left': p.drift | reject('match', '^(' ~ (written | join('|') or '-') ~ '):') | list})) -%}
+              {%- endfor -%}
+              {{ out | to_json }}
+          no_log: "{{ _no_log }}"
+
+        - name: Normalise the remaining drift
+          ansible.builtin.set_fact:
+            _lxc_left: "{{ _lxc_left if _lxc_left is not string else _lxc_left | from_json }}"
+          no_log: "{{ _no_log }}"
+
+        # Coverage rule: the warning is recorded (maintenance row, Needs Attention), not only sent to Discord
+        - name: Alert on config drift
+          ansible.builtin.include_tasks: tasks/notify.yaml
+          loop: "{{ _lxc_left | selectattr('left') | list }}"
+          loop_control:
+            loop_var: _lxc_item
+            label: "{{ _lxc_item.name }}"
+          vars:
+            discord_name: "{{ maintenance_name }}"
+            discord_operation: "{{ maintenance_subtype }}"
+            discord_status: "warning"
+            discord_detail: "CT {{ _lxc_item.vmid }} on {{ _lxc_item.node }} differs from its definition ({{ _lxc_item.left | length }})"
+            discord_color: "{{ discord_color_warning }}"
+            discord_author: "{{ _lxc_item.host }}"
+            discord_fields:
+              - name: "⚠️ Drift"
+                value: "{{ _lxc_item.left | join('\n') | truncate(1000) }}"
+              - name: "Fix"
+                value: >-
+                  maintain_vm_hardware.yaml -e hw_vm_names={{ _lxc_item.name }} -e hw_apply=true
+                  (cores/memory/swap/onboot/hostname/nameserver); NICs and the backup job: rerun the build; disk: by hand
+
+        - name: Log each CT's drift state
+          ansible.builtin.include_tasks: tasks/log_mariadb.yaml
+          loop: "{{ _lxc_left }}"
+          loop_control:
+            loop_var: _lxc_item
+            label: "{{ _lxc_item.name }}"
+          vars:
+            log_table: maintenance
+            log_application: "{{ maintenance_name }}"
+            log_hostname: "{{ _lxc_item.host }}"
+            log_type: "{{ maintenance_type }}"
+            log_subtype: "{{ maintenance_subtype }}"
+            log_status: "{{ 'warning' if _lxc_item.left else 'success' }}"
+
+      rescue:
+        - name: Set maintenance failed
+          ansible.builtin.set_fact:
+            maintenance_failed: true
+
+        - name: Alert on failure
+          ansible.builtin.include_tasks: tasks/notify.yaml
+          vars:
+            discord_name: "{{ maintenance_name }}"
+            discord_operation: "{{ maintenance_subtype }}"
+            discord_status: "failed"
+            discord_detail: "check Semaphore logs: {{ ansible_failed_result.msg | default('see the task log') | truncate(200) }}"
+            discord_color: "{{ discord_color_failure }}"
+            discord_author: "{{ controller_fqdn }}"
+
+        - name: Fail play
+          ansible.builtin.fail:
+            msg: "LXC config drift check failed — see notification for details"

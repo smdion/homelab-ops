@@ -29,7 +29,9 @@
 #   inventory_groups — inventory.yaml groups the host must be in (tasks/inventory_coverage.yaml, maintain_health
 #                    CHECK 36). Opt-in here; matched on the vm_hostname short name.
 #   lxc            — an LXC guest: { node: <PVE node>, config: <vars/configs file>, spec_var: <its pct config dict> }.
-#                    A stopped CT is reported parked (tasks/parked_hosts.yaml).
+#                    A stopped CT is reported parked (tasks/parked_hosts.yaml); template 148 reports drift
+#                    against the spec (maintain_vm_hardware.yaml, LXC play).
+#   backup         — (LXC guests) { pbs: { schedule, storage } }: the node's vzdump job that must cover the CT.
 #   unraid_containers — (unRAID docker_run hosts) web-UI containers expected to be running.
 #                    deploy_homepage_config.yaml alerts when one is missing/stopped or when
 #                    an undeclared container with a UI appears. Alert-only; never alters output.
@@ -732,6 +734,12 @@ host_definitions:
     inventory_groups: [debian]
     # The CT itself: its PVE node and the vars/configs file + variable that hold its `pct config` (bgw_ct_config).
     lxc: { node: sentinel, config: bgw_syslog, spec_var: bgw_ct_config }
+    # Backup: a weekly PBS snapshot by Sentinel's own vzdump job (Sentinel is standalone, so the cluster's pool jobs
+    # never see it). The owner created the job by hand after the 2026-09-11 reinstall lost the CT with no backup; it
+    # has run every Sunday since (8 snapshots on 2026-12-01). It keeps the 8 weeks of BGW logs and 60 days of UDMP
+    # CSVs recoverable; retention is the PBS datastore prune job. build_bgw_syslog.yaml recreates the job if it is
+    # missing (never changes an existing one); template 148 reports a missing or different job.
+    backup: { pbs: { schedule: "sun 01:00", storage: pbs } }
     # address: no proxy/upstream entry to derive it from.
     beszel: { agent: binary, name: bgw-syslog, address: "10.10.10.61" }
     # UniFi client record (tasks/unifi_client_sync.yaml): MAC and IP are read from build_bgw_syslog's own config, never
