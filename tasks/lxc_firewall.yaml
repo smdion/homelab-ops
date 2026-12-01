@@ -1,0 +1,79 @@
+---
+# Proxmox firewall for one LXC guest, applied on its PVE node (include from a play on that node, become: true).
+# Used by build_bgw_syslog.yaml, both when it builds the CT and, while the CT is parked, on its own: it never starts
+# the CT (pvesh, a file in /etc/pve and `pct set` all work on a stopped CT).
+#
+# Guest rules only take effect with the datacenter firewall on, and turning that on also turns on the NODE firewall by
+# default (input DROP except SSH/8006 from the local network: it would e.g. cut the Beszel hub off the node's own
+# agent). So, in this order: the node firewall is pinned off, each NIC gets firewall=1, the CT's own firewall file is
+# written, and only then is the datacenter switch turned on. On a standalone node (Sentinel) the "datacenter"
+# (/etc/pve/firewall/cluster.fw) is that node alone; guests without an enabled firewall of their own are unaffected.
+#
+# Expects: _fw_vmid, _fw_node (PVE node name), _fw_spec ({enable, policy_in, policy_out, rules: [{type, action, iface,
+#   source, proto, dport, comment}]}), _fw_nets ({net0: "<pct net string with firewall=1>", ...}), _fw_stage (a path
+#   prefix for the rendered file).
+# Sets: _fw_changed (list of what changed)
+
+- name: Read the node firewall options
+  ansible.builtin.command: pvesh get /nodes/{{ _fw_node }}/firewall/options --output-format json
+  register: _fw_node_opts
+  changed_when: false
+  check_mode: false
+
+- name: Keep the node firewall off (only the guest is filtered)
+  ansible.builtin.command: pvesh set /nodes/{{ _fw_node }}/firewall/options --enable 0
+  when: (_fw_node_opts.stdout | from_json).enable | default(1) | int != 0
+  register: _fw_node_set
+
+# On a running CT, pct set re-plugs the NIC: a second or two without network
+- name: Put each NIC through the firewall (firewall=1)
+  ansible.builtin.shell: |
+    pct config {{ _fw_vmid }} | grep -q '^{{ item.key }}:.*firewall=1' && echo ok && exit 0
+    pct set {{ _fw_vmid }} --{{ item.key }} {{ item.value }} && echo set
+  loop: "{{ _fw_nets | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  register: _fw_nics
+  changed_when: "'set' in _fw_nics.stdout | default('')"
+
+- name: Render the guest firewall file
+  ansible.builtin.template:
+    src: templates/lxc_firewall.fw.j2
+    dest: "{{ _fw_stage }}-{{ _fw_vmid }}.fw"
+    mode: "0600"
+  changed_when: false
+
+# /etc/pve is pmxcfs (no chmod/chown), so copy the content with cp rather than writing it with the template module
+- name: Install the guest firewall file when it differs
+  ansible.builtin.shell: |
+    cmp -s {{ _fw_stage }}-{{ _fw_vmid }}.fw /etc/pve/firewall/{{ _fw_vmid }}.fw && echo same && exit 0
+    cp {{ _fw_stage }}-{{ _fw_vmid }}.fw /etc/pve/firewall/{{ _fw_vmid }}.fw && echo written
+  register: _fw_file
+  changed_when: "'written' in _fw_file.stdout | default('')"
+
+- name: Remove the rendered file
+  ansible.builtin.file:
+    path: "{{ _fw_stage }}-{{ _fw_vmid }}.fw"
+    state: absent
+  changed_when: false
+
+- name: Read the datacenter firewall options
+  ansible.builtin.command: pvesh get /cluster/firewall/options --output-format json
+  register: _fw_dc_opts
+  changed_when: false
+  check_mode: false
+
+- name: Turn the datacenter firewall on (needed for guest rules; the node firewall stays off)
+  ansible.builtin.command: pvesh set /cluster/firewall/options --enable 1
+  when:
+    - _fw_spec.enable | int == 1
+    - (_fw_dc_opts.stdout | from_json).enable | default(0) | int != 1
+  register: _fw_dc_set
+
+- name: Note what changed
+  ansible.builtin.set_fact:
+    _fw_changed: >-
+      {{ (['node firewall pinned off'] if _fw_node_set is changed else [])
+         + (['NIC firewall=1'] if _fw_nics is changed else [])
+         + (['guest rules written'] if _fw_file is changed else [])
+         + (['datacenter firewall on'] if _fw_dc_set is changed else []) }}
