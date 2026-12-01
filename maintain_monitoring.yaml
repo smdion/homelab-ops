@@ -10,6 +10,12 @@
 # Read-only equivalents: deploy_beszel_monitoring.yaml / deploy_dozzle_hub.yaml (report-only by default);
 # maintain_health CHECK 32 / 33 alert on drift twice daily.
 # Deleting stale Beszel systems is NOT done here — that stays an explicit `beszel_prune=true` run.
+# Also checks the UniFi client records (fixed IP + local DNS record keyed by each VM's vm_mac, tasks/unifi_client_sync.yaml)
+# REPORT ONLY: drift = Discord warning + a `maintenance` warning row (Needs Attention); an API error fails the run.
+#
+# Optional extra vars:
+#   unifi_apply=true        also write the UniFi client records (create / fix drifted fields; never a CONFLICT entry)
+#   unifi_vm_names=a,b      limit the UniFi part to these vm_definitions keys
 #
 # Design: homelab-docs tasks/beszel-iac.md, tasks/dozzle-iac.md
 
@@ -23,6 +29,7 @@
     - vars/definitions/host_definitions.yaml
     - vars/definitions/vip_definitions.yaml
     - vars/configs/beszel.yaml
+    - vars/configs/semaphore_check.yaml     # health_unifi_network_url (UniFi client records)
   vars:
     _mon_failures: []
   tasks:
@@ -52,6 +59,53 @@
         - name: Remember the Dozzle failure
           ansible.builtin.set_fact:
             _mon_failures: "{{ _mon_failures + ['Dozzle: ' ~ (ansible_failed_result.msg | default('failed'))] }}"
+
+    # UniFi client records (fixed IP + local DNS record per VM MAC) — REPORT ONLY unless the run passes
+    # -e unifi_apply=true (optionally -e unifi_vm_names=a,b); the build hook writes per VM on its own. Drift left after
+    # the run = Discord warning + a maintenance warning row (UniFi / Client Drift), so it stays on Needs Attention until a
+    # later run finds none. CONFLICT entries (IP/DNS name held by another MAC) are never written: fix them by hand.
+    - name: Check UniFi client records
+      block:
+        - name: Compare UniFi client records with the definitions (report only unless unifi_apply=true)
+          ansible.builtin.include_tasks: tasks/unifi_client_sync.yaml
+
+        - name: Warn on Discord about UniFi client drift
+          ansible.builtin.include_tasks: tasks/notify.yaml
+          when:
+            - _unifi_sync.drift | length > 0
+            - _is_semaphore | default(false)
+          vars:
+            discord_name: "UniFi"
+            discord_operation: "Client Drift"
+            discord_status: "partial"
+            discord_detail: "{{ _unifi_sync.drift | length }} VM(s) differ from the definitions"
+            discord_color: "{{ discord_color_warning }}"
+            discord_url: "{{ semaphore_ext_url | default('') }}"
+            discord_author: "{{ controller_fqdn | default('controller') }}"
+            discord_fields:
+              - name: "⚠️ Drift"
+                value: "{{ (_unifi_sync['items'] | selectattr('key', 'in', _unifi_sync.drift) | map(attribute='action') | zip(_unifi_sync.drift) | map('join', ' ') | join('\n')) | truncate(1000) }}"
+                inline: false
+              - name: "Detail"
+                value: "CREATE/UPDATE: run Maintain — Monitoring [Sync] with -e unifi_apply=true (optionally -e unifi_vm_names=<vm>). CONFLICT: the IP or DNS name belongs to another MAC; fix the definition or the UniFi record by hand."
+                inline: false
+
+        - name: Log the UniFi client drift result
+          ansible.builtin.include_tasks: tasks/log_mariadb.yaml
+          when:
+            - not (_unifi_sync.skipped | default(false))
+            - not ansible_check_mode
+          vars:
+            log_table: maintenance
+            log_application: "UniFi"
+            log_hostname: "{{ controller_fqdn }}"
+            log_type: "Appliances"
+            log_subtype: "Client Drift"
+            log_status: "{{ 'warning' if _unifi_sync.drift | length > 0 else 'success' }}"
+      rescue:
+        - name: Remember the UniFi failure
+          ansible.builtin.set_fact:
+            _mon_failures: "{{ _mon_failures + ['UniFi: ' ~ (ansible_failed_result.msg | default('failed'))] }}"
 
     - name: Report monitoring sync failures on Discord
       ansible.builtin.include_tasks: tasks/notify.yaml

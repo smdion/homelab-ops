@@ -248,6 +248,16 @@
             - retire_apply | bool
             - _guac.name is defined
 
+        # ── UniFi: the client record (keyed by MAC) loses its fixed IP + local DNS record; the record itself stays (UniFi
+        # keeps client history). Report only without retire_apply. tasks/unifi_client_sync.yaml (clear mode).
+        - name: Clear the VM's UniFi fixed IP and DNS record
+          ansible.builtin.include_tasks: tasks/unifi_client_sync.yaml
+          vars:
+            _unifi_clear: true
+            _unifi_write: "{{ retire_apply | bool }}"
+            unifi_vm_names: ["{{ vm_name }}"]
+          when: _vm.vm_mac is defined
+
         - name: Checklist for what a run cannot remove
           ansible.builtin.debug:
             msg: |
@@ -255,7 +265,10 @@
                 * remove the {{ vm_name }} entry from vars/definitions/vm_definitions.yaml (and any ha_definitions / registry template)
                 * remove its Semaphore template from vars/configs/semaphore_templates.yaml, then run Deploy — Semaphore [Templates] with semaphore_prune=true
                 * remove vault keys vault_{{ vm_name }}_* from vars/secrets.yaml (ansible-vault edit)
-                * regenerate docs; check UniFi (fixed IP / client for MAC {{ _vm.vm_mac | default('-') }}), DNS and the Authentik group(s) by hand
+                * regenerate docs; check the Authentik group(s) by hand
+                * UniFi fixed IP + DNS record (MAC {{ _vm.vm_mac | default('-') }}): {{
+                    ((_unifi_sync | default({}))['items'] | default([]) | map(attribute='action') | first | default('no vm_mac/vm_ip — nothing managed'))
+                    ~ (' (applied)' if (_unifi_sync | default({})).applied | default([]) | length > 0 else (' (report only)' if not (retire_apply | bool) else '')) }}
                 * PBS backups: {{ 'deleted' if (retire_apply | bool and retire_backups == 'delete') else 'still present' }}
 
       rescue:
