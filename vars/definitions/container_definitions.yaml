@@ -1764,7 +1764,8 @@ container_definitions:
     # see github.com/ZoeyVid/NPMplus/discussions/2400), and after working around that,
     # nginx config generation for multiple other proxy hosts also failed ("unknown lan-ip
     # variable", fastcgi buffer size errors) — broader incompatibility than one cert. Restored
-    # from the pre-migration snapshot (/opt/npm.pre-npmplus-backup on vps). Do not re-attempt
+    # from the pre-migration snapshot (/opt/npm.pre-npmplus-backup on vps; that snapshot and
+    # /opt/npm.broken-npmplus-attempt were deleted 2026-12-01). Do not re-attempt
     # without solving the route53 cert handling AND the nginx-config-generation failures first.
     image: "docker.io/jc21/nginx-proxy-manager"
     tag: "latest"
@@ -2038,6 +2039,28 @@ container_definitions:
         timeout: "10s"
         retries: 3
         start_period: "30s"
+  watchtower:
+    # Auto-updates every container on the VPS (all `latest`) daily at 03:00 Chicago time and deletes the old images.
+    # It ran unmanaged until 2026-12-01, from a hand-made /opt/docker-compose.yaml that no longer exists; same
+    # settings here. Notifications are off: its Discord webhook was dead (404), and Discord alerts use the
+    # tasks/notify.yaml embed style. Beszel and Dozzle watch these containers.
+    image: "containrrr/watchtower"
+    tag: "latest"
+    stack: vpn
+    env:
+      WATCHTOWER_SCHEDULE: "0 0 3 * * *"        # 6-field cron (seconds first)
+      WATCHTOWER_CLEANUP: "true"
+      WATCHTOWER_INCLUDE_STOPPED: "true"
+      WATCHTOWER_REVIVE_STOPPED: "false"
+    compose:
+      base: baseenv
+      environment:
+        WATCHTOWER_SCHEDULE: "${WATCHTOWER_SCHEDULE}"
+        WATCHTOWER_CLEANUP: "${WATCHTOWER_CLEANUP}"
+        WATCHTOWER_INCLUDE_STOPPED: "${WATCHTOWER_INCLUDE_STOPPED}"
+        WATCHTOWER_REVIVE_STOPPED: "${WATCHTOWER_REVIVE_STOPPED}"
+      volumes:
+        - "/var/run/docker.sock:/var/run/docker.sock"
   wireguard:
     image: "lscr.io/linuxserver/wireguard"
     tag: "latest"
