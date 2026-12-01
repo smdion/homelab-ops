@@ -10,9 +10,9 @@
 #   local_dns_record_enabled  true
 #   local_dns_record          the VM's FQDN (vm_hostname)
 #
-#   desired.json  [{"key", "mac", "ip", "name", "dns"}, ...]
+#   desired.json  [{"key", "mac", "ip", "name", "dns", "skip"}, ...]   skip = unifi.manage: false (reported as SKIP)
 #
-#   default    report only — prints CREATE / UPDATE / OK / CONFLICT per VM, writes nothing
+#   default    report only — prints CREATE / UPDATE / OK / CONFLICT / SKIP per VM, writes nothing
 #   --apply    POST a new record (CREATE) or PUT only the drifted fields of an existing one (UPDATE)
 #   --clear    (retire) the desired entries' records lose fixed IP + DNS record: use_fixedip=false,
 #              local_dns_record_enabled=false, local_dns_record="" — reported as CLEAR / ABSENT / OK; with --apply, written
@@ -80,6 +80,11 @@ def plan(desired, users, networks, clear):
         mac = d["mac"].lower()
         rec = by_mac.get(mac)
         item = {"key": d["key"], "mac": mac, "name": d.get("name"), "action": "OK", "changes": {}}
+        if d.get("skip"):
+            # unifi.manage: false — listed for visibility, never compared, written or cleared (not drift)
+            item.update(action="SKIP", detail="unifi.manage: false")
+            items.append(item)
+            continue
         if clear:
             if rec is None:
                 item["action"] = "ABSENT"
@@ -162,7 +167,7 @@ def main():
             what = f" -> {it['changes']['name']} {it['changes']['fixed_ip']} {it['changes']['local_dns_record']} on {it.get('network')}"
         elif it["action"] in ("UPDATE", "CLEAR"):
             what = " " + ", ".join(f"{k}: {it.get('current', {}).get(k)!r} -> {v!r}" for k, v in it["changes"].items())
-        elif it["action"] == "CONFLICT":
+        elif it["action"] in ("CONFLICT", "SKIP"):
             what = " " + it["detail"]
         done = " (applied)" if it["key"] in applied else ""
         print(f"{it['action']:8} {it['key']} [{it['mac']}]{what}{done}", file=sys.stderr)
