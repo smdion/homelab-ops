@@ -7,12 +7,17 @@
 #   * its PBS backups (only with retire_backups=delete — recovery data is kept by default)
 #   * its protection flag (vm_protection), cleared just before the delete
 #   * its SSH known_hosts entries (name, FQDN, IP) on every health_check_groups host and the controller
+# An LXC guest (a host_definitions key with an `lxc:` block, e.g. bgw_syslog) is retired the same way through its
+# node's API (Play 2): protection cleared, the CT stopped and destroyed (purged from backup jobs, so its vzdump job goes
+# too), its PBS backups only with retire_backups=delete, its UniFi fixed IP + DNS record cleared, its known_hosts
+# entries removed, Beszel pruned on the next sync once the definition is gone; the checklist names its inventory
+# groups and the host-side pieces its build made (bgw-syslog: the vmbr_bgw bridge on Sentinel).
 # Report-only by default: prints exactly what exists and what would be removed. Nothing is changed without both
 # retire_apply=true and confirm=yes. The definition, registry template, vault keys and docs live in git/vault: the play prints
 # that checklist at the end (a run cannot edit its own definition).
 #
 # Required extra vars:
-#   vm_name                — key in vm_definitions (e.g. myvm)
+#   vm_name                — key in vm_definitions (e.g. myvm), or the host_definitions key of an LXC guest (bgw_syslog)
 #
 # Optional extra vars:
 #   retire_apply=true      — perform the removal (needs confirm=yes)
@@ -67,8 +72,14 @@
       ansible.builtin.set_fact:
         maintenance_failed: false
         _retired: []
+        # An LXC guest (host_definitions + lxc:) is retired by the next play instead
+        _retire_ct: >-
+          {{ vm_name is defined and vm_name not in vm_definitions
+             and (host_definitions[vm_name] | default({})).lxc is defined }}
 
-    - block:
+    - name: Retire the VM
+      when: not (_retire_ct | bool)
+      block:
         - name: Assert the request is valid
           ansible.builtin.assert:
             that:
@@ -78,7 +89,8 @@
               - (vm_definitions[vm_name].stacks | default([])) | length == 0 or (retire_force | default('')) == 'yes'
               - not (retire_apply | bool) or (confirm | default('')) == 'yes'
             fail_msg: >-
-              vm_name must be a vm_definitions key with a vm_id; VMs that run Docker stacks need -e retire_force=yes;
+              vm_name must be a vm_definitions key with a vm_id (or a host_definitions key with an lxc: block);
+              VMs that run Docker stacks need -e retire_force=yes;
               retire_apply=true needs -e confirm=yes.
             quiet: true
 
@@ -337,6 +349,273 @@
           when: maintenance_failed
 
 # ═══════════════════════════════════════════════════════════════════
+# LXC guest — the same retire for a CT (host_definitions entry with an lxc: block), through its node's API
+# ═══════════════════════════════════════════════════════════════════
+- name: Retire an LXC guest
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - vars/secrets.yaml
+    - vars/configs/proxmox.yaml
+    - vars/definitions/pve_definitions.yaml
+    - vars/definitions/vm_definitions.yaml
+    - vars/definitions/host_definitions.yaml
+    - vars/configs/semaphore_check.yaml
+  vars:
+    retire_apply: false
+    retire_backups: keep
+    maintenance_name: "VM Retire"
+    maintenance_type: "Appliances"
+    maintenance_subtype: "Maintenance"
+    maintenance_url: ""
+  tasks:
+    - name: Retire the CT
+      when: _retire_ct | default(false) | bool
+      block:
+        - name: Assert the request is valid
+          ansible.builtin.assert:
+            that: not (retire_apply | bool) or (confirm | default('')) == 'yes'
+            fail_msg: "retire_apply=true needs -e confirm=yes."
+            quiet: true
+
+        # Top-level, so the spec's own templates ({{ bgw_ct_vmid }}) resolve
+        - name: Load the CT's config file
+          ansible.builtin.include_vars:
+            file: "{{ playbook_dir }}/vars/configs/{{ host_definitions[vm_name].lxc.config }}.yaml"
+
+        - name: Set the CT facts
+          vars:
+            _l: "{{ host_definitions[vm_name].lxc }}"
+            _n: "{{ pve_definitions[_l.node] | default({}) }}"
+            _sa: "{{ _n.standalone | default(false) | bool }}"
+            _spec: "{{ lookup('vars', _l.spec_var) }}"
+          ansible.builtin.set_fact:
+            _ct:
+              name: "{{ vm_name }}"
+              node: "{{ _l.node }}"
+              vmid: "{{ _spec.vmid | int }}"
+              hostname: "{{ _spec.hostname | default(vm_name) }}"
+              fqdn: "{{ host_definitions[vm_name].vm_hostname | default('') }}"
+              ip: "{{ (_spec.net0 | default('') | regex_search('ip=([0-9.]+)', '\\1') | default([''], true) | first) }}"
+              mac: "{{ (_spec.net0 | default('') | regex_search('hwaddr=([0-9A-Fa-f:]+)', '\\1') | default([''], true) | first) }}"
+              base: "https://{{ _n.api_host if _sa else vault_pve_api_host }}:{{ pve_api_port }}/api2/json"
+              auth: >-
+                PVEAPIToken={{ (_n.api_user ~ '!' ~ _n.api_token_id ~ '=' ~ _n.api_token_secret) if _sa
+                else (vault_pve_api_user ~ '!' ~ vault_pve_api_token_id ~ '=' ~ vault_pve_api_token_secret) }}
+          no_log: "{{ _no_log | default(true) }}"
+
+        # Names the known_hosts play removes (short name, FQDN, IP)
+        - name: Hand the known_hosts names to the next play
+          ansible.builtin.set_fact:
+            _retire_kh_names: "{{ [_ct.hostname, _ct.fqdn, _ct.ip] | select | unique | list }}"
+
+        - name: Read the CT, the node's backup jobs and storages
+          ansible.builtin.uri:
+            url: "{{ _ct.base }}{{ item.path }}"
+            method: GET
+            headers:
+              Authorization: "{{ _ct.auth | trim }}"
+            validate_certs: false
+          register: _ct_reads
+          check_mode: false
+          loop:
+            - { key: vms, path: "/cluster/resources?type=vm" }
+            - { key: jobs, path: "/cluster/backup" }
+            - { key: storage, path: "/nodes/{{ _ct.node }}/storage" }
+          loop_control:
+            label: "{{ item.key }}"
+          no_log: "{{ _no_log | default(true) }}"
+
+        - name: Index what exists
+          ansible.builtin.set_fact:
+            _ct_live: "{{ _ct_reads.results[0].json.data | selectattr('vmid', 'equalto', _ct.vmid | int) | list | first | default({}) }}"
+            _ct_jobs: >-
+              {{ _ct_reads.results[1].json.data | default([]) | selectattr('vmid', 'defined')
+                 | selectattr('vmid', 'search', '(^|,)' ~ _ct.vmid ~ '(,|$)') | map(attribute='id') | list }}
+            _ct_pbs: "{{ _ct_reads.results[2].json.data | selectattr('type', 'equalto', 'pbs') | map(attribute='storage') | list }}"
+
+        - name: List the CT's PBS backups
+          ansible.builtin.uri:
+            url: "{{ _ct.base }}/nodes/{{ _ct.node }}/storage/{{ item }}/content?vmid={{ _ct.vmid }}"
+            method: GET
+            headers:
+              Authorization: "{{ _ct.auth | trim }}"
+            validate_certs: false
+          register: _ct_backups
+          check_mode: false
+          loop: "{{ _ct_pbs }}"
+          no_log: "{{ _no_log | default(true) }}"
+
+        - name: Flatten the backup list ([storage, backup] pairs)
+          ansible.builtin.set_fact:
+            _ct_backup_list: >-
+              {%- set out = [] -%}
+              {%- for r in _ct_backups.results | default([]) -%}
+                {%- for b in (r.json | default({})).data | default([]) -%}{%- set _ = out.append([r.item, b]) -%}{%- endfor -%}
+              {%- endfor -%}
+              {{ out | to_json }}
+
+        - name: Normalise the backup list
+          ansible.builtin.set_fact:
+            _ct_backup_list: "{{ _ct_backup_list if _ct_backup_list is not string else _ct_backup_list | from_json }}"
+
+        - name: Report
+          ansible.builtin.debug:
+            msg: |
+              === RETIRE {{ vm_name }} (LXC CT {{ _ct.vmid }} on {{ _ct.node }}) — {{ 'APPLY' if retire_apply | bool else 'report only' }} ===
+              CT             : {{ ('exists (' ~ _ct_live.status ~ ') -> protection cleared, stopped, destroyed (purged from backup jobs)') if _ct_live else 'not on the node (already gone)' }}
+              Backup jobs    : {{ _ct_jobs | join(', ') or 'none' }}{{ ' -> the CT is removed from them (purge)' if _ct_jobs else '' }}
+              PBS backups    : {{ _ct_backup_list | length }} found{{ ' -> ' ~ ('WILL BE DELETED' if retire_backups == 'delete' else 'kept (use -e retire_backups=delete to remove)') if _ct_backup_list | length > 0 else '' }}
+              {% if not (retire_apply | bool) %}
+              Report only — nothing changed (re-run with -e retire_apply=true -e confirm=yes).
+              {% endif %}
+
+        # ── Apply ──
+        - name: Clear the CT's protection flag
+          ansible.builtin.uri:
+            url: "{{ _ct.base }}/nodes/{{ _ct.node }}/lxc/{{ _ct.vmid }}/config"
+            method: PUT
+            headers:
+              Authorization: "{{ _ct.auth | trim }}"
+            body_format: form-urlencoded
+            body:
+              protection: 0
+            validate_certs: false
+          when: (retire_apply | bool) and _ct_live | length > 0
+          no_log: "{{ _no_log | default(true) }}"
+
+        - name: Stop the CT
+          ansible.builtin.uri:
+            url: "{{ _ct.base }}/nodes/{{ _ct.node }}/lxc/{{ _ct.vmid }}/status/stop"
+            method: POST
+            headers:
+              Authorization: "{{ _ct.auth | trim }}"
+            validate_certs: false
+          when: (retire_apply | bool) and (_ct_live.status | default('')) == 'running'
+          no_log: "{{ _no_log | default(true) }}"
+
+        - name: Wait for the CT to stop
+          ansible.builtin.uri:
+            url: "{{ _ct.base }}/nodes/{{ _ct.node }}/lxc/{{ _ct.vmid }}/status/current"
+            method: GET
+            headers:
+              Authorization: "{{ _ct.auth | trim }}"
+            validate_certs: false
+          register: _ct_state
+          until: _ct_state.json.data.status == 'stopped'
+          retries: 30
+          delay: 2
+          when: (retire_apply | bool) and _ct_live | length > 0
+          no_log: "{{ _no_log | default(true) }}"
+
+        - name: Destroy the CT (purge = also drop it from backup jobs)
+          ansible.builtin.uri:
+            url: "{{ _ct.base }}/nodes/{{ _ct.node }}/lxc/{{ _ct.vmid }}?purge=1&destroy-unreferenced-disks=1"
+            method: DELETE
+            headers:
+              Authorization: "{{ _ct.auth | trim }}"
+            validate_certs: false
+          register: _ct_destroy
+          when: (retire_apply | bool) and _ct_live | length > 0
+          no_log: "{{ _no_log | default(true) }}"
+
+        - name: Wait for the destroy task
+          ansible.builtin.uri:
+            url: "{{ _ct.base }}/nodes/{{ _ct.node }}/tasks/{{ _ct_destroy.json.data | urlencode }}/status"
+            method: GET
+            headers:
+              Authorization: "{{ _ct.auth | trim }}"
+            validate_certs: false
+          register: _ct_task
+          until: _ct_task.json.data.status == 'stopped'
+          retries: 60
+          delay: 2
+          failed_when: _ct_task.json.data.status == 'stopped' and _ct_task.json.data.exitstatus | default('OK') != 'OK'
+          when: (retire_apply | bool) and _ct_live | length > 0
+          no_log: "{{ _no_log | default(true) }}"
+
+        - name: Delete the CT's PBS backups
+          ansible.builtin.uri:
+            url: "{{ _ct.base }}/nodes/{{ _ct.node }}/storage/{{ item.0 }}/content/{{ item.1.volid | urlencode }}"
+            method: DELETE
+            headers:
+              Authorization: "{{ _ct.auth | trim }}"
+            validate_certs: false
+          loop: "{{ _ct_backup_list }}"
+          loop_control:
+            label: "{{ item.1.volid }}"
+          when: (retire_apply | bool) and retire_backups == 'delete'
+          no_log: "{{ _no_log | default(true) }}"
+
+        - name: Clear the CT's UniFi fixed IP and DNS record
+          ansible.builtin.include_tasks: tasks/unifi_client_sync.yaml
+          vars:
+            _unifi_clear: true
+            _unifi_write: "{{ retire_apply | bool }}"
+            unifi_vm_names: ["{{ vm_name }}"]
+          when: host_definitions[vm_name].unifi is defined
+
+        - name: Find the inventory groups that still list the CT
+          ansible.builtin.set_fact:
+            _retire_inv_groups: >-
+              {{ groups | dict2items
+                 | rejectattr('key', 'in', ['all', 'ungrouped', 'parked'])
+                 | selectattr('value', 'contains', groups['all'] | select('match', '^' ~ _ct.hostname ~ '([.]|$)') | first | default('-'))
+                 | map(attribute='key') | list }}
+
+        - name: Checklist for what a run cannot remove
+          ansible.builtin.debug:
+            msg: |
+              Still to do for {{ vm_name }} (repo/vault/outside the repo):
+                * remove the {{ vm_name }} entry from vars/definitions/host_definitions.yaml and its vars/configs file; the next
+                  Beszel sync (template 138/145, or any build/retire hook) then prunes its hub system
+                * inventory.yaml: {{ ('remove ' ~ _ct.hostname ~ ' from groups ' ~ _retire_inv_groups | join(', ')
+                    ~ ' (vault-encrypted: never ansible-vault edit from a script; interactive terminal or VaultLib on a copy)')
+                    if _retire_inv_groups | length > 0 else 'not in any group (nothing to remove)' }}
+                * remove its build template from vars/configs/semaphore_templates.yaml, then run Deploy — Semaphore [Templates] with semaphore_prune=true
+                * host-side pieces of its build on {{ _ct.node }} (bgw-syslog: /etc/network/interfaces.d/vmbr_bgw + ifreload -a, the USB NIC)
+                * remove its vault keys (bgw-syslog: vault_udmp_*) the same way as the inventory
+                * SSH known_hosts entries ({{ _retire_kh_names | join(', ') }}): removed by the next play of this run{{ '' if retire_apply | bool else ' (report only)' }}
+                * UniFi fixed IP + DNS record (MAC {{ _ct.mac or '-' }}): {{
+                    ((_unifi_sync | default({}))['items'] | default([]) | map(attribute='action') | first | default('no unifi block — nothing managed'))
+                    ~ (' (applied)' if (_unifi_sync | default({})).applied | default([]) | length > 0 else (' (report only)' if not (retire_apply | bool) else '')) }}
+                * PBS backups: {{ 'deleted' if (retire_apply | bool and retire_backups == 'delete') else 'still present' }}
+                * regenerate docs (homelab-docs infrastructure/<guest>.md, vmid-scheme.md)
+
+      rescue:
+        - name: Set failed
+          ansible.builtin.set_fact:
+            maintenance_failed: true
+
+      always:
+        - name: Send notification
+          ansible.builtin.include_tasks: tasks/notify.yaml
+          when: (retire_apply | bool) or maintenance_failed | default(false)
+          vars:
+            discord_name: "{{ maintenance_name }}"
+            discord_operation: "Retire"
+            discord_status: "{{ 'failed' if maintenance_failed | default(false) else 'successful' }}"
+            discord_detail: "{{ vm_name | default('?') }} (LXC)"
+            discord_color: "{{ discord_color_failure if maintenance_failed | default(false) else discord_color_success }}"
+            discord_url: "{{ maintenance_url }}"
+
+        - name: Log to MariaDB
+          ansible.builtin.include_tasks: tasks/log_mariadb.yaml
+          when: retire_apply | bool
+          vars:
+            log_table: maintenance
+            log_application: "{{ maintenance_name }}"
+            log_hostname: "{{ vm_name | default('?') }}"
+            log_type: "{{ maintenance_type }}"
+            log_subtype: "{{ maintenance_subtype }}"
+            log_status: "{{ 'failed' if maintenance_failed | default(false) else 'success' }}"
+
+        - name: Fail play if retire failed
+          ansible.builtin.fail:
+            msg: "LXC retire failed — see notification for details"
+          when: maintenance_failed | default(false)
+
+# ═══════════════════════════════════════════════════════════════════
 # SSH known_hosts — drop the retired VM's host keys (short name, FQDN, IP) everywhere maintain_known_hosts.yaml put
 # them, plus the controller. The IP scheme reuses an IP for the next VM with that VMID, and a stale key would make
 # that VM fail host-key checks. Report only without retire_apply. Runs only when the retire play above succeeded.
@@ -352,7 +631,10 @@
   vars:
     retire_apply: false
     _kh_vm: "{{ vm_definitions[vm_name] }}"
-    _kh_names: "{{ [vm_name, _kh_vm.vm_hostname | default(''), _kh_vm.vm_ip | default('')] | select | unique | list }}"
+    # An LXC guest's names come from the LXC retire play (its key is not in vm_definitions)
+    _kh_names: >-
+      {{ hostvars['localhost']['_retire_kh_names'] if hostvars['localhost']['_retire_kh_names'] is defined
+         else ([vm_name, _kh_vm.vm_hostname | default(''), _kh_vm.vm_ip | default('')] | select | unique | list) }}
   tasks:
     - name: Find the retired VM in known_hosts
       ansible.builtin.shell: |
@@ -365,17 +647,19 @@
       changed_when: false
       check_mode: false
 
+    # An unreachable host (ignore_unreachable: a stopped guest, or the retired guest itself) has no stdout_lines
     - name: Report known_hosts entries
       ansible.builtin.debug:
         msg: >-
-          {{ inventory_hostname }}: {{ _kh_found.stdout_lines | join(', ') if _kh_found.stdout_lines else 'none' }}
-          {{ ('-> removing' if retire_apply | bool else '(report only)') if _kh_found.stdout_lines else '' }}
+          {{ inventory_hostname }}: {{ 'unreachable, skipped' if _kh_found.unreachable | default(false) else
+             (_kh_found.stdout_lines | join(', ') if _kh_found.stdout_lines | default([]) else 'none') }}
+          {{ ('-> removing' if retire_apply | bool else '(report only)') if _kh_found.stdout_lines | default([]) else '' }}
 
     - name: Remove the retired VM from known_hosts
       ansible.builtin.known_hosts:
         name: "{{ item }}"
         state: absent
-      loop: "{{ _kh_found.stdout_lines }}"
+      loop: "{{ _kh_found.stdout_lines | default([]) }}"
       when: retire_apply | bool
 
 # ═══════════════════════════════════════════════════════════════════
