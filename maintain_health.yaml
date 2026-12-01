@@ -76,6 +76,21 @@
         maintenance_failed: false
         play1_health_results: []   # list of {check_name, status, value, detail}
 
+    # ── PARKED HOSTS — off on purpose, skipped by Play 2 ──────────────────────────
+    # tasks/parked_hosts.yaml puts each parked host (definition parked: true, or a stopped LXC guest) in the `parked`
+    # group: Play 2 targets <health_check_groups>:!parked, so a parked host is never "unreachable". Play 3 records a
+    # `parked` row for it: ok when the flag and the CT state agree, warning (Needs Attention) when they don't.
+    - name: Find parked hosts
+      block:
+        - name: Find the parked hosts among the SSH hosts
+          ansible.builtin.include_tasks: tasks/parked_hosts.yaml
+          vars:
+            _parked_scope: "{{ query('inventory_hostnames', health_check_groups | join(':')) }}"
+      rescue:
+        - name: Note the parked-host lookup failure (parked hosts then show as unreachable)
+          ansible.builtin.debug:
+            msg: "Parked-host lookup failed — skipping: {{ ansible_failed_result.msg | default('unknown') }}"
+
     - name: Load last check timestamp from DB
       block:
         - name: Query last check time
@@ -1216,7 +1231,7 @@
 # PLAY 2 — SSH HOSTS: SYSTEM METRICS
 # ═══════════════════════════════════════════════════════════════════════════════
 - name: Check health — gather per-host metrics
-  hosts: "{{ health_check_groups | join(':') }}"
+  hosts: "{{ health_check_groups | join(':') }}:!parked"
   gather_facts: true
   gather_subset: ['!all', 'date_time', 'hardware']
   ignore_unreachable: true
@@ -2354,6 +2369,7 @@
               {{ (health_check_groups | map('extract', groups) | map('default', []) | flatten | unique)
                  | difference([inventory_hostname])
                  | difference(groups['on_demand'] | default([]))
+                 | difference(groups['parked'] | default([]))
                  | select('search', inventory_hostname | regex_replace('^[^.]+\\.', ''))
                  | list }}
 
@@ -2446,6 +2462,7 @@
       when: >-
         inventory_hostname in groups['ubuntu'] | default([]) or
         inventory_hostname in groups['ledgr_runners'] | default([]) or
+        inventory_hostname in groups['debian'] | default([]) or
         inventory_hostname in groups['proxmox'] | default([])
       block:
         - name: Detect a pending reboot
@@ -2490,7 +2507,9 @@
     maintenance_subtype: "Health Check"
     maintenance_url: "{{ semaphore_ext_url }}"
     maintenance_description: "Scheduled health monitoring checks"
-    ssh_hosts: "{{ health_check_groups | map('extract', groups) | map('default', []) | flatten }}"
+    # Parked hosts (Play 1, tasks/parked_hosts.yaml) were skipped on purpose: not SSH hosts for this run, never unreachable
+    ssh_hosts: "{{ health_check_groups | map('extract', groups) | map('default', []) | flatten | difference(groups['parked'] | default([])) }}"
+    _parked: "{{ hostvars['localhost']['_parked_hosts'] | default([]) }}"
 
   tasks:
 
@@ -2740,6 +2759,38 @@
           }}
       loop: "{{ ssh_hosts }}"
       when: hostvars[item]['host_reachable'] | default(false)
+
+    # One `parked` row per parked host: ok while the definition flag and the CT state agree (nothing to act on), a
+    # warning (Needs Attention) when they don't, with what to do in the detail.
+    - name: Build unified results — parked hosts
+      ansible.builtin.set_fact:
+        _all_results: >-
+          {{ _all_results + [{'hostname': item.host, 'check_name': 'parked',
+                              'status': 'warning' if item.warn else 'ok',
+                              'value': 'parked: skipped',
+                              'detail': (item.warn ~ ' (' ~ item.reason ~ ')') if item.warn else item.reason}] }}
+      loop: "{{ _parked }}"
+      loop_control:
+        label: "{{ item.host }}"
+
+    - name: Send alert for parked hosts whose flag and state disagree
+      include_tasks: tasks/notify.yaml
+      when: _parked | selectattr('warn') | list | length > 0
+      vars:
+        discord_name: "System"
+        discord_operation: "Parked"
+        discord_status: "warning"
+        discord_detail: "{{ _parked | selectattr('warn') | list | length }} parked host(s) need a decision"
+        discord_color: "{{ discord_color_warning }}"
+        discord_author: "{{ controller_fqdn }}"
+        discord_fields:
+          - name: "⚠️ Parked"
+            value: >-
+              {{ _parked | selectattr('warn') | map(attribute='host') | map('regex_replace', '[.].*$', '')
+                 | zip(_parked | selectattr('warn') | map(attribute='warn')) | map('join', ': ') | join('\n') | truncate(1000) }}
+        discord_footer:
+          text: "Health Check"
+        discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
 
     - name: Batch log all health check results to DB
       include_tasks: tasks/log_health_checks_batch.yaml

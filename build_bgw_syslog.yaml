@@ -11,6 +11,9 @@
 # restarts only the services whose files changed. Run after a sentinel reinstall (after
 # build_pve.yaml) or to roll out config changes.
 #
+# Refuses to run while host_definitions.bgw_syslog has `parked: true` (the CT is stopped on purpose and this playbook
+# starts it). Unpark first: remove the flag, then run this.
+#
 # Usage:
 #   ansible-playbook build_bgw_syslog.yaml
 #
@@ -28,11 +31,12 @@
   vars_files:
     - vars/secrets.yaml
     - vars/configs/bgw_syslog.yaml
+    - vars/definitions/host_definitions.yaml
   vars:
     _stage: /root/bgw-syslog-staging
     _beszel: {}                          # no extra_filesystems; the unit templates read this
-    _net0: "name=eth0,bridge=vmbr0,hwaddr={{ bgw_ct_mgmt_mac }},ip={{ bgw_ct_mgmt_ip }},gw={{ bgw_ct_mgmt_gw }}"
-    _net1: "name=eth1,bridge={{ bgw_bridge }},hwaddr={{ bgw_ct_bgw_mac }},ip={{ bgw_ct_bgw_ip }}"
+    _net0: "{{ bgw_ct_net0 }}"
+    _net1: "{{ bgw_ct_net1 }}"
     # name = staged filename; src = template (entries without src are staged separately)
     _ct_files:
       - { name: 10-bgw.conf, src: 10-bgw.conf.j2, dest: /etc/rsyslog.d/10-bgw.conf, mode: "0644", service: rsyslog }
@@ -47,6 +51,15 @@
       - { name: beszel-agent-update.timer, src: ../beszel-agent-update.timer.j2, dest: /etc/systemd/system/beszel-agent-update.timer, mode: "0644", service: "" }
 
   tasks:
+    # A parked CT is stopped on purpose; this playbook starts it, so it refuses until the owner unparks it.
+    - name: Refuse to build while the CT is parked
+      ansible.builtin.assert:
+        that: not (host_definitions.bgw_syslog.parked | default(false) | bool)
+        fail_msg: >-
+          bgw_syslog is parked (host_definitions.bgw_syslog.parked: true): CT {{ bgw_ct_vmid }} is stopped on purpose and
+          this build would start it. Remove the flag first (homelab-docs infrastructure/bgw-syslog.md, Parked).
+        quiet: true
+
     # === Host bridge onto the BGW LAN side ===
     - name: Check the BGW USB NIC is present
       ansible.builtin.stat:
