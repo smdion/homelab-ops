@@ -1,0 +1,110 @@
+---
+# Power control for an on-demand VM: a VM in the inventory group `on_demand` (group_vars/on_demand.yaml) is normally
+# stopped. update_systems.yaml starts it for its update and shuts it down again afterwards; maintain_health.yaml reads
+# its state so "powered off" is not reported as unreachable.
+#
+# Runs on the controller: include it on localhost, or with `apply: {delegate_to: localhost}` from a host play (facts
+# are then set on that host).
+#
+# Expects:
+#   _od_name     — vm_definitions key; it is also the inventory short name (inventory_coverage.yaml enforces that)
+#   _od_action   — status | start | stop
+#   vars: vm_definitions, pve_definitions, pve_api_port (vars/configs/proxmox.yaml), the PVE API vault keys
+# Sets:
+#   _od_status   — the VM's Proxmox status before any action: running | stopped | missing (no such VMID)
+#   _od_started  — true when this call started it (start only)
+#   _od_off_acc  — status only: list of the short names found stopped, appended across calls
+
+- name: Resolve the on-demand VM definition
+  ansible.builtin.set_fact:
+    _od_vm: "{{ vm_definitions[_od_name] }}"
+    _pve_target_node: "{{ vm_definitions[_od_name].pve_target_node | default('') }}"
+    _od_started: false
+
+- name: Resolve the PVE API for the on-demand VM
+  ansible.builtin.include_tasks: tasks/resolve_pve_api.yaml
+
+- name: Read the on-demand VM's state from Proxmox
+  ansible.builtin.uri:
+    url: "https://{{ _pve.api_host }}:{{ pve_api_port }}/api2/json/cluster/resources?type=vm"
+    method: GET
+    headers:
+      Authorization: "PVEAPIToken={{ _pve.api_user }}!{{ _pve.api_token_id }}={{ _pve.api_token_secret }}"
+    validate_certs: false
+    timeout: 15
+  register: _od_resources
+  no_log: "{{ _no_log }}"
+  check_mode: false
+
+- name: Record the on-demand VM's state
+  ansible.builtin.set_fact:
+    _od_status: "{{ _od_match.status | default('missing') }}"
+    _od_node: "{{ _od_match.node | default('') }}"
+  vars:
+    _od_match: "{{ _od_resources.json.data | selectattr('vmid', 'equalto', _od_vm.vm_id | int) | first | default({}) }}"
+
+- name: Add a stopped on-demand VM to the powered-off list (status, for maintain_health.yaml)
+  ansible.builtin.set_fact:
+    _od_off_acc: "{{ _od_off_acc | default([]) + [_od_name] }}"
+  when:
+    - _od_action == 'status'
+    - _od_status == 'stopped'
+
+- name: Start the on-demand VM
+  ansible.builtin.uri:
+    url: "https://{{ _pve.api_host }}:{{ pve_api_port }}/api2/json/nodes/{{ _od_node }}/qemu/{{ _od_vm.vm_id }}/status/start"
+    method: POST
+    headers:
+      Authorization: "PVEAPIToken={{ _pve.api_user }}!{{ _pve.api_token_id }}={{ _pve.api_token_secret }}"
+    validate_certs: false
+    timeout: 30
+  no_log: "{{ _no_log }}"
+  when:
+    - _od_action == 'start'
+    - _od_status == 'stopped'
+    - not ansible_check_mode
+
+- name: Remember that this run started the on-demand VM
+  ansible.builtin.set_fact:
+    _od_started: true
+  when:
+    - _od_action == 'start'
+    - _od_status == 'stopped'
+    - not ansible_check_mode
+
+# A clean guest shutdown (the qemu agent or ACPI); `forceStop` after the timeout so a hung guest cannot stay on.
+- name: Shut down the on-demand VM
+  ansible.builtin.uri:
+    url: "https://{{ _pve.api_host }}:{{ pve_api_port }}/api2/json/nodes/{{ _od_node }}/qemu/{{ _od_vm.vm_id }}/status/shutdown"
+    method: POST
+    headers:
+      Authorization: "PVEAPIToken={{ _pve.api_user }}!{{ _pve.api_token_id }}={{ _pve.api_token_secret }}"
+    body_format: form-urlencoded
+    body:
+      timeout: "{{ on_demand_shutdown_timeout_sec | default(180) }}"
+      forceStop: 1
+    validate_certs: false
+    timeout: 30
+  no_log: "{{ _no_log }}"
+  when:
+    - _od_action == 'stop'
+    - _od_status == 'running'
+    - not ansible_check_mode
+
+- name: Wait until the on-demand VM is stopped
+  ansible.builtin.uri:
+    url: "https://{{ _pve.api_host }}:{{ pve_api_port }}/api2/json/nodes/{{ _od_node }}/qemu/{{ _od_vm.vm_id }}/status/current"
+    method: GET
+    headers:
+      Authorization: "PVEAPIToken={{ _pve.api_user }}!{{ _pve.api_token_id }}={{ _pve.api_token_secret }}"
+    validate_certs: false
+    timeout: 15
+  register: _od_current
+  until: (_od_current.json.data.status | default('')) == 'stopped'
+  retries: "{{ ((on_demand_shutdown_timeout_sec | default(180) | int) / 10) | int + 6 }}"
+  delay: 10
+  no_log: "{{ _no_log }}"
+  when:
+    - _od_action == 'stop'
+    - _od_status == 'running'
+    - not ansible_check_mode
