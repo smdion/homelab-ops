@@ -1,8 +1,7 @@
 ---
 # Category: Test & Verify
-# Schedule-exempt: Primary InfluxDB
 # Verify that the latest backups are restorable.
-# Database backups: restore to a temp DB on the same container, count tables/measurements, drop.
+# Database backups: restore to a temp DB on the same container, count tables, drop.
 # Config backups (per-stack): verify each stack's archive, extract to staging, count files.
 # Config backups (monolithic): verify gzip integrity, extract to staging dir, count files.
 # Sends notification and logs result to restores table.
@@ -17,7 +16,6 @@
 #
 # Usage:
 #   ansible-playbook verify_backups.yaml -e hosts_variable=db_primary_postgres
-#   ansible-playbook verify_backups.yaml -e hosts_variable=db_primary_influxdb
 #   ansible-playbook verify_backups.yaml -e hosts_variable=proxmox
 #   ansible-playbook verify_backups.yaml -e hosts_variable=docker_stacks
 #   ansible-playbook verify_backups.yaml -e hosts_variable=docker_stacks -e stack=auth
@@ -86,7 +84,7 @@
       ansible.builtin.set_fact:
         verify_failed: false
         combined_results: []
-        _is_db_verify: "{{ is_postgres | default(false) | bool or is_mariadb | default(false) | bool or is_influxdb | default(false) | bool }}"
+        _is_db_verify: "{{ is_postgres | default(false) | bool or is_mariadb | default(false) | bool }}"
         _target_stacks: >-
           {{ [stack] if stack is defined
              else stack_assignments[inventory_hostname] | default([]) }}
@@ -133,14 +131,12 @@
             _db_source_file: "{{ backup_tmp_dir }}/verify_{{ item }}.{{ backup_ext | default('sql') }}"
             _db_is_postgres: "{{ is_postgres | default(false) }}"
             _db_is_mariadb: "{{ is_mariadb | default(false) }}"
-            _db_is_influxdb: "{{ is_influxdb | default(false) }}"
-            _db_tmp_dir: "{{ backup_tmp_dir }}"
             _db_target_name: "_restore_test_{{ item }}"
           when:
             - _is_db_verify | bool
             - not ansible_check_mode
 
-        - name: Count tables/measurements in temp databases
+        - name: Count tables in temp databases
           include_tasks: tasks/db_count.yaml
           loop: "{{ db_names }}"
           vars:
@@ -150,7 +146,6 @@
             _db_password: "{{ vault_db_password | default('') }}"
             _db_is_postgres: "{{ is_postgres | default(false) }}"
             _db_is_mariadb: "{{ is_mariadb | default(false) }}"
-            _db_is_influxdb: "{{ is_influxdb | default(false) }}"
           when:
             - _is_db_verify | bool
             - not ansible_check_mode
@@ -165,7 +160,6 @@
             _db_password: "{{ vault_db_password | default('') }}"
             _db_is_postgres: "{{ is_postgres | default(false) }}"
             _db_is_mariadb: "{{ is_mariadb | default(false) }}"
-            _db_is_influxdb: "{{ is_influxdb | default(false) }}"
           when:
             - _is_db_verify | bool
             - not ansible_check_mode
@@ -598,8 +592,6 @@
             _db_password: "{{ vault_db_password | default('') }}"
             _db_is_postgres: "{{ is_postgres | default(false) }}"
             _db_is_mariadb: "{{ is_mariadb | default(false) }}"
-            _db_is_influxdb: "{{ is_influxdb | default(false) }}"
-            _db_influx_source_name: "{{ item }}"
           ignore_errors: true  # best-effort — test restore cleanup tracked separately
           when: _is_db_verify | bool
 
@@ -639,7 +631,7 @@
             _verify_discord_fields: >-
               {{ (_verify_discord_fields | default([])) +
                  [{'name': ('❌ ' if item.status == 'failed' else '✅ ') + item.db_name,
-                   'value': 'FAILED' if item.status == 'failed' else (item.table_count | string + ' ' + ('measurements' if is_influxdb | default(false) | bool else 'tables' if is_postgres | default(false) | bool or is_mariadb | default(false) | bool else 'files')),
+                   'value': 'FAILED' if item.status == 'failed' else (item.table_count | string + ' ' + ('tables' if is_postgres | default(false) | bool or is_mariadb | default(false) | bool else 'files')),
                    'inline': true}] }}
           loop: "{{ combined_results }}"
           when: combined_results | length > 0
@@ -679,7 +671,7 @@
             restore_subtype: "{{ backup_subtype }}"
             restore_operation: "verify"
             restore_status: "{{ 'failed' if verify_failed or _verify_result.status == 'failed' else 'success' }}"
-            restore_detail: "{{ _verify_result.table_count }} {{ 'measurements' if is_influxdb | default(false) | bool else 'tables' if _is_db_verify | bool else 'files' }} verified"
+            restore_detail: "{{ _verify_result.table_count }} {{ 'tables' if _is_db_verify | bool else 'files' }} verified"
 
         - name: Log unhandled failure to restores table
           include_tasks: tasks/log_restore.yaml

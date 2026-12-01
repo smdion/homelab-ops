@@ -10,7 +10,6 @@ All playbook templates at a glance — what they do and what extra variables the
 |---|---|---|---|
 | Backup — AMP [Config] | Back up host configurations and appdata. | <code>hosts_variable</code> | <code>stack=&lt;name&gt;</code>, <code>app=&lt;name&gt;</code>, <code>role=&lt;name&gt;</code>, <code>with_databases=yes</code> |
 | Backup — B2 [Offsite] | Sync local backups to Backblaze B2 offsite storage. | — | <code>offsite_method=restic|rclone</code>, <code>dry_run=yes</code>, <code>bwlimit=&lt;rate&gt;</code> |
-| Backup — Database [Primary InfluxDB] | Back up databases from remote Docker containers. | <code>hosts_variable</code> | — |
 | Backup — Database [Primary MariaDB] | Back up databases from remote Docker containers. | <code>hosts_variable</code> | — |
 | Backup — Database [Primary PostgreSQL] | Back up databases from remote Docker containers. | <code>hosts_variable</code> | — |
 | Backup — Database [Secondary PostgreSQL] | Back up databases from remote Docker containers. | <code>hosts_variable</code> | — |
@@ -30,7 +29,6 @@ All playbook templates at a glance — what they do and what extra variables the
 |---|---|---|---|
 | Restore — AMP [Instance] | Restore AMP game server instance(s) from backup. | <code>restore_target</code>, <code>confirm=yes</code> | <code>amp_instance_filter</code> |
 | Restore — App [Production] | Restore a single app (stack appdata + databases) to a production host. | <code>restore_app</code>, <code>restore_target</code>, <code>confirm=yes</code> | — |
-| Restore — Database [Primary InfluxDB] | Restore database dumps from backup. | <code>hosts_variable</code>, <code>confirm=yes</code> | <code>restore_db=&lt;name&gt;</code>, <code>restore_date=YYYY-MM-DD</code>, <code>skip_pre_backup=yes</code> |
 | Restore — Database [Primary MariaDB] | Restore database dumps from backup. | <code>hosts_variable</code>, <code>confirm=yes</code> | <code>restore_db=&lt;name&gt;</code>, <code>restore_date=YYYY-MM-DD</code>, <code>skip_pre_backup=yes</code> |
 | Restore — Database [Primary PostgreSQL] | Restore database dumps from backup. | <code>hosts_variable</code>, <code>confirm=yes</code> | <code>restore_db=&lt;name&gt;</code>, <code>restore_date=YYYY-MM-DD</code>, <code>skip_pre_backup=yes</code> |
 | Restore — Database [Secondary PostgreSQL] | Restore database dumps from backup. | <code>hosts_variable</code>, <code>confirm=yes</code> | <code>restore_db=&lt;name&gt;</code>, <code>restore_date=YYYY-MM-DD</code>, <code>skip_pre_backup=yes</code> |
@@ -107,7 +105,6 @@ All playbook templates at a glance — what they do and what extra variables the
 |---|---|---|---|
 | Test — Backup Restore [VM] | Test all app restores on a disposable VM. | <code>source_host</code> | <code>vm_name</code>, <code>vm_index</code>, <code>test_apps</code>, <code>deploy_ssh_key</code> |
 | Verify — AMP [Backup] | Verify that the latest backups are restorable. | <code>hosts_variable</code> | <code>stack=&lt;name&gt;</code>, <code>app=&lt;name&gt;</code>, <code>role=&lt;name&gt;</code> |
-| Verify — Database [Primary InfluxDB] | Verify that the latest backups are restorable. | <code>hosts_variable</code> | <code>stack=&lt;name&gt;</code>, <code>app=&lt;name&gt;</code>, <code>role=&lt;name&gt;</code> |
 | Verify — Database [Primary MariaDB] | Verify that the latest backups are restorable. | <code>hosts_variable</code> | <code>stack=&lt;name&gt;</code>, <code>app=&lt;name&gt;</code>, <code>role=&lt;name&gt;</code> |
 | Verify — Database [Primary PostgreSQL] | Verify that the latest backups are restorable. | <code>hosts_variable</code> | <code>stack=&lt;name&gt;</code>, <code>app=&lt;name&gt;</code>, <code>role=&lt;name&gt;</code> |
 | Verify — Database [Secondary PostgreSQL] | Verify that the latest backups are restorable. | <code>hosts_variable</code> | <code>stack=&lt;name&gt;</code>, <code>app=&lt;name&gt;</code>, <code>role=&lt;name&gt;</code> |
