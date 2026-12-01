@@ -215,7 +215,8 @@ def swag_proxies(container_definitions, vm_definitions, host_definitions=None, s
 # Pure externals (no IaC definition) come from vars/configs/homepage.yaml.
 # ---------------------------------------------------------------------------
 
-_TILE_FIELDS = ('icon', 'href', 'description', 'container')
+# `id` is the service element's HTML id, for homepage_custom_css to target one tile
+_TILE_FIELDS = ('id', 'icon', 'href', 'description', 'container')
 
 
 def _role_addr(role, vm_definitions, vip_definitions):
@@ -312,6 +313,7 @@ def _tile(key, dash, subdomain, addr, port, path, proto, domain, source):
         'group': dash.get('group', ''),
         'hide': bool(dash.get('hide')),
         'name': name,
+        'id': dash.get('id', ''),
         'icon': dash.get('icon', '%s.png' % (subdomain or key).lower()),
         'href': href,
         'description': dash.get('description', ''),
