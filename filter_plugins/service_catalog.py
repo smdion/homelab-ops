@@ -508,7 +508,11 @@ def amp_game_tiles(instances, amp_addr, domain='', config=None):
             'name': name,
             'description': cfg.get('description_prefix', '') + (game.lower() if game else 'game server'),
             'icon': cfg.get('icons', {}).get(game, '%s.png' % str(game or name).lower().replace(' ', '-')),
-            'href': cfg.get('href', ''),
+            # The instance's page INSIDE the panel: /instances/<short id> (first block of InstanceID). You sign in to the
+            # panel (Authentik) and it opens the server, running or stopped. Not /instance/<id> (singular): that is the
+            # instance's own login screen, which has no OIDC (see runbooks/common-changes.md § Games).
+            'href': ('%s/instances/%s' % (cfg['href'].rstrip('/'), str(inst['InstanceID']).split('-')[0])
+                     if cfg.get('href') and inst.get('InstanceID') else cfg.get('href', '')),
             'steam_appid': _amp_steam_appid(args),
         }
         server_type = widget_map.get(str(game).lower())
