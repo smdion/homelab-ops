@@ -1,0 +1,21 @@
+---
+# Ledgr test runners (ledgr-test, ledgr-test2). They are NOT in the `ubuntu` group, so the Wednesday "Update — Ubuntu
+# [OS]" run never touches them. Their own template ("Update — Ledgr Runners [OS]", update_systems.yaml with
+# hosts_variable=ledgr_runners) upgrades and reboots them one at a time, but only once the runner is idle
+# (tasks/wait_runner_idle.yaml):
+#   * a test slot is busy while `flock -n <release dir>/slotN.lock true` fails (the Ledgr release tools hold it);
+#   * a build is pending while <release dir>/build.pending is younger than runner_idle_pending_max_age_min.
+# When idle, the gate claims all slots (one background flock holder) so no run starts during the upgrade/reboot; the
+# Ledgr tools then route work to the other runner. No idle window within runner_idle_max_wait_min = skip this
+# runner (no upgrade, no reboot) and report it: Discord warning + a `maintenance` warning row (Needs Attention).
+update_wait_runner_idle: true
+runner_release_dir: /home/ansible/release
+runner_slot_count: 4
+runner_idle_pending_max_age_min: 10     # build.pending younger than this = a build is about to start
+runner_idle_max_wait_min: 120           # give up (skip + report) after this long
+runner_idle_poll_sec: 60
+runner_idle_hold_max_min: 90            # the slot hold releases itself after this, even if the play dies mid-run
+
+# maintain_health CHECK 11 (cpu_load): four parallel test slots run the 5-min load to ~1.5x vCPUs by design, so warn only
+# well above that (the shared default is 1.5x).
+health_cpu_load_multiplier_host: 3
