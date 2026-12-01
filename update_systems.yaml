@@ -37,6 +37,25 @@
 #   ansible-playbook update_systems.yaml -e hosts_variable=docker_stacks
 #   ansible-playbook update_systems.yaml -e hosts_variable=amp
 #   ansible-playbook update_systems.yaml -e hosts_variable=unraid -e config_file=unraid_plugins
+#   ansible-playbook update_systems.yaml -e hosts_variable=ubuntu:debian -e config_file=ubuntu_os   # what the Wednesday run does
+#
+# Parked hosts (definition `parked: true`, or a stopped LXC guest; tasks/parked_hosts.yaml) are skipped and reported
+# "parked: skipped", never attempted. Debian guests (`debian` group, e.g. the bgw-syslog CT) are upgraded like the
+# Ubuntu VMs: apt upgrade, autoremove, unattended-upgrades policy, reboot when /var/run/reboot-required says so.
+
+- name: Skip parked hosts
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - vars/secrets.yaml
+    - vars/definitions/vm_definitions.yaml
+    - vars/definitions/host_definitions.yaml
+    - vars/definitions/pve_definitions.yaml
+  tasks:
+    - name: Find the parked hosts among the targets
+      ansible.builtin.include_tasks: tasks/parked_hosts.yaml
+      vars:
+        _parked_scope: "{{ query('inventory_hostnames', hosts_variable) }}"
 
 - name: Update OS packages and Docker containers
   # Facts are gathered in pre_tasks, after an on-demand VM has been started (group_vars/on_demand.yaml)
@@ -60,20 +79,25 @@
          ) }}
     _auto_reboot: "{{ force_reboot | default(false) | bool or update_auto_reboot | default(true) | bool }}"
     _is_pve_node: "{{ inventory_hostname in groups['pve'] | default([]) or inventory_hostname in groups['pve_standalone'] | default([]) }}"
-    # Ubuntu hosts that get apt upgrades: the `ubuntu` group plus the Ledgr test runners (kept out of `ubuntu` so the
-    # Wednesday run skips them; their own template runs them behind the idle gate)
-    _is_ubuntu: "{{ inventory_hostname in groups['ubuntu'] | default([]) or inventory_hostname in groups['ledgr_runners'] | default([]) }}"
+    # Guests that get apt upgrades like the Ubuntu VMs: the `ubuntu` group, the Ledgr test runners (kept out of `ubuntu`
+    # so the Wednesday run skips them; their own template runs them behind the idle gate) and the Debian guests
+    # (`debian`: the bgw-syslog CT). The name predates the Debian guests; every step it gates is Debian-safe
+    # (cloud_init_keep_identity skips hosts without cloud-init).
+    _is_ubuntu: >-
+      {{ inventory_hostname in groups['ubuntu'] | default([]) or inventory_hostname in groups['ledgr_runners'] | default([])
+         or inventory_hostname in groups['debian'] | default([]) }}
     _os_version_commands:
       pikvm:          "pacman -Q | grep 'kvmd ' | cut -c 6-"
       ubuntu:         "uname -r | sed 's/-generic//'"
       ledgr_runners: "uname -r | sed 's/-generic//'"
+      debian: "cat /etc/debian_version"   # an LXC guest runs the node's kernel, so the Debian release is its version
       pve:            "pveversion | awk -F'/' '{print $2}'"
       pve_standalone: "pveversion | awk -F'/' '{print $2}'"
       pbs:            "dpkg-query -W -f='${Version}' proxmox-backup-server"
       pdm:            "dpkg-query -W -f='${Version}' proxmox-datacenter-manager 2>/dev/null || echo unknown"
     _sw_version_commands:
       amp:    "ampinstmgr -version | sed -n 's/.*\\(v[0-9]\\+\\.[0-9]\\+\\.[0-9]\\+\\).*/\\1/p'"
-  hosts: "{{ hosts_variable }}"
+  hosts: "{{ hosts_variable }}:!parked"
 
   pre_tasks:
     # On-demand VMs (inventory group on_demand) are normally stopped: start one for its update. The always: section at

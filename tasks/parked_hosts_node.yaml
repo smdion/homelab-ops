@@ -1,0 +1,24 @@
+---
+# One node's guests for tasks/parked_hosts.yaml (a loop body: include_tasks cannot loop a block). Best effort: a node
+# whose API cannot be read is left out of _parked_states, so its CTs count as "unknown" and their flag decides.
+# Expects: _parked_node, _parked_pve_cfg (namespaced vars/configs/proxmox.yaml). Adds _parked_states[_parked_node].
+
+- name: Read the node's guests
+  block:
+    - name: "Read the guests on {{ _parked_node }}"
+      ansible.builtin.include_tasks: tasks/pve_guest_state.yaml
+      vars:
+        _gs_node: "{{ _parked_node }}"
+        pve_api_port: "{{ _parked_pve_cfg.pve_api_port }}"
+        pve_template_node: "{{ _parked_pve_cfg.pve_template_node }}"
+        pve_storage: "{{ _parked_pve_cfg.pve_storage }}"
+        vault_pve_api_host: "{{ _parked_pve_cfg.vault_pve_api_host }}"   # the cluster VIP, as in proxmox.yaml
+
+    - name: Keep the node's guest list
+      ansible.builtin.set_fact:
+        _parked_states: "{{ _parked_states | combine({_parked_node: _gs_resources}) }}"
+
+  rescue:
+    - name: Note the unreadable node (its CTs count as unknown)
+      ansible.builtin.debug:
+        msg: "Could not read the guests on {{ _parked_node }} — their parked state is decided by the definition flag"
