@@ -78,6 +78,7 @@ vm_definitions:
     vm_id: 400
     vm_name: core
     inventory_groups: [core, ubuntu, docker_stacks]
+    backup: { pbs: pool }              # the cluster's `production` pool job (PBS, nightly)
     # Exception to the MAC-encodes-VMID pattern: core, apps and dev keep their pre-re-scheme MACs (03:00/03:01/03:02,
     # from the old 3xx VMIDs). The UniFi fixed-IP + local DNS records are keyed by MAC, so a rebuild must reuse these.
     vm_mac: "02:00:00:00:03:00"       # as running (verified 2026-12-01) — stable UniFi client identity across rebuilds
@@ -102,6 +103,7 @@ vm_definitions:
     vm_id: 401
     vm_name: apps
     inventory_groups: [apps, ubuntu, docker_stacks]
+    backup: { pbs: pool }              # the cluster's `production` pool job (PBS, nightly)
     vm_mac: "02:00:00:00:03:01"       # pre-re-scheme MAC kept on purpose (see core) — UniFi records are keyed by it
     beszel: { agent: container }       # infra-stack beszel-agent; UFW opens the agent port to the hub (bootstrap_vm)
     vm_hostname: "apps.{{ vault_vm_search_domain }}"
@@ -125,6 +127,7 @@ vm_definitions:
     vm_id: 402
     vm_name: dev
     inventory_groups: [dev, ubuntu, docker_stacks]
+    backup: { pbs: pool }              # the cluster's `production` pool job (PBS, nightly)
     vm_mac: "02:00:00:00:03:02"       # pre-re-scheme MAC kept on purpose (see core) — UniFi records are keyed by it
     beszel: { agent: container }       # infra-stack beszel-agent; UFW opens the agent port to the hub (bootstrap_vm)
     vm_hostname: "dev.{{ vault_vm_search_domain }}"
@@ -175,6 +178,7 @@ vm_definitions:
     vm_id: 700
     vm_name: amp
     inventory_groups: [amp, ubuntu]
+    backup: { pbs: pool }              # the cluster's `production` pool job (PBS, nightly)
     vm_mac: "02:00:00:00:07:00"       # static MAC — stable Unifi device identity across rebuilds
     vm_hostname: "amp.{{ vault_vm_search_domain }}"
     vm_ip: "{{ vault_vm_amp_ip | default('') }}"
@@ -227,6 +231,7 @@ vm_definitions:
     vm_id: "{{ (vm_hosted_slot_base + 0) | int }}"
     vm_name: desktop
     unmanaged: "never built; the owner keeps the definition for when it is wanted (2026-12-01)"
+    backup: { pbs: pool }              # the cluster's `hosted` pool job once it is built (VMID 800-899)
     vm_mac: "02:00:00:00:08:00"       # static MAC — stable Unifi device identity; encodes VMID 800
     vm_hostname: "desktop.{{ vault_vm_search_domain }}"
     vm_ip: "{{ vault_hosted_vm_ip_prefix }}{{ (vault_hosted_vm_ip_offset | int) + 0 }}"
@@ -248,6 +253,7 @@ vm_definitions:
     # Normally stopped: the update run starts it, updates it and shuts it down again; health reports it off as ok
     # (group_vars/on_demand.yaml; owner 2026-12-01: on-demand VMs get updates like the rest)
     inventory_groups: [ubuntu, on_demand]
+    backup: { none: "rebuilt from IaC (build template 128); Sentinel guests are outside the cluster's PBS pool jobs (owner, 2026-12-01)" }
     vm_mac: "02:00:00:00:03:84"         # static MAC — stable Unifi device identity; encodes VMID 900 (0x384)
     vm_hostname: "sandbox.{{ vault_vm_search_domain }}"
     vm_ip: "10.10.10.90"               # management VLAN — derived from VMID scheme (900 → .90)
@@ -270,6 +276,7 @@ vm_definitions:
     vm_id: 901
     vm_name: iventoy
     inventory_groups: [ubuntu]
+    backup: { none: "rebuilt from IaC (build_iventoy.yaml); Sentinel guests are outside the cluster's PBS pool jobs (owner, 2026-12-01)" }
     vm_mac: "02:00:00:00:03:85"         # static MAC — stable Unifi device identity; encodes VMID 901 (0x385)
     vm_hostname: "iventoy.{{ vault_vm_search_domain }}"
     vm_ip: "10.10.10.91"               # Sentinel host VMs (.9x) — derived from VMID scheme (901 → .91)
@@ -304,6 +311,7 @@ vm_definitions:
     vm_id: 902
     vm_name: ledgr-test
     inventory_groups: [ledgr_runners]
+    backup: { none: "disposable test runner rebuilt from IaC (template 152); Sentinel guests are outside the cluster's PBS pool jobs (owner, 2026-12-01)" }
     vm_mac: "02:00:00:00:03:86"         # static MAC — stable Unifi device identity; encodes VMID 902 (0x386)
     vm_hostname: "ledgr-test.{{ vault_vm_search_domain }}"
     vm_ip: "10.10.10.92"               # Sentinel host VMs (.9x) — derived from VMID scheme (902 → .92)
@@ -323,6 +331,7 @@ vm_definitions:
     vm_id: 200
     vm_name: ledgr-test2
     inventory_groups: [ledgr_runners]
+    backup: { none: "disposable test runner rebuilt from IaC (template 153); kept out of the production pool by pve_pool_exclude_vmids" }
     vm_mac: "02:00:00:00:02:00"         # static MAC — stable Unifi device identity; encodes VMID 200
     vm_hostname: "ledgr-test2.{{ vault_vm_search_domain }}"
     vm_ip: "10.10.10.20"               # expansion range (.2x) — derived from VMID scheme (200 → .20)
@@ -340,6 +349,7 @@ vm_definitions:
     beszel: { agent: container, name: Fresh-Jams }   # hand-managed container, not covered by update_systems (agent is 0.10.2); name = the hub's existing entry
     vm_id: 1212
     unmanaged: "hand-built VM outside IaC; no changes until the owner says (homelab-docs tasks/freshjams-iac.md)"
+    backup: { pbs: pool }              # the cluster's `public_hosted` pool job (VLAN 1682)
     vm_hostname: "freshjams.{{ vault_vm_search_domain }}"
     # Hardware recorded from the running VM on 2026-09-21 (hand-built, NOT cloud-init). Used by maintain_vm_hardware.yaml.
     # Do not run build_ubuntu against it: provisioning would rewrite cloud-init/network on a hand-managed VM.
@@ -378,6 +388,7 @@ vm_definitions:
   test-vm:
     beszel: { agent: none, reason: "ephemeral test VM, never registered" }
     unmanaged: "ephemeral test pool; created and destroyed per run"
+    backup: { none: "ephemeral test VMs; the `test` pool has no PBS job" }
     vm_id: "{{ (vm_test_slot_base + (vm_index | default(0) | int)) | int }}"
     vm_mac: "02:00:00:00:13:{{ '%02d' | format(vm_index | default(0) | int) }}"
     vm_name: "test-vm{{ vm_index | default(0) | int }}"
@@ -442,6 +453,12 @@ vm_definitions:
 #   unmanaged: "never built"             # instead of inventory_groups: why the VM is deliberately not in the
 #                                        # inventory (no OS updates, no health checks). Needs a reason. Being
 #                                        # normally stopped is not one: use on_demand
+#   backup: { pbs: pool }                # REQUIRED backup decision (scripts/check_vm_definitions.py), one of:
+#                                        #   { pbs: pool }    covered by the cluster's pool-scoped PBS jobs (production,
+#                                        #                    hosted, public_hosted — derived from VLAN tag + VMID)
+#                                        #   { pbs: { schedule, storage } }  a node's own vzdump job (bgw-syslog CT)
+#                                        #   { none: "<reason>" }  deliberately not backed up, e.g. rebuilt from IaC
+#                                        # A Sentinel guest cannot use `pool` (standalone: no cluster pool jobs).
 #   vm_protection: true                  # Proxmox protection flag: refuses VM/disk removal (a stray
 #                                        # build_ubuntu vm_state=absent fails). Set by provision_vm.yaml and
 #                                        # maintain_vm_hardware.yaml (hw_apply); retire_vm.yaml clears it first.
