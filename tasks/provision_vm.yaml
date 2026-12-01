@@ -168,6 +168,8 @@
         sockets: "{{ _vm.vm_sockets | default(1) }}"
         memory: "{{ _vm.vm_memory_mb }}"
         cpu: "{{ _vm.vm_cpu_type | default(omit) }}"   # optional; unset = Proxmox default CPU type
+        onboot: "{{ _vm.vm_onboot | default(omit) }}"      # optional; start with the node (non-HA cluster VMs)
+        cpuunits: "{{ _vm.vm_cpu_units | default(omit) }}"  # optional; CPU weight (Proxmox default 100)
         agent: "enabled=1"
         ciuser: "{{ vm_user }}"
         cipassword: "{{ vault_pve_vm_password }}"
@@ -327,7 +329,12 @@
       failed_when: >-
         _pool_add_result.status | default(0) not in [200] and
         'already a pool member' not in (_pool_add_result.json.message | default(''))
-      when: _provision_pool | length > 0 and not ansible_check_mode and not (_pve_is_standalone | default(false) | bool)
+      # pve_pool_exclude_vmids (vars/configs/proxmox.yaml) keeps disposable VMs out of the PBS pools,
+      # matching the skip in maintain_pve.yaml pool sync.
+      when: >-
+        _provision_pool | length > 0 and not ansible_check_mode
+        and not (_pve_is_standalone | default(false) | bool)
+        and (_vm.vm_id | int) not in (pve_pool_exclude_vmids | default([]) | map('int') | list)
       no_log: "{{ _no_log }}"
 
   rescue:
