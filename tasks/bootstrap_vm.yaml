@@ -23,10 +23,24 @@
   ansible.builtin.shell: while fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1; do sleep 5; done
   changed_when: false
 
-- name: Update and upgrade apt packages
+# First bootstrap = the VM was created in this run (provision_vm sets _needs_bootstrap). Only then, or with
+# -e bootstrap_upgrade=true, is the OS upgraded here; a re-run on an existing VM leaves upgrades and reboots to
+# update_systems.yaml (Wednesday Ubuntu run, template 154 for the Ledgr runners).
+- name: Decide whether this is a first bootstrap
+  ansible.builtin.set_fact:
+    _bootstrap_first: "{{ hostvars[inventory_hostname]._needs_bootstrap | default(false) | bool }}"
+
+- name: Update and upgrade apt packages (first bootstrap, or -e bootstrap_upgrade=true)
   ansible.builtin.apt:
     update_cache: true
     upgrade: dist
+  when: _bootstrap_first | bool or bootstrap_upgrade | default(false) | bool
+
+- name: Refresh the apt cache (re-run without an upgrade)
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+  when: not (_bootstrap_first | bool or bootstrap_upgrade | default(false) | bool)
 
 - name: Install base packages
   ansible.builtin.apt:
@@ -39,6 +53,9 @@
       - unattended-upgrades
       - qemu-guest-agent
     state: present
+
+- name: Set the unattended-upgrades policy (never reboots; update_systems owns reboots)
+  ansible.builtin.include_tasks: tasks/unattended_upgrades_policy.yaml
 
 - name: Enable qemu-guest-agent service
   ansible.builtin.systemd:
@@ -252,8 +269,9 @@
   vars:
     _ssh_user: "{{ vm_user }}"
 
+# The definition's deploy_ssh_key decides; -e deploy_ssh_key=yes/no overrides it for one run.
 - name: Deploy ansible SSH private key
-  when: deploy_ssh_key | default(false) | bool
+  when: deploy_ssh_key | default((_vm | default({})).deploy_ssh_key | default(false)) | bool
   block:
     - name: Ensure .ssh directory exists for ansible user
       ansible.builtin.file:
@@ -401,4 +419,17 @@
     - _vm.ip_aliases is defined
     - _netplan_aliases.changed
 
+# A first bootstrap upgrades a months-old cloud image, which usually brings a new kernel. Reboot now, so a new VM
+# does not start life with a reboot pending (ledgr-test2 had one within 1.5 h of its build). Same detection as
+# update_systems.yaml and maintain_health CHECK 35. Re-runs never reboot here.
+- name: Check whether the first bootstrap left a reboot pending
+  ansible.builtin.include_tasks: tasks/reboot_needed.yaml
+  when: _bootstrap_first | bool
 
+- name: Reboot to finish the first bootstrap
+  ansible.builtin.reboot:
+    reboot_timeout: 600
+  when:
+    - _bootstrap_first | bool
+    - _reboot_needed | default(false) | bool
+    - not ansible_check_mode
