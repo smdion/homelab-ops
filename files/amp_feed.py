@@ -2,7 +2,8 @@
 """amp_feed — AMP game-server status for Homepage's Games tiles.
 
 Runs in the amp-feed container (apps stack). Every INTERVAL seconds it asks the AMP panel (ADSModule/GetInstances, one
-call for all instances) and writes OUT atomically; attention-feed serves that directory, so Homepage reads
+call for all instances), plus each running instance for who is online (Core/GetUserList, through the panel's proxy),
+and writes OUT atomically; attention-feed serves that directory, so Homepage reads
 http://attention-feed/amp.json. The Games tiles are generated from AMP's instance registry
 (filter_plugins/service_catalog.py amp_game_tiles) and map instances.<InstanceName>.* from this file.
 
@@ -73,8 +74,43 @@ def snapshot(session):
                 'memory': f"{gib(mem.get('RawValue', 0))} / {gib(mem.get('MaxValue', 0))} GB" if running else '–',
                 'players_online': int(users.get('RawValue', 0) or 0) if running else 0,
                 'memory_mb': int(mem.get('RawValue', 0) or 0) if running else 0,
+                'who_list': who_online(i['InstanceID']) if running else [],
             }
+            out[i['InstanceName']]['who'] = ', '.join(out[i['InstanceName']]['who_list']) or '–'
     return out
+
+
+# Per-instance sessions for Core/GetUserList (who is online). The monitor account may call it on any instance it can
+# open (Instances.*), no in-instance permission needed (verified 2026-12-01). Logged in once, reused until it fails.
+_instance_sessions = {}
+
+
+def _instance_call(instance_id, endpoint, body):
+    req = urllib.request.Request(f'{AMP_URL}/API/ADSModule/Servers/{instance_id}/API/{endpoint}',
+                                 json.dumps(body).encode(),
+                                 {'Content-Type': 'application/json', 'Accept': 'application/json'})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.load(r)
+
+
+def who_online(instance_id):
+    """Sorted names of the players online on a running instance; ['?'] when it can't be read."""
+    for attempt in (1, 2):
+        sid = _instance_sessions.get(instance_id)
+        try:
+            if sid is None:
+                login_resp = _instance_call(instance_id, 'Core/Login', {'username': USER, 'password': PASSWORD,
+                                                                        'token': '', 'rememberMe': False})
+                if not login_resp.get('success'):
+                    return ['?']
+                sid = _instance_sessions[instance_id] = login_resp['sessionID']
+            users = _instance_call(instance_id, 'Core/GetUserList', {'SESSIONID': sid})
+            if isinstance(users, dict) and not users.get('Title'):
+                return sorted(users.values(), key=str.lower)
+        except (urllib.error.URLError, OSError, ValueError, KeyError):
+            pass
+        _instance_sessions.pop(instance_id, None)    # expired or failed: log in again once
+    return ['?']
 
 
 def uptime(session):
@@ -90,8 +126,10 @@ def uptime(session):
 def summary(instances, panel_uptime):
     """The AMP card: instances running / total, players online, RAM used by game servers, panel uptime."""
     running = [i for i in instances.values() if i['status'] != 'Offline']
+    names = sorted({n for i in instances.values() for n in i.get('who_list', []) if n != '?'}, key=str.lower)
     return {'running': f'{len(running)} / {len(instances)}',
             'players': str(sum(i['players_online'] for i in instances.values())),
+            'who': ', '.join(names) or '–',
             'memory': f"{gib(sum(i['memory_mb'] for i in instances.values()))} GB",
             'uptime': panel_uptime}
 
