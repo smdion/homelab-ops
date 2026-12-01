@@ -275,12 +275,23 @@
             unifi_vm_names: ["{{ vm_name }}"]
           when: _vm.vm_mac is defined
 
+        # Inverse of the build-time inventory check (tasks/inventory_coverage.yaml): which groups still list the VM.
+        - name: Find the inventory groups that still list the VM
+          ansible.builtin.set_fact:
+            _retire_inv_groups: >-
+              {{ groups | dict2items
+                 | rejectattr('key', 'in', ['all', 'ungrouped'])
+                 | selectattr('value', 'contains', groups['all'] | select('match', '^' ~ vm_name ~ '([.]|$)') | first | default('-'))
+                 | map(attribute='key') | list }}
+
         - name: Checklist for what a run cannot remove
           ansible.builtin.debug:
             msg: |
               Still to do for {{ vm_name }} (repo/vault/outside the repo):
                 * remove the {{ vm_name }} entry from vars/definitions/vm_definitions.yaml (and any ha_definitions / registry template)
-                * remove {{ _vm.vm_hostname | default(vm_name) }} from every group in inventory.yaml (vault-encrypted; same procedure as the vault keys below)
+                * inventory.yaml: {{ ('remove ' ~ (_vm.vm_hostname | default(vm_name)) ~ ' from groups ' ~ _retire_inv_groups | join(', ')
+                    ~ ' (vault-encrypted; same procedure as the vault keys below). Until then maintain_health CHECK 36 flags it once the definition is gone')
+                    if _retire_inv_groups | length > 0 else 'not in any group (nothing to remove)' }}
                 * remove its Semaphore template from vars/configs/semaphore_templates.yaml, then run Deploy — Semaphore [Templates] with semaphore_prune=true
                 * remove vault keys vault_{{ vm_name }}_* from vars/secrets.yaml: never ansible-vault edit from a script or a
                   non-interactive shell (it once rewrote the vault so it no longer decrypted). Edit from an interactive

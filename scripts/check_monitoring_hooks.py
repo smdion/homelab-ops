@@ -14,6 +14,8 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOOK = "tasks/monitoring_hook.yaml"
+# tasks/post_build.yaml runs the hook as its first step, so a playbook ending with it is hooked too.
+POST_BUILD = "tasks/post_build.yaml"
 GLOBS = ["build_*.yaml", "deploy_*.yaml"]
 EXTRA = ["bootstrap_amp", "apply_role", "dr_rebuild", "reip_vmid", "retire_vm", "cleanup_test_vms", "purge_ceph",
          "restore_hosts", "restore_app", "restore_databases", "restore_amp"]
@@ -26,14 +28,23 @@ EXEMPT = {
 def main():
     names = {os.path.basename(p)[:-5] for g in GLOBS for p in glob.glob(os.path.join(ROOT, g))}
     names |= {n for n in EXTRA if os.path.exists(os.path.join(ROOT, f"{n}.yaml"))}
-    missing = []
-    for n in sorted(names - set(EXEMPT)):
-        with open(os.path.join(ROOT, f"{n}.yaml")) as f:
-            if HOOK not in f.read():
-                missing.append(n)
     if not os.path.exists(os.path.join(ROOT, HOOK)):
         print(f"missing {HOOK}")
         return 1
+    hooks = [HOOK]
+    post_build_path = os.path.join(ROOT, POST_BUILD)
+    if os.path.exists(post_build_path):
+        with open(post_build_path) as f:
+            if HOOK not in f.read():
+                print(f"{POST_BUILD} no longer includes {HOOK}; playbooks ending with it are not hooked")
+                return 1
+        hooks.append(POST_BUILD)
+    missing = []
+    for n in sorted(names - set(EXEMPT)):
+        with open(os.path.join(ROOT, f"{n}.yaml")) as f:
+            text = f.read()
+            if not any(h in text for h in hooks):
+                missing.append(n)
     if missing:
         print("playbooks without the Beszel monitoring hook (append the 'Sync monitoring' play):")
         for n in missing:
