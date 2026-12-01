@@ -1,0 +1,127 @@
+---
+# Parked hosts: off on purpose and left alone, so the scheduled runs skip them instead of reporting them unreachable.
+# Shared by update_systems.yaml, maintain_health.yaml and maintain_known_hosts.yaml (a localhost play before the host
+# plays, which then target `<pattern>:!parked`).
+#
+# Parked is not on-demand (group_vars/on_demand.yaml, #75):
+#   on_demand  normally off but MAINTAINED: update_systems starts it for its update and stops it again; health reports
+#              it "powered off (on demand)" (CHECK 37)
+#   parked     off on purpose and LEFT ALONE: no updates, no checks, reported "parked: skipped"
+# A host is one or the other, never both: hosts in the `on_demand` group are left to the on-demand handling here, and
+# tasks/inventory_coverage.yaml + scripts/check_vm_definitions.py flag a definition that is both.
+#
+# A host in scope (and not on_demand) is PARKED when
+#   * its definition (vm_definitions or host_definitions, matched on the vm_hostname short name) says `parked: true`, or
+#   * it is an LXC guest (definition `lxc: { node, config, spec_var }`) whose CT is stopped.
+# A parked host is added to the inventory group `parked` (inventory.yaml keeps it empty so `:!parked` always resolves)
+# and reported "parked: skipped". It is never an unreachable error. Unparking = remove the flag and start the guest;
+# the next run includes it again.
+#
+# The flag and the CT state should agree. When they don't, the host is still skipped, but `warn` says what to do:
+#   flagged parked, CT running   -> remove parked: true (it gets nothing until then)
+#   not flagged, CT stopped      -> start it, or set parked: true with a reason
+# maintain_health records that as a `parked` warning row (Needs Attention); a consistent parked host is an ok row.
+#
+# CT state comes from tasks/pve_guest_state.yaml, the same read the on-demand handling uses (one GET of
+# /cluster/resources per node API: a standalone node's own, e.g. Sentinel, else the cluster). Read-only, also in check
+# mode. If it cannot be read, the state is "unknown" and only the flag decides.
+#
+# Run on localhost. Expects: vars/secrets.yaml, vm_definitions, host_definitions, pve_definitions.
+# Input:  _parked_scope  list of inventory hostnames to judge (e.g. query('inventory_hostnames', hosts_variable))
+# Sets:   _parked_hosts  list of {host, key, flagged, state, reason, warn} (parked hosts only)
+
+- name: Find parkable definitions among the hosts in scope (on-demand hosts excluded)
+  ansible.builtin.set_fact:
+    _parked_cands: >-
+      {%- set out = [] -%}
+      {%- set scope = _parked_scope | default([]) | difference(groups['on_demand'] | default([])) -%}
+      {%- for src in [vm_definitions | default({}), host_definitions | default({})] -%}
+      {%- for key, d in src.items() if d is mapping and ((d.parked | default(false) | bool) or d.lxc is defined) -%}
+        {%- set short = (d.vm_hostname | default(key, true) | string).split('.')[0] -%}
+        {%- for h in scope if (h | string).split('.')[0] == short -%}
+          {%- set _ = out.append({'host': h, 'key': key, 'flagged': d.parked | default(false) | bool, 'lxc': d.lxc | default({})}) -%}
+        {%- endfor -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ out | to_json }}
+
+- name: Normalise the candidate list
+  ansible.builtin.set_fact:
+    _parked_cands: "{{ _parked_cands if _parked_cands is not string else _parked_cands | from_json }}"
+    _parked_hosts: []
+    _parked_states: {}
+
+- name: Read the CT state of LXC guests
+  when: _parked_cands | selectattr('lxc') | list | length > 0
+  block:
+    # Top-level, so the spec's own templates ({{ bgw_ct_vmid }}) resolve
+    - name: Load the config files that hold the CT specs
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/vars/configs/{{ item }}.yaml"
+      loop: "{{ _parked_cands | selectattr('lxc') | map(attribute='lxc.config') | unique | list }}"
+
+    # Namespaced: proxmox.yaml's backup_*/update_* keys must not leak into the calling play
+    - name: Load the Proxmox settings (namespaced)
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/vars/configs/proxmox.yaml"
+        name: _parked_pve_cfg
+
+    - name: Read each CT node's guests (shared power-state read)
+      ansible.builtin.include_tasks: tasks/parked_hosts_node.yaml
+      loop: "{{ _parked_cands | selectattr('lxc') | map(attribute='lxc.node') | unique | list }}"
+      loop_control:
+        loop_var: _parked_node
+
+  rescue:
+    - name: Note the unreadable CT state (the flag decides)
+      ansible.builtin.debug:
+        msg: "Could not read the CT state — parked is decided by the definition flag only: {{ ansible_failed_result.msg | default('unknown') }}"
+
+- name: Decide which hosts are parked
+  ansible.builtin.set_fact:
+    _parked_hosts: >-
+      {%- set out = [] -%}
+      {%- for c in _parked_cands -%}
+        {%- set ns = namespace(state='', vmid='') -%}
+        {%- if c.lxc -%}
+          {%- set ns.vmid = (lookup('vars', c.lxc.spec_var, default={}).vmid | default('?')) -%}
+          {%- if c.lxc.node in _parked_states -%}
+            {%- set m = _parked_states[c.lxc.node] | selectattr('vmid', 'equalto', ns.vmid | int) | list -%}
+            {%- set ns.state = (m | first).status | default('unknown') if m else 'absent' -%}
+          {%- else -%}
+            {%- set ns.state = 'unknown' -%}
+          {%- endif -%}
+        {%- endif -%}
+        {%- set ct = ('CT ' ~ ns.vmid ~ ' ' ~ ns.state) if c.lxc else '' -%}
+        {%- if c.flagged or ns.state == 'stopped' -%}
+          {%- set warn = ('CT is running but its definition says parked: remove parked: true from ' ~ c.key ~ ' (it gets no updates or checks until then)'
+                          if c.flagged and ns.state == 'running'
+                          else ('CT is stopped but ' ~ c.key ~ ' is not marked parked: start it, or set parked: true with a reason'
+                          if not c.flagged else '')) -%}
+          {%- set _ = out.append({'host': c.host, 'key': c.key, 'flagged': c.flagged, 'state': ns.state or 'n/a',
+                'reason': ((['definition parked: true'] if c.flagged else []) + ([ct] if ct else [])) | join('; '),
+                'warn': warn}) -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {{ out | to_json }}
+
+- name: Normalise the parked list
+  ansible.builtin.set_fact:
+    _parked_hosts: "{{ _parked_hosts if _parked_hosts is not string else _parked_hosts | from_json }}"
+
+- name: Add parked hosts to the `parked` group (host plays target <pattern>:!parked)
+  ansible.builtin.add_host:
+    name: "{{ item.host }}"
+    groups: parked
+  loop: "{{ _parked_hosts }}"
+  loop_control:
+    label: "{{ item.host }}"
+  changed_when: false
+
+- name: Report parked hosts (skipped by this run)
+  ansible.builtin.debug:
+    msg: >-
+      parked: skipped — {{ item.host.split('.')[0] }} ({{ item.reason }}){{ ('  WARNING: ' ~ item.warn) if item.warn else '' }}
+  loop: "{{ _parked_hosts }}"
+  loop_control:
+    label: "{{ item.host }}"

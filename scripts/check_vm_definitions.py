@@ -12,6 +12,7 @@ Checks (homelab-docs infrastructure/vmid-scheme.md):
   * inventory: each entry has exactly one of inventory_groups (non-empty list) or unmanaged (non-empty reason),
     the static half of maintain_health CHECK 36 (tasks/inventory_coverage.yaml checks the live inventory)
   * Beszel: every `beszel: { agent: none }` in vm_definitions and host_definitions carries a non-empty reason
+  * a definition is not both `parked: true` and in inventory group on_demand (left alone vs started for updates)
 
 Usage: python3 scripts/check_vm_definitions.py     (exit 1 with a list when something is wrong)
 """
@@ -117,12 +118,15 @@ def main():
             elif unmanaged is not None and not str(unmanaged).strip():
                 problems.append(f"{name}: unmanaged needs a reason")
 
-    # Beszel: agent none needs a reason
+    # Beszel: agent none needs a reason. Parked and on_demand exclude each other (on_demand = started for its updates,
+    # parked = left alone; tasks/parked_hosts.yaml).
     for src, defs in (("vm_definitions", vms), ("host_definitions", hosts)):
         for name, d in defs.items():
             b = d.get("beszel") if isinstance(d, dict) else None
             if isinstance(b, dict) and b.get("agent") == "none" and not str(b.get("reason") or "").strip():
                 problems.append(f"{src}.{name}: beszel agent none needs a reason (beszel: {{ agent: none, reason: ... }})")
+            if isinstance(d, dict) and d.get("parked") is True and "on_demand" in (d.get("inventory_groups") or []):
+                problems.append(f"{src}.{name}: both parked and on_demand (pick one)")
 
     if problems:
         print("vm_definitions problems:")

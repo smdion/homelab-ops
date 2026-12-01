@@ -104,6 +104,12 @@ FROM (
     CONCAT('no ', u.update_subtype, ' update seen since ', DATE(MAX(u.last_seen)), ' UTC'),
     MAX(u.last_seen)
   FROM updates u
+  -- A parked host (a `parked` row in the latest health run, tasks/parked_hosts.yaml) is skipped by the update runs
+  -- on purpose, so its updates are not stale
+  WHERE u.hostname NOT IN (
+    SELECT p.hostname FROM health_checks p
+    WHERE p.check_name = 'parked'
+      AND p.timestamp >= (SELECT MAX(timestamp) FROM health_checks) - INTERVAL 10 MINUTE)
   GROUP BY u.hostname, u.update_subtype
   HAVING MAX(u.last_seen) < UTC_TIMESTAMP() - INTERVAL {{ health_update_stale_days | int }} DAY
   UNION ALL

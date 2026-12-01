@@ -21,27 +21,18 @@
     _pve_target_node: "{{ vm_definitions[_od_name].pve_target_node | default('') }}"
     _od_started: false
 
-- name: Resolve the PVE API for the on-demand VM
-  ansible.builtin.include_tasks: tasks/resolve_pve_api.yaml
-
+# The shared power-state read (also used by tasks/parked_hosts.yaml); it resolves _pve for the actions below
 - name: Read the on-demand VM's state from Proxmox
-  ansible.builtin.uri:
-    url: "https://{{ _pve.api_host }}:{{ pve_api_port }}/api2/json/cluster/resources?type=vm"
-    method: GET
-    headers:
-      Authorization: "PVEAPIToken={{ _pve.api_user }}!{{ _pve.api_token_id }}={{ _pve.api_token_secret }}"
-    validate_certs: false
-    timeout: 15
-  register: _od_resources
-  no_log: "{{ _no_log }}"
-  check_mode: false
+  ansible.builtin.include_tasks: tasks/pve_guest_state.yaml
+  vars:
+    _gs_node: "{{ _pve_target_node }}"
 
 - name: Record the on-demand VM's state
   ansible.builtin.set_fact:
     _od_status: "{{ _od_match.status | default('missing') }}"
     _od_node: "{{ _od_match.node | default('') }}"
   vars:
-    _od_match: "{{ _od_resources.json.data | selectattr('vmid', 'equalto', _od_vm.vm_id | int) | first | default({}) }}"
+    _od_match: "{{ _gs_resources | selectattr('vmid', 'equalto', _od_vm.vm_id | int) | first | default({}) }}"
 
 - name: Add a stopped on-demand VM to the powered-off list (status, for maintain_health.yaml)
   ansible.builtin.set_fact:

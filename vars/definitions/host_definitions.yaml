@@ -23,6 +23,13 @@
 #                    Used by deploy_swag_configs.yaml to auto-generate site-confs.
 #                    A list generates one site-conf per entry.
 #                    See deploy_swag_configs.yaml for full schema.
+#   parked         — true = off on purpose (also valid in vm_definitions). tasks/parked_hosts.yaml makes
+#                    update_systems, maintain_health and maintain_known_hosts report it "parked: skipped"
+#                    instead of unreachable; Beszel keeps it without a "down" alert. Remove it to unpark.
+#   inventory_groups — inventory.yaml groups the host must be in (tasks/inventory_coverage.yaml, maintain_health
+#                    CHECK 36). Opt-in here; matched on the vm_hostname short name.
+#   lxc            — an LXC guest: { node: <PVE node>, config: <vars/configs file>, spec_var: <its pct config dict> }.
+#                    A stopped CT is reported parked (tasks/parked_hosts.yaml).
 #   unraid_containers — (unRAID docker_run hosts) web-UI containers expected to be running.
 #                    deploy_homepage_config.yaml alerts when one is missing/stopped or when
 #                    an undeclared container with a UI appears. Alert-only; never alters output.
@@ -711,19 +718,25 @@ host_definitions:
             auth: true
             includes: [proxmox]
 
-  # Proxmox Datacenter Manager — VM 602, central view over the PVE cluster, sentinel and PBS.
-  # Installed from the Proxmox ISO (interactive), so it is not built by a playbook.
   bgw_syslog:
     # LXC CT 601 on sentinel — the BGW syslog collector (see homelab-docs infrastructure/bgw-syslog.md). Built by
-    # build_bgw_syslog.yaml, NOT apply_role: the CT has no ansible user, so that playbook also installs its Beszel
-    # agent (via pct exec, from the same unit templates as tasks/beszel_agent_binary.yaml).
+    # build_bgw_syslog.yaml, NOT apply_role.
     vm_hostname: "bgw-syslog.{{ vault_vm_search_domain }}"
-    # address: no proxy/upstream entry to derive it from. parked: CT 601 is stopped on purpose (owner, 2026-11-30) —
-    # drop the flag when it runs again.
-    beszel: { agent: binary, name: bgw-syslog, address: "10.10.10.61", parked: true }
+    # parked: CT 601 is stopped on purpose (owner, 2026-11-30). update_systems, maintain_health and
+    # maintain_known_hosts report it "parked: skipped" instead of unreachable (tasks/parked_hosts.yaml), Beszel keeps
+    # its history without a "down" alert, and build_bgw_syslog.yaml refuses to start it. To unpark: remove this line,
+    # start the CT (or run the build), and the next scheduled runs pick it up.
+    parked: true
+    # The CT itself: its PVE node and the vars/configs file + variable that hold its `pct config` (bgw_ct_config).
+    lxc: { node: sentinel, config: bgw_syslog, spec_var: bgw_ct_config }
+    # address: no proxy/upstream entry to derive it from.
+    beszel: { agent: binary, name: bgw-syslog, address: "10.10.10.61" }
     # UniFi client record (tasks/unifi_client_sync.yaml): MAC and IP are read from build_bgw_syslog's own config, never
     # written twice. Parked or not, the stopped CT keeps its fixed IP + DNS record.
     unifi: { name: Inf-BGW-Syslog, config: bgw_syslog, mac_var: bgw_ct_mgmt_mac, ip_var: bgw_ct_mgmt_ip }
+
+  # Proxmox Datacenter Manager — VM 602, central view over the PVE cluster, sentinel and PBS.
+  # Installed from the Proxmox ISO (interactive), so it is not built by a playbook.
   pdm:
     beszel: { agent: binary, name: PDM }
     vm_hostname: "pdm.{{ vault_vm_search_domain }}"
