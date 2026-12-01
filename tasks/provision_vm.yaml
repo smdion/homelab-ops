@@ -153,6 +153,27 @@
         ansible_host: "{{ pve_definitions[_vm_actual_node].node_ip }}"
         ansible_user: ansible
 
+    # An existing VM whose cloud-init user is already set keeps its cloud-init user fields untouched. Writing them
+    # again re-hashes cipassword with a new salt, which changes the drive's instance-id; the next boot then runs
+    # cloud-init as a new instance (host keys regenerated before tasks/cloud_init_keep_identity.yaml existed, and a
+    # package upgrade during boot). A VMID left by a failed first run (no ciuser yet) still gets them.
+    - name: Read the existing VM's cloud-init user
+      ansible.builtin.uri:
+        url: "https://{{ _pve.api_host }}:{{ pve_api_port }}/api2/json/nodes/{{ _vm_actual_node }}/qemu/{{ _vm.vm_id }}/config"
+        method: GET
+        headers:
+          Authorization: "PVEAPIToken={{ _pve.api_user }}!{{ _pve.api_token_id }}={{ _pve.api_token_secret }}"
+        validate_certs: false
+      register: _vm_existing_config
+      no_log: "{{ _no_log }}"
+      when: _vm_already_exists
+
+    - name: Decide whether to write the cloud-init user fields
+      ansible.builtin.set_fact:
+        _ci_user_fields_keep: >-
+          {{ _vm_already_exists | bool
+             and ((_vm_existing_config.json | default({})).data | default({})).ciuser | default('') | length > 0 }}
+
     # Configure hardware and cloud-init
     - name: Configure VM hardware and cloud-init
       community.proxmox.proxmox_kvm:
@@ -171,9 +192,9 @@
         onboot: "{{ _vm.vm_onboot | default(omit) }}"      # optional; start with the node (non-HA cluster VMs)
         cpuunits: "{{ _vm.vm_cpu_units | default(omit) }}"  # optional; CPU weight (Proxmox default 100)
         agent: "enabled=1"
-        ciuser: "{{ vm_user }}"
-        cipassword: "{{ vault_pve_vm_password }}"
-        sshkeys: "{{ vault_ansible_user_ssh_pubkey }}"
+        ciuser: "{{ omit if _ci_user_fields_keep | bool else vm_user }}"
+        cipassword: "{{ omit if _ci_user_fields_keep | bool else vault_pve_vm_password }}"
+        sshkeys: "{{ omit if _ci_user_fields_keep | bool else vault_ansible_user_ssh_pubkey }}"
         ipconfig:
           ipconfig0: "ip={{ _vm.vm_ip }}/{{ vm_cidr }},gw={{ _vm.vm_gateway | default(vm_gateway) }}"
         nameservers: "{{ _vm.vm_dns | default(vm_dns) }}"
