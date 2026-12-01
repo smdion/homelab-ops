@@ -1,0 +1,135 @@
+---
+# Guacamole cleanup for a retired guest — shared by both plays of retire_vm.yaml (VMs and LXC guests).
+#
+# What belongs to the guest:
+#   * its own connection: the definition's `guacamole: { name, group }` (what tasks/sync_guacamole_connections.yaml
+#     and tasks/post_build.yaml create from the definition)
+#   * every guacamole_extra_connections entry (vars/configs/guacamole.yaml) whose host_ref or vm_ref names it. The sync
+#     skips such an entry once the definition is gone but never deletes its connection, so retire does.
+#   * the user groups only those connections referenced: their user_groups minus every group any other definition
+#     (pve/vm/host/container) or any other extra entry still uses, minus guacamole_admin_groups.
+#
+# Two steps, so the caller can report before it changes anything:
+#   _gr_step: plan    read-only (also in check mode): resolves the above and looks up the connection ids in the DB
+#   _gr_step: apply   deletes the connections (their parameters, permissions and attributes cascade; history rows
+#                     keep their record with a NULL connection) and the user groups. Only with _gr_apply true.
+#
+# Inputs: _gr_key (definition key), _gr_def (the definition), _gr_apply (bool, apply step), _guac_host, _guac_db_user,
+#   _guac_db_name, _guac_container; guacamole_extra_connections, guacamole_admin_groups (vars/configs/guacamole.yaml);
+#   vm_definitions, host_definitions (pve_definitions, container_definitions when loaded).
+# Sets (plan): _gr_conns [{name, group, source, id}], _gr_groups_remove, _gr_groups_keep, _gr_extra_entries (names
+#   of the guacamole.yaml extra entries to delete from the config), _gr_lines (report lines).
+
+- name: Plan the Guacamole cleanup
+  when: _gr_step == 'plan'
+  block:
+    - name: Work out the guest's connections and user groups
+      ansible.builtin.set_fact:
+        _gr_plan: >-
+          {%- set own = _gr_def.guacamole | default({}) -%}
+          {%- set conns = [] -%}
+          {%- set mine = [] -%}
+          {%- if own.name is defined -%}
+            {%- set _ = conns.append({'name': own.name, 'group': own.group | default(''), 'source': 'definition'}) -%}
+            {%- set _ = mine.extend(own.user_groups | default([])) -%}
+          {%- endif -%}
+          {%- set extras = [] -%}
+          {%- set used = [] -%}
+          {%- for c in guacamole_extra_connections | default([]) -%}
+            {%- if (c.host_ref | default('')) == _gr_key or (c.vm_ref | default('')) == _gr_key -%}
+              {%- set _ = extras.append(c.name) -%}
+              {%- set _ = conns.append({'name': c.name, 'group': c.group | default(''), 'source': 'guacamole.yaml extra entry'}) -%}
+              {%- set _ = mine.extend(c.user_groups | default([])) -%}
+            {%- else -%}
+              {%- set _ = used.extend(c.user_groups | default([])) -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {%- for src in [pve_definitions | default({}), vm_definitions | default({}), host_definitions | default({}), container_definitions | default({})] -%}
+            {%- for k, d in src.items() if k != _gr_key and d is mapping and d.guacamole is defined -%}
+              {%- set _ = used.extend(d.guacamole.user_groups | default([])) -%}
+            {%- endfor -%}
+          {%- endfor -%}
+          {%- set mine = mine | unique | list -%}
+          {%- set remove = mine | difference(used) | difference(guacamole_admin_groups | default([])) -%}
+          {{ {'conns': conns, 'extras': extras, 'remove': remove, 'keep': mine | difference(remove)} | to_json }}
+
+    - name: Unpack the plan
+      ansible.builtin.set_fact:
+        _gr_conns: "{{ (_gr_plan | from_json).conns if _gr_plan is string else _gr_plan.conns }}"
+        _gr_extra_entries: "{{ (_gr_plan | from_json).extras if _gr_plan is string else _gr_plan.extras }}"
+        _gr_groups_remove: "{{ (_gr_plan | from_json).remove if _gr_plan is string else _gr_plan.remove }}"
+        _gr_groups_keep: "{{ (_gr_plan | from_json).keep if _gr_plan is string else _gr_plan.keep }}"
+
+    - name: Assert Guacamole names are safe to put in SQL
+      ansible.builtin.assert:
+        that: "(item | string) is match('^[A-Za-z0-9 _.-]+$')"
+        quiet: true
+      loop: "{{ (_gr_conns | map(attribute='name') | list) + (_gr_conns | map(attribute='group') | select | list) + _gr_groups_remove }}"
+
+    - name: Add Guacamole host to in-memory inventory
+      ansible.builtin.add_host:
+        name: guac_target
+        ansible_host: "{{ _guac_host }}"
+        ansible_user: ansible
+        ansible_become: true
+      changed_when: false
+      when: _gr_conns | length > 0
+
+    - name: Look up the connections in the Guacamole DB (read-only)
+      ansible.builtin.shell: >-
+        docker exec -i {{ _guac_container }} psql -U {{ _guac_db_user }} -d {{ _guac_db_name }} -t -A
+        -c "SELECT c.connection_id FROM guacamole_connection c
+            LEFT JOIN guacamole_connection_group g ON c.parent_id = g.connection_group_id
+            WHERE c.connection_name = '{{ item.name }}' AND COALESCE(g.connection_group_name, '') = '{{ item.group }}'"
+      delegate_to: guac_target
+      register: _gr_lookup
+      changed_when: false
+      check_mode: false
+      loop: "{{ _gr_conns }}"
+      loop_control:
+        label: "{{ item.name }} ({{ item.group }})"
+
+    # id = every matching connection id (a list: duplicates are possible, and all of them go)
+    - name: Attach the connection ids
+      ansible.builtin.set_fact:
+        _gr_conns: >-
+          {%- set out = [] -%}
+          {%- for r in _gr_lookup.results | default([]) -%}
+            {%- set _ = out.append(r.item | combine({'id': (r.stdout_lines | default([]) | map('trim') | select | list)})) -%}
+          {%- endfor -%}
+          {{ out }}
+
+    - name: Build the Guacamole report lines
+      ansible.builtin.set_fact:
+        _gr_lines: >-
+          {%- set out = [] -%}
+          {%- for c in _gr_conns -%}
+            {%- set _ = out.append('connection "' ~ c.name ~ '" (group ' ~ (c.group or '-') ~ ', ' ~ c.source ~ '): id '
+                  ~ ((c.id | join(',')) if c.id else 'not found in the DB')) -%}
+          {%- endfor -%}
+          {%- if not out -%}{%- set _ = out.append('no connection defined') -%}{%- endif -%}
+          {%- set _ = out.append('user groups removed (only these connections used them): ' ~ _gr_groups_remove) -%}
+          {%- set _ = out.append('user groups kept (still referenced elsewhere/admin): ' ~ _gr_groups_keep) -%}
+          {{ out }}
+
+- name: Apply the Guacamole cleanup
+  when:
+    - _gr_step == 'apply'
+    - _gr_apply | default(false) | bool
+  block:
+    - name: Delete the guest's Guacamole connections
+      ansible.builtin.shell: |
+        docker exec -i {{ _guac_container }} psql -U {{ _guac_db_user }} -d {{ _guac_db_name }} <<'ENDSQL'
+        DELETE FROM guacamole_connection_parameter WHERE connection_id = {{ item | int }};
+        DELETE FROM guacamole_connection WHERE connection_id = {{ item | int }};
+        ENDSQL
+      delegate_to: guac_target
+      loop: "{{ _gr_conns | map(attribute='id') | flatten | unique | list }}"
+
+    - name: Delete the Guacamole user groups only those connections used
+      ansible.builtin.shell: |
+        docker exec -i {{ _guac_container }} psql -U {{ _guac_db_user }} -d {{ _guac_db_name }} <<'ENDSQL'
+        DELETE FROM guacamole_entity WHERE name = '{{ item }}' AND type = 'USER_GROUP';
+        ENDSQL
+      delegate_to: guac_target
+      loop: "{{ _gr_groups_remove }}"
