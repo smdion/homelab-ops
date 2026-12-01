@@ -22,7 +22,8 @@
 # semaphore_check.yaml.
 #
 # Inputs:
-#   vm_name            the vm_definitions key (dr_rebuild: defaults to role)
+#   vm_name            the vm_definitions key (dr_rebuild: defaults to role), or a host_definitions key together with _vm
+#                      (the bgw-syslog CT: build_bgw_syslog.yaml)
 #   playbook_name      for the monitoring hook and the alerts
 #   beszel_hook_prune  false (builds never prune)
 #   _vm                (localhost fact, optional) the resolved definition, e.g. a test-vm slot; default vm_definitions[vm_name]
@@ -35,7 +36,11 @@
     - not (dry_run | default(false) | bool)
     - not ansible_check_mode
     - (vm_state | default('present')) == 'present'
-    - (vm_name | default(role | default(''))) in vm_definitions
+    # A vm_definitions VM, or a host_definitions guest built by its own playbook (build_bgw_syslog.yaml) that passes
+    # its fields as _vm (vm_name, vm_hostname, vm_ip, inventory_groups)
+    - >-
+      (vm_name | default(role | default(''))) in vm_definitions
+      or ((vm_name | default('')) in (host_definitions | default({})) and hostvars['localhost']._vm is defined)
   block:
     - name: Resolve the built VM
       ansible.builtin.set_fact:
