@@ -191,6 +191,7 @@
         cpu: "{{ _vm.vm_cpu_type | default(omit) }}"   # optional; unset = Proxmox default CPU type
         onboot: "{{ _vm.vm_onboot | default(omit) }}"      # optional; start with the node (non-HA cluster VMs)
         cpuunits: "{{ _vm.vm_cpu_units | default(omit) }}"  # optional; CPU weight (Proxmox default 100)
+        protection: "{{ _vm.vm_protection | default(omit) }}"  # optional; refuse VM/disk removal (retire_vm clears it)
         agent: "enabled=1"
         ciuser: "{{ omit if _ci_user_fields_keep | bool else vm_user }}"
         cipassword: "{{ omit if _ci_user_fields_keep | bool else vault_pve_vm_password }}"
@@ -325,7 +326,9 @@
         ansible_host: "{{ _vm.vm_ip }}"
         ansible_user: "{{ vm_user }}"
         groups: "{{ _provision_target_group | default('build_target') }}"
-        _needs_bootstrap: true
+        # True only when this run created the VM: bootstrap_vm then upgrades and reboots. A re-run on an existing VM
+        # skips both unless -e bootstrap_upgrade=true.
+        _needs_bootstrap: "{{ not (_vm_already_exists | bool) }}"
 
     - name: Derive PVE pool from VLAN tag and VMID range
       ansible.builtin.set_fact:
