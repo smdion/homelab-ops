@@ -3,9 +3,26 @@
 # Synchronize SSH known_hosts across all inventory hosts.
 # Ensures every host has SSH host keys for all other hosts (short name, FQDN, IP).
 # Runs on all health_check_groups hosts. Safe to re-run (idempotent via known_hosts module).
+# Parked hosts (tasks/parked_hosts.yaml) are skipped both ways, reported "parked: skipped": they are not scanned (a
+# stopped guest has no SSH to scan) and they do not run the sync. Unparked, they are picked up on the next run.
+
+- name: Skip parked hosts
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - vars/secrets.yaml
+    - vars/configs/semaphore_check.yaml
+    - vars/definitions/vm_definitions.yaml
+    - vars/definitions/host_definitions.yaml
+    - vars/definitions/pve_definitions.yaml
+  tasks:
+    - name: Find the parked hosts among the SSH hosts
+      ansible.builtin.include_tasks: tasks/parked_hosts.yaml
+      vars:
+        _parked_scope: "{{ query('inventory_hostnames', health_check_groups | join(':')) }}"
 
 - name: Synchronize SSH known_hosts
-  hosts: "{{ health_check_groups | join(':') }}"
+  hosts: "{{ health_check_groups | join(':') }}:!parked"
   gather_facts: true
   gather_subset: ['!all', 'date_time']
   ignore_unreachable: true
@@ -35,7 +52,7 @@
           ansible.builtin.set_fact:
             _known_hosts_targets: >-
               {{ (health_check_groups | map('extract', groups) | map('default', []) | flatten | unique)
-                 | difference([inventory_hostname]) }}
+                 | difference([inventory_hostname] + groups['parked'] | default([])) }}
 
         - name: Ensure ~/.ssh directory exists with correct ownership
           become: true
