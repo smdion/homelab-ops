@@ -1,0 +1,66 @@
+---
+# Static checks on every PR and push to main. Needs no vault and touches nothing live:
+# vars/secrets.yaml and inventory.yaml are vault-encrypted, so the job swaps in the committed examples
+# (vars/secrets.yaml.example, inventory.example.yaml) inside the runner before parsing anything.
+#
+#   1. every scripts/check_*.py (definitions, monitoring hooks, Semaphore registry, VM identity rules)
+#   2. ansible-playbook --syntax-check on every top-level playbook
+#   3. ansible-lint (production profile, .ansible-lint); findings that predate this job are baselined in
+#      .ansible-lint-ignore, so new code must lint clean
+#
+# tasks/ files are only reached through dynamic include_tasks, which --syntax-check does not parse (remediation #2);
+# ansible-lint does lint them as task files.
+name: checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install "ansible-lint==26.11.1" pyyaml -r requirements.txt
+          ansible-galaxy collection install -r requirements.yml
+
+      - name: Use the committed examples instead of the encrypted vault files
+        run: |
+          cp vars/secrets.yaml.example vars/secrets.yaml
+          cp inventory.example.yaml inventory.yaml
+
+      - name: Repository checks (scripts/check_*.py)
+        run: |
+          rc=0
+          for s in scripts/check_*.py; do
+            echo "== $s"
+            python3 "$s" || rc=1
+          done
+          exit $rc
+
+      - name: Syntax-check every playbook
+        run: |
+          rc=0
+          for p in *.yaml; do
+            case "$p" in inventory*.yaml|*.example.yaml) continue ;; esac   # not playbooks / a template
+            out=$(ansible-playbook --syntax-check -i inventory.yaml "$p" \
+                  -e hosts_variable=ubuntu -e pve_host=sentinel -e restore_target=core 2>&1) \
+              || { echo "FAIL $p"; echo "$out"; rc=1; }
+          done
+          exit $rc
+
+      - name: ansible-lint
+        run: ansible-lint --offline
