@@ -19,6 +19,10 @@
 # rebooted — a Discord "reboot pending" alert is sent on every run until the reboot happens.
 # Reboot-needed = /var/run/reboot-required exists, or a newer kernel than the running one is installed (all Proxmox hosts).
 # Cluster nodes reboot one at a time: HA node-maintenance, Ceph flags, then a wait for HA services to settle; a failure stops the rest.
+# Hosts with update_wait_runner_idle: true (group_vars/ledgr_runners.yaml, the Ledgr test runners) are upgraded as Ubuntu
+# hosts but only after tasks/wait_runner_idle.yaml finds every test slot idle and claims them; no idle window within the
+# bounded wait = that host is skipped (no upgrade, no reboot) and reported. They are not in the `ubuntu` group, so
+# "Update — Ubuntu [OS]" never reaches them; "Update — Ledgr Runners [OS]" (hosts_variable=ledgr_runners) does.
 #
 # Semaphore templates do not accept a per-run Limit, so pass it as task args (they replace the template args):
 #   task run <id> --extra-args '["-e","hosts_variable=proxmox","-e","force_reboot=true","--limit","sentinel"]'
@@ -52,9 +56,13 @@
          ) }}
     _auto_reboot: "{{ force_reboot | default(false) | bool or update_auto_reboot | default(true) | bool }}"
     _is_pve_node: "{{ inventory_hostname in groups['pve'] | default([]) or inventory_hostname in groups['pve_standalone'] | default([]) }}"
+    # Ubuntu hosts that get apt upgrades: the `ubuntu` group plus the Ledgr test runners (kept out of `ubuntu` so the
+    # Wednesday run skips them; their own template runs them behind the idle gate)
+    _is_ubuntu: "{{ inventory_hostname in groups['ubuntu'] | default([]) or inventory_hostname in groups['ledgr_runners'] | default([]) }}"
     _os_version_commands:
       pikvm:          "pacman -Q | grep 'kvmd ' | cut -c 6-"
       ubuntu:         "uname -r | sed 's/-generic//'"
+      ledgr_runners: "uname -r | sed 's/-generic//'"
       pve:            "pveversion | awk -F'/' '{print $2}'"
       pve_standalone: "pveversion | awk -F'/' '{print $2}'"
       pbs:            "dpkg-query -W -f='${Version}' proxmox-backup-server"
@@ -170,6 +178,14 @@
         - inventory_hostname in groups['pve'] | default([])
         - groups['pve'] | map('extract', hostvars, 'update_failed') | select('defined') | select | list | length > 0
 
+    # Test runners: wait for idle slots and claim them; a runner with no idle window is reported and ended here.
+    - name: Wait for an idle test runner (update_wait_runner_idle hosts)
+      ansible.builtin.include_tasks: tasks/wait_runner_idle.yaml
+      when:
+        - _version_scope == 'os'
+        - update_wait_runner_idle | default(false) | bool
+        - not ansible_check_mode
+
     - block:
         - name: Get previous version from DB
           vars:
@@ -235,7 +251,7 @@
           when:
             - _version_scope == 'os'
             - >-
-              inventory_hostname in groups["ubuntu"] or
+              _is_ubuntu | bool or
               _is_pve_node | bool or
               inventory_hostname in groups["pbs"] or
               inventory_hostname in groups["pdm"] | default([])
@@ -252,7 +268,7 @@
           when:
             - _version_scope == 'os'
             - >-
-              inventory_hostname in groups["ubuntu"] or
+              _is_ubuntu | bool or
               _is_pve_node | bool or
               inventory_hostname in groups["pbs"] or
               inventory_hostname in groups["pdm"] | default([])
@@ -262,7 +278,7 @@
           ansible.builtin.include_tasks: tasks/reboot_needed.yaml
           when:
             - _version_scope == 'os'
-            - inventory_hostname in groups["ubuntu"] or _is_pve_node | bool or inventory_hostname in groups["proxmox"] | default([])
+            - _is_ubuntu | bool or _is_pve_node | bool or inventory_hostname in groups["proxmox"] | default([])
 
         - name: Record the HA services currently on this node
           ansible.builtin.shell: >-
@@ -936,6 +952,25 @@
             - not (_pve_maint_enabled is skipped)
 
       always:
+        # A reboot already ended the hold; the pid is checked against the holder chain first, so a pid reused after
+        # the reboot is never signalled.
+        - name: Release the test-slot hold (idle-gated runners)
+          ansible.builtin.shell: |
+            H="{{ runner_release_dir }}/.update-hold.pid"
+            [ -f "$H" ] || exit 0
+            pg=$(cat "$H")
+            if [ -n "$pg" ] && ps -o args= -p "$pg" 2>/dev/null | grep -q "flock -n {{ runner_release_dir }}/slot1.lock"; then
+              kill -- "-$pg" 2>/dev/null && echo released
+            fi
+            rm -f "$H"
+          args:
+            executable: /bin/bash
+          become: false
+          register: _runner_release
+          changed_when: "'released' in _runner_release.stdout"
+          failed_when: false  # best effort; the hold also times out by itself (runner_idle_hold_max_min)
+          when: _runner_idle_claimed | default(false) | bool
+
         - name: Clean up get_push_epoch helper script
           ansible.builtin.file:
             path: /tmp/get_push_epoch.sh
