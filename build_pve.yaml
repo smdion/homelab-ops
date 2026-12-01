@@ -10,12 +10,15 @@
 # connect as ansible.
 #
 # Usage:
-#   ansible-playbook build_pve.yaml -e pve_host=sentinel.{{ vault_vm_search_domain }}
-#   ansible-playbook build_pve.yaml -e pve_host=newnode.{{ vault_vm_search_domain }} -e cluster_join=yes
-#   ansible-playbook build_pve.yaml -e pve_host=newnode.{{ vault_vm_search_domain }} -e cluster_join=yes -e cluster_master=homeone
+#   ansible-playbook build_pve.yaml -e pve_host=sentinel
+#   ansible-playbook build_pve.yaml -e pve_host=newnode -e cluster_join=yes
+#   ansible-playbook build_pve.yaml -e pve_host=newnode -e cluster_join=yes -e cluster_master=homeone
 #
 # Required extra vars:
-#   pve_host — inventory hostname of the target PVE node (must be in proxmox group)
+#   pve_host — the target PVE node: its single-host inventory group (every node has one named after its short
+#              name, e.g. sentinel) or its inventory hostname. Prefer the group: `hosts:` is resolved before
+#              vars/secrets.yaml loads, so an FQDN would have to be typed literally (never in this public repo).
+#              The node short name is the part before the first dot. Play 1 refuses a pattern matching more than one host.
 #
 # Optional extra vars:
 #   cluster_join=yes    — join the existing PVE cluster after bootstrap
@@ -37,6 +40,14 @@
     - vars/configs/proxmox.yaml
   vars:
     pve_debian_release: "{{ ansible_facts.distribution_release | default('bookworm') }}"
+
+  pre_tasks:
+    - name: Refuse a pve_host that matches more than one host
+      ansible.builtin.assert:
+        that: ansible_play_hosts_all | length == 1
+        fail_msg: "pve_host={{ pve_host }} matched {{ ansible_play_hosts_all | length }} hosts — pass one node's group or hostname"
+        quiet: true
+      run_once: true
 
   tasks:
     # === APT repos: disable enterprise, add no-subscription, remove nag ===
