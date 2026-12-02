@@ -137,6 +137,8 @@
             fail_msg: "Only {{ _estate | length }} inventory hosts (minimum {{ attention_min_estate_hosts }}) — not replacing estate_hosts"
             quiet: true
 
+        # Whole-line `--` comments are dropped before the split on `;`: a semicolon in a comment once broke this step
+        # (and so the whole health run, 2026-12-02). A semicolon inside an SQL string still would.
         - name: Apply the Needs Attention schema (tables + view)
           ansible.mysql.mysql_query:
             login_host: "{{ vault_logging_db_host }}"
@@ -146,6 +148,7 @@
             login_db: "{{ vault_logging_db_name }}"
             query: >-
               {{ lookup('ansible.builtin.template', 'templates/attention/attention.sql.j2')
+                 | regex_replace('(?m)^[ \t]*--[^\n]*$', '')
                  | split(';') | map('trim') | select | list }}
           changed_when: false
           no_log: "{{ _no_log }}"
