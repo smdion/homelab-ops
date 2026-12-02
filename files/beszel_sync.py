@@ -112,15 +112,20 @@ def plan(desired, systems, alerts, defaults):
             orphans.append(s)
 
     alert_index = {(a["system"], a["name"]): a for a in alerts}
-    alert_creates, alert_updates = [], []
+    alert_creates, alert_updates, alert_deletes = [], [], []
     for d, hub in matched:
         want = d.get("alerts")
         if want is None:
             want = defaults
         for name, spec in (want or {}).items():
+            existing = alert_index.get((hub["id"], name)) if hub else None
+            if spec is False:
+                # false = this host must not have that alert (e.g. Status on a parked/on-demand host): remove it
+                if existing is not None:
+                    alert_deletes.append({"system_name": d["name"], "id": existing["id"], "name": name})
+                continue
             if not spec:
                 continue
-            existing = alert_index.get((hub["id"], name)) if hub else None
             if existing is None:
                 alert_creates.append({"system_name": d["name"], "system_id": hub["id"] if hub else None,
                                       "name": name, **spec})
@@ -131,7 +136,8 @@ def plan(desired, systems, alerts, defaults):
     # parked: hub ids of systems whose definition says they are off on purpose (beszel.parked) — never "down too long"
     parked = [hub["id"] for d, hub in matched if hub and d.get("parked")]
     return {"creates": creates, "updates": updates, "orphans": orphans,
-            "alert_creates": alert_creates, "alert_updates": alert_updates, "parked": parked}
+            "alert_creates": alert_creates, "alert_updates": alert_updates, "alert_deletes": alert_deletes,
+            "parked": parked}
 
 
 def parse_version(v):
@@ -297,6 +303,8 @@ def main():
         say(f"  ALERT+  {a['system_name']:14} {a['name']} value={a['value']} min={a['min']}")
     for a in p["alert_updates"]:
         say(f"  ALERT~  {a['system_name']:14} {a['name']} {a['from']} -> {a['to']}")
+    for a in p["alert_deletes"]:
+        say(f"  ALERT-  {a['system_name']:14} {a['name']} (disabled in its definition)")
     if webhook_missing:
         say("  WEBHOOK notification target missing")
     for pr in oidc_problems:
@@ -309,6 +317,7 @@ def main():
         say(f"  OLD     {o['name']:14} agent {o['version']} (hub {o['hub']})")
 
     drift = bool(p["creates"] or p["updates"] or p["orphans"] or p["alert_creates"] or p["alert_updates"]
+                 or p["alert_deletes"]
                  or webhook_missing or oidc_problems or tp_problems)
     result = {"drift": drift, "applied": False, "pruned": [], "errors": [],
               "counts": {k: len(v) for k, v in p.items()}, "webhook_missing": webhook_missing,
@@ -369,6 +378,10 @@ def main():
                                {"value": a["to"][0], "min": a["to"][1]})
             if st != 200:
                 result["errors"].append(f"alert update {a['system_name']}/{a['name']}: HTTP {st} {res}")
+        for a in p["alert_deletes"]:
+            st, res = hub.call("DELETE", f"/api/collections/alerts/records/{a['id']}")
+            if st != 204:
+                result["errors"].append(f"alert delete {a['system_name']}/{a['name']}: HTTP {st} {res}")
         # 4. notification target (read-modify-write the whole settings object; never touches other keys)
         if webhook_missing:
             new = dict(settings["settings"])

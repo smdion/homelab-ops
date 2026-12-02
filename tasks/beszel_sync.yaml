@@ -14,9 +14,10 @@
 #   name    beszel.name, else the Guacamole name, else the definition key
 #   address beszel.address, else vm_ip, else the first proxy upstream_ip
 #   alerts  beszel_alert_defaults merged with beszel.alerts (number = new threshold, false = remove that alert)
-#   parked  the definition's top-level `parked: true` (the same flag tasks/parked_hosts.yaml reads; beszel.parked is
-#           still honoured) — the host is off on purpose: it stays on the hub (history kept) but is never
-#           reported "down too long". Remove the flag when it runs again.
+#   parked  off on purpose: the definition's top-level `parked: true` (the same flag tasks/parked_hosts.yaml reads;
+#           beszel.parked is still honoured), OR the host is in the `on_demand` inventory group (normally stopped,
+#           started for its updates). It stays on the hub (history kept) but is never reported "down too long", and
+#           its Status ("down") alert is removed. Remove the flag / group when it runs all the time again.
 # SSO: when vault_docker_beszel_oidc_client_id is set, the users collection's Authentik OIDC provider is reconciled too
 #   (button label beszel_oidc_name, default Authentik).
 
@@ -29,10 +30,16 @@
       {%- set proxy = d.proxy | default([]) -%}
       {%- set proxy = [proxy] if proxy is mapping else proxy -%}
       {%- set upstream = proxy | selectattr('upstream_ip', 'defined') | map(attribute='upstream_ip') | list | first | default('', true) -%}
+      {#- Off on purpose: parked, or on_demand (normally stopped, started for updates). No Status ("down") alert, and
+          never "down too long" (the python side reads `parked`). -#}
+      {%- set od_short = (groups['on_demand'] | default([])) | map('regex_replace', '[.].*$', '') | list -%}
+      {%- set off_ok = (d.parked | default(d.beszel.parked | default(false)) | bool)
+                       or ((d.vm_hostname | default(key, true) | string).split('.')[0] in od_short) -%}
       {%- set alerts = {} -%}
       {%- for aname, aspec in beszel_alert_defaults.items() -%}
       {%- set over = (d.beszel.alerts | default({})).get(aname, none) -%}
-      {%- if over is none -%}{%- set _ = alerts.update({aname: aspec}) -%}
+      {%- if off_ok and aname == 'Status' -%}{%- set _ = alerts.update({aname: false}) -%}
+      {%- elif over is none -%}{%- set _ = alerts.update({aname: aspec}) -%}
       {%- elif over is sameas false -%}{%- set _ = alerts.update({aname: false}) -%}
       {%- else -%}{%- set _ = alerts.update({aname: {'value': over, 'min': aspec.min}}) -%}
       {%- endif -%}
@@ -43,7 +50,7 @@
             'address': (d.beszel.address | default(d.vm_ip | default('', true) | string, true)) or upstream,
             'port': beszel_agent_port,
             'alerts': alerts,
-            'parked': d.parked | default(d.beszel.parked | default(false)) | bool}) -%}
+            'parked': off_ok}) -%}
       {%- endfor -%}
       {%- endfor -%}
       {{ out | to_json }}
