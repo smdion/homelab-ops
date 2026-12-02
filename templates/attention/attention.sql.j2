@@ -104,6 +104,8 @@ FROM (
   FROM health_checks h
   WHERE h.check_status <> 'ok'
     AND h.timestamp >= (SELECT MAX(timestamp) FROM health_checks) - INTERVAL 10 MINUTE
+    -- the health check's stale_backup summary row only repeats the per-host / per-app stale_backup source below
+    AND h.check_name <> 'stale_backup'
   UNION ALL
   SELECT
     'warning', 'image_update', i.hostname, i.container,
@@ -225,6 +227,11 @@ FROM (
   JOIN (SELECT template_id, MAX(created) AS last_run FROM {{ semaphore_db_name }}.task GROUP BY template_id) lr
     ON lr.template_id = sc.template_id
   WHERE TIMESTAMPDIFF(HOUR, lr.last_run, UTC_TIMESTAMP()) > sc.period_h
+    -- a template whose latest run failed or was stopped is already a failed_run item: one row per problem
+    AND NOT EXISTS (
+      SELECT 1 FROM {{ semaphore_db_name }}.task ft
+      WHERE ft.id = (SELECT MAX(t3.id) FROM {{ semaphore_db_name }}.task t3 WHERE t3.template_id = sc.template_id)
+        AND ft.status IN ('error', 'stopped'))
   UNION ALL
   -- container: a container that should be running and is not, once the watcher has alerted on it (notified). The row
   -- is deleted when it runs again. container_watch holds short names: map them to the estate's FQDN.

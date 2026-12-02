@@ -76,6 +76,63 @@
         maintenance_failed: false
         play1_health_results: []   # list of {check_name, status, value, detail}
 
+    # ── ALERT ON CHANGE — the previous run's open issues ──────────────────────────
+    # Discord alerts only what is NEW or WORSE than the last run; ongoing problems stay on Needs Attention (v_attention),
+    # and one "recovered" message lists what was open last run and is ok now. Keys:
+    #   _prev_open    "<hostname>|<check_name>|<status>"           per-host checks (values like 85.2% drift every run)
+    #   _prev_open_v  "<hostname>|<check_name>|<value>"            Play 1 summary checks: a changed count re-alerts
+    # Empty when the lookup fails or there is no previous run: then everything alerts, as before.
+    - name: Load the previous run's open issues
+      block:
+        - name: Query the previous health run's non-ok results
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          ansible.mysql.mysql_query:
+            login_host: "{{ vault_logging_db_host }}"
+            login_port: "{{ vault_logging_db_port }}"
+            login_user: "{{ vault_logging_db_user }}"
+            login_password: "{{ vault_logging_db_password }}"
+            login_db: "{{ vault_logging_db_name }}"
+            query: >-
+              SELECT hostname, check_name, check_status, check_value FROM health_checks
+              WHERE check_status <> 'ok'
+                AND timestamp >= (SELECT MAX(timestamp) FROM health_checks) - INTERVAL 10 MINUTE
+          register: _prev_open_raw
+          no_log: "{{ _no_log }}"
+          changed_when: false
+          check_mode: false
+
+        - name: Index the previous run's open issues
+          ansible.builtin.set_fact:
+            _prev_open: >-
+              {{ _prev_open_raw.query_result[0] | map(attribute='hostname')
+                 | zip(_prev_open_raw.query_result[0] | map(attribute='check_name'),
+                       _prev_open_raw.query_result[0] | map(attribute='check_status'))
+                 | map('join', '|') | list }}
+            _prev_open_v: >-
+              {{ _prev_open_raw.query_result[0] | map(attribute='hostname')
+                 | zip(_prev_open_raw.query_result[0] | map(attribute='check_name'),
+                       _prev_open_raw.query_result[0] | map(attribute='check_value') | map('default', '', true))
+                 | map('join', '|') | list }}
+      rescue:
+        - name: No previous run to compare with (everything alerts this run)
+          ansible.builtin.set_fact:
+            _prev_open: []
+            _prev_open_v: []
+
+    # Hosts with a Beszel agent: Beszel alerts on their live metrics (health_beszel_owned_checks), so Play 3 does not
+    # also send those to Discord (they still reach Needs Attention). Inventory short names.
+    - name: Find the hosts Beszel monitors
+      ansible.builtin.set_fact:
+        _beszel_hosts: >-
+          {%- set out = [] -%}
+          {%- for src in [vm_definitions | default({}), host_definitions | default({})] -%}
+          {%- for k, d in src.items() if d is mapping and (d.beszel | default({})).agent | default('none') != 'none' -%}
+          {%- set _ = out.append((d.vm_hostname | default(k, true) | string).split('.')[0]) -%}
+          {%- endfor -%}
+          {%- endfor -%}
+          {{ out | unique | list }}
+
     # ── PARKED HOSTS — off on purpose, skipped by Play 2 ──────────────────────────
     # tasks/parked_hosts.yaml puts each parked host (definition parked: true, or a stopped LXC guest) in the `parked`
     # group: Play 2 targets <health_check_groups>:!parked, so a parked host is never "unreachable". Play 3 records a
@@ -341,7 +398,9 @@
 
         - name: Send alert for stale backups
           include_tasks: tasks/notify.yaml
-          when: stale_backup_lines | length > 0
+          when:
+            - stale_backup_lines | length > 0
+            - (controller_fqdn ~ '|stale_backup|' ~ (stale_backup_lines | length | string) ~ ' stale') not in (_prev_open_v | default([]))
           vars:
             discord_name: "Semaphore"
             discord_operation: "Backup Check"
@@ -724,7 +783,9 @@
 
         - name: Send alert for unreachable appliances
           include_tasks: tasks/notify.yaml
-          when: _unreachable_appliances | length > 0
+          when:
+            - _unreachable_appliances | length > 0
+            - (controller_fqdn ~ '|appliance_reachable|' ~ (_unreachable_appliances | length | string) ~ ' unreachable') not in (_prev_open_v | default([]))
           vars:
             discord_name: "Semaphore"
             discord_operation: "Appliance Check"
@@ -823,7 +884,9 @@
 
         - name: Send alert for missing schedules
           include_tasks: tasks/notify.yaml
-          when: _missing_schedules | length > 0
+          when:
+            - _missing_schedules | length > 0
+            - (controller_fqdn ~ '|schedule_coverage|' ~ (_missing_schedules | length | string) ~ ' missing') not in (_prev_open_v | default([]))
           vars:
             discord_name: "Semaphore"
             discord_operation: "Schedule Coverage"
@@ -889,7 +952,9 @@
 
         - name: Send alert for Beszel monitoring drift
           include_tasks: tasks/notify.yaml
-          when: (_bz_findings | from_json) | length > 0
+          when:
+            - (_bz_findings | from_json) | length > 0
+            - (controller_fqdn ~ '|beszel_monitoring|' ~ ((_bz_findings | from_json) | length | string) ~ ' finding(s)') not in (_prev_open_v | default([]))
           vars:
             discord_name: "Monitoring"
             discord_operation: "Beszel Drift"
@@ -945,7 +1010,9 @@
 
         - name: Send alert for Dozzle drift
           include_tasks: tasks/notify.yaml
-          when: (_dz_findings | from_json) | length > 0
+          when:
+            - (_dz_findings | from_json) | length > 0
+            - (controller_fqdn ~ '|dozzle_agents|' ~ ((_dz_findings | from_json) | length | string) ~ ' finding(s)') not in (_prev_open_v | default([]))
           vars:
             discord_name: "Monitoring"
             discord_operation: "Dozzle Drift"
@@ -1006,7 +1073,9 @@
 
         - name: Send alert for Semaphore template drift
           include_tasks: tasks/notify.yaml
-          when: (_st_findings | from_json) | length > 0
+          when:
+            - (_st_findings | from_json) | length > 0
+            - (controller_fqdn ~ '|semaphore_templates|' ~ ((_st_findings | from_json) | length | string) ~ ' finding(s)') not in (_prev_open_v | default([]))
           vars:
             discord_name: "Semaphore"
             discord_operation: "Template Drift"
@@ -1052,7 +1121,9 @@
 
         - name: Send alert for inventory coverage gaps
           include_tasks: tasks/notify.yaml
-          when: _inv_findings | length > 0
+          when:
+            - _inv_findings | length > 0
+            - (controller_fqdn ~ '|inventory_coverage|' ~ (_inv_findings | length | string) ~ ' finding(s)') not in (_prev_open_v | default([]))
           vars:
             discord_name: "Inventory"
             discord_operation: "Coverage"
@@ -1126,7 +1197,9 @@
 
         - name: Send alert for disconnected UniFi devices
           include_tasks: tasks/notify.yaml
-          when: _unifi_disconnected | length > 0
+          when:
+            - _unifi_disconnected | length > 0
+            - (controller_fqdn ~ '|unifi_device_health|' ~ (_unifi_disconnected | length | string) ~ ' disconnected') not in (_prev_open_v | default([]))
           vars:
             discord_name: "Semaphore"
             discord_operation: "UniFi Device Health"
@@ -2563,46 +2636,68 @@
       ansible.builtin.set_fact:
         unreachable_hosts: "{{ unreachable_hosts | default([]) }}"
 
+    # Alert on change: only hosts that were reachable on the last run (see "Load the previous run's open issues")
+    - name: Find the newly unreachable hosts
+      ansible.builtin.set_fact:
+        _unreachable_new: >-
+          {{ unreachable_hosts | unique
+             | reject('in', (_prev_open | default([])) | select('search', '[|]host_reachable[|]critical$')
+                            | map('regex_replace', '[|].*$', '') | list)
+             | list }}
+
     - name: Send alert for unreachable hosts
       include_tasks: tasks/notify.yaml
-      when: unreachable_hosts | length > 0
+      when: _unreachable_new | length > 0
       vars:
         discord_name: "Semaphore"
         discord_operation: "Host Check"
         discord_status: "failed"
-        discord_detail: "{{ unreachable_hosts | length }} host(s) unreachable via SSH"
+        discord_detail: "{{ _unreachable_new | length }} host(s) newly unreachable via SSH"
         discord_color: "{{ discord_color_failure }}"
         discord_author: "{{ controller_fqdn }}"
         discord_fields:
           - name: "Unreachable"
-            value: "{{ unreachable_hosts | join(', ') }}"
+            value: "{{ _unreachable_new | join(', ') }}"
         discord_footer:
           text: "Health Check"
         discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
 
     # ── PER-HOST DISCORD ALERTS ────────────────────────────────────────────────
+    # Alert on change: an issue is sent when it is new or worse than on the last run (same host + check + status was
+    # not open then). On hosts with a Beszel agent, the live metrics in health_beszel_owned_checks are Beszel's to
+    # alert on, so they are left out here (they still reach Needs Attention via health_checks).
     - name: Send alert for hosts with issues
       include_tasks: tasks/notify.yaml
-      loop: "{{ ssh_hosts }}"
+      loop: "{{ ssh_hosts | unique }}"
       loop_control:
         label: "{{ item }}"
       when:
         - hostvars[item]['host_reachable'] | default(false)
-        - (hostvars[item]['host_health_issues'] | default([]) | selectattr('status', 'ne', 'ok') | list | length) > 0
+        - _new_issues | length > 0
       vars:
+        _new_issues: >-
+          {%- set owned = (health_beszel_owned_checks | default([]))
+                          if (item | regex_replace('[.].*$', '')) in (_beszel_hosts | default([])) else [] -%}
+          {%- set out = [] -%}
+          {%- for i in hostvars[item]['host_health_issues'] | default([]) | selectattr('status', 'ne', 'ok')
+                if i.check_name not in owned
+                and (item ~ '|' ~ i.check_name ~ '|' ~ i.status) not in (_prev_open | default([])) -%}
+          {%- set _ = out.append(i) -%}
+          {%- endfor -%}
+          {{ out }}
         discord_name: "System"
         discord_operation: "Health"
         discord_status: >-
-          {{ 'failed' if (hostvars[item]['host_health_issues'] | default([]) | selectattr('status', 'equalto', 'critical') | list | length > 0) else 'warning' }}
+          {{ 'failed' if (_new_issues | selectattr('status', 'equalto', 'critical') | list | length > 0) else 'warning' }}
         discord_color: >-
-          {{ discord_color_failure if (hostvars[item]['host_health_issues'] | default([]) | selectattr('status', 'equalto', 'critical') | list | length > 0) else discord_color_warning }}
+          {{ discord_color_failure if (_new_issues | selectattr('status', 'equalto', 'critical') | list | length > 0) else discord_color_warning }}
         discord_author: "{{ item }}"
         # Readable fields: "Reboot required", not reboot_required. The value is shown once: the detail alone when it
         # already contains it ("97.6% used of 12867MB"), else "value — detail". Long text gets a full-width field
         # instead of a narrow inline column. Built as a list + to_json, so quotes in a detail can't break the JSON.
         discord_fields: >-
           {%- set out = [] -%}
-          {%- for issue in hostvars[item]['host_health_issues'] | default([]) | selectattr('status', 'ne', 'ok') | list -%}
+          {%- for issue in _new_issues -%}
           {%- set v = issue.value | default('', true) | string -%}
           {%- set d = issue.detail | default('', true) | string -%}
           {%- set text = d if (d and v in d) else (v ~ ((' — ' ~ d) if d else '')) -%}
@@ -2798,7 +2893,11 @@
 
     - name: Send alert for parked hosts whose flag and state disagree
       include_tasks: tasks/notify.yaml
-      when: _parked | selectattr('warn') | list | length > 0
+      when:
+        - _parked | selectattr('warn') | list | length > 0
+        # alert on change: a host whose parked warning was already open last run is not re-sent
+        - _parked | selectattr('warn') | map(attribute='host') | map('regex_replace', '$', '|parked|warning')
+          | reject('in', _prev_open | default([])) | list | length > 0
       vars:
         discord_name: "System"
         discord_operation: "Parked"
@@ -2811,6 +2910,39 @@
             value: >-
               {{ _parked | selectattr('warn') | map(attribute='host') | map('regex_replace', '[.].*$', '')
                  | zip(_parked | selectattr('warn') | map(attribute='warn')) | map('join', ': ') | join('\n') | truncate(1000) }}
+        discord_footer:
+          text: "Health Check"
+        discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+
+    # ── RECOVERIES — one message for everything open last run and ok now ───────────
+    # Pairs with alert-on-change: an issue alerts once, and its recovery is reported once. Beszel-owned metrics on
+    # Beszel hosts are left out (health never alerted on them, Beszel reports their recovery itself).
+    - name: Find what recovered since the last run
+      ansible.builtin.set_fact:
+        _recovered: >-
+          {%- set out = [] -%}
+          {%- set prev = _prev_open | default([]) | map('regex_replace', '[|][^|]*$', '') | list -%}
+          {%- for r in _all_results if r.status == 'ok' and (r.hostname ~ '|' ~ r.check_name) in prev -%}
+          {%- set short = r.hostname | regex_replace('[.].*$', '') -%}
+          {%- if not (r.check_name in (health_beszel_owned_checks | default([])) and short in (_beszel_hosts | default([]))) -%}
+          {%- set _ = out.append(short ~ ' · ' ~ (r.check_name | replace('_', ' '))) -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {{ out | unique | list }}
+
+    - name: Report what recovered
+      include_tasks: tasks/notify.yaml
+      when: _recovered | length > 0
+      vars:
+        discord_name: "System"
+        discord_operation: "Health"
+        discord_status: "successful"
+        discord_detail: "{{ _recovered | length }} issue(s) resolved since the last health check"
+        discord_color: "{{ discord_color_success }}"
+        discord_author: "{{ controller_fqdn }}"
+        discord_fields:
+          - name: "✅ Resolved"
+            value: "{{ _recovered | join('\n') | truncate(1000) }}"
         discord_footer:
           text: "Health Check"
         discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
