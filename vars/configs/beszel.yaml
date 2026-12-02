@@ -8,7 +8,8 @@ beszel_hub_url: "http://10.253.100.1:8090"
 
 # Alerts every monitored system gets. value = threshold (percent); min = minutes it must persist. "Status"
 # fires when the agent is unreachable for `min` minutes (5 rides out reboots and backup stop/start windows).
-# Names are the hub's own (Status, CPU, Memory, Disk, Bandwidth, Temperature, LoadAvg1/5/15, GPU, Battery).
+# Names are the hub's own (Status, CPU, Memory, Disk, Bandwidth, Temperature, LoadAvg1/5/15, GPU, Battery,
+# ContainerHealth, SystemdFailed, CPUIOWait, CPUSteal, NetworkMonitorLoss).
 # Override or disable per host in its definition, e.g.  beszel: { agent: binary, alerts: { CPU: 95, Disk: false } }
 # — a number replaces the threshold (keeping `min`), false removes that alert.
 beszel_alert_defaults:
@@ -16,6 +17,14 @@ beszel_alert_defaults:
   CPU: { value: 90, min: 10 }
   Memory: { value: 90, min: 10 }
   Disk: { value: 85, min: 10 }
+  # A container whose health check reports unhealthy (not stopped ones; the container watcher covers those).
+  # value is unused by the hub; min = minutes it must stay unhealthy (autoheal usually fixes it within one).
+  ContainerHealth: { value: 0, min: 5 }
+  # Any failed systemd unit. Only binary-agent hosts report systemd; the hub ignores min for this alert.
+  SystemdFailed: { value: 0, min: 10 }
+  # CPU I/O wait / steal percent. Baseline 2026-10-22: iowait peaked at 11.5% (PBS), steal at 1%.
+  CPUIOWait: { value: 25, min: 10 }
+  CPUSteal: { value: 10, min: 10 }
   # Highest sensor, Celsius. The Ryzen mini PCs run ~80 under load (Tjmax 105). Same values the hub has carried since
   # beszel-high-value was applied by hand (2026-10-23); now managed from main so per-host overrides take effect.
   # A VM reports no sensors, so its alert never fires; an LXC guest reads its HOST's sensors (turn it off there).
@@ -36,3 +45,29 @@ beszel_oidc_name: "Authentik"
 # X-Forwarded-For (see the beszel proxy definition); without this the hub logs the connection's source (WireGuard's UDM address).
 beszel_trusted_proxy_headers:
   - X-Forwarded-For
+
+# Network monitors — probes the agent on a system runs against a target (ICMP / TCP / HTTP / DNS), keyed by the
+# definition key of the system that probes. Reconciled by beszel_sync (created / updated; extras on the hub are
+# reported and only deleted with beszel_prune). Every system with a monitor also gets the NetworkMonitorLoss alert
+# below (loss over the last hour above `value` percent). HTTP: a status >= 400 counts as loss; https targets also
+# carry the certificate's expiry. Targets must use vault vars — this repo is public.
+beszel_network_monitor_interval: 60      # seconds between probes (hub range 1-3600)
+beszel_network_monitor_loss: { value: 5, min: 0 }   # the hub stores min=0 for this alert (it judges the last hour itself)
+beszel_network_monitors:
+  vps:        # VPS NPM -> WireGuard -> SWAG -> Authentik. auth.<domain> resolves to 127.0.0.1 inside the wireguard
+              # netns (extra_hosts); any other public name would hairpin to the VPS's own IP and always fail here.
+    - { protocol: http, target: "https://auth.{{ vault_domain_ext }}/-/health/live/" }
+  apps:       # the databases most apps services depend on (core VIP), and SWAG itself + its certificate: internal DNS
+              # sends www straight to SWAG (its own static page), so this checks SWAG, not the public chain (the VPS
+              # probe above does that)
+    - { protocol: http, target: "https://www.{{ vault_domain_ext }}/" }
+    - { protocol: tcp, target: "{{ vault_core_vip }}", port: 5432 }
+    # NO tcp check on 3306 (MariaDB): a bare TCP probe connects and hangs up without logging in, MariaDB counts that
+    # per client host, and after max_connect_errors (100) it blocks the whole host (Error 1129). This probe blocked
+    # apps — and Grafana — every ~100 min (deleted 2026-12-01). MariaDB is covered by its container healthcheck
+    # (in-container mysqladmin ping) + the ContainerHealth alert on core; the VIP path by the 5432 probe above.
+  core:       # WAN from inside, and the mail relay Authentik sends through
+    - { protocol: icmp, target: "1.1.1.1" }
+    - { protocol: tcp, target: "{{ vault_apps_vip }}", port: 2525 }
+  liberty:    # the Semaphore API the MeTube download trigger calls
+    - { protocol: http, target: "{{ vault_semaphore_host_url }}/api/ping" }

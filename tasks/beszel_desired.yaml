@@ -1,0 +1,56 @@
+---
+# Render the desired Beszel systems from vm_definitions + host_definitions into the fact `_beszel_desired`
+# (a JSON string: [{key, name, address, port, alerts, parked, monitors}, ...]). Shared by tasks/beszel_sync.yaml (the
+# reconcile) and the reboot quiet windows, so every caller resolves a host to the same hub address.
+# Needs loaded: vm_definitions, host_definitions, beszel_alert_defaults + beszel_network_monitors
+# (vars/configs/beszel.yaml), beszel_agent_port.
+#
+# Desired state: every definition whose `beszel.agent` is not `none`.
+#   name     beszel.name, else the Guacamole name, else the definition key
+#   address  beszel.address, else vm_ip, else the first proxy upstream_ip
+#   alerts   beszel_alert_defaults merged with beszel.alerts (number = new threshold, false = remove that alert), plus
+#            NetworkMonitorLoss when the system runs network monitors
+#   parked   off on purpose: the definition's top-level `parked: true` (beszel.parked still honoured), OR the host is in
+#            the `on_demand` inventory group. Its Status ("down") alert is removed and it is never "down too long".
+#   monitors beszel_network_monitors[<definition key>] (protocol, target, port, interval)
+
+- name: Render the desired Beszel systems from the definitions
+  ansible.builtin.set_fact:
+    _beszel_desired: >-
+      {%- set out = [] -%}
+      {%- set od_short = (groups['on_demand'] | default([])) | map('regex_replace', '[.].*$', '') | list -%}
+      {%- for src in [vm_definitions, host_definitions] -%}
+      {%- for key, d in src.items() if d is mapping and (d.beszel | default({})).agent | default('none') != 'none' -%}
+      {%- set proxy = d.proxy | default([]) -%}
+      {%- set proxy = [proxy] if proxy is mapping else proxy -%}
+      {%- set upstream = proxy | selectattr('upstream_ip', 'defined') | map(attribute='upstream_ip') | list | first | default('', true) -%}
+      {%- set off_ok = (d.parked | default(d.beszel.parked | default(false)) | bool)
+                       or ((d.vm_hostname | default(key, true) | string).split('.')[0] in od_short) -%}
+      {%- set alerts = {} -%}
+      {%- for aname, aspec in beszel_alert_defaults.items() -%}
+      {%- set over = (d.beszel.alerts | default({})).get(aname, none) -%}
+      {%- if off_ok and aname == 'Status' -%}{%- set _ = alerts.update({aname: false}) -%}
+      {%- elif over is none -%}{%- set _ = alerts.update({aname: aspec}) -%}
+      {%- elif over is sameas false -%}{%- set _ = alerts.update({aname: false}) -%}
+      {%- else -%}{%- set _ = alerts.update({aname: {'value': over, 'min': aspec.min}}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set monitors = [] -%}
+      {%- for m in (beszel_network_monitors | default({})).get(key, []) -%}
+      {%- set _ = monitors.append({'protocol': m.protocol, 'target': m.target, 'port': m.port | default(0) | int,
+            'interval': m.interval | default(beszel_network_monitor_interval | default(60)) | int}) -%}
+      {%- endfor -%}
+      {%- if monitors | length > 0 and (d.beszel.alerts | default({})).get('NetworkMonitorLoss', none) is not sameas false -%}
+      {%- set _ = alerts.update({'NetworkMonitorLoss': beszel_network_monitor_loss | default({'value': 5, 'min': 0})}) -%}
+      {%- endif -%}
+      {%- set _ = out.append({
+            'key': key,
+            'name': d.beszel.name | default((d.guacamole | default({})).name | default(key, true), true),
+            'address': (d.beszel.address | default(d.vm_ip | default('', true) | string, true)) or upstream,
+            'port': beszel_agent_port,
+            'alerts': alerts,
+            'parked': off_ok,
+            'monitors': monitors}) -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ out | to_json }}
