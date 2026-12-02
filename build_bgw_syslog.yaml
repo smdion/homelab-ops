@@ -9,7 +9,9 @@
 #
 # The CT is a managed host like the VMs:
 #   Play 1 (sentinel)  host bridge, the CT (create, pinned MACs, nesting, start), its weekly PBS backup job (created
-#                      only when missing: host_definitions.bgw_syslog.backup), and the bootstrap that needs
+#                      only when missing: host_definitions.bgw_syslog.backup), its Proxmox firewall (bgw_ct_firewall:
+#                      inbound DROP except SSH/ICMP from the management LAN, Beszel from the hub, syslog from the
+#                      BGW; node firewall kept off, datacenter switch on), and the bootstrap that needs
 #                      `pct exec` because nothing else can reach a fresh CT: sudo, the ansible user with the vault
 #                      SSH key, passwordless sudo
 #   Play 2 (the CT)    over SSH as ansible, like any host: tasks/ssh_hardening.yaml (incl. the CrowdSec SSH log
@@ -26,8 +28,8 @@
 # Idempotent — creates what is missing, writes only files that differ, and restarts only the services whose files
 # changed. Run after a sentinel reinstall (after build_pve.yaml) or to roll out config changes.
 #
-# Refuses to run while host_definitions.bgw_syslog has `parked: true` (the CT is stopped on purpose and this playbook
-# starts it). Unpark first: remove the flag, then run this.
+# While host_definitions.bgw_syslog has `parked: true` (the CT is stopped on purpose) it applies only the CT's Proxmox
+# firewall (works on a stopped CT) and stops: it never starts the CT. Unpark first (remove the flag) for a full build.
 #
 # Optional extra vars:
 #   bootstrap_upgrade=true — upgrade all packages (and reboot the CT if needed) on a re-run too
@@ -50,9 +52,17 @@
   vars_files:
     - vars/secrets.yaml
     - vars/configs/bgw_syslog.yaml
+    - vars/configs/beszel.yaml                       # beszel_hub_url: the firewall's Beszel rule source
     - vars/definitions/host_definitions.yaml
   vars:
     _stage: /root/bgw-syslog-staging
+    # tasks/lxc_firewall.yaml inputs
+    _fw_vmid: "{{ bgw_ct_vmid }}"
+    _fw_node: "{{ host_definitions.bgw_syslog.lxc.node }}"
+    _fw_spec: "{{ bgw_ct_firewall }}"
+    _fw_nets: { net0: "{{ bgw_ct_net0 }}", net1: "{{ bgw_ct_net1 }}" }
+    _fw_stage: /root/bgw-syslog-firewall
+    _parked: "{{ host_definitions.bgw_syslog.parked | default(false) | bool }}"
     _net0: "{{ bgw_ct_net0 }}"
     _net1: "{{ bgw_ct_net1 }}"
     # Only what SSH management needs; everything else is installed over SSH in Play 2
@@ -63,14 +73,28 @@
       - { name: sudoers_ansible, dest: /etc/sudoers.d/ansible, mode: "0440" }
 
   tasks:
-    # A parked CT is stopped on purpose; this playbook starts it, so it refuses until the owner unparks it.
-    - name: Refuse to build while the CT is parked
-      ansible.builtin.assert:
-        that: not (host_definitions.bgw_syslog.parked | default(false) | bool)
-        fail_msg: >-
-          bgw_syslog is parked (host_definitions.bgw_syslog.parked: true): CT {{ bgw_ct_vmid }} is stopped on purpose and
-          this build would start it. Remove the flag first (homelab-docs infrastructure/bgw-syslog.md, Parked).
-        quiet: true
+    # A parked CT is stopped on purpose and the full build would start it, so a parked run stops after the firewall.
+    # Parked: only the CT firewall is applied (it works on a stopped CT); nothing that would start the CT runs.
+    - name: Parked — apply only the CT firewall, never start the CT
+      when: _parked | bool
+      block:
+        - name: Check the CT exists
+          ansible.builtin.command: pct status {{ bgw_ct_vmid }}
+          changed_when: false
+          check_mode: false
+
+        - name: Apply the CT firewall (parked)
+          ansible.builtin.include_tasks: tasks/lxc_firewall.yaml
+
+        - name: Report the parked run
+          ansible.builtin.debug:
+            msg: >-
+              bgw_syslog is parked (host_definitions.bgw_syslog.parked: true): applied the CT firewall only
+              ({{ _fw_changed | join(', ') or 'no change' }}); the CT was not started and nothing else ran. To build
+              it fully, remove the flag first (homelab-docs infrastructure/bgw-syslog.md, Parking it).
+
+        - name: Stop here while parked
+          ansible.builtin.meta: end_play
 
     # === Host bridge onto the BGW LAN side ===
     - name: Check the BGW USB NIC is present
@@ -201,6 +225,11 @@
         - >-
           _backup_jobs.stdout | from_json | selectattr('vmid', 'defined')
           | selectattr('vmid', 'search', '(^|,)' ~ bgw_ct_vmid ~ '(,|$)') | list | length == 0
+
+    # === Proxmox firewall for the CT (bgw_ct_firewall): tasks/lxc_firewall.yaml (node firewall pinned off, NICs
+    # firewall=1, the CT's rules, then the datacenter switch on). Also applied while parked (see the top of this play). ===
+    - name: Apply the CT firewall
+      ansible.builtin.include_tasks: tasks/lxc_firewall.yaml
 
     # === Bootstrap: the one part that needs pct exec (a fresh CT has no user that SSH could log in as) ===
     - name: Install the packages SSH management needs (openssh-server, sudo, python3)
@@ -494,3 +523,4 @@
 
     - name: Register the CT everywhere outside it
       ansible.builtin.include_tasks: tasks/post_build.yaml
+      when: not (host_definitions.bgw_syslog.parked | default(false) | bool)  # parked: Play 1 applied only the firewall

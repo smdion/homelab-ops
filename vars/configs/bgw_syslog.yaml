@@ -22,13 +22,32 @@ bgw_ct_bgw_ip: "192.168.1.50/24"                   # the BGW sends syslog here (
 bgw_ct_mgmt_mac: "BC:24:11:3D:84:1B"
 bgw_ct_bgw_mac: "BC:24:11:C0:F0:17"
 bgw_ct_packages: [rsyslog, logrotate, cron, tcpdump, sshpass, wireguard-tools, iputils-ping, curl]
-bgw_ct_net0: "name=eth0,bridge=vmbr0,hwaddr={{ bgw_ct_mgmt_mac }},ip={{ bgw_ct_mgmt_ip }},gw={{ bgw_ct_mgmt_gw }}"
-bgw_ct_net1: "name=eth1,bridge={{ bgw_bridge }},hwaddr={{ bgw_ct_bgw_mac }},ip={{ bgw_ct_bgw_ip }}"
+# firewall=1: both NICs go through Sentinel's guest firewall (bgw_ct_firewall below)
+bgw_ct_net0: "name=eth0,bridge=vmbr0,firewall=1,hwaddr={{ bgw_ct_mgmt_mac }},ip={{ bgw_ct_mgmt_ip }},gw={{ bgw_ct_mgmt_gw }}"
+bgw_ct_net1: "name=eth1,bridge={{ bgw_bridge }},firewall=1,hwaddr={{ bgw_ct_bgw_mac }},ip={{ bgw_ct_bgw_ip }}"
+
+# ── Proxmox firewall for the CT (enforced by Sentinel per container; build_bgw_syslog.yaml applies it, template 148
+# reports drift). Inbound DROP except the rules below; outbound open. Listeners checked with `ss -tulpn` (2026-12-01):
+# sshd *:22, beszel-agent *:45876, rsyslog UDP *:514 (no TCP syslog), postfix 127.0.0.1:25 / [::1]:25 (local only,
+# needs no rule). The firewall lives on the host, so it can never lock the CT out of `pct exec` / the console.
+# Turn it off: Proxmox UI → CT 601 → Firewall → Options → Firewall: No, or `pvesh set
+# /nodes/sentinel/lxc/601/firewall/options --enable 0` (set enable: 0 here too, or the next build turns it on again).
+bgw_ct_mgmt_net: "10.10.10.0/24"                   # management LAN (vmbr0): Semaphore, dev, Guacamole, PDM
+bgw_ct_firewall:
+  enable: 1
+  policy_in: DROP
+  policy_out: ACCEPT
+  rules:
+    - { type: in, action: ACCEPT, iface: net0, source: "{{ bgw_ct_mgmt_net }}", proto: tcp, dport: "22", comment: "SSH from the management LAN (ansible, Semaphore, Guacamole)" }
+    - { type: in, action: ACCEPT, iface: net0, source: "{{ beszel_hub_url | urlsplit('hostname') }}", proto: tcp, dport: "{{ beszel_agent_port }}", comment: "Beszel agent, from the hub (over the UDM WireGuard)" }
+    - { type: in, action: ACCEPT, iface: net1, source: "{{ bgw_source_ip }}", proto: udp, dport: "514", comment: "BGW firewall syslog, only from the BGW, only on the BGW-side NIC" }
+    - { type: in, action: ACCEPT, iface: net0, source: "{{ bgw_ct_mgmt_net }}", proto: icmp, comment: "ping from the management LAN" }
 
 # The CT as Proxmox stores it (`pct config` keys), built from the values above. host_definitions.bgw_syslog points
 # at it (lxc: { spec_var: bgw_ct_config }): tasks/parked_hosts.yaml reads vmid + node state from it, and
 # maintain_vm_hardware.yaml (template 148) reports any live difference as drift. rootfs is "<storage>:<size GB>",
-# the form pct create takes; it is compared as storage + size.
+# the form pct create takes; it is compared as storage + size. The firewall spec is separate (bgw_ct_firewall, named by
+# the definition's lxc.firewall_var): it needs beszel_hub_url (vars/configs/beszel.yaml), which the parked check does not load.
 bgw_ct_config:
   vmid: "{{ bgw_ct_vmid }}"
   hostname: "{{ bgw_ct_hostname }}"
