@@ -230,7 +230,10 @@ FROM (
   -- is deleted when it runs again. container_watch holds short names: map them to the estate's FQDN.
   SELECT
     'critical', 'container', e.hostname, c.container, c.problem,
-    CONCAT('not running since ', DATE_FORMAT(c.first_seen, '%Y-%m-%d %H:%i'), ' UTC (seen on ', c.seen_count, ' watcher runs)'),
+    -- Explicit collation: DATE_FORMAT and a number take the READING session's collation, which broke the whole view
+    -- for every client not on utf8mb4_general_ci (Error 1271 on UNION, 2026-12-02)
+    CONVERT(CONCAT('not running since ', DATE_FORMAT(c.first_seen, '%Y-%m-%d %H:%i'), ' UTC (seen on ', c.seen_count,
+      ' watcher runs)') USING utf8mb4) COLLATE utf8mb4_general_ci,
     c.last_seen
   FROM container_watch c
   JOIN estate_hosts e ON SUBSTRING_INDEX(e.hostname, '.', 1) = c.hostname
