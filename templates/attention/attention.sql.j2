@@ -43,6 +43,20 @@ CREATE TABLE IF NOT EXISTS alert_log (
   INDEX idx_source (hostname, name, operation)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
+-- Container watcher state (maintain_containers.yaml, every 10 min), created here too so the view below always has it.
+-- One row per container that should run but does not; notified = its alert went out. hostname = inventory short name.
+CREATE TABLE IF NOT EXISTS container_watch (
+  id          INT AUTO_INCREMENT PRIMARY KEY,
+  hostname    VARCHAR(255) NOT NULL,
+  container   VARCHAR(255) NOT NULL,
+  problem     VARCHAR(50)  NOT NULL,
+  seen_count  INT NOT NULL DEFAULT 1,
+  notified    BOOLEAN NOT NULL DEFAULT FALSE,
+  first_seen  DATETIME NOT NULL,
+  last_seen   DATETIME NOT NULL,
+  UNIQUE INDEX idx_host_container (hostname, container)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
 -- One row per open item. Sources:
 --   health        non-ok results of the latest health run (all rows of one run share a timestamp)
 --   image_update  a pinned container with a newer release, still running (checked within 2 days)
@@ -59,6 +73,8 @@ CREATE TABLE IF NOT EXISTS alert_log (
 --                 so the B2 and Synology syncs (both "offline" on redemption) are judged separately.
 --   stale_schedule  an active Semaphore schedule whose template has not run within its interval: monthly
 --                 (day-of-month set) 32 days, weekly (day-of-week set) 8 days, otherwise 36 hours
+--   container     a container that should run but has not, once maintain_containers.yaml has alerted (critical);
+--                 cleared when it runs again
 -- The failed_* and maintenance sources only look back attention_recent_days, so a job that stopped existing ages out.
 -- Only hosts in estate_hosts, minus active holds (host = short name or *).
 -- Output text columns carry an EXPLICIT collation: some values are literals (source, severity, the controller
@@ -209,6 +225,16 @@ FROM (
   JOIN (SELECT template_id, MAX(created) AS last_run FROM {{ semaphore_db_name }}.task GROUP BY template_id) lr
     ON lr.template_id = sc.template_id
   WHERE TIMESTAMPDIFF(HOUR, lr.last_run, UTC_TIMESTAMP()) > sc.period_h
+  UNION ALL
+  -- container: a container that should be running and is not, once the watcher has alerted on it (notified). The row
+  -- is deleted when it runs again. container_watch holds short names: map them to the estate's FQDN.
+  SELECT
+    'critical', 'container', e.hostname, c.container, c.problem,
+    CONCAT('not running since ', DATE_FORMAT(c.first_seen, '%Y-%m-%d %H:%i'), ' UTC (seen on ', c.seen_count, ' watcher runs)'),
+    c.last_seen
+  FROM container_watch c
+  JOIN estate_hosts e ON SUBSTRING_INDEX(e.hostname, '.', 1) = c.hostname
+  WHERE c.notified = 1
 ) a
 WHERE a.hostname IN (SELECT hostname FROM estate_hosts)
   AND NOT EXISTS (
