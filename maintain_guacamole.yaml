@@ -7,6 +7,11 @@
 # User groups from guacamole_admin_groups + per-connection user_groups
 # are synced to the DB with READ permissions on their declared connections.
 #
+# Every run also REPORTS orphan connections (tasks/guacamole_orphans.yaml): connections in the DB that no definition
+# or guacamole_extra_connections entry produces and that are not allow-listed in guacamole_unmanaged_connections.
+# Orphans = a "Guacamole / Orphans" maintenance warning (Needs Attention) + a Discord warning; none = success. Nothing
+# is moved or deleted unless the opt-in flags below are passed.
+#
 # Optional extra vars:
 #   remove_unmanaged=yes  — move orphans to "Unmanaged" group (additive mode by default)
 #   confirm=yes           — delete orphans instead of grouping (requires remove_unmanaged=yes)
@@ -108,41 +113,15 @@
         # ═══════════════════════════════════════════════════════════════
         # Step 8 — Handle unmanaged connections
         # ═══════════════════════════════════════════════════════════════
-        - name: Identify unmanaged connections
-          ansible.builtin.set_fact:
-            _managed_names: "{{ _desired_connections | map(attribute='name') | list }}"
-            _managed_group_ids: "{{ guacamole_connection_groups | map('extract', _group_ids) | select('defined') | list }}"
-          when: remove_unmanaged | default('') == 'yes'
+        # Every run: report orphans (DB connections no definition or extra entry produces and not allow-listed in
+        # guacamole_unmanaged_connections) as a maintenance warning + Discord warning. Report only.
+        - name: Report orphan connections
+          ansible.builtin.include_tasks: tasks/guacamole_orphans.yaml
 
-        - name: Find all connections in database
-          ansible.builtin.shell: >-
-            docker exec -i {{ _guac_container }} psql -U {{ _guac_db_user }}
-            -d {{ _guac_db_name }} -t -A -F'|'
-            -c "SELECT c.connection_id, c.connection_name,
-                       COALESCE(g.connection_group_name, '(no group)')
-                FROM guacamole_connection c
-                LEFT JOIN guacamole_connection_group g ON c.parent_id = g.connection_group_id
-                ORDER BY c.connection_name"
-          delegate_to: guac_target
-          register: _all_db_connections
-          changed_when: false
-          when: remove_unmanaged | default('') == 'yes'
-
-        - name: Parse orphaned connections
+        # The opt-in move/delete below acts on the same list, so allow-listed connections are never touched
+        - name: Use the orphan list for remove_unmanaged
           ansible.builtin.set_fact:
-            _orphaned_connections: "{{ _parsed | trim | from_json }}"
-          vars:
-            _parsed: >-
-              {% set result = [] %}
-              {% for line in _all_db_connections.stdout_lines | default([]) %}
-              {% if '|' in line %}
-              {% set parts = line.split('|') %}
-              {% if parts[1] not in _managed_names %}
-              {% set _ = result.append({'id': parts[0] | int, 'name': parts[1], 'group': parts[2]}) %}
-              {% endif %}
-              {% endif %}
-              {% endfor %}
-              {{ result | to_json }}
+            _orphaned_connections: "{{ _guac_orphans }}"
           when: remove_unmanaged | default('') == 'yes'
 
         - name: Show orphaned connections

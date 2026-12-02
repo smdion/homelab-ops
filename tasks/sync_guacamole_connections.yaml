@@ -55,17 +55,39 @@
   ansible.builtin.set_fact:
     _vnc_vms: "{{ vm_definitions | dict2items | selectattr('value.vnc_display', 'defined') | selectattr('value.guacamole', 'defined') | list }}"
 
-# Query PVE cluster API if any VNC connections exist
-- name: Query PVE cluster for VM node placement
+# Query PVE for the VNC VMs' node placement: the cluster (_pve) plus the own API of every standalone node a VNC VM
+# lives on (pve_definitions standalone: true, e.g. Sentinel's sandbox). Before, only the cluster was read, so a
+# standalone VM's VNC connection was never in the desired set. Read-only, so it also runs in check mode.
+- name: Query PVE for VM node placement (cluster + standalone nodes)
   ansible.builtin.uri:
-    url: "https://{{ _pve.api_host }}:{{ pve_api_port }}/api2/json/cluster/resources?type=vm"
+    url: "https://{{ item.host }}:{{ pve_api_port }}/api2/json/cluster/resources?type=vm"
     method: GET
     headers:
-      Authorization: "PVEAPIToken={{ _pve.api_user }}!{{ _pve.api_token_id }}={{ _pve.api_token_secret }}"
+      Authorization: "{{ item.auth }}"
     validate_certs: false
-  register: _cluster_vms
+  register: _vm_placement
+  check_mode: false
   when: _vnc_vms | length > 0
+  loop: >-
+    {%- set out = [{'name': 'cluster', 'host': _pve.api_host,
+                    'auth': 'PVEAPIToken=' ~ _pve.api_user ~ '!' ~ _pve.api_token_id ~ '=' ~ _pve.api_token_secret}] -%}
+    {%- for n in _vnc_vms | map(attribute='value.pve_target_node') | select('defined') | map('string') | unique
+          if (pve_definitions[n] | default({})).standalone | default(false) | bool -%}
+      {%- set d = pve_definitions[n] -%}
+      {%- set _ = out.append({'name': n, 'host': d.api_host,
+                              'auth': 'PVEAPIToken=' ~ d.api_user ~ '!' ~ d.api_token_id ~ '=' ~ d.api_token_secret}) -%}
+    {%- endfor -%}
+    {{ out }}
+  loop_control:
+    label: "{{ item.name }}"
   no_log: "{{ _no_log }}"
+
+- name: Merge the VM placement lists
+  ansible.builtin.set_fact:
+    _cluster_vms:
+      json:
+        data: "{{ _vm_placement.results | default([]) | selectattr('json', 'defined') | map(attribute='json.data') | flatten }}"
+  when: _vnc_vms | length > 0
 
 - name: Warn about skipped extra connections (ref no longer in definitions)
   ansible.builtin.debug:
