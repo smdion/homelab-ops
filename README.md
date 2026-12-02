@@ -78,7 +78,7 @@ for platforms you don't have are automatically skipped.
 | `cpu_load` | All SSH hosts | 5-minute load average vs. vCPU count |
 | `journal_errors` | All SSH hosts | Systemd journal errors since last check |
 | `oom_kills` | All SSH hosts | Out-of-memory kills in dmesg |
-| `docker_health` | All SSH hosts | Unhealthy Docker containers |
+| `docker_health` | All SSH hosts | Containers that should run but don't (missing, exited, created, restarting, paused, dead), worked out from what the host was deployed with, plus unhealthy ones; skipped during a docker maintenance window. See [Container alerts](../infrastructure/monitoring.md#container-alerts) |
 | `smart_health` | All SSH hosts | SMART disk status (auto-installs `smartmontools`) |
 | `ssl_cert` | All SSH hosts | Let's Encrypt certificate expiry |
 | `zfs_pool` | All SSH hosts | ZFS pool health (skips if no ZFS) |
