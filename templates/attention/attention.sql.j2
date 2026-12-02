@@ -232,6 +232,16 @@ FROM (
       SELECT 1 FROM {{ semaphore_db_name }}.task ft
       WHERE ft.id = (SELECT MAX(t3.id) FROM {{ semaphore_db_name }}.task t3 WHERE t3.template_id = sc.template_id)
         AND ft.status IN ('error', 'stopped'))
+    -- A backup template that has not run shows up as stale_backup rows (what is unprotected) once a backup passes
+    -- health_backup_stale_days. While any stale_backup row is open, its own row would only repeat them. In the days
+    -- before that (period passed, no backup stale yet) this row is the only signal, so it stays.
+    AND NOT (tp.name LIKE 'Backup %' AND EXISTS (
+      SELECT 1 FROM backups b2
+      WHERE b2.file_name NOT LIKE 'FAILED%'
+        AND b2.hostname IN (SELECT hostname FROM estate_hosts)
+      GROUP BY b2.hostname, b2.backup_level, b2.application
+      HAVING MAX(b2.timestamp) < UTC_TIMESTAMP() - INTERVAL {{ health_backup_stale_days | int }} DAY
+         AND MAX(b2.timestamp) > UTC_TIMESTAMP() - INTERVAL {{ attention_backup_retired_days | int }} DAY))
   UNION ALL
   -- container: a container that should be running and is not, once the watcher has alerted on it (notified). The row
   -- is deleted when it runs again. container_watch holds short names: map them to the estate's FQDN.
