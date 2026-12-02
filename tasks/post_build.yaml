@@ -155,6 +155,18 @@
             msg: "ssh-keyscan returned no host keys for {{ _pb_vm.vm_ip }}"
           when: (_pb_key_lines | from_json) | length == 0
 
+        # known_hosts does not create the directory: the Semaphore controller (localhost) had no ~/.ssh, so every write
+        # there failed ("No such file or directory"), hidden by ignore_errors (found in build 134, 2026-12-01)
+        - name: Ensure ~/.ssh exists on every health host and the controller
+          ansible.builtin.file:
+            path: "~/.ssh"
+            state: directory
+            mode: "0700"
+          delegate_to: "{{ item }}"
+          loop: "{{ _pb_kh_hosts }}"
+          ignore_unreachable: true
+          failed_when: false  # best effort per host; a host that fails here fails the write below and is reported there
+
         - name: Write the VM's host keys on every health host and the controller
           ansible.builtin.known_hosts:
             name: "{{ item.1.name }}"
