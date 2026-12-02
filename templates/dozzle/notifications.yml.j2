@@ -1,0 +1,46 @@
+{#- Only containers we deploy: compose stacks under stacks_base_path, and unRAID dockerman containers. One-off
+    `docker run --rm` containers (restic, skopeo) and hand-run projects carry neither label. -#}
+{%- set _wd = 'labels["com.docker.compose.project.working_dir"]' -%}
+{%- set _managed = '(("com.docker.compose.project.working_dir" in labels && ' ~ _wd ~ ' startsWith "' ~ (stacks_base_path | default('/opt/stacks')) ~ '/") || labels["net.unraid.docker.managed"] == "dockerman")' -%}
+{%- set _containers = _managed ~ ((' && !(name in ' ~ (dozzle_alert_exclude | to_json) ~ ')') if dozzle_alert_exclude | length > 0 else '') -%}
+# Rendered by tasks/dozzle_sync.yaml from templates/dozzle/notifications.yml.j2 - do not edit here or in the Dozzle UI
+# (an edit is drift: maintain_health CHECK 33 reports it and the next deploy puts this file back).
+# Config: vars/configs/dozzle_alerts.yaml. How it works: homelab-docs infrastructure/monitoring.md.
+subscriptions:
+  - id: 1
+    name: Container crashed
+    enabled: true
+    dispatcherId: 1
+    logExpression: ""
+    containerExpression: {{ _containers | to_json }}
+    eventExpression: {{ ('name == "die" && !(attributes["exitCode"] in ' ~ (dozzle_alert_ok_exit_codes | to_json) ~ ')') | to_json }}
+    cooldown: {{ dozzle_alert_cooldown | int }}
+  - id: 2
+    name: Container out of memory
+    enabled: true
+    dispatcherId: 1
+    logExpression: ""
+    containerExpression: {{ _containers | to_json }}
+    eventExpression: {{ 'name == "oom"' | to_json }}
+    cooldown: {{ dozzle_alert_cooldown | int }}
+dispatchers:
+  - id: 1
+    name: Discord
+    type: webhook
+    url: "https://discord.com/api/webhooks/{{ vault_discord_webhook_id }}/{{ vault_discord_webhook_token }}"
+    template: |-
+      {% raw %}{{- $oom := false -}}{{- $code := "" -}}{{- with .Event -}}{{- if eq .Name "oom" -}}{{- $oom = true -}}{{- end -}}{{- $code = index .Attributes "exitCode" -}}{{- end -}}{% endraw %}
+      {"username": "Ansible Bot", "avatar_url": "{{ discord_icon_default }}",
+       "embeds": [{
+        "title": "Container {% raw %}{{ if $oom }}Out of Memory{{ else }}Crash{{ end }}{% endraw %}",
+        "description": "Failed — {% raw %}{{ .Container.Name }} {{ if $oom }}was killed for running out of memory{{ else }}exited with code {{ $code }}{{ end }}{% endraw %}",
+        "color": {{ discord_color_failure }},
+        "author": {"name": "{% raw %}{{ .Container.HostName }}{% endraw %}", "icon_url": "{{ discord_icon_default }}"},
+        "thumbnail": {"url": "{{ discord_thumbnail_default }}"},
+        "fields": [
+          {"name": "❌ {% raw %}{{ .Container.Name }}{% endraw %}", "value": "{% raw %}{{ .Container.Image }}{% endraw %}", "inline": true},
+          {"name": "Detail", "value": "Its restart policy restarts it on its own. Further alerts for this container are muted for {{ (dozzle_alert_cooldown | int // 60) }} min.", "inline": false}
+        ],
+        "footer": {"text": "Dozzle"},
+        "timestamp": "{% raw %}{{ .Timestamp.UTC.Format "2006-01-02T15:04:05Z07:00" }}{% endraw %}"
+       }]}
