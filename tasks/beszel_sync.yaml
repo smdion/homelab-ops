@@ -10,50 +10,13 @@
 #   beszel_prune=true   with apply: also delete hub systems that match no definition (never one reported "up"
 #                       unless beszel_prune_up=true; refuses when the desired list is suspiciously small)
 #
-# Desired state: every vm_definitions/host_definitions entry whose `beszel.agent` is not `none`.
-#   name    beszel.name, else the Guacamole name, else the definition key
-#   address beszel.address, else vm_ip, else the first proxy upstream_ip
-#   alerts  beszel_alert_defaults merged with beszel.alerts (number = new threshold, false = remove that alert)
-#   parked  off on purpose: the definition's top-level `parked: true` (the same flag tasks/parked_hosts.yaml reads;
-#           beszel.parked is still honoured), OR the host is in the `on_demand` inventory group (normally stopped,
-#           started for its updates). It stays on the hub (history kept) but is never reported "down too long", and
-#           its Status ("down") alert is removed. Remove the flag / group when it runs all the time again.
+# Desired state (systems, alerts, parked, network monitors): rendered by tasks/beszel_desired.yaml — see its header.
+# Network monitors on a managed system that match no definition are reported, and deleted only with beszel_prune.
 # SSO: when vault_docker_beszel_oidc_client_id is set, the users collection's Authentik OIDC provider is reconciled too
 #   (button label beszel_oidc_name, default Authentik).
 
 - name: Render the desired Beszel systems from the definitions
-  ansible.builtin.set_fact:
-    _beszel_desired: >-
-      {%- set out = [] -%}
-      {%- for src in [vm_definitions, host_definitions] -%}
-      {%- for key, d in src.items() if d is mapping and (d.beszel | default({})).agent | default('none') != 'none' -%}
-      {%- set proxy = d.proxy | default([]) -%}
-      {%- set proxy = [proxy] if proxy is mapping else proxy -%}
-      {%- set upstream = proxy | selectattr('upstream_ip', 'defined') | map(attribute='upstream_ip') | list | first | default('', true) -%}
-      {#- Off on purpose: parked, or on_demand (normally stopped, started for updates). No Status ("down") alert, and
-          never "down too long" (the python side reads `parked`). -#}
-      {%- set od_short = (groups['on_demand'] | default([])) | map('regex_replace', '[.].*$', '') | list -%}
-      {%- set off_ok = (d.parked | default(d.beszel.parked | default(false)) | bool)
-                       or ((d.vm_hostname | default(key, true) | string).split('.')[0] in od_short) -%}
-      {%- set alerts = {} -%}
-      {%- for aname, aspec in beszel_alert_defaults.items() -%}
-      {%- set over = (d.beszel.alerts | default({})).get(aname, none) -%}
-      {%- if off_ok and aname == 'Status' -%}{%- set _ = alerts.update({aname: false}) -%}
-      {%- elif over is none -%}{%- set _ = alerts.update({aname: aspec}) -%}
-      {%- elif over is sameas false -%}{%- set _ = alerts.update({aname: false}) -%}
-      {%- else -%}{%- set _ = alerts.update({aname: {'value': over, 'min': aspec.min}}) -%}
-      {%- endif -%}
-      {%- endfor -%}
-      {%- set _ = out.append({
-            'key': key,
-            'name': d.beszel.name | default((d.guacamole | default({})).name | default(key, true), true),
-            'address': (d.beszel.address | default(d.vm_ip | default('', true) | string, true)) or upstream,
-            'port': beszel_agent_port,
-            'alerts': alerts,
-            'parked': off_ok}) -%}
-      {%- endfor -%}
-      {%- endfor -%}
-      {{ out | to_json }}
+  ansible.builtin.include_tasks: tasks/beszel_desired.yaml
 
 - name: Assert every monitored definition resolved to an address
   ansible.builtin.assert:
