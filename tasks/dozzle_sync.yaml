@@ -12,6 +12,8 @@
 # Also the hub's container alert rules (crash, out of memory): templates/dozzle/notifications.yml.j2 with
 # vars/configs/dozzle_alerts.yaml, written to dozzle_alerts_dir on the hub host (mounted at /data). Dozzle reads the
 # file at startup and pushes it to every agent as it connects, so a rules change restarts only the hub container.
+# And the unRAID agents' name (DOZZLE_HOSTNAME = inventory FQDN) in their dockerman template; compose hosts get theirs
+# from the stack .env. Alerts use that name as the embed author, like every other alert.
 #
 # Needs in the calling play: vars_files vars/secrets.yaml, vm_definitions, host_definitions, vip_definitions.
 # Mode (default false = REPORT ONLY, nothing written):
@@ -141,6 +143,61 @@
       ansible.builtin.set_fact:
         _dozzle_result: "{{ _dozzle_result | combine({'applied': true}) }}"
 
+# unRAID agents are dockerman containers (not compose), so their name lives in the dockerman template: keep
+# DOZZLE_HOSTNAME there at the inventory FQDN, and rebuild the container from it (unRAID's update_container, the same
+# path update_systems uses) when it changes. Compose hosts get it from their stack .env.
+- name: Find the unRAID hosts that run a Dozzle agent
+  ansible.builtin.set_fact:
+    _dz_unraid_agents: >-
+      {{ (groups['unraid'] | default([]) | select('match', '^(' ~ (_dz_agent_keys | join('|')) ~ ')\.') | list)
+         if _dz_agent_keys | length > 0 else [] }}
+  vars:
+    _dz_agent_keys: >-
+      {{ all_definitions | dict2items | selectattr('value.dozzle', 'defined')
+         | selectattr('value.dozzle.role', 'equalto', 'agent') | map(attribute='key') | list }}
+
+- name: Check the unRAID agents' Dozzle name
+  ansible.builtin.lineinfile:
+    path: "{{ dozzle_unraid_template }}"
+    regexp: 'Target="DOZZLE_HOSTNAME"'
+    line: >-
+      <Config Name="Dozzle name" Target="DOZZLE_HOSTNAME" Default="" Mode="" Description="Set by homelab-ops (inventory
+      FQDN)" Type="Variable" Display="always" Required="false" Mask="false">{{ item }}</Config>
+    insertbefore: '</Container>'
+  check_mode: "{{ not (dozzle_apply | default(false) | bool) or ansible_check_mode }}"
+  delegate_to: "{{ item }}"
+  become: true
+  loop: "{{ _dz_unraid_agents }}"
+  vars:
+    dozzle_unraid_template: /boot/config/plugins/dockerMan/templates-user/my-dozzle-agent.xml
+  register: _dz_unraid_names
+  ignore_unreachable: true
+  failed_when: false  # an unreachable or template-less unRAID host is reported below, not a run failure
+
+- name: Rebuild the unRAID agents whose name changed
+  ansible.builtin.command: /usr/bin/php -q /usr/local/emhttp/plugins/dynamix.docker.manager/scripts/update_container dozzle-agent
+  delegate_to: "{{ item.item }}"
+  become: true
+  loop: "{{ _dz_unraid_names.results | default([]) | selectattr('changed', 'defined') | selectattr('changed') | list }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when:
+    - dozzle_apply | default(false) | bool
+    - not ansible_check_mode
+  changed_when: true
+
+- name: Record the unRAID agent names
+  ansible.builtin.set_fact:
+    _dozzle_result: >-
+      {{ _dozzle_result | combine({
+           'names_drift': _dz_unraid_names.results | default([]) | selectattr('changed', 'defined') | selectattr('changed')
+                          | map(attribute='item') | list,
+           'names_unreadable': (_dz_unraid_names.results | default([]) | selectattr('unreachable', 'defined')
+                                 | selectattr('unreachable') | map(attribute='item') | list)
+                               + (_dz_unraid_names.results | default([]) | selectattr('msg', 'defined')
+                                 | selectattr('msg', 'search', 'does not exist') | map(attribute='item') | list),
+           'names_applied': (dozzle_apply | default(false) | bool) and not ansible_check_mode}) }}
+
 - name: Fix the hub's alert rules (write the file, restart only the hub container)
   when:
     - dozzle_apply | default(false) | bool
@@ -183,5 +240,6 @@
       - "missing from hub: {{ _dozzle_result.missing | join(', ') or 'none' }}"
       - "extra on hub (no definition): {{ _dozzle_result.extra | join(', ') or 'none' }}"
       - "unreachable from hub: {{ _dozzle_result.unreachable | join(', ') or 'none' }}"
+      - "unRAID agent names: {{ ((_dozzle_result.names_drift | join(', ')) ~ (' — set and rebuilt' if _dozzle_result.names_applied else ' — differ')) if _dozzle_result.names_drift else 'match' }}{{ (' (unreadable: ' ~ (_dozzle_result.names_unreadable | join(', ')) ~ ')') if _dozzle_result.names_unreadable else '' }}"
       - "alert rules: {{ ('written' if _dozzle_result.rules_applied else 'differ from the repo') if _dozzle_result.rules_drift else 'match the repo' }}{{ ' — but the hub has no /data mount (deploy its infra stack)' if _dozzle_result.rules_unmounted else '' }}"
       - "{{ 'fixed and hub recreated' if _dozzle_result.applied else ('report only — nothing changed' if not _dozzle_result.rules_applied else 'agent list unchanged') }}"
