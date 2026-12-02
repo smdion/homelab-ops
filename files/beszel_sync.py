@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # beszel_sync — make the Beszel hub's systems, alerts and notification target match the definitions.
 # Run on the controller (needs the hub API, which the Semaphore host can reach over WireGuard) by
-# tasks/beszel_sync.yaml. See homelab-docs tasks/beszel-iac.md for the design.
+# tasks/beszel_sync.yaml. See homelab-docs infrastructure/monitoring.md for the design.
 #
 # The hub keeps its system list in its own database, so hardware renames and rebuilds never reach it. This
 # reconciles it from a "desired" list rendered from vm_definitions/host_definitions:
