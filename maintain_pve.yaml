@@ -931,9 +931,16 @@
         _mem_pts: >-
           {{ _pts | selectattr('mem', 'defined') | rejectattr('mem', 'none')
                   | selectattr('maxmem', 'defined') | rejectattr('maxmem', 'none') | list }}
+        # The month's average use is judged against the VM's CURRENT memory (its config), not the largest size it had
+        # during the month: after a resize the RRD keeps the old maxmem for ~30 days, so a right-sized VM (core,
+        # 24 -> 16 GB on 2026-12-02) kept being flagged. Falls back to the RRD maximum if the config has no memory.
+        _cfg_mem_mb: >-
+          {{ (_vm_configs.results | rejectattr('failed', 'equalto', true)
+              | selectattr('item.vmid', 'equalto', item.item.vmid) | map(attribute='json.data.memory')
+              | list | first | default(0)) | int }}
         _maxmem: >-
-          {{ _mem_pts | map(attribute='maxmem') | list | max
-             if _mem_pts | length > 0 else 1 }}
+          {{ (_cfg_mem_mb | int * 1048576) if (_cfg_mem_mb | int) > 0
+             else (_mem_pts | map(attribute='maxmem') | list | max if _mem_pts | length > 0 else 1) }}
         _avg_mem_pct: >-
           {{ (((_mem_pts | map(attribute='mem') | list | sum) / (_mem_pts | length)) / (_maxmem | int))
              if (_mem_pts | length > 0 and (_maxmem | int) > 0) else 1.0 }}
