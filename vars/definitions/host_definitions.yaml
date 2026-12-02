@@ -90,7 +90,10 @@ host_definitions:
   # unRAID servers (docker_run — no stacks, managed via docker_run inventory group)
   redemption:
     dozzle: { role: agent }            # unRAID dockerman container, kept current by update_systems
-    beszel: { agent: container }      # unRAID dockerman container, kept current by update_systems
+    # Temperature off: the board's nct6798 auxtin0/auxtin3 inputs read a constant 86/80 C (unconnected
+    # aux sensors; the CPU itself is ~56). The agent is a hand-managed unRAID container, so SENSORS can't
+    # filter them from IaC. Drive temps are covered by maintain_health CHECK 15 and Scrutiny.
+    beszel: { agent: container, alerts: { Temperature: false } }   # unRAID dockerman container, kept current by update_systems
     vm_hostname: "redemption.{{ vault_vm_search_domain }}"
     guacamole: { name: Redemption, group: unRAID }
     # Containers unRAID runs here that have a web UI. unRAID manages them (they are not in
@@ -689,7 +692,9 @@ host_definitions:
           includes: [proxmox]
 
   sentinel:
-    beszel: { agent: binary }
+    # Temperature 95 (owner, 2026-12-02): a Ryzen 5 5600H (laptop chip, Tjmax 105) that holds Tctl at a flat ~91 C
+    # whenever ledgr-test works (20-50% CPU), so 90 fired on normal load. 95 fires only if cooling actually fails.
+    beszel: { agent: binary, alerts: { Temperature: 95 } }
     vm_hostname: "sentinel.{{ vault_vm_search_domain }}"
     guacamole: { name: Sentinel, group: Proxmox }
     proxy:
@@ -742,7 +747,9 @@ host_definitions:
     # missing (never changes an existing one); template 148 reports a missing or different job.
     backup: { pbs: { schedule: "sun 01:00", storage: pbs } }
     # address: no proxy/upstream entry to derive it from.
-    beszel: { agent: binary, name: bgw-syslog, address: "10.10.10.61" }
+    # Temperature off (owner, 2026-12-02): an LXC guest's agent reads Sentinel's own sensors, so its Temperature alert
+    # only duplicated Sentinel's (same 86 C at the same minute on 2026-12-02).
+    beszel: { agent: binary, name: bgw-syslog, address: "10.10.10.61", alerts: { Temperature: false } }
     # UniFi client record (tasks/unifi_client_sync.yaml): MAC and IP are read from build_bgw_syslog's own config, never
     # written twice. Parked or not, the stopped CT keeps its fixed IP + DNS record.
     unifi: { name: Inf-BGW-Syslog, config: bgw_syslog, mac_var: bgw_ct_mgmt_mac, ip_var: bgw_ct_mgmt_ip }
