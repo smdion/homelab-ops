@@ -30,7 +30,9 @@
 # has its live `pct config` (read through the node's API, also while the CT is stopped) compared with the spec in its
 # vars/configs file: cores, memory, swap, rootfs storage + size, each netN (name, bridge, MAC, IP, gateway), onboot,
 # hostname, nameserver, unprivileged, features; plus, when the definition has `backup: { pbs: {schedule, storage} }`,
-# a vzdump job on the node that covers the CT with that schedule and storage. Each CT gets a maintenance row
+# a vzdump job on the node that covers the CT with that schedule and storage; and, when lxc.firewall_var names a
+# firewall spec, the CT's Proxmox firewall (enable, policies, the rules in order, firewall=1 on each NIC), the
+# datacenter switch that must be on for it to be enforced, and the node firewall the build keeps off. Each CT gets a maintenance row
 # ("LXC Config" / "Drift"): warning with a Discord alert while anything differs (Needs Attention), success once it
 # matches. With hw_apply and its key in hw_vm_names, cores/memory/swap/onboot/hostname/nameserver are written (an LXC
 # takes them at once; hostname/nameserver at the next start). rootfs, NICs, flags and the backup job stay report-only:
@@ -376,6 +378,7 @@
     - vars/definitions/host_definitions.yaml
     - vars/definitions/pve_definitions.yaml
     - vars/configs/semaphore_check.yaml
+    - vars/configs/beszel.yaml                       # beszel_hub_url: a firewall rule source
   vars:
     hw_apply: false
     hw_vm_names: []
@@ -384,7 +387,9 @@
     maintenance_subtype: "Drift"
     # Written with hw_apply (an LXC applies them at once; hostname/nameserver at the next start). The rest is report-only.
     _lxc_apply_keys: [cores, memory, swap, onboot, hostname, nameserver]
-    _lxc_net_keys: [name, bridge, hwaddr, ip, gw]
+    _lxc_net_keys: [name, bridge, firewall, hwaddr, ip, gw]
+    # Firewall rule fields compared (order matters: rules apply top-down); comments and log level are ignored
+    _lxc_fw_rule_keys: [type, action, iface, source, proto, dport]
 
   pre_tasks:
     - name: Run standard pre-flight assertions
@@ -426,6 +431,7 @@
                 {%- set spec = lookup('vars', l.spec_var) -%}
                 {%- set short = (e.value.vm_hostname | default(e.key, true) | string).split('.')[0] -%}
                 {%- set _ = out.append({'name': e.key, 'node': l.node, 'vmid': spec.vmid | int, 'spec': spec,
+                      'fw': lookup('vars', l.firewall_var) if l.firewall_var is defined else {},
                       'backup': (e.value.backup | default({})).pbs | default({}),
                       'host': groups['all'] | select('match', '^' ~ short ~ '([.]|$)') | first | default(e.value.vm_hostname | default(e.key)),
                       'base': 'https://' ~ (n.api_host if sa else vault_pve_api_host) ~ ':' ~ pve_api_port ~ '/api2/json',
@@ -466,6 +472,26 @@
           loop: "{{ _lxc_targets }}"
           loop_control:
             label: "{{ item.name }} ({{ item.node }})"
+          no_log: "{{ _no_log }}"
+
+        # The CT's firewall (options + rules), and the node/datacenter switches that decide whether it is enforced
+        - name: Read the firewall of each CT that has a firewall spec
+          ansible.builtin.uri:
+            url: "{{ item.0.base }}{{ item.1.path | replace('NODE', item.0.node) | replace('VMID', item.0.vmid | string) }}"
+            method: GET
+            headers:
+              Authorization: "{{ item.0.auth }}"
+            validate_certs: false
+          register: _lxc_fw
+          check_mode: false
+          loop: >-
+            {{ _lxc_targets | selectattr('fw') | list
+               | product([{'key': 'ct', 'path': '/nodes/NODE/lxc/VMID/firewall/options'},
+                          {'key': 'rules', 'path': '/nodes/NODE/lxc/VMID/firewall/rules'},
+                          {'key': 'dc', 'path': '/cluster/firewall/options'},
+                          {'key': 'node', 'path': '/nodes/NODE/firewall/options'}]) | list }}
+          loop_control:
+            label: "{{ item.0.name }} {{ item.1.key }}"
           no_log: "{{ _no_log }}"
 
         # rootfs: spec "<storage>:<GB>" (pct create form) vs live "<storage>:vm-<id>-disk-0,size=<N>G".
@@ -511,6 +537,40 @@
                     {%- set _ = drift.append('backup: job ' ~ (covering | map(attribute='id') | join(',')) ~ ' is '
                           ~ (covering | map(attribute='schedule') | join(',')) ~ ' to ' ~ (covering | map(attribute='storage') | join(','))
                           ~ ', enabled ' ~ (covering | map(attribute='enabled', default='?') | join(',')) ~ ' (want ' ~ t.backup.schedule ~ ' to ' ~ t.backup.storage ~ ', enabled)') -%}
+                  {%- endif -%}
+                {%- endif -%}
+                {#- Firewall: the CT's options and rules as the spec says, the datacenter switch on (else nothing is
+                    enforced) and the node firewall off (the build keeps it off so Sentinel itself is not filtered) -#}
+                {%- if t.fw -%}
+                  {%- set fwr = _lxc_fw.results | selectattr('item.0.name', 'equalto', t.name) | list -%}
+                  {%- set fct = (fwr | selectattr('item.1.key', 'equalto', 'ct') | first).json.data | default({}) -%}
+                  {%- set frules = (fwr | selectattr('item.1.key', 'equalto', 'rules') | first).json.data | default([]) -%}
+                  {%- set fdc = (fwr | selectattr('item.1.key', 'equalto', 'dc') | first).json.data | default({}) -%}
+                  {%- set fnode = (fwr | selectattr('item.1.key', 'equalto', 'node') | first).json.data | default({}) -%}
+                  {%- for ok in ['enable', 'policy_in', 'policy_out'] -%}
+                    {%- set hv = fct[ok] | default('0' if ok == 'enable' else '(unset)') | string -%}
+                    {%- if hv | lower != (t.fw[ok] | string | lower) -%}
+                      {%- set _ = drift.append('firewall.' ~ ok ~ ': ' ~ hv ~ ' -> ' ~ t.fw[ok]) -%}
+                    {%- endif -%}
+                  {%- endfor -%}
+                  {%- if (t.fw.enable | int) == 1 and (fdc.enable | default(0) | int) != 1 -%}
+                    {%- set _ = drift.append('firewall: the datacenter firewall on ' ~ t.node ~ ' is off, so the CT rules are not enforced') -%}
+                  {%- endif -%}
+                  {%- if (fnode.enable | default(1) | int) != 0 and (fdc.enable | default(0) | int) == 1 -%}
+                    {%- set _ = drift.append('firewall: the node firewall on ' ~ t.node ~ ' is on (the build keeps it off; it filters Sentinel itself)') -%}
+                  {%- endif -%}
+                  {%- set want_rules = [] -%}
+                  {%- for r in t.fw.rules -%}
+                    {%- set _ = want_rules.append(_lxc_fw_rule_keys | map('extract', r) | map('default', '') | map('string') | map('lower') | join(' ')) -%}
+                  {%- endfor -%}
+                  {%- set have_rules = [] -%}
+                  {%- for r in frules | sort(attribute='pos') -%}
+                    {%- set line = [] -%}
+                    {%- for rk in _lxc_fw_rule_keys -%}{%- set _ = line.append(r[rk] | default('') | string | lower) -%}{%- endfor -%}
+                    {%- set _ = have_rules.append(line | join(' ') ~ ('' if (r.enable | default(1) | int) == 1 else ' (disabled)')) -%}
+                  {%- endfor -%}
+                  {%- if want_rules != have_rules -%}
+                    {%- set _ = drift.append('firewall.rules: live [' ~ (have_rules | join(' | ') or 'none') ~ '] -> want [' ~ (want_rules | join(' | ')) ~ ']') -%}
                   {%- endif -%}
                 {%- endif -%}
                 {%- set _ = out.append({'name': t.name, 'host': t.host, 'node': t.node, 'vmid': t.vmid, 'base': t.base, 'auth': t.auth,
@@ -595,7 +655,7 @@
               - name: "Fix"
                 value: >-
                   maintain_vm_hardware.yaml -e hw_vm_names={{ _lxc_item.name }} -e hw_apply=true
-                  (cores/memory/swap/onboot/hostname/nameserver); NICs and the backup job: rerun the build; disk: by hand
+                  (cores/memory/swap/onboot/hostname/nameserver); NICs, firewall and the backup job: rerun the build; disk: by hand
 
         - name: Log each CT's drift state
           ansible.builtin.include_tasks: tasks/log_mariadb.yaml
