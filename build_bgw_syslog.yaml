@@ -30,6 +30,8 @@
 #
 # While host_definitions.bgw_syslog has `parked: true` (the CT is stopped on purpose) it applies only the CT's Proxmox
 # firewall (works on a stopped CT) and stops: it never starts the CT. Unpark first (remove the flag) for a full build.
+# On demand (inventory group on_demand, the owner's choice since 2026-12-01): a full build starts the CT, builds, and
+# Play 3 shuts it down again in always: (tasks/on_demand_power.yaml), unless it was already running before the build.
 #
 # Optional extra vars:
 #   bootstrap_upgrade=true — upgrade all packages (and reboot the CT if needed) on a re-run too
@@ -95,6 +97,18 @@
 
         - name: Stop here while parked
           ansible.builtin.meta: end_play
+
+    # On demand (inventory group on_demand): the build starts the CT below; Play 3 stops it again in always: unless it
+    # was already running now. Recorded before anything here can start it.
+    - name: Record whether the CT is running before the build (on-demand hosts)
+      ansible.builtin.shell: pct status {{ bgw_ct_vmid }} 2>/dev/null | grep -q running && echo running || echo stopped
+      register: _bgw_pre_status
+      changed_when: false
+      check_mode: false
+
+    - name: Remember the CT's state before the build
+      ansible.builtin.set_fact:
+        _bgw_ct_was_running: "{{ _bgw_pre_status.stdout | trim == 'running' }}"
 
     # === Host bridge onto the BGW LAN side ===
     - name: Check the BGW USB NIC is present
@@ -512,15 +526,32 @@
     playbook_name: "build_bgw_syslog.yaml"
     beszel_hook_prune: false
     vm_name: bgw_syslog
+    # Inventory short name of the CT (on_demand membership, tasks/on_demand_power.yaml)
+    _bgw_short: "{{ host_definitions.bgw_syslog.vm_hostname.split('.')[0] }}"
   tasks:
-    - name: Resolve Semaphore task URL for notifications
-      ansible.builtin.include_tasks: tasks/resolve_semaphore_task.yaml
+    # localhost still runs this play when Play 1 or 2 failed, so the on-demand stop below always gets its chance
+    - block:
+        - name: Resolve Semaphore task URL for notifications
+          ansible.builtin.include_tasks: tasks/resolve_semaphore_task.yaml
 
-    # post_build takes a host_definitions entry through _vm: the fields its steps read (name, FQDN, IP)
-    - name: Describe the CT for post_build
-      ansible.builtin.set_fact:
-        _vm: "{{ host_definitions.bgw_syslog | combine({'vm_name': bgw_ct_hostname, 'vm_ip': bgw_ct_mgmt_ip | regex_replace('/.*$', '')}) }}"
+        # post_build takes a host_definitions entry through _vm: the fields its steps read (name, FQDN, IP)
+        - name: Describe the CT for post_build
+          ansible.builtin.set_fact:
+            _vm: "{{ host_definitions.bgw_syslog | combine({'vm_name': bgw_ct_hostname, 'vm_ip': bgw_ct_mgmt_ip | regex_replace('/.*$', '')}) }}"
 
-    - name: Register the CT everywhere outside it
-      ansible.builtin.include_tasks: tasks/post_build.yaml
-      when: not (host_definitions.bgw_syslog.parked | default(false) | bool)  # parked: Play 1 applied only the firewall
+        - name: Register the CT everywhere outside it
+          ansible.builtin.include_tasks: tasks/post_build.yaml
+          when: not (host_definitions.bgw_syslog.parked | default(false) | bool)  # parked: Play 1 applied only the firewall
+
+      always:
+        # An on-demand CT that was stopped before the build is stopped again, whether the build worked or not.
+        # Unknown pre-build state (Play 1 never got that far) = stop only if Proxmox says it is running now.
+        - name: Stop the on-demand CT again (it was stopped before this build)
+          ansible.builtin.include_tasks: tasks/on_demand_power.yaml
+          vars:
+            _od_name: "{{ _bgw_short }}"
+            _od_action: stop
+          when:
+            - _bgw_short in (groups['on_demand'] | default([]) | map('regex_replace', '[.].*$', '') | list)
+            - not (hostvars[groups['sentinel'][0]]['_bgw_ct_was_running'] | default(false) | bool)
+            - not (host_definitions.bgw_syslog.parked | default(false) | bool)

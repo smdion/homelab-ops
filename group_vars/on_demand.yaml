@@ -1,12 +1,18 @@
 ---
-# On-demand VMs (inventory group `on_demand`, e.g. sandbox): normally stopped, started only when someone uses them.
-# They are also in their OS group (e.g. `ubuntu`), so they get the same updates and health checks as everything else:
-#   * update_systems.yaml starts a stopped one before its update (tasks/on_demand_power.yaml), waits for SSH, runs the
-#     update (and any reboot), then shuts it down again. A VM that was already running is left running.
-#   * maintain_health.yaml reads its Proxmox state: stopped = an `ok` "powered off (on demand)" row, not an
-#     unreachable alert. Running but not answering SSH is still critical. CHECK 30 (known_hosts) does not expect it.
+# On-demand guests (inventory group `on_demand`): Proxmox VMs or LXC containers that are normally stopped and started
+# only when someone uses them (sandbox = VM 900, bgw-syslog = CT 601). They are also in their OS group (`ubuntu`,
+# `debian`), so they get the same updates and health checks as everything else:
+#   * update_systems.yaml starts a stopped one before its update (tasks/on_demand_power.yaml; the guest type comes from
+#     Proxmox), waits for SSH, runs the update (and any reboot), then shuts it down again. One already running is left
+#     running.
+#   * maintain_health.yaml reads its Proxmox state (CHECK 37): stopped = an `ok` "powered off (on demand)" row, not an
+#     unreachable alert. Running but not answering SSH is still critical. CHECK 5 skips it while off; CHECK 30
+#     (known_hosts) does not expect it.
+#   * Beszel keeps it on the hub with no Status ("down") alert and never reports it "down too long" (tasks/beszel_sync.yaml).
 #   * maintain_docker.yaml does not warn when it is off.
-# Add a VM: `inventory_groups: [ubuntu, on_demand]` in vm_definitions, plus both group lines in inventory.yaml.
+# On demand is not parked (tasks/parked_hosts.yaml): parked = off and left alone. A host is one or the other.
+# Add a guest: its definition's inventory_groups gets `on_demand` next to its OS group (VM: vm_definitions; LXC:
+# host_definitions with an `lxc:` block), plus the [on_demand] line in inventory.yaml.
 
 on_demand_boot_timeout_sec: 300       # start → SSH answering, before the update gives up on it
 on_demand_shutdown_timeout_sec: 180   # clean shutdown, then Proxmox force-stops it
