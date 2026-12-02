@@ -23,7 +23,8 @@ _ledgr_runner: &ledgr_runner
   node_version: "26.12.1"            # match personalfinance/Dockerfile FROM node:<version>
   pnpm_version: "10.32.1"            # match personalfinance/package.json packageManager
   # Performance baseline: Playwright 1.64 Chromium's Ubuntu 24.04 libraries and fonts, and PostgreSQL 16 binaries
-  # (matches compose postgres:16). The script runs its own throwaway server, so the system cluster stays off.
+  # (matches compose postgres:16). The baseline script runs its own throwaway server (port 54391, data dir in its work
+  # dir, socket in /tmp), so it never touches the system cluster below.
   extra_apt_packages:
     - libasound2t64
     - libatk-bridge2.0-0t64
@@ -58,7 +59,16 @@ _ledgr_runner: &ledgr_runner
     - xfonts-scalable
     - xfonts-cyrillic
     - postgresql-16
-  disabled_services: [postgresql, postgresql@16-main]
+  # Owner decision Q-PG-ON-RUNNER (2026-12-02): the system PostgreSQL 16 cluster runs, so Ledgr's PostgreSQL suites
+  # (router suite included) run on the runners before a push instead of only in CI. It matches the postgres service
+  # in Ledgr's CI (.github/workflows/ci.yml, job postgres-suites): same role, database, password and port, and the
+  # role is a superuser there too. The password is CI's fixed placeholder, NOT a secret: the cluster listens on
+  # localhost only and UFW denies inbound. Applied by tasks/bootstrap_vm.yaml (postgres_test_db), idempotent.
+  postgres_test_db:
+    role: ledgr
+    db: ledgr_test
+    password: ledgr-ci-placeholder   # = CI's POSTGRES_PASSWORD; keep the two equal
+    port: 5432
 
 # vm_definitions: keyed by role name (used as vm_name arg and for stack/role derivation).
 # Hostnames are derived: <role>.{{ vault_vm_search_domain }}. Per-VM secrets from vault:
@@ -302,7 +312,7 @@ vm_definitions:
   # ledgr-test — Ledgr test runner (full test suites, mutation audits, the performance
   # baseline), so heavy runs stay off dev, which also runs prod Ledgr. No desktop, no Docker,
   # no secrets: the repo and its private .scratch docs are synced from dev. Disposable —
-  # rebuild from this definition. The shared build (hardware, CPU type, Node/pnpm, apt packages)
+  # rebuild from this definition. The shared build (hardware, CPU type, Node/pnpm, apt packages, test PostgreSQL)
   # is the hidden top-level _ledgr_runner mapping at the top of this file; both runners merge it
   # and add only their per-VM fields, so the two cannot drift.
   ledgr-test:

@@ -7,7 +7,9 @@
 # Optional:
 #   _vm              — dict from vm_definitions; enables NFS mounts and UFW rules
 #                      when _vm.nfs_mounts or _vm.ufw_rules are defined; installs
-#                      _vm.extra_apt_packages and stops/disables _vm.disabled_services
+#                      _vm.extra_apt_packages and stops/disables _vm.disabled_services; with
+#                      _vm.postgres_test_db ({ role, db, password, optional port (5432), version (16) })
+#                      runs the distro PostgreSQL cluster on localhost with that login role and database
 #   _install_docker  — install Docker + keepalived (default: true)
 
 - name: Wait for cloud-init to finish
@@ -177,6 +179,123 @@
     enabled: false
     state: stopped
   loop: "{{ _vm.disabled_services | default([]) }}"
+
+# Test PostgreSQL (VMs with postgres_test_db set, e.g. the Ledgr runners, owner decision Q-PG-ON-RUNNER 2026-12-02):
+# the distro cluster postgresql@<version>-main runs, listens on localhost only, and has one superuser login role
+# that owns one database, as the postgres service in Ledgr CI does. The password is a fixed test value, not a secret.
+# Every step converges, so a re-run on an existing VM (build template re-run) is safe and changes nothing.
+- name: Run the local test PostgreSQL cluster (VMs with postgres_test_db set, e.g. ledgr-test)
+  when: _vm.postgres_test_db is defined
+  vars:
+    _pg: "{{ _vm.postgres_test_db }}"
+    _pg_version: "{{ _vm.postgres_test_db.version | default(16) }}"
+    _pg_port: "{{ _vm.postgres_test_db.port | default(5432) }}"
+    _pg_cluster: "postgresql@{{ _vm.postgres_test_db.version | default(16) }}-main"
+  block:
+    - name: Check the postgres_test_db definition
+      ansible.builtin.assert:
+        that:
+          - (_pg.role | default('')) is match('^[a-z_][a-z0-9_]*$')
+          - (_pg.db | default('')) is match('^[a-z_][a-z0-9_]*$')
+          - (_pg.password | default('') | string | length) > 0
+          - (_vm.disabled_services | default([]) | select('match', '^postgresql') | list | length) == 0
+        fail_msg: >-
+          postgres_test_db needs role and db (lower-case identifiers) and a password, and the VM must not list a
+          postgresql unit in disabled_services (it would stop the cluster this block starts).
+        quiet: true
+
+    - name: Install the PostgreSQL server
+      ansible.builtin.apt:
+        name: "postgresql-{{ _pg_version }}"
+        state: present
+      environment:
+        DEBIAN_FRONTEND: noninteractive
+
+    - name: Listen on localhost only, on the test port
+      ansible.builtin.copy:
+        content: |
+          # Managed by homelab-ops (tasks/bootstrap_vm.yaml, postgres_test_db). Test cluster: localhost only.
+          listen_addresses = 'localhost'
+          port = {{ _pg_port }}
+        dest: "/etc/postgresql/{{ _pg_version }}/main/conf.d/90-test-db.conf"
+        owner: postgres
+        group: postgres
+        mode: "0644"
+      register: _pg_conf
+
+    - name: Start the cluster at boot (start.conf auto)
+      ansible.builtin.lineinfile:
+        path: "/etc/postgresql/{{ _pg_version }}/main/start.conf"
+        regexp: '^\s*(auto|manual|disabled)\s*$'
+        line: auto
+      register: _pg_start_conf
+
+    - name: Enable and start PostgreSQL and the cluster
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        enabled: true
+        state: started
+        daemon_reload: "{{ _pg_start_conf.changed }}"
+      loop:
+        - postgresql
+        - "{{ _pg_cluster }}"
+
+    - name: Restart the cluster after a config change
+      ansible.builtin.systemd:
+        name: "{{ _pg_cluster }}"
+        state: restarted
+      when: _pg_conf.changed
+
+    - name: Wait until the cluster accepts connections on localhost
+      ansible.builtin.command: pg_isready -h 127.0.0.1 -p {{ _pg_port }}
+      register: _pg_ready
+      until: _pg_ready.rc == 0
+      retries: 20
+      delay: 3
+      changed_when: false
+      when: not ansible_check_mode
+
+    # Role and database: created when missing, the role altered when it is not a superuser login or the password
+    # no longer works over TCP, the database owner fixed when it differs. Ends with a password login over TCP, the
+    # path the tests use. Values reach psql as variables, so no quoting is built by hand.
+    - name: Ensure the test role and database
+      ansible.builtin.shell: |
+        set -euo pipefail
+        q() {
+          runuser -u postgres -- psql -X -q -t -A -v ON_ERROR_STOP=1 -p "$PG_PORT" -d postgres \
+            -v role="$PG_ROLE" -v db="$PG_DB" -v pw="$PG_PW"
+        }
+        tcp_login() {
+          PGPASSWORD="$PG_PW" psql -X -q -t -A -h 127.0.0.1 -p "$PG_PORT" -U "$PG_ROLE" -d "$1" -c "SELECT 1"
+        }
+        changed=""
+        if [ "$(echo "SELECT 1 FROM pg_roles WHERE rolname = :'role'" | q)" != "1" ]; then
+          echo "CREATE ROLE :\"role\" LOGIN SUPERUSER PASSWORD :'pw'" | q
+          changed="$changed role-created"
+        elif [ "$(echo "SELECT rolsuper AND rolcanlogin FROM pg_roles WHERE rolname = :'role'" | q)" != "t" ] \
+          || ! tcp_login postgres >/dev/null 2>&1; then
+          echo "ALTER ROLE :\"role\" LOGIN SUPERUSER PASSWORD :'pw'" | q
+          changed="$changed role-updated"
+        fi
+        owner="$(echo "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = :'db'" | q)"
+        if [ -z "$owner" ]; then
+          echo "CREATE DATABASE :\"db\" OWNER :\"role\"" | q
+          changed="$changed db-created"
+        elif [ "$owner" != "$PG_ROLE" ]; then
+          echo "ALTER DATABASE :\"db\" OWNER TO :\"role\"" | q
+          changed="$changed db-owner"
+        fi
+        tcp_login "$PG_DB" >/dev/null
+        echo "changed:${changed:- none}"
+      args:
+        executable: /bin/bash
+      environment:
+        PG_ROLE: "{{ _pg.role }}"
+        PG_DB: "{{ _pg.db }}"
+        PG_PW: "{{ _pg.password }}"
+        PG_PORT: "{{ _pg_port }}"
+      register: _pg_role_db
+      changed_when: "'changed: none' not in _pg_role_db.stdout"
 
 - name: Configure Docker and VIPs
   when: _install_docker | default(true) | bool
