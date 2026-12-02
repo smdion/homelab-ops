@@ -146,8 +146,13 @@
                 {%- for n in names -%}{%- set _ = out.append({'name': n, 'key': n ~ ' ' ~ (l.split()[1:] | join(' '))}) -%}{%- endfor -%}
               {%- endfor -%}
               {{ out | to_json }}
+            # On-demand and parked hosts are left out, as in maintain_health CHECK 30: they are normally off, so the write
+            # failed and the build reported "partial" (sandbox, build 134 on 2026-12-01). Their known_hosts are not checked
+            # either; maintain_known_hosts catches them up whenever it finds them running.
             _pb_kh_hosts: >-
               {{ ((health_check_groups | map('extract', groups) | map('default', []) | flatten | unique | list)
+                  | difference(groups['on_demand'] | default([]))
+                  | difference(groups['parked'] | default([]))
                   | reject('match', '^' ~ (_pb_vm.vm_name | default(_pb_name)) ~ '([.]|$)') | list) + ['localhost'] }}
 
         - name: Fail when no host key could be read
