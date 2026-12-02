@@ -43,19 +43,9 @@ CREATE TABLE IF NOT EXISTS alert_log (
   INDEX idx_source (hostname, name, operation)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
--- Container watcher state (maintain_containers.yaml, every 10 min), created here too so the view below always has it.
--- One row per container that should run but does not. notified = its alert went out. hostname = inventory short name.
-CREATE TABLE IF NOT EXISTS container_watch (
-  id          INT AUTO_INCREMENT PRIMARY KEY,
-  hostname    VARCHAR(255) NOT NULL,
-  container   VARCHAR(255) NOT NULL,
-  problem     VARCHAR(50)  NOT NULL,
-  seen_count  INT NOT NULL DEFAULT 1,
-  notified    BOOLEAN NOT NULL DEFAULT FALSE,
-  first_seen  DATETIME NOT NULL,
-  last_seen   DATETIME NOT NULL,
-  UNIQUE INDEX idx_host_container (hostname, container)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+-- The 10-minute container watcher was retired 2026-12-02 (Dozzle alerts live; health CHECK 14 audits). Its state table
+-- goes with it; a "should run but does not" container now reaches this view as a docker_health health row.
+DROP TABLE IF EXISTS container_watch;
 
 -- One row per open item. Sources:
 --   health        non-ok results of the latest health run (all rows of one run share a timestamp)
@@ -73,8 +63,6 @@ CREATE TABLE IF NOT EXISTS container_watch (
 --                 so the B2 and Synology syncs (both "offline" on redemption) are judged separately.
 --   stale_schedule  an active Semaphore schedule whose template has not run within its interval: monthly
 --                 (day-of-month set) 32 days, weekly (day-of-week set) 8 days, otherwise 36 hours
---   container     a container that should run but has not, once maintain_containers.yaml has alerted (critical),
---                 cleared when it runs again
 -- The failed_* and maintenance sources only look back attention_recent_days, so a job that stopped existing ages out.
 -- Only hosts in estate_hosts, minus active holds (host = short name or *).
 -- Output text columns carry an EXPLICIT collation: some values are literals (source, severity, the controller
@@ -242,19 +230,6 @@ FROM (
       GROUP BY b2.hostname, b2.backup_level, b2.application
       HAVING MAX(b2.timestamp) < UTC_TIMESTAMP() - INTERVAL {{ health_backup_stale_days | int }} DAY
          AND MAX(b2.timestamp) > UTC_TIMESTAMP() - INTERVAL {{ attention_backup_retired_days | int }} DAY))
-  UNION ALL
-  -- container: a container that should be running and is not, once the watcher has alerted on it (notified). The row
-  -- is deleted when it runs again. container_watch holds short names: map them to the estate's FQDN.
-  SELECT
-    'critical', 'container', e.hostname, c.container, c.problem,
-    -- Explicit collation: DATE_FORMAT and a number take the READING session's collation, which broke the whole view
-    -- for every client not on utf8mb4_general_ci (Error 1271 on UNION, 2026-12-02)
-    CONVERT(CONCAT('not running since ', DATE_FORMAT(c.first_seen, '%Y-%m-%d %H:%i'), ' UTC (seen on ', c.seen_count,
-      ' watcher runs)') USING utf8mb4) COLLATE utf8mb4_general_ci,
-    c.last_seen
-  FROM container_watch c
-  JOIN estate_hosts e ON SUBSTRING_INDEX(e.hostname, '.', 1) = c.hostname
-  WHERE c.notified = 1
 ) a
 WHERE a.hostname IN (SELECT hostname FROM estate_hosts)
   AND NOT EXISTS (
