@@ -7,7 +7,7 @@
 # were moved to vars/configs/proxmox.yaml per variable placement conventions.
 # All playbooks that use vm_definitions also load proxmox.yaml.
 
-# _ledgr_runner — shared build for the Ledgr test runners (ledgr-test, ledgr-test2 below), which
+# _ledgr_runner — shared build for the Ledgr test runners (ledgr-test, ledgr-test2, ledgr-test3 below), which
 # merge it with `<<: *ledgr_runner` and add only their per-VM fields (id, name, MAC, hostname, IP,
 # disk, storage, node, beszel), so no key is defined twice (Ansible warns on duplicate mapping keys).
 # A hidden top-level helper, not a VM: every consumer reads the vm_definitions key only.
@@ -355,6 +355,26 @@ vm_definitions:
     pve_target_node: "defiance"
     vm_onboot: true                    # not HA: restart after the Monday node reboot
     vm_cpu_units: 50                   # below the default 100, so HA guests on defiance win under contention
+
+  # ledgr-test3 — third Ledgr test runner (owner 2026-12-02), on independence, the cluster node with the
+  # most idle CPU. Same build via the shared _ledgr_runner merge. Disk on independence's local-lvm, not
+  # Ceph: replicated was at 74 % and a third 40 GB thin RBD could pass the ~80 % the ledgr-test2 sizing
+  # keeps; a disposable runner needs no replication. Local disk pins it to independence; not HA, like ledgr-test2.
+  ledgr-test3:
+    <<: *ledgr_runner
+    beszel: { agent: binary, name: Ledgr-Test3, alerts: { CPU: false } }   # as ledgr-test (CPU saturated by design)
+    vm_id: 201
+    vm_name: ledgr-test3
+    inventory_groups: [ledgr_runners]
+    backup: { none: "disposable test runner rebuilt from IaC (Build — Ubuntu [Ledgr test 3]); kept out of the production pool by pve_pool_exclude_vmids" }
+    vm_mac: "02:00:00:00:02:01"         # static MAC — stable Unifi device identity; encodes VMID 201
+    vm_hostname: "ledgr-test3.{{ vault_vm_search_domain }}"
+    vm_ip: "10.10.10.21"               # expansion range (.2x) — derived from VMID scheme (201 → .21)
+    vm_disk_gb: 40                     # as the other runners (ledgr-test uses ~30 GB)
+    pve_storage: "local-lvm"           # independence local storage — not replicated (see above)
+    pve_target_node: "independence"
+    vm_onboot: true                    # not HA: restart after the Monday node reboot
+    vm_cpu_units: 50                   # below the default 100, so HA guests on independence win under contention
 
   # Hosted desktop VMs — VNC-only access through Guacamole + Authentik groups.
   # Not provisioned via build_ubuntu.yaml (manually created in Proxmox).
