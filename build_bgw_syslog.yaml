@@ -8,6 +8,8 @@
 # re-resolves the wgclt2 endpoint when its handshake goes stale.
 #
 # The CT is a managed host like the VMs:
+#   Play 0 (localhost) stops the build in pre-flight unless inventory.yaml matches its definition
+#                      (tasks/inventory_before_build.yaml; skipped while parked)
 #   Play 1 (sentinel)  host bridge, the CT (create, pinned MACs, nesting, start), its weekly PBS backup job (created
 #                      only when missing: host_definitions.bgw_syslog.backup), its Proxmox firewall (bgw_ct_firewall:
 #                      inbound DROP except SSH/ICMP from the management LAN, Beszel from the hub, syslog from the
@@ -46,6 +48,20 @@
 # Required vault vars: vault_udmp_ssh_user, vault_udmp_ssh_password, vault_udmp_wg2_endpoint_host,
 #   vault_ansible_user_ssh_pubkey, vault_docker_beszel_key, vault_vm_core_ip
 # Config: vars/configs/bgw_syslog.yaml · Templates: templates/bgw_syslog/
+
+- name: Build BGW syslog collector — inventory check before anything is built
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - vars/secrets.yaml                               # vm_hostname templates vault_vm_search_domain (the name matched)
+    - vars/definitions/vm_definitions.yaml
+    - vars/definitions/host_definitions.yaml
+  tasks:
+    - name: Check the inventory before building the CT
+      ansible.builtin.include_tasks: tasks/inventory_before_build.yaml
+      vars:
+        _ib_name: bgw_syslog
+      when: not (host_definitions.bgw_syslog.parked | default(false) | bool)
 
 - name: Build BGW syslog collector — host bridge, CT and bootstrap
   hosts: sentinel
