@@ -7,12 +7,22 @@
 # were moved to vars/configs/proxmox.yaml per variable placement conventions.
 # All playbooks that use vm_definitions also load proxmox.yaml.
 
+# ledgr_node_version — the ONE place the Node version for Ledgr work is set (owner decision Q-NODE-PIN, 2026-12-08:
+# every environment that runs Ledgr uses the version in Ledgr's .nvmrc; prod's image and GitHub CI already read it).
+# Read by the test runners (_ledgr_runner.node_version below, installed by tasks/bootstrap_vm.yaml) and by the dev
+# container (code_server env CODESERVER_NODE_VERSION in container_definitions.yaml, installed at container start by
+# stacks/dev/custom-cont-init.d/01-install-packages). A Node bump = change this line to the new .nvmrc value, then
+# re-run the runners' build templates (idle window) and redeploy the dev stack (recreates code-server). Lives here
+# because both build_ubuntu.yaml (bootstrap) and deploy_stacks.yaml load this file. Ledgr's node-drift.sh reports
+# any environment that differs from .nvmrc.
+ledgr_node_version: "26.14.0"
+
 # _ledgr_runner — shared build for the Ledgr test runners (ledgr-test, ledgr-test2, ledgr-test3, ledgr-test4 below), which
 # merge it with `<<: *ledgr_runner` and add only their per-VM fields (id, name, MAC, hostname, IP,
 # disk, storage, node, beszel), so no key is defined twice (Ansible warns on duplicate mapping keys).
 # A hidden top-level helper, not a VM: every consumer reads the vm_definitions key only.
 # `beszel:` is per VM, not here: a merge replaces the whole mapping, and each runner needs its own hub name.
-# Node pinned to the Ledgr Dockerfile, pnpm to package.json.
+# Node pinned to Ledgr's .nvmrc (via ledgr_node_version above), pnpm to package.json.
 _ledgr_runner: &ledgr_runner
   vm_cores: 8
   vm_memory_mb: 12288                # owner 2026-11-12: matches the running ledgr-test VM (12 GB); 4 parallel test slots
@@ -20,7 +30,7 @@ _ledgr_runner: &ledgr_runner
   deploy_ssh_key: false              # owner 2026-12-01: runners hold no secrets by design; this key is the estate master key
   install_docker: false
   install_desktop: false
-  node_version: "26.12.1"            # match personalfinance/Dockerfile FROM node:<version>
+  node_version: "{{ ledgr_node_version }}"   # Ledgr's .nvmrc; set once, at the top of this file
   pnpm_version: "10.32.1"            # match personalfinance/package.json packageManager
   # Performance baseline: Playwright 1.64 Chromium's Ubuntu 24.04 libraries and fonts, and PostgreSQL 16 binaries
   # (matches compose postgres:16). The baseline script runs its own throwaway server (port 54391, data dir in its work
