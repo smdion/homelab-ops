@@ -201,6 +201,9 @@
         nameservers: "{{ _vm.vm_dns | default(vm_dns) }}"
         searchdomains: "{{ vm_search_domain }}"
         update: true
+      # proxmox_kvm with update: true returns changed=True on every call, even when nothing differs. On an existing VM
+      # the real change is reported below by comparing its config before and after this call.
+      changed_when: not (_vm_already_exists | bool)
       no_log: "{{ _no_log }}"
 
     # Verify cloud-init IP was applied before starting (fail fast, not after 5-min SSH timeout)
@@ -221,6 +224,23 @@
           cloud-init ipconfig0 does not contain expected IP {{ _vm.vm_ip }}.
           Actual: {{ _vm_config_check.json.data.ipconfig0 | default('not set') }}
           Check that vault_test_vm_ip_prefix and vault_test_vm_ip_offset resolve to a valid subnet IP.
+
+    # Names only, never values: the config holds cloud-init credentials (cipassword, sshkeys).
+    - name: Report the hardware / cloud-init settings this run changed on the existing VM
+      ansible.builtin.debug:
+        msg: "{{ ('Changed: ' ~ (_vm_config_diff | join(', '))) if _vm_config_diff | length > 0 else 'No hardware / cloud-init change' }}"
+      changed_when: _vm_config_diff | length > 0
+      vars:
+        _before: "{{ (_vm_existing_config.json | default({})).data | default({}) }}"
+        _after: "{{ _vm_config_check.json.data | default({}) }}"
+        _vm_config_diff: >-
+          {%- set out = [] -%}
+          {%- for k in ((_before.keys() | list) + (_after.keys() | list)) | unique | sort
+                if k != 'digest' and (_before[k] | default('<unset>') | string) != (_after[k] | default('<unset>') | string) -%}
+            {%- set _ = out.append(k) -%}
+          {%- endfor -%}
+          {{ out }}
+      when: _vm_already_exists | bool
 
     # Disk flags (pve_disk_flags: discard=on, ssd=1) on a new VM's disk, before its first start, so the guest's
     # fstrim returns freed blocks to thin storage (Ceph RBD, LVM-thin). Without them a thin image only grows: by

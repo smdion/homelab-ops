@@ -43,6 +43,15 @@
         pre_playbook: "maintain_known_hosts.yaml"
 
   tasks:
+    # An on_demand host (sandbox, bgw-syslog) is normally off. ignore_unreachable kept it in the play without facts,
+    # so its tasks failed on ansible_user_id and its failure alert on date_time: the weekly run ended in error
+    # (task 30753, 2026-12-06). It is caught up the next time it is found running.
+    - name: Skip an on_demand host that is powered off
+      ansible.builtin.meta: end_host
+      when:
+        - inventory_hostname in (groups['on_demand'] | default([]))
+        - ansible_user_id is not defined
+
     - name: Initialize maintenance state
       ansible.builtin.set_fact:
         maintenance_failed: false
@@ -72,7 +81,11 @@
             modification_time: preserve
             access_time: preserve
 
+        # throttle: 1 = one host scans at a time. One scan opens ~9 connections to its target (3 names x 3 key types).
+        # With every host scanning at once, sshd's MaxStartups (10:30:100) dropped connections on the targets
+        # (2026-12-06: 21 drops on ledgr-test, 26 on core), which left partial key sets that were reported as synced.
         - name: Scan SSH host keys for each target (short, FQDN, IP)
+          throttle: 1
           ansible.builtin.command: >-
             ssh-keyscan -T {{ health_keyscan_timeout }}
             {{ item | regex_replace('\\..*', '') }}
@@ -114,11 +127,38 @@
                  | selectattr('stdout', 'equalto', '')
                  | map(attribute='item') | list }}
 
+        # A target answered, but not every name (short, FQDN, IP) returned every key type the target offers: some
+        # connections were dropped or timed out, so its known_hosts entries here are incomplete.
+        - name: Identify hosts with a partial key scan
+          ansible.builtin.set_fact:
+            _keyscan_partial: >-
+              {%- set out = [] -%}
+              {%- for r in _keyscan_results.results if r.stdout | default('') | length > 0 -%}
+                {%- set names = [r.item | regex_replace('\\..*', ''), r.item, (hostvars[r.item] | default({})).ansible_host | default(r.item)] | unique | list -%}
+                {%- set pairs = [] -%}
+                {%- for l in r.stdout_lines if l and not l.startswith('#') and (l.split() | length) >= 3 and l.split()[0] in names -%}
+                  {%- set _ = pairs.append(l.split()[0] ~ ' ' ~ l.split()[1]) -%}
+                {%- endfor -%}
+                {%- set types = pairs | map('split', ' ') | map('last') | unique | list -%}
+                {%- if (pairs | unique | length) < (names | length) * (types | length) -%}
+                  {%- set _ = out.append(r.item ~ ' (' ~ (pairs | unique | length) ~ '/' ~ ((names | length) * (types | length)) ~ ' keys)') -%}
+                {%- endif -%}
+              {%- endfor -%}
+              {{ out }}
+
         - name: Report sync summary
           ansible.builtin.debug:
             msg: >-
-              Synced {{ _known_hosts_targets | length - _keyscan_failures | length }}/{{ _known_hosts_targets | length }} hosts
+              Synced {{ _known_hosts_targets | length - _keyscan_failures | length - _keyscan_partial | length }}/{{ _known_hosts_targets | length }} hosts
               {{ ('| Unreachable: ' + _keyscan_failures | join(', ')) if _keyscan_failures | length > 0 else '' }}
+              {{ ('| Partial: ' + _keyscan_partial | join(', ')) if _keyscan_partial | length > 0 else '' }}
+
+        - name: Warn about partial key scans
+          ansible.builtin.debug:
+            msg: >-
+              WARNING: {{ _keyscan_partial | length }} host(s) returned only some of their host keys
+              (dropped or timed-out connections); their known_hosts entries here are incomplete
+          when: _keyscan_partial | length > 0
 
         - name: Warn if some hosts could not be scanned
           ansible.builtin.debug:
@@ -152,7 +192,8 @@
             log_hostname: "{{ inventory_hostname }}"
             log_type: "{{ maintenance_type }}"
             log_subtype: "{{ maintenance_subtype }}"
-            log_status: "{{ 'failed' if maintenance_failed else 'success' }}"
+            # warning (Needs Attention) when a scan came back partial: this host's known_hosts is incomplete
+            log_status: "{{ 'failed' if maintenance_failed else ('warning' if _keyscan_partial | default([]) | length > 0 else 'success') }}"
 
         - name: Fail play if maintenance failed
           ansible.builtin.fail:
