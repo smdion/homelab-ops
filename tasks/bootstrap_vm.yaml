@@ -151,6 +151,24 @@
         force: true
       loop: [node, npm, npx]
 
+    # A Node bump (ledgr_node_version) leaves the previous release in /opt and its tarball in /tmp: remove every
+    # Node release except the pinned one, so only one Node exists on the VM.
+    - name: Find Node.js releases other than the pinned one
+      ansible.builtin.find:
+        paths: [/opt, /tmp]
+        patterns: ["node-v*-linux-x64", "node-v*-linux-x64.tar.xz"]
+        excludes: ["node-v{{ _vm.node_version }}-linux-x64", "node-v{{ _vm.node_version }}-linux-x64.tar.xz"]
+        file_type: any
+      register: _old_node_releases
+
+    - name: Remove Node.js releases other than the pinned one
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: absent
+      loop: "{{ _old_node_releases.files }}"
+      loop_control:
+        label: "{{ item.path }}"
+
     # Node 25+ no longer bundles corepack, so pnpm comes from npm, pinned.
     - name: Install the pinned pnpm globally
       ansible.builtin.shell: |
