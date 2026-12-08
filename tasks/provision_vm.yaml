@@ -222,6 +222,32 @@
           Actual: {{ _vm_config_check.json.data.ipconfig0 | default('not set') }}
           Check that vault_test_vm_ip_prefix and vault_test_vm_ip_offset resolve to a valid subnet IP.
 
+    # Disk flags (pve_disk_flags: discard=on, ssd=1) on a new VM's disk, before its first start, so the guest's
+    # fstrim returns freed blocks to thin storage (Ceph RBD, LVM-thin). Without them a thin image only grows: by
+    # 2026-12-07 the Ceph images held ~158 GiB more than their guests used. Existing VMs get them from
+    # maintain_vm_hardware.yaml (hw_apply), which takes effect at their next restart. Written before the resize,
+    # so the size= the read-back carries is still current.
+    - name: Set disk flags on the new VM's disk
+      ansible.builtin.uri:
+        url: "https://{{ _pve.api_host }}:{{ pve_api_port }}/api2/json/nodes/{{ _vm_actual_node }}/qemu/{{ _vm.vm_id }}/config"
+        method: PUT
+        headers:
+          Authorization: "PVEAPIToken={{ _pve.api_user }}!{{ _pve.api_token_id }}={{ _pve.api_token_secret }}"
+        body_format: form-urlencoded
+        body:
+          scsi0: >-
+            {%- set parts = (_vm_config_check.json.data.scsi0 | string).split(',') -%}
+            {%- set keep = parts[1:] | reject('match', '^(' ~ (pve_disk_flags.keys() | join('|')) ~ ')=') | list -%}
+            {%- set flags = [] -%}
+            {%- for k, v in pve_disk_flags.items() -%}{%- set _ = flags.append(k ~ '=' ~ v) -%}{%- endfor -%}
+            {{ ([parts[0]] + keep + flags) | join(',') }}
+        validate_certs: false
+      no_log: "{{ _no_log }}"
+      when:
+        - not _vm_already_exists and not ansible_check_mode
+        - pve_disk_flags | default({}) | length > 0
+        - _vm_config_check.json.data.scsi0 is defined
+
     # Resize disk from cloud image (~3.5G) to target size
     - name: Resize VM disk
       ansible.builtin.uri:

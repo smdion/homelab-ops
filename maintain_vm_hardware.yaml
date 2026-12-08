@@ -13,6 +13,12 @@
 # Covers cluster VMs and VMs on standalone nodes (pve_definitions standalone: true, e.g. Sentinel): a vm_definitions entry
 # whose pve_target_node is a standalone node is read and changed through that node's own API.
 #
+# Disk flags: every drive (cd-roms excepted) should carry pve_disk_flags (vars/configs/proxmox.yaml: discard=on, ssd=1),
+# so the guest's fstrim returns freed blocks to thin storage. A drive missing one is drift: under hw_apply its whole
+# drive string is rewritten with the flags added and its other options (size, iothread, ...) kept, pending until the
+# restart like the CPU and memory keys. Adopted 2026-12-07 when Ceph reached 84.6 % raw with ~158 GiB of guest-freed
+# blocks never returned. After the restart, `fstrim -av` in the guest (or the weekly fstrim.timer) frees the space.
+#
 # Protection flag: on VMs whose definition sets vm_protection, a different live `protection` is drift too. It is written
 # with the rest under hw_apply and takes effect at once (it never triggers a restart).
 #
@@ -69,6 +75,7 @@
     maintenance_url: ""
     maintenance_description: "Make existing VM cores/sockets/memory/CPU type/protection match vm_definitions"
     _hw_hw_keys: [cores, sockets, memory, cpu]
+    _hw_disk_re: '^(scsi|virtio|sata|ide)[0-9]+$'   # drive keys that carry pve_disk_flags (cd-roms skipped)
 
   pre_tasks:
     - name: Run standard pre-flight assertions
@@ -205,10 +212,27 @@
                   {%- if cur[k] != v -%}{%- set _ = diff.update({k: v}) -%}{%- endif -%}
                 {%- endfor -%}
                 {%- set pending_keys = [] -%}
-                {%- for it in pend if it.key in _hw_hw_keys and it.pending is defined -%}{%- set _ = pending_keys.append(it.key) -%}{%- endfor -%}
+                {%- for it in pend if (it.key in _hw_hw_keys or it.key is match(_hw_disk_re)) and it.pending is defined -%}{%- set _ = pending_keys.append(it.key) -%}{%- endfor -%}
+                {#- Disk flags (pve_disk_flags): a disk missing one is drift; the whole drive string is rewritten with the
+                    flags added and its other options kept. Compared with the pending value when one is queued, so a
+                    second run doesn't write it again. -#}
+                {%- for k, v in cfg.items() if k is match(_hw_disk_re) and 'media=cdrom' not in (v | string) -%}
+                  {%- set p = pend | selectattr('key', 'equalto', k) | selectattr('pending', 'defined') | map(attribute='pending') | first | default(v) -%}
+                  {%- set parts = (p | string).split(',') -%}
+                  {%- set opts = {} -%}
+                  {%- for kv in parts[1:] if '=' in kv -%}{%- set _ = opts.update({kv.split('=')[0]: kv.split('=')[1]}) -%}{%- endfor -%}
+                  {%- set missing = [] -%}
+                  {%- for fk, fv in pve_disk_flags.items() if (opts.get(fk) | string) != (fv | string) -%}{%- set _ = missing.append(fk) -%}{%- endfor -%}
+                  {%- if missing -%}
+                    {%- set keep = parts[1:] | reject('match', '^(' ~ (pve_disk_flags.keys() | join('|')) ~ ')=') | list -%}
+                    {%- set flags = [] -%}
+                    {%- for fk, fv in pve_disk_flags.items() -%}{%- set _ = flags.append(fk ~ '=' ~ fv) -%}{%- endfor -%}
+                    {%- set _ = diff.update({k: ([parts[0]] + keep + flags) | join(',')}) -%}
+                  {%- endif -%}
+                {%- endfor -%}
                 {#- hw_diff = the part of diff that only takes effect after a restart (protection applies at once) -#}
                 {%- set hw_diff = {} -%}
-                {%- for k, v in diff.items() if k in _hw_hw_keys -%}{%- set _ = hw_diff.update({k: v}) -%}{%- endfor -%}
+                {%- for k, v in diff.items() if k in _hw_hw_keys or k is match(_hw_disk_re) -%}{%- set _ = hw_diff.update({k: v}) -%}{%- endfor -%}
                 {%- set _ = out.append(t | combine({'cur': cur, 'diff': diff, 'hw_diff': hw_diff, 'pending': pending_keys})) -%}
               {%- endfor -%}
               {{ out | to_json }}
@@ -234,7 +258,7 @@
               Report only — nothing written (re-run with -e hw_vm_names=<name> -e hw_apply=true [-e hw_restart=true]).
               {% endif %}
 
-        # ── Disk flags (thin-provisioning reclaim) — report only ──
+        # ── Disk flags (thin-provisioning reclaim) — detail report; the write is part of the drift plan above ──
         - name: Compute disk flag drift
           ansible.builtin.set_fact:
             _hw_disks: >-
@@ -273,7 +297,7 @@
         - name: Report disk flags
           ansible.builtin.debug:
             msg: |
-              === DISK FLAGS — want {{ pve_disk_flags }} on every disk (report only; applied on the next VM restart) ===
+              === DISK FLAGS — want {{ pve_disk_flags }} on every disk (written with hw_apply as part of the drift above; applied on the next VM restart) ===
               {{ '%-6s %-12s %-8s %-46s %s' | format('VMID', 'Name', 'Disk', 'Volume', 'Missing') }}
               {% for d in _hw_disks %}
               {{ '%-6s %-12s %-8s %-46s %s' | format(d.vmid, d.name, d.disk, d.volume, d.missing | join(', ') if d.missing else 'ok') }}
@@ -323,7 +347,8 @@
             validate_certs: false
           register: _hw_wait
           until: >-
-            _hw_wait.json.data | selectattr('key', 'in', _hw_hw_keys) | selectattr('pending', 'defined') | list | length == 0
+            (_hw_wait.json.data | selectattr('key', 'in', _hw_hw_keys) | selectattr('pending', 'defined') | list | length == 0)
+            and (_hw_wait.json.data | selectattr('key', 'match', _hw_disk_re) | selectattr('pending', 'defined') | list | length == 0)
           retries: 60
           delay: 5
           loop: "{{ _hw_restart_list }}"
