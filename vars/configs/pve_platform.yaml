@@ -1,0 +1,74 @@
+---
+# Proxmox platform settings — shared across all VMs. Loaded for every play through group_vars/all/30_pve_platform.yaml
+# (a symlink), so no playbook needs to list it.
+# Split out of vars/configs/proxmox.yaml on 2026-12-09: that file is also a backup/update engine config (loaded as
+# vars/configs/{{ config_file }}.yaml), so loading it for these settings leaked its backup_*/update_* keys into plays
+# (maintain_health and tasks/parked_hosts.yaml had to load it under a name to avoid that).
+# vault_pve_api_user, vault_pve_api_token_id, vault_pve_api_token_secret, vault_pve_vm_password
+# are secrets — defined in vars/secrets.yaml.
+vault_pve_api_host: "{{ vault_pve_vip }}"
+pve_storage: "replicated"
+pve_bridge: "vmbr0"
+vm_user: "ansible"
+vm_gateway: "{{ vault_vm_gateway }}"
+vm_dns: "{{ vault_vm_dns }}"
+vm_search_domain: "{{ vault_vm_search_domain }}"
+vm_cidr: 24
+
+# Cloud-init template — created automatically on first build.
+# Storage is CEPH RBD (replicated) — shared across cluster nodes.
+pve_template_vmid: 9000
+pve_template_node: "{{ vault_pve_template_node }}"
+pve_template_name: "ubuntu-cloud-template"
+pve_cloud_image_url: "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img"
+vm_template_memory: 2048
+vm_template_cores: 2
+
+# Local hosted desktop VM pool — permanent VMs with offset-based VMID and IP addressing.
+# VMIDs: vm_hosted_slot_base + per-VM offset (VMID 8xx = IP .8x on prod VLAN)
+vm_hosted_slot_base: 800
+
+# Test VM slot pool — used by test-vm (and any future slot-based VMs).
+# VMIDs: vm_test_slot_base .. vm_test_slot_base + vm_test_slot_count - 1
+vm_test_slot_base: 1300
+vm_test_slot_count: 10
+
+# Keepalived VRRP config for the Proxmox management VIP (setup_pve_vip.yaml, maintain_pve.yaml).
+# vault vars required: vault_pve_vip, vault_pve_vrrp_password,
+#   vault_pve_vrrp_priorities (dict: short node name → priority; highest = MASTER — domain stripped automatically)
+pve_vrrp_interface: "vmbr0"
+pve_vrrp_router_id: 51
+pve_vrrp_instance: "PVE_MGMT"
+pve_vip_cidr: 24
+pve_api_port: 8006
+# The cluster API (shared VIP): the one place its URL and token header are spelled out. Use
+# `url: "{{ pve_api_base }}/..."` and `Authorization: "{{ pve_api_auth }}"`. A playbook that may target a standalone node
+# (pve_definitions[...].standalone) uses tasks/resolve_pve_api.yaml instead: _pve.base / _pve.auth, and _pve_apis
+# for every endpoint.
+pve_api_base: "https://{{ vault_pve_api_host }}:{{ pve_api_port }}/api2/json"
+pve_api_auth: "PVEAPIToken={{ vault_pve_api_user }}!{{ vault_pve_api_token_id }}={{ vault_pve_api_token_secret }}"
+
+pve_pool_production: "production"        # Docker VMs, game servers, manual VMs (no VLAN tag, VMID outside 800-899)
+pve_pool_hosted: "hosted"                # local hosted VMs (no VLAN tag, VMID 800-899)
+pve_pool_hosted_vmid_min: 800
+pve_pool_hosted_vmid_max: 899
+pve_pool_public_hosted: "public_hosted"  # public hosted VMs (VLAN 1682 / 192.168.12.x)
+pve_pool_public_hosted_vlan: 1682
+pve_pool_test: "test"                    # test VMs (VLAN 1683 / 192.168.13.x)
+# test VLAN uses vault_test_vlan_id (already in secrets.yaml)
+
+# VMIDs to exclude from the production pool even if they match the no-VLAN rule.
+# Use this for VMs that sit on the default VLAN but should not be backed up via PBS pool jobs.
+# Honored by maintain_pve.yaml pool sync and tasks/provision_vm.yaml.
+pve_pool_exclude_vmids:
+  - 200   # ledgr-test2: disposable Ledgr test runner, rebuilt from IaC
+  - 201   # ledgr-test3: disposable Ledgr test runner, rebuilt from IaC
+  - 202   # ledgr-test4: disposable Ledgr test runner, rebuilt from IaC
+
+# Disk flags every VM disk should carry. New VMs get them at provisioning (tasks/provision_vm.yaml); existing ones are
+# checked weekly by maintain_vm_hardware.yaml and written with hw_apply (adopted 2026-12-07, Ceph near full).
+# discard=on lets a guest's fstrim/TRIM return freed blocks to thin storage (Ceph RBD, LVM-thin) — without it thin
+# images only ever grow; ssd=1 marks the disk as an SSD so guests schedule TRIM. Applied on the next VM restart.
+pve_disk_flags:
+  discard: "on"
+  ssd: "1"
