@@ -45,6 +45,17 @@
 #     a different webhook (e.g., download_videos MeTube channel) override these via vars:
 #   inventory_hostname, ansible_date_time
 #
+# Size limits: the embed goes through discord_embed_limits (filter_plugins/discord_embed.py) before the post. Discord
+# rejects a whole post with 400 when one part is too long (field value > 1024, description > 4096, > 25 fields, an
+# empty field value, > 6000 in all, ...), so long finding lists are cut with "… +N more" instead of losing the alert.
+# The Task Log field is always kept.
+#
+# Sets:
+#   _notify_delivered    — true when Discord answered 200/204, or when no Discord webhook is configured (nothing
+#                          to deliver: callers that hold state until delivery, e.g. report_image_updates.yaml, then
+#                          behave as before); false when the post failed (any other code, or out of retries) and
+#                          in check mode. Undelivered alerts are marked in their alert_log detail.
+#
 # Optional Apprise vars (from vars/secrets.yaml; both silent if unset):
 #   vault_apprise_urls     — space-separated Apprise URL(s) for CLI mode (pip install apprise required)
 #   vault_apprise_api_url  — Apprise API base URL for API mode (e.g., http://apprise-api:8000)
@@ -63,9 +74,7 @@
             'title': (('⚠️ DRY RUN — ' if (_is_dry_run | default(false) | bool) else '') ~ ((discord_name ~ ' ' ~ discord_operation) if (discord_name is defined and discord_operation is defined) else discord_title)),
             'color': discord_color,
             'fields': ((discord_fields | from_json) if (discord_fields is defined and discord_fields is string)
-                        else (discord_fields | default([]))) +
-              ([{'name': '🔗 Task Log', 'value': '[View in Semaphore](' ~ _semaphore_task_url ~ ')', 'inline': false}]
-               if _semaphore_task_url | default('') | length > 0 else []),
+                        else (discord_fields | default([]))),
             'timestamp': discord_timestamp | default(ansible_facts.date_time.iso8601),
             'author':
               {'name': discord_author | default(inventory_hostname),
@@ -83,6 +92,9 @@
           | combine({'url': discord_url} if discord_url | default('') | length > 0 else {})
           | combine({'footer': discord_footer} if discord_footer is defined else {})
           | combine({'image': {'url': discord_image}} if discord_image | default('') | length > 0 else {})
+          | discord_embed_limits(
+              [{'name': '🔗 Task Log', 'value': '[View in Semaphore](' ~ _semaphore_task_url ~ ')', 'inline': false}]
+              if _semaphore_task_url | default('') | length > 0 else [])
         }}
   register: _discord_result
   # Retry only what can pass on a later try (a 429 rate limit, a 5xx, a connection error = -1, no code): up to 4
@@ -110,12 +122,22 @@
     - vault_discord_webhook_token is defined
   no_log: "{{ _no_log }}"
 
+# 200/204 = delivered. No webhook configured = nothing to deliver, counted as delivered (see Sets above). The send
+# task's failed_when false hides a failed post (e.g. a permanent 400), so callers read this fact instead.
+- name: Record whether the Discord alert was delivered
+  ansible.builtin.set_fact:
+    _notify_delivered: >-
+      {{ (vault_discord_webhook_id is not defined or vault_discord_webhook_token is not defined)
+         or (not ansible_check_mode and (_discord_result.http_code | default(-1) | int) in [200, 204]) }}
+
 # --- Alert log (ansible_logging.alert_log) ---
 # Every failed / partial / warning notification is also recorded with its full content, so the findings aren't only in
 # Discord: the Needs Attention view (Grafana + Homepage) shows them for failed runs and maintenance warnings, and the
 # table is a searchable history of every alert. Successful notifications are not recorded. task_id comes from
 # _semaphore_task_url (resolve_semaphore_task.yaml). Never blocks or fails the alert: failed_when false, and the table
 # is created by maintain_health (templates/attention/attention.sql.j2), so a fresh install skips until then.
+# An alert Discord did not accept (_notify_delivered false) gets "[NOT DELIVERED to Discord: HTTP <code>] " in front
+# of its detail, so the lost post is visible in Needs Attention (no schema change).
 - name: Record the alert in the logging DB
   vars:
     ansible_python_interpreter: "{{ ansible_playbook_python }}"
@@ -136,7 +158,10 @@
       - "{{ discord_name | default(discord_title | default('')) }}"
       - "{{ discord_operation | default('') }}"
       - "{{ discord_status }}"
-      - "{{ discord_detail | default(discord_description | default('')) | string | truncate(2000, true) }}"
+      - >-
+        {{ ('' if _notify_delivered | default(true) | bool
+            else '[NOT DELIVERED to Discord: HTTP ' ~ (_discord_result.http_code | default('none')) ~ '] ')
+           ~ (discord_detail | default(discord_description | default('')) | string | truncate(2000, true)) }}
       - >-
         {{ _alert_fields | map(attribute='name', default='') | zip(_alert_fields | map(attribute='value', default=''))
            | map('join', ': ') | join(' | ') | truncate(16000, true) }}

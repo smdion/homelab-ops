@@ -1,9 +1,21 @@
 ---
 # CHECK 15 — SMART disk health. Play 2 (each SSH host in health_check_groups, minus parked) of maintain_health.yaml,
 # which includes this file and sets the run order.
-# Checks: SMART overall health on every disk smartctl finds.
+# Checks: SMART overall health on every disk smartctl --scan finds, judged on smartctl's exit-status bitmask.
 # Reads:  groups ubuntu / pve / pbs (smartmontools install)
-# Sets:   the smart_health row in host_health_issues (value check_error if the check itself fails)
+# Sets:   _smart_lines, _smart_state, _smart_failing, _smart_unreadable, _smart_prefail, _smart_count; the smart_health row in
+#         host_health_issues (value check_error if the check itself fails)
+#
+# The probe is POSIX sh: the shell module runs /bin/sh, which is dash on Debian, Ubuntu and PVE (a bash-only
+# `done < <(...)` used to fail there, and failed_when false turned that into "not checked" / ok on every host but
+# unRAID). Its output is one `dev|<disk>|<state>|<rc>` line per disk and a closing `end|<count>`; anything else
+# (or a non-zero exit) is recorded as check_error, never ok. Per disk (man smartctl, EXIT STATUS):
+#   bit 3 (8) "disk failing", or FAILED! in the output        -> failing    -> critical
+#   bits 0-1 (1, 2) command line error / device open failed   -> unreadable -> warning (owner decision 2026-12-09:
+#                                                                listed in the detail, never counted ok, not critical)
+#   bits 4-5 (16, 32) prefail / past-threshold attributes      -> prefail    -> warning
+# Other bits (error-log and self-test-log entries, a failed optional SMART command) leave the disk ok, as before.
+# tests/test_health_probes.py runs this file against stub smartctl binaries under dash and bash.
 
 # ── CHECK 15: SMART disk health ───────────────────────────────────────────
 - name: Check SMART disk health
@@ -23,36 +35,110 @@
       become: true
       ansible.builtin.shell: |
         if ! command -v smartctl >/dev/null 2>&1; then echo "no_smartctl"; exit 0; fi
-        failed=""
-        while IFS= read -r dev; do
-          result=$(smartctl -H "$dev" 2>/dev/null)
-          if echo "$result" | grep -q "FAILED!"; then
-            failed="${failed}$(basename "$dev") "
+        scan=$(smartctl --scan 2>&1)
+        scan_rc=$?
+        if [ "$scan_rc" -ne 0 ]; then
+          echo "scan_error|smartctl --scan exit ${scan_rc}: $(printf '%s\n' "$scan" | tail -n 1)"
+          exit 0
+        fi
+        count=0
+        while read -r dev opt dtype rest; do
+          case "$dev" in ''|'#'*) continue ;; esac
+          # Use the scan line device type (-d sat, -d nvme, -d megaraid,N ...): it is what smartctl needs to open it.
+          if [ "$opt" = "-d" ] && [ -n "$dtype" ]; then
+            out=$(smartctl -H -d "$dtype" "$dev" 2>&1)
+            rc=$?
+          else
+            dtype=""
+            out=$(smartctl -H "$dev" 2>&1)
+            rc=$?
           fi
-        done < <(smartctl --scan 2>/dev/null | awk '{print $1}')
-        echo "${failed:-ok}"
+          name=$(basename "$dev")
+          case "$dtype" in *,*) name="${name}[${dtype}]" ;; esac
+          if [ $((rc & 8)) -ne 0 ] || printf '%s\n' "$out" | grep -q 'FAILED!'; then
+            state=failing
+          elif [ $((rc & 3)) -ne 0 ]; then
+            state=unreadable
+          elif [ $((rc & 48)) -ne 0 ]; then
+            state=prefail
+          else
+            state=ok
+          fi
+          count=$((count + 1))
+          echo "dev|${name}|${state}|${rc}"
+        done <<EOF
+        $scan
+        EOF
+        echo "end|${count}"
       register: _smart_raw
       changed_when: false
       failed_when: false  # observational — SMART disk health probe; failure recorded in host_health_issues
       check_mode: false
 
+    - name: Parse SMART result
+      ansible.builtin.set_fact:
+        _smart_lines: "{{ _smart_raw.stdout_lines | default([]) | map('trim') | select | list }}"
+
+    - name: Collect SMART per-disk states
+      vars:
+        # [['dev', name, state, rc], ...] from the well-formed per-disk lines
+        _smart_devs: "{{ _smart_lines | select('match', 'dev[|][^|]+[|][a-z]+[|][0-9]+$') | map('split', '|') | list }}"
+      ansible.builtin.set_fact:
+        _smart_state: >-
+          {{
+            'no_smartctl' if _smart_lines == ['no_smartctl']
+            else ('scan_error' if (_smart_lines | first | default('')) is match('scan_error[|]')
+            else ('done' if (_smart_raw.rc | default(1) == 0 and (_smart_lines | last | default('')) is match('end[|][0-9]+$'))
+            else 'check_error'))
+          }}
+        _smart_failing: "{{ _smart_devs | selectattr('2', 'equalto', 'failing') | map(attribute='1') | list }}"
+        _smart_unreadable: "{{ _smart_devs | selectattr('2', 'equalto', 'unreadable') | map(attribute='1') | list }}"
+        _smart_prefail: "{{ _smart_devs | selectattr('2', 'equalto', 'prefail') | map(attribute='1') | list }}"
+        _smart_count: "{{ _smart_devs | length }}"
+
     - name: Record SMART result
+      vars:
+        _smart_detail: >-
+          {{
+            ((['failing: ' ~ (_smart_failing | join(' '))] if _smart_failing | length > 0 else [])
+             + (['unreadable: ' ~ (_smart_unreadable | join(' '))] if _smart_unreadable | length > 0 else [])
+             + (['prefail: ' ~ (_smart_prefail | join(' '))] if _smart_prefail | length > 0 else []))
+            | join('; ')
+          }}
+        _smart_probe_error: >-
+          {{
+            (_smart_lines | first | default('') | replace('scan_error|', '', 1))
+            if _smart_state == 'scan_error'
+            else ('smart probe exit ' ~ (_smart_raw.rc | default('none')) ~ ': '
+                  ~ ((_smart_raw.stderr | default('') | trim) or (_smart_raw.stdout | default('') | trim) or 'no output')
+                    | truncate(200, true))
+          }}
       ansible.builtin.set_fact:
         host_health_issues: >-
           {{
             host_health_issues + [{
               'check_name': 'smart_health',
               'status': (
-                'ok' if _smart_raw.stdout | trim in ['ok', 'no_smartctl', '']
-                else 'critical'
+                'ok' if _smart_state == 'no_smartctl'
+                else ('critical' if _smart_state != 'done'
+                else ('critical' if _smart_failing | length > 0
+                else ('warning' if (_smart_unreadable | length > 0 or _smart_prefail | length > 0)
+                else 'ok')))
               ),
               'value': (
-                'all ok' if _smart_raw.stdout | trim == 'ok'
-                else ('not installed' if _smart_raw.stdout | trim == 'no_smartctl'
-                else ('not checked' if _smart_raw.stdout | trim == ''
-                else _smart_raw.stdout | trim | split | length | string + ' disk(s) failing'))
+                'not installed' if _smart_state == 'no_smartctl'
+                else ('check_error' if _smart_state != 'done'
+                else (_smart_failing | length | string + ' disk(s) failing' if _smart_failing | length > 0
+                else (_smart_unreadable | length | string + ' disk(s) unreadable' if _smart_unreadable | length > 0
+                else (_smart_prefail | length | string + ' disk(s) prefail' if _smart_prefail | length > 0
+                else ('no disks found' if _smart_count | int == 0
+                else _smart_count ~ ' disk(s) ok')))))
               ),
-              'detail': '' if _smart_raw.stdout | trim in ['ok', 'no_smartctl', ''] else _smart_raw.stdout | trim
+              'detail': (
+                '' if _smart_state == 'no_smartctl'
+                else (_smart_probe_error if _smart_state != 'done'
+                else _smart_detail | trim)
+              )
             }]
           }}
 

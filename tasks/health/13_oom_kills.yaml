@@ -1,33 +1,48 @@
 ---
 # CHECK 13 — OOM kills. Play 2 (each SSH host in health_check_groups, minus parked) of maintain_health.yaml, which
 # includes this file and sets the run order.
-# Checks: Kernel OOM kills since the last health run.
+# Checks: Kernel OOM kills since the last health run (system OOM and memory-cgroup OOM).
 # Reads:  hostvars['localhost']['last_check'], health_oom_kills_max
-# Sets:   the oom_kills row in host_health_issues (value check_error if the check itself fails)
+# Sets:   _oom_lines, _oom_count, _oom_procs; the oom_kills row in host_health_issues (value check_error if the check
+#         itself fails; not applicable on a host without journalctl, e.g. unRAID)
+#
+# Runs as root for the same reason as CHECK 12 (the ansible user may not read the system journal, and journalctl then
+# exits 0 with nothing). --since gets an explicit UTC (last_check is UTC without a zone). Counts kernel lines matching
+# "out of memory" case-insensitively ("Out of memory: Killed process ..." and "Memory cgroup out of memory: Killed
+# process ..."); the process name is the (comm) after "Killed process <pid>". Output: count|<n>, then proc|<name>
+# lines; a journalctl failure or any other output is check_error, never 0 kills.
+# tests/test_health_probes.py runs this file against a stub journalctl.
 
 # ── CHECK 13: OOM kills ───────────────────────────────────────────────────
 - name: Check OOM kills
   block:
     - name: Count OOM kill events since last check
-      ansible.builtin.shell: >
-        journalctl -k
-        --since "{{ hostvars['localhost']['last_check'] | replace('T', ' ') | replace('Z', '') }}"
-        --no-pager -q 2>/dev/null | grep -c "Out of memory" || true
-      register: _oom_count_raw
+      become: true
+      ansible.builtin.shell: |
+        if ! command -v journalctl >/dev/null 2>&1; then echo "no_journalctl"; exit 0; fi
+        log=$(journalctl -k --since "{{ hostvars['localhost']['last_check'] | string | replace('T', ' ') | replace('Z', '') }} UTC" --no-pager -q) || exit 1
+        if [ -z "$log" ]; then echo "count|0"; exit 0; fi
+        echo "count|$(printf '%s\n' "$log" | grep -ci 'out of memory')"
+        printf '%s\n' "$log" | sed -n 's/.*[Kk]illed process [0-9]* (\([^)]*\)).*/proc|\1/p' | sort -u | head -5
+      register: _oom_raw
       changed_when: false
       failed_when: false  # observational — OOM event count; failure recorded in host_health_issues
       check_mode: false
 
-    - name: Get killed process names
-      ansible.builtin.shell: >
-        journalctl -k
-        --since "{{ hostvars['localhost']['last_check'] | replace('T', ' ') | replace('Z', '') }}"
-        --no-pager -q 2>/dev/null | grep "Killed process" | awk '{print $NF}' | sort -u | head -5 || true
-      register: _oom_procs_raw
-      changed_when: false
-      failed_when: false  # observational — OOM killed process names; failure recorded in host_health_issues
-      check_mode: false
-      when: _oom_count_raw.stdout | int >= health_oom_kills_max
+    - name: Parse OOM kill output
+      ansible.builtin.set_fact:
+        _oom_lines: "{{ _oom_raw.stdout_lines | default([]) | map('trim') | select | list }}"
+
+    - name: Parse OOM kill result
+      ansible.builtin.set_fact:
+        _oom_count: >-
+          {{
+            'no_journalctl' if (_oom_raw.rc | default(1) == 0 and _oom_lines == ['no_journalctl'])
+            else ((_oom_lines | first | replace('count|', '', 1))
+                  if (_oom_raw.rc | default(1) == 0 and (_oom_lines | first | default('')) is match('count[|][0-9]+$'))
+            else 'check_error')
+          }}
+        _oom_procs: "{{ _oom_lines | select('match', 'proc[|]') | map('replace', 'proc|', '', 1) | list }}"
 
     - name: Record OOM kill result
       ansible.builtin.set_fact:
@@ -35,14 +50,25 @@
           {{
             host_health_issues + [{
               'check_name': 'oom_kills',
-              'status': 'critical' if _oom_count_raw.stdout | int >= health_oom_kills_max else 'ok',
-              'value': _oom_count_raw.stdout | string + ' kills',
+              'status': (
+                'ok' if _oom_count == 'no_journalctl'
+                else ('critical' if (_oom_count == 'check_error' or _oom_count | int >= health_oom_kills_max)
+                else 'ok')
+              ),
+              'value': (
+                'not applicable' if _oom_count == 'no_journalctl'
+                else ('check_error' if _oom_count == 'check_error'
+                else _oom_count ~ ' kills')
+              ),
               'detail': (
-                _oom_count_raw.stdout | string + ' OOM kills — '
-                + ('processes: ' + _oom_procs_raw.stdout_lines | join(', ')
-                   if (_oom_procs_raw is defined and _oom_procs_raw.stdout_lines | default([]) | length > 0)
-                   else 'process names unavailable')
-                if _oom_count_raw.stdout | int >= health_oom_kills_max else ''
+                '' if _oom_count == 'no_journalctl'
+                else (('journalctl exit ' ~ (_oom_raw.rc | default('none')) ~ ': '
+                       ~ ((_oom_raw.stderr | default('') | trim) or (_oom_raw.stdout | default('') | trim) or 'no output'))
+                      | truncate(200, true)
+                      if _oom_count == 'check_error'
+                else ((_oom_count ~ ' OOM kills — '
+                       ~ ('processes: ' ~ (_oom_procs | join(', ')) if _oom_procs | length > 0 else 'process names unavailable'))
+                      if _oom_count | int >= health_oom_kills_max else ''))
               )
             }]
           }}

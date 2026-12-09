@@ -5,6 +5,11 @@
 # Reads:  nothing beyond the host
 # Sets:   _btrfs_status, _btrfs_detail; the btrfs_health row in host_health_issues (value check_error if the check
 #         itself fails)
+#
+# The probe is POSIX sh (/bin/sh is dash on Debian, Ubuntu and PVE; the old `<<<` failed there and the row read ok).
+# Its last line is one of no_btrfs, no_filesystems, ok|<count>, errors|<summary> or unreadable|<mounts> (btrfs
+# device stats failed on a mount, which used to be skipped and counted healthy); anything else, or a non-zero exit,
+# is check_error, never ok. tests/test_health_probes.py runs this file against stub btrfs/findmnt under dash and bash.
 
 # ── CHECK 25: BTRFS filesystem health ────────────────────────────────────────
 - name: Check BTRFS health
@@ -13,20 +18,29 @@
       become: true
       ansible.builtin.shell: |
         if ! command -v btrfs >/dev/null 2>&1; then echo "no_btrfs"; exit 0; fi
-        mounts=$(findmnt -t btrfs -n -o TARGET 2>/dev/null | sort -u)
+        mounts=$(findmnt -t btrfs -n -o TARGET | sort -u)
         if [ -z "$mounts" ]; then echo "no_filesystems"; exit 0; fi
         errors=""
+        unreadable=""
         count=0
         while IFS= read -r mnt; do
+          [ -n "$mnt" ] || continue
           count=$((count + 1))
-          stats=$(btrfs device stats "$mnt" 2>/dev/null) || continue
-          errs=$(echo "$stats" | awk '$NF+0 > 0 {print $0}')
-          if [ -n "$errs" ]; then
-            errors="${errors}${mnt}: $(echo "$errs" | wc -l | tr -d ' ') error counters; "
+          if ! stats=$(btrfs device stats "$mnt"); then
+            unreadable="${unreadable}${mnt} "
+            continue
           fi
-        done <<< "$mounts"
+          errs=$(printf '%s\n' "$stats" | awk '$NF+0 > 0 {print $0}')
+          if [ -n "$errs" ]; then
+            errors="${errors}${mnt}: $(printf '%s\n' "$errs" | wc -l | tr -d ' ') error counters; "
+          fi
+        done <<EOF
+        $mounts
+        EOF
         if [ -n "$errors" ]; then
           echo "errors|${errors}"
+        elif [ -n "$unreadable" ]; then
+          echo "unreadable|${unreadable}"
         else
           echo "ok|${count}"
         fi
@@ -36,9 +50,24 @@
       check_mode: false
 
     - name: Parse BTRFS result
+      vars:
+        _btrfs_last: "{{ _btrfs_raw.stdout_lines | default([]) | map('trim') | select | list | last | default('') }}"
       ansible.builtin.set_fact:
-        _btrfs_status: "{{ _btrfs_raw.stdout.split('|')[0] | default('unknown') }}"
-        _btrfs_detail: "{{ _btrfs_raw.stdout.split('|')[1] | default('') | trim }}"
+        _btrfs_status: >-
+          {{
+            (_btrfs_last.split('|')[0])
+            if (_btrfs_raw.rc | default(1) == 0
+                and (_btrfs_last in ['no_btrfs', 'no_filesystems'] or _btrfs_last is match('(ok[|][0-9]+|errors[|].+|unreadable[|].+)$')))
+            else 'check_error'
+          }}
+        _btrfs_detail: >-
+          {{
+            (_btrfs_last.split('|', 1)[1] | default('') | trim)
+            if _btrfs_raw.rc | default(1) == 0 and '|' in _btrfs_last
+            else ('btrfs probe exit ' ~ (_btrfs_raw.rc | default('none')) ~ ': '
+                  ~ ((_btrfs_raw.stderr | default('') | trim) or (_btrfs_raw.stdout | default('') | trim) or 'no output'))
+                 | truncate(200, true)
+          }}
 
     - name: Record BTRFS health result
       ansible.builtin.set_fact:
@@ -54,9 +83,14 @@
                 'not installed' if _btrfs_status == 'no_btrfs'
                 else ('no filesystems' if _btrfs_status == 'no_filesystems'
                 else (_btrfs_detail + ' filesystem(s) healthy' if _btrfs_status == 'ok'
-                else 'device errors detected'))
+                else ('device errors detected' if _btrfs_status == 'errors'
+                else 'check_error')))
               ),
-              'detail': '' if _btrfs_status in ['ok', 'no_btrfs', 'no_filesystems'] else _btrfs_detail | trim
+              'detail': (
+                '' if _btrfs_status in ['ok', 'no_btrfs', 'no_filesystems']
+                else ('device stats unreadable: ' ~ _btrfs_detail if _btrfs_status == 'unreadable'
+                else _btrfs_detail)
+              )
             }]
           }}
 
