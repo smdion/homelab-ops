@@ -12,8 +12,8 @@
 #   3. shellcheck on the shell scripts in scripts/ and files/
 #   4. every scripts/check_*.py (definitions, monitoring hooks, Semaphore registry, VM identity rules)
 #   5. ansible-playbook --syntax-check on every top-level playbook
-#   6. ansible-lint (production profile, .ansible-lint); findings that predate this job are baselined in
-#      .ansible-lint-ignore, so new code must lint clean
+#   6. ansible-lint (production profile, .ansible-lint); the repo lints clean (.ansible-lint-ignore is
+#      empty); intentional exceptions are a targeted `# noqa: <rule> <reason>` on the task
 #
 # tasks/ files are only reached through dynamic include_tasks, which --syntax-check does not parse (remediation #2);
 # ansible-lint does lint them as task files.
@@ -31,7 +31,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # PRs share one group per branch (a newer push cancels the older run); each push to main gets its own group, because
+  # GitHub cancels a *pending* run in the same group even with cancel-in-progress false (merges #146-#148 went unchecked).
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
