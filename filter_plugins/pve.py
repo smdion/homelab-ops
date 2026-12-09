@@ -1,4 +1,5 @@
-"""Proxmox VE filters: VM hardware drift, LXC config drift, drift alert-on-change and the HA resource plan.
+"""Proxmox VE filters: VM hardware drift, LXC config drift, drift alert-on-change, the HA resource plan and the
+resource pool membership (maintain_pve.yaml pool sync).
 
 Each filter except drift_alert_plan (new logic, unit-tested only) replaces an inline Jinja program that used to
 live in a playbook (named in its docstring) and returns exactly what that program returned after its
@@ -13,6 +14,7 @@ Usage (Ansible):
     {{ vm_definitions | vm_hardware_targets(host_definitions, _hw_apis, _hw_names, _hw_cluster.results) }}
 """
 
+import operator
 import re
 from collections.abc import Mapping
 
@@ -408,6 +410,76 @@ def drift_alert_plan(current, previous, prefix, always=False):
     return out
 
 
+# ── maintain_pve.yaml: resource pool sync (Play 5) ─────────────────────────────
+
+# A net0 with any VLAN tag; an untagged VM is production or hosted (by VMID range)
+_ANY_TAG_RE = re.compile(r'(?:^|,)tag=\d+(?:,|$)')
+
+POOLS = ('production', 'hosted', 'public_hosted', 'test')
+
+
+def _net0(result):
+    """``result.json.data.net0`` as text, or None when it is not defined (no json, no data, no net0)."""
+    json = result.get('json')
+    data = json.get('data') if isinstance(json, Mapping) else None
+    if not isinstance(data, Mapping) or 'net0' not in data:
+        return None
+    return str(data['net0'])
+
+
+def pve_pool_vmids(vm_config_results, exclude_vmids, hosted_min, hosted_max, public_hosted_vlan, test_vlan):
+    """The VMIDs each pool should hold, from the VMs' net0 VLAN tag and VMID (task "Derive pool memberships").
+
+    vm_config_results  -- _vm_configs.results: one GET /nodes/<node>/qemu/<vmid>/config per VM (item = the VM)
+    exclude_vmids      -- pve_pool_exclude_vmids: never put in production or hosted
+    hosted_min/max     -- pve_pool_hosted_vmid_min/max: untagged VMs in this range are hosted, the rest production
+    public_hosted_vlan -- net0 tag of public_hosted VMs
+    test_vlan          -- net0 tag of test VMs
+
+    Failed config reads and VMs without net0 are left out. Returns {production, hosted, public_hosted, test},
+    each a sorted list of int VMIDs. (The Jinja it replaced built production/hosted with Ansible's set-based
+    ``difference``, so their order was undefined; the PUT and the report do not depend on it.)
+    """
+    tagged = {'public_hosted': re.compile('(?:^|,)tag=' + str(public_hosted_vlan) + '(?:,|$)'),
+              'test': re.compile('(?:^|,)tag=' + str(test_vlan) + '(?:,|$)')}
+    out = {name: [] for name in POOLS}
+    untagged = set()
+    for r in vm_config_results:
+        if operator.eq(r['failed'], True):     # every loop result has failed (an item without it was an error)
+            continue
+        net0 = _net0(r)
+        if net0 is None:
+            continue
+        vmid = _to_int(r['item']['vmid'])
+        if not _ANY_TAG_RE.search(net0):
+            untagged.add(vmid)
+        for name, tag_re in tagged.items():
+            if tag_re.search(net0):
+                out[name].append(vmid)
+    untagged -= {_to_int(v) for v in exclude_vmids}
+    out['hosted'] = [v for v in untagged if hosted_min <= v <= hosted_max]
+    out['production'] = [v for v in untagged if v < hosted_min] + [v for v in untagged if v > hosted_max]
+    return {name: sorted(vmids) for name, vmids in out.items()}
+
+
+def pve_pool_new_vmids(pool_vmids, pool_results):
+    """The VMIDs to add to each pool: wanted and not yet a member (task "Compute pool membership diffs").
+
+    pool_vmids   -- pve_pool_vmids' result {pool: [vmid]}
+    pool_results -- {pool: the registered GET /pools/<poolid> result}; no json.data.members = no members
+
+    Returns {pool: sorted [vmid]} for the pools in pool_vmids (only qemu members count, as ints).
+    """
+    out = {}
+    for name, wanted in pool_vmids.items():
+        json = pool_results[name].get('json')
+        data = json.get('data') if isinstance(json, Mapping) else None
+        members = data.get('members', []) if isinstance(data, Mapping) else []
+        have = {_to_int(m.get('vmid', _UNDEF)) for m in members if m.get('type') == 'qemu'}
+        out[name] = sorted(set(wanted) - have)
+    return out
+
+
 # ── maintain_pve_ha.yaml ────────────────────────────────────────────────────────
 
 _HA_KEYS = ('max_relocate', 'max_restart', 'failback', 'auto-rebalance')
@@ -457,4 +529,6 @@ class FilterModule(object):
             'lxc_config_left': lxc_config_left,
             'drift_alert_plan': drift_alert_plan,
             'ha_resource_plan': ha_resource_plan,
+            'pve_pool_vmids': pve_pool_vmids,
+            'pve_pool_new_vmids': pve_pool_new_vmids,
         }
