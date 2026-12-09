@@ -6,7 +6,8 @@
 # and host/vm_definitions (proxy: dicts), resolves upstream IPs via the stack→host→vm_ip
 # chain (filter_plugins/service_catalog.py), renders Jinja2 templates, and deploys to the
 # SWAG container on the auth stack host. Site-confs it did not generate are removed, except
-# swag_unmanaged_keep.
+# swag_unmanaged_keep. The live site-confs are saved first; nginx reloads only after nginx -t passes, and a failed
+# test or reload restores the saved site-confs (orphans included) and fails the run.
 # Also publishes the static landing page on www + the bare domain: files/landing/site/ and
 # templates/landing/index.html.j2 go to SWAG's /config/www/landing, served by the
 # landing.conf vhost (templates/swag_landing.conf.j2). No upstream container.
@@ -62,6 +63,8 @@
     maintenance_name: "SWAG"
     maintenance_type: "Local"
     maintenance_subtype: "Deploy"
+    # Previous site-confs, saved before every deploy and restored when it fails (tasks/docker/config_backup.yaml)
+    swag_config_backup_root: /var/backups/homelab-config/swag
     # site-confs the prune below must never delete. swagdashboard.conf is not a proxy:
     # it is the swag-dashboard mod's own page (port 81 + swagdashboard.*, LAN-only),
     # read by the Homepage SWAG tile.
@@ -142,6 +145,31 @@
             ansible_connection: ssh
             ansible_user: "{{ vm_user }}"
           when: dry_run | default(false) | bool
+
+        # Stage -> validate -> keep a backup -> restore on failure: site-confs is saved whole before anything is
+        # written or pruned (orphans included), and the rescue puts it back if nginx -t or the reload fails.
+        - name: Back up the live site-confs before writing
+          ansible.builtin.include_tasks:
+            file: tasks/docker/config_backup.yaml
+            apply:
+              delegate_to: "{{ _swag_host }}"
+              become: true
+          vars:
+            ansible_connection: ssh
+            ansible_user: "{{ vm_user }}"
+            _cfg_backup_action: save
+            _cfg_backup_root: "{{ swag_config_backup_root }}"
+            _cfg_backup_paths: ["{{ _swag_output_dir }}"]
+          when:
+            - not (dry_run | default(false) | bool)
+            - not ansible_check_mode
+
+        - name: Note that the backup exists (the rescue may restore it)
+          ansible.builtin.set_fact:
+            _swag_backup_saved: true
+          when:
+            - not (dry_run | default(false) | bool)
+            - not ansible_check_mode
 
         - name: Generate site-conf files
           ansible.builtin.template:
@@ -358,6 +386,40 @@
           ansible.builtin.set_fact:
             deploy_failed: true
             _deploy_detail: "{{ _deploy_detail }} | Error: {{ ansible_failed_result.msg | default('unknown') }}"
+
+        - name: Restore the previous site-confs
+          ansible.builtin.include_tasks:
+            file: tasks/docker/config_backup.yaml
+            apply:
+              delegate_to: "{{ _swag_host }}"
+              become: true
+          vars:
+            ansible_connection: ssh
+            ansible_user: "{{ vm_user }}"
+            _cfg_backup_action: restore
+            _cfg_backup_root: "{{ swag_config_backup_root }}"
+            _cfg_backup_paths: ["{{ _swag_output_dir }}"]
+          when: _swag_backup_saved | default(false) | bool
+
+        - name: Re-validate nginx with the restored site-confs
+          ansible.builtin.command:
+            cmd: docker exec swag nginx -t
+          register: _nginx_retest
+          changed_when: false
+          failed_when: false  # reported in the detail; the deploy has already failed
+          delegate_to: "{{ _swag_host }}"
+          become: true
+          vars:
+            ansible_connection: ssh
+            ansible_user: "{{ vm_user }}"
+          when: _swag_backup_saved | default(false) | bool
+
+        - name: Record the restore in the deploy detail
+          ansible.builtin.set_fact:
+            _deploy_detail: >-
+              {{ _deploy_detail }} | previous site-confs restored, nginx -t
+              {{ 'passes' if (_nginx_retest.rc | default(1)) == 0 else 'STILL FAILS — fix before nginx restarts' }}
+          when: _swag_backup_saved | default(false) | bool
 
       always:
         - name: Send notification

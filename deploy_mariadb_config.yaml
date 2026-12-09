@@ -5,6 +5,9 @@
 # (databases stack). Previously this file was only ever auto-generated on
 # first container boot by the linuxserver image and lived untracked on the
 # host — this playbook brings it under IaC.
+# The new file is staged as custom.cnf.new and checked by mariadbd in the container before it replaces the live one
+# (the old one is saved); MariaDB restarts only on a passing check, and a failed restart restores the saved file and
+# restarts again.
 #
 # Optional extra vars:
 #   dry_run=true  — write to /tmp/mariadb-generated/ instead of the live dir (default: false)
@@ -35,6 +38,8 @@
       {{ ns.host }}
     _mariadb_cnf: "{{ '/tmp/mariadb-generated/custom.cnf' if (dry_run | default(false) | bool) else docker_appsdir + '/mariadb/custom.cnf' }}"
     _mariadb_bin_log_dir: "{{ docker_appsdir }}/mariadb/log/mysql"
+    # Previous custom.cnf, saved before every swap and restored when the deploy fails (tasks/docker/config_backup.yaml)
+    mariadb_config_backup_root: /var/backups/homelab-config/mariadb
     maintenance_name: "MariaDB Config"
     maintenance_type: "Local"
     maintenance_subtype: "Deploy"
@@ -53,23 +58,108 @@
         _deploy_detail: ""
 
     - block:
-        - name: Render MariaDB custom.cnf
+        # Dry run / check mode: render straight to the dry-run path (or show the diff), as before.
+        - name: Render MariaDB custom.cnf (dry run)
           ansible.builtin.template:
             src: templates/mariadb/custom.cnf.j2
             dest: "{{ _mariadb_cnf }}"
             owner: "1000"
             group: "1000"
             mode: "0644"
-          register: _mariadb_conf
+          register: _mariadb_conf_dry
           delegate_to: "{{ _db_host }}"
           become: true
           vars:
             ansible_connection: ssh
             ansible_user: "{{ vm_user }}"
+          when: (dry_run | default(false) | bool) or ansible_check_mode
+
+        # Stage -> validate -> keep a backup -> swap -> restart; any failure restores the backup (rescue).
+        # The staged file sits next to custom.cnf, so the container sees it as /config/custom.cnf.new; MariaDB never
+        # reads it (an !includedir only picks up *.cnf).
+        - name: Render MariaDB custom.cnf (staging)
+          ansible.builtin.template:
+            src: templates/mariadb/custom.cnf.j2
+            dest: "{{ _mariadb_cnf }}.new"
+            owner: "1000"
+            group: "1000"
+            mode: "0644"
+          delegate_to: "{{ _db_host }}"
+          become: true
+          vars:
+            ansible_connection: ssh
+            ansible_user: "{{ vm_user }}"
+          when:
+            - not (dry_run | default(false) | bool)
+            - not ansible_check_mode
+
+        # mariadbd parses every option (my.cnf chain + the staged file) and exits non-zero on an unknown variable or
+        # a bad value; --help keeps it from starting a second server.
+        - name: Validate the staged custom.cnf in the mariadb container
+          ansible.builtin.shell: >-
+            docker exec mariadb sh -c
+            'exec "$(command -v mariadbd || command -v mysqld)" --defaults-extra-file=/config/custom.cnf.new
+            --user=abc --help --verbose >/dev/null'
+          register: _mariadb_validate
+          changed_when: false
+          delegate_to: "{{ _db_host }}"
+          become: true
+          vars:
+            ansible_connection: ssh
+            ansible_user: "{{ vm_user }}"
+          when:
+            - not (dry_run | default(false) | bool)
+            - not ansible_check_mode
+
+        - name: Back up the live custom.cnf
+          ansible.builtin.include_tasks:
+            file: tasks/docker/config_backup.yaml
+            apply:
+              delegate_to: "{{ _db_host }}"
+              become: true
+          vars:
+            ansible_connection: ssh
+            ansible_user: "{{ vm_user }}"
+            _cfg_backup_action: save
+            _cfg_backup_root: "{{ mariadb_config_backup_root }}"
+            _cfg_backup_paths: ["{{ _mariadb_cnf }}"]
+          when:
+            - not (dry_run | default(false) | bool)
+            - not ansible_check_mode
+
+        - name: Note that the backup exists (the rescue may restore it)
+          ansible.builtin.set_fact:
+            _mariadb_backup_saved: true
+          when:
+            - not (dry_run | default(false) | bool)
+            - not ansible_check_mode
+
+        - name: Swap in the validated custom.cnf
+          ansible.builtin.copy:
+            src: "{{ _mariadb_cnf }}.new"
+            dest: "{{ _mariadb_cnf }}"
+            remote_src: true
+            owner: "1000"
+            group: "1000"
+            mode: "0644"
+          register: _mariadb_conf_live
+          delegate_to: "{{ _db_host }}"
+          become: true
+          vars:
+            ansible_connection: ssh
+            ansible_user: "{{ vm_user }}"
+          when:
+            - not (dry_run | default(false) | bool)
+            - not ansible_check_mode
+
+        - name: Note whether custom.cnf changed
+          ansible.builtin.set_fact:
+            _mariadb_cnf_changed: "{{ (_mariadb_conf_live is changed) or (_mariadb_conf_dry is changed) }}"
 
         - name: Restart MariaDB to apply config changes (binary logging disabled)
           ansible.builtin.command:
             cmd: docker restart mariadb
+          register: _mariadb_restart
           changed_when: true
           delegate_to: "{{ _db_host }}"
           become: true
@@ -79,7 +169,8 @@
           when:
             - not (dry_run | default(false) | bool)
             - not ansible_check_mode
-            - _mariadb_conf is changed
+            - _mariadb_cnf_changed | bool
+            - _mariadb_validate is succeeded
 
         - name: Wait for MariaDB to accept connections
           ansible.builtin.command:
@@ -97,16 +188,21 @@
           when:
             - not (dry_run | default(false) | bool)
             - not ansible_check_mode
-            - _mariadb_conf is changed
+            - _mariadb_cnf_changed | bool
 
         # Binary logging is now off (see custom.cnf.j2) — the old binlog files are
         # inert and only wasting disk (30GB+ accumulated, drove the disk_space
         # health check into warning on core). Safe to remove once confirmed off.
+        # The root password goes in through the environment (docker exec -e MYSQL_PWD with no value copies it from
+        # this task's environment), never on a command line.
         - name: Confirm binary logging is disabled before removing old binlogs
           ansible.builtin.command:
-            cmd: docker exec mariadb mysql -uroot -p{{ vault_docker_mariadb_password }} -N -e "SHOW VARIABLES LIKE 'log_bin';"
+            cmd: docker exec -e MYSQL_PWD mariadb mysql -uroot -N -e "SHOW VARIABLES LIKE 'log_bin';"
+          environment:
+            MYSQL_PWD: "{{ vault_docker_mariadb_password }}"
           register: _mariadb_logbin
           changed_when: false
+          no_log: "{{ _no_log }}"
           delegate_to: "{{ _db_host }}"
           become: true
           vars:
@@ -115,7 +211,7 @@
           when:
             - not (dry_run | default(false) | bool)
             - not ansible_check_mode
-            - _mariadb_conf is changed
+            - _mariadb_cnf_changed | bool
 
         - name: Remove stale binary log files
           ansible.builtin.shell: |
@@ -130,13 +226,13 @@
           when:
             - not (dry_run | default(false) | bool)
             - not ansible_check_mode
-            - _mariadb_conf is changed
+            - _mariadb_cnf_changed | bool
             - "'OFF' in _mariadb_logbin.stdout"
 
         - name: Record deploy detail
           ansible.builtin.set_fact:
             _deploy_detail: >-
-              custom.cnf {{ 'changed' if _mariadb_conf is changed else 'unchanged' }} |
+              custom.cnf {{ 'changed' if _mariadb_cnf_changed | bool else 'unchanged' }} |
               binlogs {{ 'purged' if (_binlog_cleanup is defined and _binlog_cleanup is changed) else 'untouched' }}
 
         - name: Report result
@@ -149,7 +245,68 @@
             deploy_failed: true
             _deploy_detail: "{{ _deploy_detail }} | Error: {{ ansible_failed_result.msg | default('unknown') }}"
 
+        # Only a swapped-in config needs undoing: a failed validation never touched custom.cnf.
+        - name: Restore the previous custom.cnf
+          ansible.builtin.include_tasks:
+            file: tasks/docker/config_backup.yaml
+            apply:
+              delegate_to: "{{ _db_host }}"
+              become: true
+          vars:
+            ansible_connection: ssh
+            ansible_user: "{{ vm_user }}"
+            _cfg_backup_action: restore
+            _cfg_backup_root: "{{ mariadb_config_backup_root }}"
+            _cfg_backup_paths: ["{{ _mariadb_cnf }}"]
+          when:
+            - _mariadb_backup_saved | default(false) | bool
+            - _mariadb_conf_live is defined and _mariadb_conf_live is changed
+
+        - name: Restart MariaDB on the restored config (it was restarted on the new one)
+          ansible.builtin.shell: |
+            docker restart mariadb >/dev/null
+            for i in $(seq 1 12); do
+              docker exec mariadb mysqladmin ping -h localhost >/dev/null 2>&1 && echo "MARIADB_UP" && exit 0
+              sleep 5
+            done
+            echo "MARIADB_DOWN"
+          register: _mariadb_recover
+          changed_when: true
+          failed_when: false  # reported in the detail; the deploy has already failed
+          delegate_to: "{{ _db_host }}"
+          become: true
+          vars:
+            ansible_connection: ssh
+            ansible_user: "{{ vm_user }}"
+          when:
+            - _mariadb_backup_saved | default(false) | bool
+            - _mariadb_conf_live is defined and _mariadb_conf_live is changed
+            - _mariadb_restart is defined and _mariadb_restart is not skipped
+
+        - name: Record the restore in the deploy detail
+          ansible.builtin.set_fact:
+            _deploy_detail: >-
+              {{ _deploy_detail }} | previous custom.cnf restored{{
+                (', MariaDB ' ~ ('back up' if 'MARIADB_UP' in (_mariadb_recover.stdout | default('')) else 'STILL DOWN'))
+                if (_mariadb_recover is defined and _mariadb_recover is not skipped) else '' }}
+          when:
+            - _mariadb_backup_saved | default(false) | bool
+            - _mariadb_conf_live is defined and _mariadb_conf_live is changed
+
       always:
+        - name: Remove the staged custom.cnf
+          ansible.builtin.file:
+            path: "{{ _mariadb_cnf }}.new"
+            state: absent
+          delegate_to: "{{ _db_host }}"
+          become: true
+          vars:
+            ansible_connection: ssh
+            ansible_user: "{{ vm_user }}"
+          when:
+            - not (dry_run | default(false) | bool)
+            - not ansible_check_mode
+
         - name: Send notification
           ansible.builtin.include_tasks: tasks/common/notify.yaml
           vars:

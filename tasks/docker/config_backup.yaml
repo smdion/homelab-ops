@@ -1,0 +1,57 @@
+---
+# Keep a copy of live config before a deploy writes it, and put it back when the deploy fails.
+# House pattern for the config playbooks (deploy_swag_configs, deploy_crowdsec_configs, deploy_mariadb_config):
+#   save -> write -> validate -> reload / restart only on a pass; any failure: restore -> re-validate -> fail.
+#
+# The copy lives outside every directory a service reads config from (<_cfg_backup_root>/<absolute path>), so a
+# backup never turns into config itself: nginx includes site-confs/*.conf, CrowdSec loads whole directories. It is
+# kept after a successful deploy (the previous config, for a manual rollback) and replaced by the next save.
+#
+# Vars:
+#   _cfg_backup_action  save | restore
+#   _cfg_backup_root    backup dir of this deploy on the target, e.g. /var/backups/homelab-config/swag
+#   _cfg_backup_paths   absolute paths of the files or directories the deploy may write or delete. One that does not
+#                       exist at save time is recorded as absent, and restore removes it again. A directory is
+#                       restored whole (files the deploy added are dropped); a file is copied back in place.
+# The caller picks the host: include_tasks with apply: {delegate_to, become} (and connection vars) as needed.
+
+- name: "Config backup — {{ _cfg_backup_action ~ ' ' ~ _cfg_backup_root }}"
+  ansible.builtin.shell: |
+    set -eu
+    root="{{ _cfg_backup_root }}"
+    {% if _cfg_backup_action == 'save' %}
+    rm -rf "$root"
+    mkdir -p "$root"
+    chmod 0700 "$root"
+    : > "$root/.absent"
+    for p in {{ _cfg_backup_paths | map('quote') | join(' ') }}; do
+      if [ -e "$p" ]; then
+        mkdir -p "$root$(dirname "$p")"
+        cp -a "$p" "$root$p"
+      else
+        printf '%s\n' "$p" >> "$root/.absent"
+      fi
+    done
+    echo saved
+    {% elif _cfg_backup_action == 'restore' %}
+    if [ ! -f "$root/.absent" ]; then
+      echo "no saved config at $root" >&2
+      exit 1
+    fi
+    for p in {{ _cfg_backup_paths | map('quote') | join(' ') }}; do
+      if [ -d "$root$p" ]; then
+        rm -rf "$p"
+        cp -a "$root$p" "$p"
+      elif [ -e "$root$p" ]; then
+        cp -a "$root$p" "$p"
+      elif grep -qxF "$p" "$root/.absent"; then
+        rm -rf "$p"
+      fi
+    done
+    echo restored
+    {% else %}
+    echo "unknown _cfg_backup_action {{ _cfg_backup_action }}" >&2
+    exit 2
+    {% endif %}
+  register: _cfg_backup_result
+  changed_when: _cfg_backup_action == 'restore'
