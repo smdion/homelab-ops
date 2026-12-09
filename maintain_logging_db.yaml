@@ -1,12 +1,17 @@
 ---
 # Category: Maintain
 # Schedule: none
-# Purge failure and stale records from ansible_logging.
-# Deletes failed updates, failed maintenance, zero-size backups, and
+# Purge failure and stale records from ansible_logging, or prune it to its retention window.
+# Owns ALL ansible_logging cleanup; maintain_semaphore.yaml only cleans Semaphore's own task table.
+# Default run: deletes failed updates, failed maintenance, zero-size backups, and
 # warning/critical health checks recorded before this run.
 # Run ad-hoc after testing phases to clear noise from production dashboards.
+# retention=yes run: prunes rows older than retention_days (vars/configs/health.yaml) from
+# health_checks, maintenance, backups, restores, playbook_runs and alert_log, and download_videos.yaml
+# playbook_runs rows older than download_task_retention_days. Manual only, like the Semaphore cleanup it came from.
 #
 # Optional extra vars:
+#   retention=yes  — prune past the retention window instead of purging failures
 #   purge_all=yes  — truncate ALL tables (reset after major arch changes)
 #   confirm=yes    — safety gate, required when purge_all=yes
 
@@ -15,11 +20,14 @@
   gather_facts: true
   gather_subset: ['!all', 'date_time']
   vars:
+    _retention_run: "{{ retention | default('') == 'yes' }}"
     maintenance_name: "Logging DB"
     maintenance_type: "Local"
-    maintenance_subtype: "Cleanup"
+    maintenance_subtype: "{{ 'Retention' if _retention_run | bool else 'Cleanup' }}"
     maintenance_url: ""
-    maintenance_description: "Delete failed/warning records from ansible_logging prior to now"
+    maintenance_description: >-
+      {{ 'Prune ansible_logging rows past retention_days' if _retention_run | bool
+         else 'Delete failed/warning records from ansible_logging prior to now' }}
 
   pre_tasks:
     - name: Run standard pre-flight assertions
@@ -39,6 +47,12 @@
             that: confirm | default('') == 'yes'
             fail_msg: "purge_all=yes requires -e confirm=yes safety gate."
           when: purge_all | default('') == 'yes'
+
+        - name: Refuse retention=yes together with purge_all=yes
+          ansible.builtin.assert:
+            that: purge_all | default('') != 'yes'
+            fail_msg: "retention=yes and purge_all=yes are separate runs: purge_all truncates every table anyway."
+          when: _retention_run | bool
 
         - name: Truncate all ansible_logging tables
           vars:
@@ -75,6 +89,7 @@
           connection: local
           when:
             - purge_all | default('') != 'yes'
+            - not _retention_run | bool
             - not ansible_check_mode
           ansible.mysql.mysql_query:
             login_host: "{{ vault_logging_db_host }}"
@@ -88,6 +103,57 @@
             - "DELETE FROM maintenance WHERE status = 'failed' AND timestamp < UTC_TIMESTAMP()"
             - "DELETE FROM backups WHERE file_size = 0 AND timestamp < UTC_TIMESTAMP()"
             - "DELETE FROM health_checks WHERE check_status IN ('warning', 'critical') AND timestamp < UTC_TIMESTAMP()"
+          loop_control:
+            label: "{{ item.split('FROM ')[1].split(' WHERE')[0] }}"
+          no_log: "{{ _no_log }}"
+
+        # ── retention=yes (moved from maintain_semaphore.yaml, unchanged) ──
+        - name: Prune old download_videos entries from playbook_runs
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          become: false
+          connection: local
+          when:
+            - _retention_run | bool
+            - not ansible_check_mode
+          ansible.mysql.mysql_query:
+            login_host: "{{ vault_logging_db_host }}"
+            login_port: "{{ vault_logging_db_port }}"
+            login_user: "{{ vault_logging_db_user }}"
+            login_password: "{{ vault_logging_db_password }}"
+            login_db: "{{ vault_logging_db_name }}"
+            query: >-
+              DELETE FROM playbook_runs
+              WHERE playbook = 'download_videos.yaml'
+              AND timestamp < UTC_TIMESTAMP() - INTERVAL %s DAY
+            positional_args:
+              - "{{ download_task_retention_days }}"
+          no_log: "{{ _no_log }}"
+
+        - name: Prune ansible_logging rows past retention days {{ retention_days }}
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          become: false
+          connection: local
+          when:
+            - _retention_run | bool
+            - not ansible_check_mode
+          ansible.mysql.mysql_query:
+            login_host: "{{ vault_logging_db_host }}"
+            login_port: "{{ vault_logging_db_port }}"
+            login_user: "{{ vault_logging_db_user }}"
+            login_password: "{{ vault_logging_db_password }}"
+            login_db: "{{ vault_logging_db_name }}"
+            query: "{{ item }}"
+            positional_args:
+              - "{{ retention_days }}"
+          loop:
+            - "DELETE FROM health_checks WHERE timestamp < UTC_TIMESTAMP() - INTERVAL %s DAY"
+            - "DELETE FROM maintenance WHERE timestamp < UTC_TIMESTAMP() - INTERVAL %s DAY"
+            - "DELETE FROM backups WHERE timestamp < UTC_TIMESTAMP() - INTERVAL %s DAY"
+            - "DELETE FROM restores WHERE timestamp < UTC_TIMESTAMP() - INTERVAL %s DAY"
+            - "DELETE FROM playbook_runs WHERE timestamp < UTC_TIMESTAMP() - INTERVAL %s DAY"
+            - "DELETE FROM alert_log WHERE timestamp < UTC_TIMESTAMP() - INTERVAL %s DAY"
           loop_control:
             label: "{{ item.split('FROM ')[1].split(' WHERE')[0] }}"
           no_log: "{{ _no_log }}"
