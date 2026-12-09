@@ -1,0 +1,63 @@
+---
+# CHECK 20 — NTP time sync drift. Play 2 (each SSH host in health_check_groups, minus parked) of maintain_health.yaml,
+# which includes this file and sets the run order.
+# Checks: NTP synchronisation (timedatectl, else ntpq offset).
+# Reads:  health_ntp_max_offset_ms
+# Sets:   the ntp_sync row in host_health_issues (value check_error if the check itself fails)
+
+# ── CHECK 20: NTP / time sync drift ─────────────────────────────────────────
+- name: Check NTP time sync
+  block:
+    - name: Check NTP synchronization status
+      ansible.builtin.shell: |
+        if command -v timedatectl >/dev/null 2>&1; then
+          synced=$(timedatectl show --property=NTPSynchronized --value 2>/dev/null || echo "unknown")
+          if [ "$synced" = "yes" ]; then
+            echo "synced"
+          else
+            echo "not_synced"
+          fi
+        elif command -v ntpq >/dev/null 2>&1; then
+          offset=$(ntpq -p 2>/dev/null | awk '/^\*/{print $9}')
+          if [ -n "$offset" ]; then
+            echo "$offset"
+          else
+            echo "no_peer"
+          fi
+        else
+          echo "no_ntp_tool"
+        fi
+      register: _ntp_raw
+      changed_when: false
+      failed_when: false  # observational — NTP sync status probe; failure recorded in host_health_issues
+      check_mode: false
+
+    - name: Record NTP sync result
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{
+            host_health_issues + [{
+              'check_name': 'ntp_sync',
+              'status': (
+                'ok' if _ntp_raw.stdout | trim in ['synced', 'no_ntp_tool']
+                else ('warning' if _ntp_raw.stdout | trim == 'not_synced'
+                else ('warning' if _ntp_raw.stdout | trim == 'no_peer'
+                else ('warning' if (_ntp_raw.stdout | trim | float | abs) > health_ntp_max_offset_ms
+                else 'ok')))
+              ),
+              'value': (
+                'synced' if _ntp_raw.stdout | trim == 'synced'
+                else ('no NTP tool' if _ntp_raw.stdout | trim == 'no_ntp_tool'
+                else ('not synced' if _ntp_raw.stdout | trim == 'not_synced'
+                else ('no peer' if _ntp_raw.stdout | trim == 'no_peer'
+                else _ntp_raw.stdout | trim + 'ms offset')))
+              ),
+              'detail': '' if _ntp_raw.stdout | trim in ['synced', 'no_ntp_tool'] else _ntp_raw.stdout | trim
+            }]
+          }}
+
+  rescue:
+    - name: Record NTP check error
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{ host_health_issues + [{'check_name': 'ntp_sync', 'status': 'critical', 'value': 'check_error', 'detail': 'ntp check task failed'}] }}

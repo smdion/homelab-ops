@@ -1,0 +1,70 @@
+---
+# CHECK 8 — Appliance reachability. Play 1 (localhost) of maintain_health.yaml, which includes this file and sets the
+# run order.
+# Checks: TCP connect to the appliances without SSH (PiKVM, UniFi consoles).
+# Reads:  appliance_check_hosts, appliance_check_port, _prev_open_v
+# Sets:   _unreachable_appliances; the appliance_reachable row in play1_health_results; maintenance_failed on a check
+#         error
+
+# ── CHECK 8: Appliance reachability ──────────────────────────────────────────
+# Appliances (PiKVM, UDMP, UNVR) lack SSH access so Play 2 can't check them.
+# This TCP connect test provides faster outage detection than stale backup alerts.
+- name: Check appliance reachability
+  when: appliance_check_hosts | default([]) | length > 0
+  block:
+    - name: Test TCP connectivity to appliance hosts
+      ansible.builtin.wait_for:
+        host: "{{ item }}"
+        port: "{{ appliance_check_port | default(443) }}"
+        timeout: 5
+      loop: "{{ appliance_check_hosts }}"
+      loop_control:
+        label: "{{ item }}"
+      register: _appliance_results
+      ignore_errors: true  # observational — appliance reachability; failure triggers individual alert
+
+    - name: Identify unreachable appliances
+      ansible.builtin.set_fact:
+        _unreachable_appliances: >-
+          {{ _appliance_results.results
+             | selectattr('failed', 'defined')
+             | selectattr('failed')
+             | map(attribute='item')
+             | list }}
+
+    - name: Send alert for unreachable appliances
+      ansible.builtin.include_tasks: tasks/common/notify.yaml
+      when:
+        - _unreachable_appliances | length > 0
+        - (controller_fqdn ~ '|appliance_reachable|' ~ (_unreachable_appliances | length | string) ~ ' unreachable') not in (_prev_open_v | default([]))
+      vars:
+        discord_name: "Semaphore"
+        discord_operation: "Appliance Check"
+        discord_status: "failed"
+        discord_detail: "{{ _unreachable_appliances | length }} appliance(s) did not respond"
+        discord_color: "{{ discord_color_failure }}"
+        discord_author: "{{ controller_fqdn }}"
+        discord_fields:
+          - name: "Unreachable"
+            value: "{{ _unreachable_appliances | join(', ') }}"
+        discord_footer:
+          text: "Health Check"
+        discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+
+    - name: Record appliance reachability result
+      ansible.builtin.set_fact:
+        play1_health_results: >-
+          {{ play1_health_results + [{
+            'check_name': 'appliance_reachable',
+            'status': ('critical' if _unreachable_appliances | length > 0 else 'ok'),
+            'value': (_unreachable_appliances | length | string + ' unreachable') if _unreachable_appliances | length > 0 else 'all reachable',
+            'detail': _unreachable_appliances | join(', ') if _unreachable_appliances | length > 0 else ''
+          }] }}
+
+  rescue:
+    - name: Set maintenance failed (appliance check error)
+      ansible.builtin.set_fact:
+        maintenance_failed: true
+    - name: Log debug check results
+      ansible.builtin.debug:
+        msg: "CHECK 8 FAILED: Appliance reachability check error — skipping"

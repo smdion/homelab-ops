@@ -1,0 +1,86 @@
+---
+# CHECK 27 — Docker host /opt orphan entries. Play 2 (each SSH host in health_check_groups, minus parked) of
+# maintain_health.yaml, which includes this file and sets the run order.
+# Checks: Top-level /opt entries no container uses (docker_stacks hosts; others get a skipped row).
+# Reads:  groups docker_stacks, opt_always_expected
+# Sets:   _opt_orphans; the opt_orphan_entries row in host_health_issues (value check_error if the check itself fails)
+
+# ── CHECK 27: Docker host /opt orphan entries (docker_stacks only) ────────
+- name: Check for orphan files and directories in /opt
+  when: inventory_hostname in (groups['docker_stacks'] | default([]))
+  block:
+    - name: Discover expected /opt entries from running containers
+      ansible.builtin.shell: |
+        # Static allowlist (system dirs not owned by any container)
+        expected="{{ opt_always_expected | join(' ') }}"
+        # Collect all unique top-level /opt entries used by containers
+        containers=$(docker ps -aq 2>/dev/null)
+        if [ -n "$containers" ]; then
+          # Source 1: container mount sources (bind mounts, host paths)
+          for src in $(docker inspect --format '{% raw %}{{range .Mounts}}{{.Source}} {{end}}{% endraw %}' $containers 2>/dev/null | tr ' ' '\n' | grep -oP '/opt(/[^/]+)?' | sort -u); do
+            # Handle both /opt/subdir mounts and direct /opt mounts
+            if [ "$src" = "/opt" ]; then
+              for sub in /opt/*/; do
+                [ -d "$sub" ] && expected="$expected $(basename "$sub")"
+              done
+            else
+              expected="$expected $(basename "$src")"
+            fi
+          done
+          # Source 2: homelab.backup.paths labels (catches named-volume bind devices)
+          for path in $(docker inspect --format '{% raw %}{{index .Config.Labels "homelab.backup.paths"}}{% endraw %}' $containers 2>/dev/null | tr ',' '\n' | grep -oP '/opt/[^/]+' | sort -u); do
+            expected="$expected $(basename "$path")"
+          done
+        fi
+        # Also include stack compose dirs
+        if [ -d /opt/stacks ]; then
+          for d in /opt/stacks/*/; do
+            [ -d "$d" ] && expected="$expected stacks/$(basename "$d")"
+          done
+        fi
+        # Check all top-level entries in /opt (files and directories)
+        orphans=""
+        for entry in /opt/*; do
+          [ ! -e "$entry" ] && continue
+          name=$(basename "$entry")
+          if ! echo " $expected " | grep -q " $name "; then
+            if [ -d "$entry" ]; then
+              orphans="$orphans $name/"
+            else
+              orphans="$orphans $name"
+            fi
+          fi
+        done
+        echo "${orphans## }"
+      register: _opt_orphans_raw
+      changed_when: false
+      failed_when: false  # observational — /opt orphan entry scan; failure recorded in host_health_issues
+      check_mode: false
+
+    - name: Parse orphan results
+      ansible.builtin.set_fact:
+        _opt_orphans: "{{ _opt_orphans_raw.stdout | default('') | trim | split(' ') | select | list }}"
+
+    - name: Record /opt orphan check result
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{
+            host_health_issues + [{
+              'check_name': 'opt_orphan_entries',
+              'status': 'warning' if _opt_orphans | length > 0 else 'ok',
+              'value': (_opt_orphans | length | string + ' orphan(s)') if _opt_orphans | length > 0 else 'ok',
+              'detail': _opt_orphans | join(', ') if _opt_orphans | length > 0 else ''
+            }]
+          }}
+
+  rescue:
+    - name: Record /opt orphan check error
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{ host_health_issues + [{'check_name': 'opt_orphan_entries', 'status': 'critical', 'value': 'check_error', 'detail': 'opt orphan check task failed'}] }}
+
+- name: Record /opt orphan check skipped (non-docker_stacks host)
+  ansible.builtin.set_fact:
+    host_health_issues: >-
+      {{ host_health_issues + [{'check_name': 'opt_orphan_entries', 'status': 'ok', 'value': 'skipped', 'detail': 'not a docker_stacks host'}] }}
+  when: inventory_hostname not in (groups['docker_stacks'] | default([]))

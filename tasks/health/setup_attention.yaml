@@ -1,0 +1,96 @@
+---
+# Sync the Needs Attention schema, estate and holds (setup). Play 1 (localhost) of maintain_health.yaml, which includes
+# this file and sets the run order.
+# Checks: Run setup: applies the Needs Attention schema (v_attention) and replaces estate_hosts and attention_holds.
+#         Must run before CHECK 2 and CHECK 5, which join against estate_hosts.
+# Reads:  groups['all'], controller_fqdn, attention_min_estate_hosts, attention_holds,
+#         templates/attention/attention.sql.j2
+# Sets:   maintenance_failed on error (writes the estate_hosts and attention_holds tables)
+
+# ── NEEDS ATTENTION — schema, estate and holds ───────────────────────────
+# templates/attention/attention.sql.j2 holds estate_hosts, attention_holds and the v_attention view (Grafana's
+# Needs Attention row, Homepage's tiles). Applied every run so threshold changes reach the view. estate_hosts =
+# the hosts that exist now (inventory + controller), which CHECKs 2 and 5 and the view join against so retired
+# hosts drop out. Runs before CHECK 2, which needs estate_hosts.
+- name: Sync the Needs Attention schema, estate and holds
+  when: not ansible_check_mode
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _estate: "{{ (groups['all'] | reject('equalto', 'localhost') | list + [controller_fqdn]) | unique | sort }}"
+  block:
+    - name: Refuse to sync a suspiciously small estate
+      ansible.builtin.assert:
+        that: _estate | length >= attention_min_estate_hosts
+        fail_msg: "Only {{ _estate | length }} inventory hosts (minimum {{ attention_min_estate_hosts }}) — not replacing estate_hosts"
+        quiet: true
+
+    # Whole-line `--` comments are dropped before the split on `;`: a semicolon in a comment once broke this step
+    # (and so the whole health run, 2026-12-02). A semicolon inside an SQL string still would.
+    - name: Apply the Needs Attention schema (tables + view)
+      ansible.mysql.mysql_query:
+        login_host: "{{ vault_logging_db_host }}"
+        login_port: "{{ vault_logging_db_port }}"
+        login_user: "{{ vault_logging_db_user }}"
+        login_password: "{{ vault_logging_db_password }}"
+        login_db: "{{ vault_logging_db_name }}"
+        query: >-
+          {{ lookup('ansible.builtin.template', 'templates/attention/attention.sql.j2')
+             | regex_replace('(?m)^[ \t]*--[^\n]*$', '')
+             | split(';') | map('trim') | select | list }}
+      changed_when: false
+      no_log: "{{ _no_log }}"
+
+    - name: Replace estate_hosts with the current inventory
+      ansible.mysql.mysql_query:
+        login_host: "{{ vault_logging_db_host }}"
+        login_port: "{{ vault_logging_db_port }}"
+        login_user: "{{ vault_logging_db_user }}"
+        login_password: "{{ vault_logging_db_password }}"
+        login_db: "{{ vault_logging_db_name }}"
+        query:
+          - "DELETE FROM estate_hosts"
+          - >-
+            INSERT INTO estate_hosts (hostname, synced_at) VALUES
+            {% for h in _estate %}('{{ h | regex_replace("[^A-Za-z0-9._-]", "") }}', UTC_TIMESTAMP()){% if not loop.last %}, {% endif %}{% endfor %}
+        single_transaction: true
+      changed_when: false
+      no_log: "{{ _no_log }}"
+
+    - name: Replace attention_holds with the configured holds
+      ansible.mysql.mysql_query:
+        login_host: "{{ vault_logging_db_host }}"
+        login_port: "{{ vault_logging_db_port }}"
+        login_user: "{{ vault_logging_db_user }}"
+        login_password: "{{ vault_logging_db_password }}"
+        login_db: "{{ vault_logging_db_name }}"
+        query: "DELETE FROM attention_holds"
+      changed_when: false
+      no_log: "{{ _no_log }}"
+
+    - name: Insert the configured holds
+      ansible.mysql.mysql_query:
+        login_host: "{{ vault_logging_db_host }}"
+        login_port: "{{ vault_logging_db_port }}"
+        login_user: "{{ vault_logging_db_user }}"
+        login_password: "{{ vault_logging_db_password }}"
+        login_db: "{{ vault_logging_db_name }}"
+        query: "INSERT INTO attention_holds (source, host, item, reason, hold_until) VALUES (%s, %s, %s, %s, NULLIF(%s, ''))"
+        positional_args:
+          - "{{ item.source }}"
+          - "{{ item.host | default('*') }}"
+          - "{{ item.item }}"
+          - "{{ item.reason }}"
+          - "{{ item.until | default('') | string }}"
+      loop: "{{ attention_holds | default([]) }}"
+      loop_control:
+        label: "{{ item.source }} {{ item.host | default('*') }}/{{ item.item }}"
+      changed_when: false
+      no_log: "{{ _no_log }}"
+
+  rescue:
+    - name: Set maintenance failed (Needs Attention sync error)
+      ansible.builtin.set_fact:
+        maintenance_failed: true
+    - name: Log debug check results
+      ansible.builtin.debug:
+        msg: "Needs Attention schema/estate/holds sync failed — stale checks may include retired hosts this run"

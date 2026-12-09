@@ -1,0 +1,64 @@
+---
+# CHECK 3 — Backup size anomaly detection. Play 1 (localhost) of maintain_health.yaml, which includes this file and sets
+# the run order.
+# Checks: Latest backup per application/host much smaller than its recent average (offline rsync rows excluded).
+# Reads:  backup_trend_days, health_backup_size_min_pct, health_backup_size_exclude
+# Sets:   the backup_size_anomaly row in play1_health_results; maintenance_failed on a check error
+
+# ── CHECK 3: Backup size anomaly detection ──────────────────────────────────
+- name: Check for backup size anomalies
+  block:
+    - name: Query for anomalously small backups
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      ansible.mysql.mysql_query:
+        login_host: "{{ vault_logging_db_host }}"
+        login_port: "{{ vault_logging_db_port }}"
+        login_user: "{{ vault_logging_db_user }}"
+        login_password: "{{ vault_logging_db_password }}"
+        login_db: "{{ vault_logging_db_name }}"
+        # backup_level 'offline' rows are rsync runs to the offline NAS (backup_offline.yaml): their size is what that
+        # run transferred, not the size of a backup, so a small one is normal and never an anomaly.
+        query: >-
+          SELECT b.application, b.hostname, b.file_size,
+                 ROUND(avg_tbl.avg_size, 2) AS avg_size
+          FROM backups b
+          INNER JOIN (
+            SELECT application, hostname, AVG(file_size) AS avg_size, COUNT(*) AS cnt
+            FROM backups
+            WHERE timestamp > UTC_TIMESTAMP() - INTERVAL {{ backup_trend_days }} DAY
+              AND backup_level <> 'offline'
+            GROUP BY application, hostname
+            HAVING cnt >= 3
+          ) avg_tbl ON b.application = avg_tbl.application AND b.hostname = avg_tbl.hostname
+          WHERE b.id IN (
+            SELECT MAX(id) FROM backups GROUP BY application, hostname
+          )
+          AND b.file_size < avg_tbl.avg_size * %s / 100
+        positional_args:
+          - "{{ health_backup_size_min_pct }}"
+      register: _size_anomaly_raw
+      check_mode: false
+      no_log: "{{ _no_log }}"
+
+    - name: Filter excluded applications from size anomaly results
+      vars:
+        _filtered: >-
+          {{ _size_anomaly_raw.query_result[0]
+             | rejectattr('application', 'in', health_backup_size_exclude | default([])) | list }}
+      ansible.builtin.set_fact:
+        play1_health_results: >-
+          {{ play1_health_results + [{
+            'check_name': 'backup_size_anomaly',
+            'status': 'warning' if (_filtered | length > 0) else 'ok',
+            'value': (_filtered | length | string) + ' anomalies' if (_filtered | length > 0) else 'normal',
+            'detail': _filtered | map(attribute='application') | join(', ') if (_filtered | length > 0) else ''
+          }] }}
+
+  rescue:
+    - name: Set maintenance failed (backup size anomaly check error)
+      ansible.builtin.set_fact:
+        maintenance_failed: true
+    - name: Log debug check results
+      ansible.builtin.debug:
+        msg: "CHECK 3 FAILED: Backup size anomaly check error — skipping"

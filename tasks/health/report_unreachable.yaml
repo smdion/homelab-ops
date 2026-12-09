@@ -1,0 +1,55 @@
+---
+# CHECK 28 — Unreachable host alerting. Play 3 (localhost) of maintain_health.yaml, which includes this file and sets
+# the run order.
+# Checks: CHECK 28, Play 3 half: SSH hosts that did not answer (powered-off on-demand VMs set apart); alerts on the
+#         newly unreachable ones.
+# Reads:  ssh_hosts (play var), hostvars[*].host_reachable, on_demand_off (CHECK 37), _prev_open
+# Sets:   unreachable_hosts, on_demand_off_hosts, _unreachable_new
+
+# ── CHECK 28: UNREACHABLE HOST ALERTING ──────────────────────────────────────
+# An on-demand VM that Proxmox reports stopped (CHECK 37) is off on purpose: not unreachable
+- name: Build unreachable host list
+  ansible.builtin.set_fact:
+    unreachable_hosts: "{{ unreachable_hosts | default([]) + [item] }}"
+  loop: "{{ ssh_hosts }}"
+  when:
+    - not (hostvars[item]['host_reachable'] | default(false))
+    - (item | regex_replace('[.].*$', '')) not in (on_demand_off | default([]))
+
+- name: Build powered-off on-demand host list
+  ansible.builtin.set_fact:
+    on_demand_off_hosts: "{{ on_demand_off_hosts | default([]) + [item] }}"
+  loop: "{{ ssh_hosts | unique }}"
+  when:
+    - not (hostvars[item]['host_reachable'] | default(false))
+    - (item | regex_replace('[.].*$', '')) in (on_demand_off | default([]))
+
+- name: Initialize unreachable_hosts if all reachable
+  ansible.builtin.set_fact:
+    unreachable_hosts: "{{ unreachable_hosts | default([]) }}"
+
+# Alert on change: only hosts that were reachable on the last run (see "Load the previous run's open issues")
+- name: Find the newly unreachable hosts
+  ansible.builtin.set_fact:
+    _unreachable_new: >-
+      {{ unreachable_hosts | unique
+         | reject('in', (_prev_open | default([])) | select('search', '[|]host_reachable[|]critical$')
+                        | map('regex_replace', '[|].*$', '') | list)
+         | list }}
+
+- name: Send alert for unreachable hosts
+  ansible.builtin.include_tasks: tasks/common/notify.yaml
+  when: _unreachable_new | length > 0
+  vars:
+    discord_name: "Semaphore"
+    discord_operation: "Host Check"
+    discord_status: "failed"
+    discord_detail: "{{ _unreachable_new | length }} host(s) newly unreachable via SSH"
+    discord_color: "{{ discord_color_failure }}"
+    discord_author: "{{ controller_fqdn }}"
+    discord_fields:
+      - name: "Unreachable"
+        value: "{{ _unreachable_new | join(', ') }}"
+    discord_footer:
+      text: "Health Check"
+    discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"

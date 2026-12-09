@@ -1,0 +1,44 @@
+---
+# CHECK 16 — Proxmox cluster health. Play 2 (each SSH host in health_check_groups, minus parked) of
+# maintain_health.yaml, which includes this file and sets the run order.
+# Checks: Proxmox cluster quorum (pve group only).
+# Reads:  group_names
+# Sets:   _pvecm_quorate, _pvecm_total, _pvecm_expected; the pve_cluster row in host_health_issues (value check_error if
+#         the check itself fails)
+
+# ── CHECK 16: Proxmox cluster health (PVE nodes only) ─────────────────────
+- name: Check Proxmox cluster health
+  when: "'pve' in group_names"
+  block:
+    - name: Get cluster quorum status
+      become: true
+      ansible.builtin.shell: pvecm status 2>/dev/null
+      register: _pvecm_raw
+      changed_when: false
+      failed_when: false  # observational — PVE cluster quorum probe; failure recorded in host_health_issues
+      check_mode: false
+
+    - name: Parse cluster status
+      ansible.builtin.set_fact:
+        _pvecm_quorate: "{{ _pvecm_raw.stdout | regex_search('Quorate:\\s+Yes') is not none }}"
+        _pvecm_total: "{{ _pvecm_raw.stdout | regex_search('Total votes:\\s+(\\d+)', '\\1') | default(['?'], true) | first }}"
+        _pvecm_expected: "{{ _pvecm_raw.stdout | regex_search('Expected votes:\\s+(\\d+)', '\\1') | default(['?'], true) | first }}"
+
+    - name: Record cluster health result
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{
+            host_health_issues + [{
+              'check_name': 'pve_cluster',
+              'status': 'ok' if _pvecm_quorate else 'critical',
+              'value': _pvecm_total + '/' + _pvecm_expected + ' nodes' + (' quorate' if _pvecm_quorate else ' NOT quorate'),
+              'detail': '' if _pvecm_quorate else _pvecm_raw.stdout | truncate(300)
+            }]
+          }}
+
+  rescue:
+    - name: Record cluster check error
+      when: "'pve' in group_names"
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{ host_health_issues + [{'check_name': 'pve_cluster', 'status': 'critical', 'value': 'check_error', 'detail': 'cluster check task failed'}] }}

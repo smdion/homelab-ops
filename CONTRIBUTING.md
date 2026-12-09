@@ -46,16 +46,21 @@ ansible-playbook backup_hosts.yaml -i inventory.yaml \
 2. Add hosts to the appropriate Semaphore inventory under a new group
 3. Create a Semaphore variable group: `{"hosts_variable": "<platform>"}`
 4. If the platform has a version command, add it to `_os_version_commands` in `update_systems.yaml`
-5. Platform-specific health checks need `when: "'<platform>' in group_names"` in `maintain_health.yaml`
+5. Platform-specific health checks need `when: "'<platform>' in group_names"` on the check's block in its
+   `tasks/health/<nn>_<name>.yaml` file
 
 ## Adding a New Health Check
 
-1. Add the check block to `maintain_health.yaml` in the appropriate play (Play 1 for localhost
-   DB/API checks, Play 2 for SSH host checks)
-2. Follow the existing block/rescue pattern — record results to `play1_health_results` or
-   `host_health_issues`
-3. Add any new thresholds to `vars/configs/health.yaml`
-4. Update the CHECK comment numbering (sequential across all 3 plays)
+1. Create `tasks/health/<nn>_<name>.yaml`, where `<nn>` is the next free CHECK number (existing numbers
+   stay as they are: docs and comments refer to them). Start it with `---` and a header comment saying
+   what it checks, which facts it reads and what it sets.
+2. Put the check in one top-level block with its own `when`/`become`/`rescue`, following the existing
+   pattern: record the result to `play1_health_results` (Play 1, localhost DB/API checks) or
+   `host_health_issues` (Play 2, SSH host checks), and record a `check_error` row in the rescue
+3. Add an `ansible.builtin.include_tasks: tasks/health/<nn>_<name>.yaml` line to `maintain_health.yaml`
+   at the right point in its play (the order of the includes is the run order). Put nothing else on the
+   include: no `when`, tags or vars, so the block decides everything
+4. Add any new thresholds to `vars/configs/health.yaml`
 
 ## Restore / Verify Playbooks
 

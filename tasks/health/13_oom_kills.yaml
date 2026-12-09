@@ -1,0 +1,54 @@
+---
+# CHECK 13 — OOM kills. Play 2 (each SSH host in health_check_groups, minus parked) of maintain_health.yaml, which
+# includes this file and sets the run order.
+# Checks: Kernel OOM kills since the last health run.
+# Reads:  hostvars['localhost']['last_check'], health_oom_kills_max
+# Sets:   the oom_kills row in host_health_issues (value check_error if the check itself fails)
+
+# ── CHECK 13: OOM kills ───────────────────────────────────────────────────
+- name: Check OOM kills
+  block:
+    - name: Count OOM kill events since last check
+      ansible.builtin.shell: >
+        journalctl -k
+        --since "{{ hostvars['localhost']['last_check'] | replace('T', ' ') | replace('Z', '') }}"
+        --no-pager -q 2>/dev/null | grep -c "Out of memory" || true
+      register: _oom_count_raw
+      changed_when: false
+      failed_when: false  # observational — OOM event count; failure recorded in host_health_issues
+      check_mode: false
+
+    - name: Get killed process names
+      ansible.builtin.shell: >
+        journalctl -k
+        --since "{{ hostvars['localhost']['last_check'] | replace('T', ' ') | replace('Z', '') }}"
+        --no-pager -q 2>/dev/null | grep "Killed process" | awk '{print $NF}' | sort -u | head -5 || true
+      register: _oom_procs_raw
+      changed_when: false
+      failed_when: false  # observational — OOM killed process names; failure recorded in host_health_issues
+      check_mode: false
+      when: _oom_count_raw.stdout | int >= health_oom_kills_max
+
+    - name: Record OOM kill result
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{
+            host_health_issues + [{
+              'check_name': 'oom_kills',
+              'status': 'critical' if _oom_count_raw.stdout | int >= health_oom_kills_max else 'ok',
+              'value': _oom_count_raw.stdout | string + ' kills',
+              'detail': (
+                _oom_count_raw.stdout | string + ' OOM kills — '
+                + ('processes: ' + _oom_procs_raw.stdout_lines | join(', ')
+                   if (_oom_procs_raw is defined and _oom_procs_raw.stdout_lines | default([]) | length > 0)
+                   else 'process names unavailable')
+                if _oom_count_raw.stdout | int >= health_oom_kills_max else ''
+              )
+            }]
+          }}
+
+  rescue:
+    - name: Record OOM check error
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{ host_health_issues + [{'check_name': 'oom_kills', 'status': 'critical', 'value': 'check_error', 'detail': 'oom check task failed'}] }}

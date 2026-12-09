@@ -1,0 +1,69 @@
+---
+# Build the unified results (and alert on parked hosts). Play 3 (localhost) of maintain_health.yaml, which includes this
+# file and sets the run order.
+# Checks: Builds the unified result list that is batch-logged to health_checks; alerts on parked hosts whose flag and
+#         state disagree.
+# Reads:  play1_health_results, unreachable_hosts, on_demand_off_hosts, ssh_hosts, hostvars[*].host_health_issues,
+#         _parked (play var), _prev_open
+# Sets:   _all_results
+
+# ── BATCH LOG — unified results to DB in a single INSERT ────────────────────
+- name: Build unified results — Play 1 checks
+  ansible.builtin.set_fact:
+    _all_results: "{{ play1_health_results | map('combine', {'hostname': controller_fqdn}) | list }}"
+
+- name: Build unified results — unreachable hosts
+  ansible.builtin.set_fact:
+    _all_results: "{{ _all_results + [{'hostname': item, 'check_name': 'host_reachable', 'status': 'critical', 'value': 'unreachable', 'detail': 'Host did not respond to SSH'}] }}"
+  loop: "{{ unreachable_hosts }}"
+
+- name: Build unified results — powered-off on-demand hosts
+  ansible.builtin.set_fact:
+    _all_results: "{{ _all_results + [{'hostname': item, 'check_name': 'host_reachable', 'status': 'ok', 'value': 'powered off (on demand)', 'detail': 'Proxmox reports the VM stopped; it is started for its updates'}] }}"
+  loop: "{{ on_demand_off_hosts | default([]) }}"
+
+- name: Build unified results — per-host checks
+  ansible.builtin.set_fact:
+    _all_results: >-
+      {{ _all_results +
+         (hostvars[item]['host_health_issues'] | default([])
+          | map('combine', {'hostname': item}) | list)
+      }}
+  loop: "{{ ssh_hosts }}"
+  when: hostvars[item]['host_reachable'] | default(false)
+
+# One `parked` row per parked host: ok while the definition flag and the CT state agree (nothing to act on), a
+# warning (Needs Attention) when they don't, with what to do in the detail.
+- name: Build unified results — parked hosts
+  ansible.builtin.set_fact:
+    _all_results: >-
+      {{ _all_results + [{'hostname': item.host, 'check_name': 'parked',
+                          'status': 'warning' if item.warn else 'ok',
+                          'value': 'parked: skipped',
+                          'detail': (item.warn ~ ' (' ~ item.reason ~ ')') if item.warn else item.reason}] }}
+  loop: "{{ _parked }}"
+  loop_control:
+    label: "{{ item.host }}"
+
+- name: Send alert for parked hosts whose flag and state disagree
+  ansible.builtin.include_tasks: tasks/common/notify.yaml
+  when:
+    - _parked | selectattr('warn') | list | length > 0
+    # alert on change: a host whose parked warning was already open last run is not re-sent
+    - _parked | selectattr('warn') | map(attribute='host') | map('regex_replace', '$', '|parked|warning')
+      | reject('in', _prev_open | default([])) | list | length > 0
+  vars:
+    discord_name: "System"
+    discord_operation: "Parked"
+    discord_status: "warning"
+    discord_detail: "{{ _parked | selectattr('warn') | list | length }} parked host(s) need a decision"
+    discord_color: "{{ discord_color_warning }}"
+    discord_author: "{{ controller_fqdn }}"
+    discord_fields:
+      - name: "⚠️ Parked"
+        value: >-
+          {{ _parked | selectattr('warn') | map(attribute='host') | map('regex_replace', '[.].*$', '')
+             | zip(_parked | selectattr('warn') | map(attribute='warn')) | map('join', ': ') | join('\n') | truncate(1000) }}
+    discord_footer:
+      text: "Health Check"
+    discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"

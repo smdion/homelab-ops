@@ -1,0 +1,38 @@
+---
+# CHECK 10 — Memory pressure. Play 2 (each SSH host in health_check_groups, minus parked) of maintain_health.yaml, which
+# includes this file and sets the run order.
+# Checks: Memory used percent.
+# Reads:  ansible_memory_mb (gathered by the SSH probe), health_mem_warn_pct
+# Sets:   mem_used_pct; the memory row in host_health_issues (value check_error if the check itself fails)
+
+# ── CHECK 10: Memory pressure ─────────────────────────────────────────────
+- name: Check memory pressure
+  block:
+    - name: Calculate memory usage percent
+      ansible.builtin.set_fact:
+        mem_used_pct: >-
+          {{
+            ((ansible_memory_mb.nocache.used | default(ansible_memory_mb.real.used)) /
+            ansible_memory_mb.real.total * 100) | round(1)
+          }}
+
+    - name: Record memory result
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{
+            host_health_issues + [{
+              'check_name': 'memory',
+              'status': 'warning' if mem_used_pct | float >= health_mem_warn_pct else 'ok',
+              'value': mem_used_pct | string + '%',
+              'detail': (
+                mem_used_pct | string + '% used of ' + ansible_memory_mb.real.total | string + 'MB'
+                if mem_used_pct | float >= health_mem_warn_pct else ''
+              )
+            }]
+          }}
+
+  rescue:
+    - name: Record memory check error
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{ host_health_issues + [{'check_name': 'memory', 'status': 'critical', 'value': 'check_error', 'detail': 'memory check task failed'}] }}

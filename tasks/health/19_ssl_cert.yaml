@@ -1,0 +1,73 @@
+---
+# CHECK 19 — SSL certificate expiry. Play 2 (each SSH host in health_check_groups, minus parked) of
+# maintain_health.yaml, which includes this file and sets the run order.
+# Checks: Fewest days left on any cert.pem under health_ssl_cert_dirs.
+# Reads:  health_ssl_cert_dirs, health_ssl_warn_days, health_ssl_crit_days
+# Sets:   _ssl_no_certs, _ssl_days, _ssl_detail; the ssl_cert row in host_health_issues (value check_error if the check
+#         itself fails)
+
+# ── CHECK 19: SSL certificate expiry ──────────────────────────────────────
+- name: Check SSL certificate expiry
+  block:
+    # Reads every cert.pem under health_ssl_cert_dirs: the host's own /etc/letsencrypt plus the proxies' appdata
+    # (SWAG, NPM). Until 2026-11-30 it read /etc/letsencrypt only and reported "no certs" on every host. Line 1 is
+    # the fewest days left (negative = expired), line 2 lists the certs within health_ssl_warn_days by subject CN
+    # (NPM's dir names are just npm-<id>).
+    - name: Check SSL certificate expiry dates
+      become: true
+      ansible.builtin.shell: |
+        certs=$(find {{ health_ssl_cert_dirs | map('quote') | join(' ') }} -name "cert.pem" 2>/dev/null)
+        if [ -z "$certs" ]; then echo "no_certs"; echo ""; exit 0; fi
+        days_min=9999
+        expiring=""
+        while IFS= read -r cert; do
+          [ -z "$cert" ] && continue
+          name=$(openssl x509 -noout -subject -in "$cert" 2>/dev/null | sed -n 's/.*CN *= *//p')
+          [ -z "$name" ] && name=$(basename "$(dirname "$cert")")
+          expiry_epoch=$(date -d "$(openssl x509 -enddate -noout -in "$cert" 2>/dev/null | cut -d= -f2)" +%s 2>/dev/null)
+          [ -z "$expiry_epoch" ] && continue
+          days=$(( (expiry_epoch - $(date +%s)) / 86400 ))
+          [ "$days" -lt "$days_min" ] && days_min="$days"
+          [ "$days" -le {{ health_ssl_warn_days | int }} ] && expiring="${expiring}${name} ${days}d, "
+        done <<< "$certs"
+        echo "$days_min"
+        echo "${expiring%, }"
+      args:
+        executable: /bin/bash   # here-string below; /bin/sh is dash on Ubuntu
+      register: _ssl_raw
+      changed_when: false
+      failed_when: false  # observational — SSL certificate expiry probe; failure recorded in host_health_issues
+      check_mode: false
+
+    - name: Parse SSL cert result
+      ansible.builtin.set_fact:
+        _ssl_no_certs: "{{ _ssl_raw.stdout_lines[0] | default('no_certs') == 'no_certs' }}"
+        _ssl_days: "{{ _ssl_raw.stdout_lines[0] | default('9999') | int }}"
+        _ssl_detail: "{{ _ssl_raw.stdout_lines[1] | default('') | trim }}"
+
+    - name: Record SSL cert check
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{
+            host_health_issues + [{
+              'check_name': 'ssl_cert',
+              'status': (
+                'ok' if _ssl_no_certs
+                else ('critical' if _ssl_days | int <= health_ssl_crit_days
+                else ('warning' if _ssl_days | int <= health_ssl_warn_days
+                else 'ok'))
+              ),
+              'value': (
+                'no certs' if _ssl_no_certs
+                else ('expired ' ~ (0 - _ssl_days | int) | string ~ 'd ago' if _ssl_days | int < 0
+                else _ssl_days | string + ' days')
+              ),
+              'detail': '' if _ssl_no_certs else _ssl_detail
+            }]
+          }}
+
+  rescue:
+    - name: Record SSL check error
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{ host_health_issues + [{'check_name': 'ssl_cert', 'status': 'critical', 'value': 'check_error', 'detail': 'ssl check task failed'}] }}

@@ -1,0 +1,103 @@
+---
+# CHECK 1 — Semaphore failed tasks. Play 1 (localhost) of maintain_health.yaml, which includes this file and sets the
+# run order.
+# Checks: Semaphore tasks that ended in error since the last health run; one Discord alert per failed task.
+# Reads:  last_check, project_id and task_count (play vars), semaphore_url, vault_semaphore_api_token
+# Sets:   tasks_list, new_failures; the semaphore_tasks row in play1_health_results; maintenance_failed on a check error
+
+# ── CHECK 1: Semaphore failed tasks ───────────────────────────────────────
+- name: Check Semaphore for failed tasks
+  block:
+    - name: Get recent tasks from Semaphore
+      ansible.builtin.uri:
+        url: "{{ semaphore_url }}/api/project/{{ project_id }}/tasks/last?count={{ task_count }}"
+        method: GET
+        headers:
+          Authorization: "Bearer {{ vault_semaphore_api_token }}"
+          Accept: "application/json"
+        return_content: true
+        status_code: 200
+      register: _tasks_response
+      retries: 3
+      delay: 5
+      until: _tasks_response is succeeded
+      no_log: "{{ _no_log }}"
+
+    - name: Parse API response
+      ansible.builtin.set_fact:
+        tasks_list: "{{ _tasks_response.content | from_json }}"
+
+    # Build failure list using a loop so we can normalize each task's 'end'
+    # timestamp before comparison. Semaphore may return +00:00 suffix while
+    # last_check uses Z — both are UTC but sort differently as strings.
+    - name: Identify new failed tasks
+      ansible.builtin.set_fact:
+        new_failures: "{{ new_failures | default([]) + [item] }}"
+      loop: "{{ tasks_list | selectattr('status', 'equalto', 'error') | selectattr('end', 'defined') | list }}"
+      loop_control:
+        label: "Task #{{ item.id }}"
+      when: (item.end | regex_replace('\\+00:00$', 'Z')) > last_check
+
+    - name: Initialize new_failures if no error tasks
+      ansible.builtin.set_fact:
+        new_failures: "{{ new_failures | default([]) }}"
+
+    - name: Show results
+      ansible.builtin.debug:
+        msg: "Last check: {{ last_check }} | New failures: {{ new_failures | length }}"
+
+    - name: Send alert per failed task
+      ansible.builtin.include_tasks: tasks/common/notify.yaml
+      loop: "{{ new_failures }}"
+      loop_control:
+        label: "Task #{{ item.id }}"
+      when: new_failures | length > 0
+      vars:
+        discord_name: "Semaphore"
+        discord_operation: "Task Alert"
+        discord_status: "failed"
+        discord_color: "{{ discord_color_failure }}"
+        discord_author: "{{ controller_fqdn }}"
+        discord_fields:
+          - name: "Template"
+            value: "{{ item.tpl_alias | default('Unknown') }}"
+            inline: true
+          - name: "Playbook"
+            value: "{{ item.tpl_playbook | default('N/A') }}"
+            inline: true
+          - name: "Project"
+            value: "Project {{ project_id }}"
+            inline: true
+          - name: "Triggered By"
+            value: "{{ item.user_name | default('Scheduler / API') }}"
+            inline: true
+          - name: "Started"
+            value: "{{ item.start | default('N/A') }}"
+            inline: true
+          - name: "Ended"
+            value: "{{ item.end | default('N/A') }}"
+            inline: true
+          - name: "Task ID"
+            value: "[#{{ item.id }}]({{ semaphore_ext_url }}/api/project/{{ project_id }}/tasks/{{ item.id }}/raw_output)"
+            inline: true
+        discord_footer:
+          text: "Semaphore Alert"
+        discord_timestamp: "{{ item.end | default(item.start) | default(now(utc=true) | string) }}"
+
+    - name: Record Semaphore check result
+      ansible.builtin.set_fact:
+        play1_health_results: >-
+          {{ play1_health_results + [{
+            'check_name': 'semaphore_tasks',
+            'status': ('critical' if new_failures | length > 0 else 'ok'),
+            'value': (new_failures | length | string + ' failed'),
+            'detail': (new_failures | map(attribute='tpl_alias') | join(', ') if new_failures | length > 0 else 'no failures')
+          }] }}
+
+  rescue:
+    - name: Set maintenance failed (Semaphore check error)
+      ansible.builtin.set_fact:
+        maintenance_failed: true
+    - name: Log debug check results
+      ansible.builtin.debug:
+        msg: "CHECK 1 FAILED: Semaphore task check error — skipping"

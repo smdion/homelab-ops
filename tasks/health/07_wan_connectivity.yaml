@@ -1,0 +1,41 @@
+---
+# CHECK 7 — WAN connectivity. Play 1 (localhost) of maintain_health.yaml, which includes this file and sets the run
+# order.
+# Checks: Outbound internet access (GET health_wan_url).
+# Reads:  health_wan_url
+# Sets:   appends one row to play1_health_results (wan_connectivity; a failure is a critical row, not a check error)
+
+# ── CHECK 7: WAN connectivity ────────────────────────────────────────────────
+- name: Check WAN connectivity
+  block:
+    - name: Test outbound internet connectivity
+      ansible.builtin.uri:
+        url: "{{ health_wan_url }}"
+        method: GET
+        status_code: 200
+        timeout: 10
+      register: _wan_result
+      retries: 3
+      delay: 5
+      until: _wan_result is succeeded
+
+    - name: Record WAN connectivity result
+      ansible.builtin.set_fact:
+        play1_health_results: >-
+          {{ play1_health_results + [{
+            'check_name': 'wan_connectivity',
+            'status': 'ok',
+            'value': 'connected',
+            'detail': ''
+          }] }}
+
+  rescue:
+    - name: Record WAN connectivity failure
+      ansible.builtin.set_fact:
+        play1_health_results: >-
+          {{ play1_health_results + [{
+            'check_name': 'wan_connectivity',
+            'status': 'critical',
+            'value': 'unreachable',
+            'detail': 'failed to reach ' + health_wan_url
+          }] }}

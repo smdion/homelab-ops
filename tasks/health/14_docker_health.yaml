@@ -1,0 +1,145 @@
+---
+# CHECK 14 — Docker health. Play 2 (each SSH host in health_check_groups, minus parked) of maintain_health.yaml, which
+# includes this file and sets the run order.
+# Checks: Containers that should run but do not, and unhealthy ones (docker_stacks / docker_run hosts; others get a
+#         skipped row).
+# Reads:  groups docker_stacks / docker_run, docker_maintenance_flag(_max_age), stack_assignments, stacks_base_path,
+#         host_definitions unraid_containers, health_docker_exclude, files/expected_containers.py
+# Sets:   docker_stopped, docker_unhealthy; the docker_health row in host_health_issues (value check_error if the check
+#         itself fails)
+
+# ── CHECK 14: Docker health ───────────────────────────────────────────────
+# Twice-daily audit of what each Docker host was deployed with — not live monitoring (Dozzle alerts on crashes
+# and out-of-memory kills as they happen; restart policies and autoheal fix them). What SHOULD run is derived:
+# compose services with restart always/unless-stopped as rendered for this host (inactive profiles drop out),
+# plus unRAID's unraid_containers and any container with restart always/unless-stopped. Flags containers that
+# are missing or not running (exited / created / restarting / paused / dead), and unhealthy ones. A host in a
+# docker maintenance window (backup, restore, rollback) is skipped. Logic: files/expected_containers.py.
+- name: Check Docker health
+  when: inventory_hostname in (groups['docker_stacks'] | default([]) + groups['docker_run'] | default([]))
+  # The docker socket needs root on unRAID (the ansible user is not in a docker group there). Before 2026-12-02
+  # this check ran without it, its probe errors were swallowed, and unRAID always read "ok".
+  become: true
+  block:
+    - name: Check for an intentional docker maintenance window
+      ansible.builtin.shell: |
+        f="{{ docker_maintenance_flag }}"
+        if [ -f "$f" ] && [ $(( $(date +%s) - $(stat -c %Y "$f") )) -le {{ docker_maintenance_flag_max_age }} ]; then
+          echo maintenance
+        fi
+      register: _dk_flag
+      changed_when: false
+      check_mode: false
+
+    - name: List all containers with their state
+      ansible.builtin.command: docker ps -a --format {% raw %}'{{json .}}'{% endraw %}
+      register: _dk_ps
+      changed_when: false
+      check_mode: false
+
+    - name: Read container restart policies
+      ansible.builtin.shell: >-
+        docker ps -aq | xargs -r docker inspect --format {% raw %}'{{.Name}}={{.HostConfig.RestartPolicy.Name}}'{% endraw %}
+        | sed 's#^/##'
+      register: _dk_restart
+      changed_when: false
+      check_mode: false
+
+    - name: Render each assigned stack's services as deployed
+      ansible.builtin.command: docker compose config --format json
+      args:
+        chdir: "{{ stacks_base_path }}/{{ item }}"
+      loop: "{{ stack_assignments[inventory_hostname] | default([]) }}"
+      become: true  # the stack .env is root-only
+      register: _dk_stacks
+      changed_when: false
+      failed_when: false  # a stack that does not render is reported as unreadable, not a run failure
+      check_mode: false
+      when: inventory_hostname in groups['docker_stacks'] | default([])
+
+    - name: Work out which containers should run but do not
+      ansible.builtin.command:
+        argv: ["{{ ansible_playbook_python }}", "{{ playbook_dir }}/files/expected_containers.py"]
+        stdin: >-
+          {{ {
+               'ps': _dk_ps.stdout_lines | map('from_json') | list,
+               'restart': dict(_dk_restart.stdout_lines | select('search', '=') | map('split', '=', 1) | list),
+               'stacks': dict((_dk_stacks.results | default([])) | selectattr('item', 'defined') | map(attribute='item')
+                              | zip((_dk_stacks.results | default([])) | selectattr('item', 'defined')
+                                    | map(attribute='stdout', default='') | map('regex_replace', '^\s*$', 'null')
+                                    | map('from_json'))),
+               'declared': (host_definitions[inventory_hostname.split('.')[0]] | default({})).unraid_containers | default([]),
+               'exclude': (health_docker_exclude | reject('search', '/') | list)
+                          + (health_docker_exclude | select('match', '^' ~ inventory_hostname.split('.')[0] ~ '/')
+                             | map('regex_replace', '^[^/]+/', '') | list)
+             } | to_json }}
+      delegate_to: localhost
+      become: false
+      register: _dk_expected
+      changed_when: false
+      check_mode: false
+
+    - name: Find unhealthy containers
+      ansible.builtin.shell: >
+        docker ps --filter "health=unhealthy" --format "{% raw %}{{.Names}}{% endraw %}" 2>/dev/null || true
+      register: _unhealthy_raw
+      changed_when: false
+      failed_when: false  # observational — unhealthy container probe; failure recorded in host_health_issues
+      check_mode: false
+
+    - name: Record Docker health result
+      ansible.builtin.set_fact:
+        # "name (missing)", "name (exited)", ... plus any assigned stack whose compose does not render
+        docker_stopped: >-
+          {{ ((_dk_expected.stdout | from_json).problems | map(attribute='container')
+              | zip((_dk_expected.stdout | from_json).problems | map(attribute='problem'))
+              | map('join', ' (') | map('regex_replace', '$', ')') | list)
+             + ((_dk_stacks.results | default([])) | selectattr('rc', 'defined') | rejectattr('rc', 'equalto', 0)
+                | map(attribute='item') | map('regex_replace', '^(.*)$', 'stack \1 (unreadable)') | list) }}
+        docker_unhealthy: "{{ _unhealthy_raw.stdout_lines | default([]) }}"
+
+    - name: Record Docker skipped (maintenance window)
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{ host_health_issues + [{'check_name': 'docker_health', 'status': 'ok', 'value': 'skipped',
+                                    'detail': 'docker maintenance window (backup, restore or rollback) in progress'}] }}
+      when: _dk_flag.stdout | trim == 'maintenance'
+
+    - name: Build Docker result
+      when: _dk_flag.stdout | trim != 'maintenance'
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{
+            host_health_issues + [{
+              'check_name': 'docker_health',
+              'status': 'critical' if (docker_stopped | length > 0 or docker_unhealthy | length > 0) else 'ok',
+              'value': (
+                ((docker_stopped[:5] | join(', ') + ' not running')
+                 if docker_stopped | length > 0 else '')
+                + (', ' if docker_stopped | length > 0 and docker_unhealthy | length > 0 else '')
+                + ((docker_unhealthy[:5] | join(', ') + ' unhealthy')
+                   if docker_unhealthy | length > 0 else '')
+                if (docker_stopped | length > 0 or docker_unhealthy | length > 0) else 'ok'
+              ),
+              'detail': (
+                (docker_stopped | length | string + ' not running: ' + docker_stopped[:10] | join(', ')
+                 if docker_stopped | length > 0 else '')
+                + (' | ' if docker_stopped | length > 0 and docker_unhealthy | length > 0 else '')
+                + (docker_unhealthy | length | string + ' unhealthy: ' + docker_unhealthy[:10] | join(', ')
+                   if docker_unhealthy | length > 0 else '')
+              )
+            }]
+          }}
+
+  rescue:
+    - name: Record Docker check error
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{ host_health_issues + [{'check_name': 'docker_health', 'status': 'critical', 'value': 'check_error', 'detail': 'docker check task failed'}] }}
+
+# Hosts not in docker group get an explicit 'skip' entry so the check is still logged
+- name: Record Docker skipped (non-docker host)
+  ansible.builtin.set_fact:
+    host_health_issues: >-
+      {{ host_health_issues + [{'check_name': 'docker_health', 'status': 'ok', 'value': 'skipped', 'detail': 'not a docker host'}] }}
+  when: inventory_hostname not in (groups['docker_stacks'] | default([]) + groups['docker_run'] | default([]))

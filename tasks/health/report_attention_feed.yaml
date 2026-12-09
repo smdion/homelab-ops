@@ -1,0 +1,78 @@
+---
+# Write the Needs Attention feed (attention.json). Play 3 (localhost) of maintain_health.yaml, which includes this file
+# and sets the run order.
+# Checks: Reads v_attention (this run included) and writes attention.json for Homepage.
+# Reads:  logging DB v_attention, attention_json_dir, attention_json_host
+# Sets:   _attention_rows, _attention_feed; maintenance_failed on error
+
+# ── NEEDS ATTENTION FEED — attention.json for Homepage's list tile ────────────
+# Read v_attention (now including this run's results) and write it where the attention-feed container (apps stack)
+# serves it. Both Homepage tiles read it: counts (critical/warning/generated) and the item list. Homepage's
+# customapi dynamic-list needs an array of objects, which Grafana's query API can't return, hence this file.
+# Severity is an emoji on the title: Homepage can't colour list items.
+- name: Write the Needs Attention feed
+  when: not ansible_check_mode
+  block:
+    - name: Read the open Needs Attention items
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      ansible.mysql.mysql_query:
+        login_host: "{{ vault_logging_db_host }}"
+        login_port: "{{ vault_logging_db_port }}"
+        login_user: "{{ vault_logging_db_user }}"
+        login_password: "{{ vault_logging_db_password }}"
+        login_db: "{{ vault_logging_db_name }}"
+        # No positional_args here, so the driver does no %-substitution: single % in DATE_FORMAT (%% stays literal).
+        query: >-
+          SELECT severity, source, hostname, host, item, title, value, detail,
+                 DATE_FORMAT(checked, '%Y-%m-%dT%H:%i:%sZ') AS checked
+          FROM v_attention
+          ORDER BY severity = 'critical' DESC, source, host, item
+      register: _attention_rows
+      changed_when: false
+      no_log: "{{ _no_log }}"
+
+    # One expression, so the counts stay integers in the JSON (Homepage's counts tile formats them as numbers).
+    - name: Build the feed
+      ansible.builtin.set_fact:
+        _attention_feed: >-
+          {%- set rows = _attention_rows.query_result[0] -%}
+          {%- set items = [] -%}
+          {%- for r in rows -%}
+          {%- set _ = items.append(r | combine({'title': ('❌ ' if r.severity == 'critical' else '⚠️ ') ~ r.title,
+                                                'value': r.value | default('', true),
+                                                'info': r.detail | default(r.value, true) | default('', true)
+                                                        | truncate(130, true, '…')})) -%}
+          {%- endfor -%}
+          {%- if not items -%}
+          {%- set _ = items.append({'title': '✅ nothing needs attention', 'value': '', 'severity': 'ok'}) -%}
+          {%- endif -%}
+          {{ {'generated': now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ'),
+              'total': rows | length,
+              'critical': rows | selectattr('severity', 'equalto', 'critical') | list | length,
+              'warning': rows | selectattr('severity', 'equalto', 'warning') | list | length,
+              'items': items} }}
+
+    - name: Ensure the feed directory exists
+      ansible.builtin.file:
+        path: "{{ attention_json_dir }}"
+        state: directory
+        mode: "0755"
+      delegate_to: "{{ attention_json_host }}"
+      become: true
+
+    - name: Write attention.json
+      ansible.builtin.copy:
+        content: "{{ _attention_feed | to_nice_json }}\n"
+        dest: "{{ attention_json_dir }}/attention.json"
+        mode: "0644"
+      delegate_to: "{{ attention_json_host }}"
+      become: true
+
+  rescue:
+    - name: Set maintenance failed (Needs Attention feed error)
+      ansible.builtin.set_fact:
+        maintenance_failed: true
+    - name: Log debug feed error
+      ansible.builtin.debug:
+        msg: "Writing attention.json failed — Homepage's Needs Attention list shows the previous run"

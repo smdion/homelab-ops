@@ -1,0 +1,56 @@
+---
+# CHECK 26 — Docker container HTTP responsiveness. Play 2 (each SSH host in health_check_groups, minus parked) of
+# maintain_health.yaml, which includes this file and sets the run order.
+# Checks: HTTP status of the host's docker_health_endpoints.
+# Reads:  docker_health_endpoints
+# Sets:   _http_failures; the docker_http row in host_health_issues (value check_error if the check itself fails)
+
+# ── CHECK 26: Docker container HTTP responsiveness ──────────────────────────
+- name: Check Docker HTTP health
+  when: docker_health_endpoints | default([]) | length > 0
+  block:
+    - name: Check Docker container HTTP endpoints
+      ansible.builtin.uri:
+        url: "{{ _endpoint.url }}"
+        method: GET
+        status_code: "{{ _endpoint.status_code | default(200) }}"
+        timeout: 10
+        validate_certs: "{{ _endpoint.validate_certs | default(true) }}"
+      loop: "{{ docker_health_endpoints }}"
+      loop_control:
+        loop_var: _endpoint
+        label: "{{ _endpoint.name }}"
+      register: _http_results
+      ignore_errors: true  # observational — Docker HTTP endpoint probe; failure recorded in host_health_issues
+
+    - name: Build HTTP health results
+      ansible.builtin.set_fact:
+        _http_failures: >-
+          {{ _http_results.results | default([])
+             | selectattr('failed', 'defined')
+             | selectattr('failed')
+             | map(attribute='_endpoint')
+             | map(attribute='name')
+             | list }}
+
+    - name: Record Docker HTTP result
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{
+            host_health_issues + [{
+              'check_name': 'docker_http',
+              'status': 'critical' if _http_failures | length > 0 else 'ok',
+              'value': (
+                _http_failures | length | string + ' failing'
+                if _http_failures | length > 0
+                else docker_health_endpoints | length | string + ' endpoints ok'
+              ),
+              'detail': _http_failures | join(', ') if _http_failures | length > 0 else ''
+            }]
+          }}
+
+  rescue:
+    - name: Record Docker HTTP check error
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{ host_health_issues + [{'check_name': 'docker_http', 'status': 'critical', 'value': 'check_error', 'detail': 'docker http check task failed'}] }}

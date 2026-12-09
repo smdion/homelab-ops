@@ -1,0 +1,63 @@
+---
+# CHECK 5 — Stale maintenance runs. Play 1 (localhost) of maintain_health.yaml, which includes this file and sets the
+# run order.
+# Checks: Hosts (in estate_hosts) with no successful maintenance in health_maintenance_stale_days.
+# Reads:  health_maintenance_stale_days, estate_hosts, on_demand_off (CHECK 37)
+# Sets:   stale_maintenance_lines; the stale_maintenance row in play1_health_results; maintenance_failed on a check
+#         error
+
+# ── CHECK 5: Stale maintenance runs ─────────────────────────────────────────
+- name: Check for stale maintenance
+  block:
+    - name: Query for hosts with no successful maintenance in the last N days, N = {{ health_maintenance_stale_days }}
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      ansible.mysql.mysql_query:
+        login_host: "{{ vault_logging_db_host }}"
+        login_port: "{{ vault_logging_db_port }}"
+        login_user: "{{ vault_logging_db_user }}"
+        login_password: "{{ vault_logging_db_password }}"
+        login_db: "{{ vault_logging_db_name }}"
+        # Only hosts that exist now (estate_hosts): retired hosts otherwise stay stale forever.
+        query: >-
+          SELECT CONCAT(hostname, ' — last ',
+          TIMESTAMPDIFF(DAY, MAX(timestamp), UTC_TIMESTAMP()), 'd ago (',
+          DATE_FORMAT(MAX(timestamp), '%%Y-%%m-%%d'), ' UTC)') AS line
+          FROM maintenance WHERE status = 'success'
+          AND subtype NOT IN ('Build', 'Validate Deploy')
+          AND hostname IN (SELECT hostname FROM estate_hosts)
+          GROUP BY hostname
+          HAVING MAX(timestamp) < UTC_TIMESTAMP() - INTERVAL %s DAY
+          ORDER BY MAX(timestamp) ASC
+        positional_args:
+          - "{{ health_maintenance_stale_days }}"
+      register: _stale_maintenance_result
+      no_log: "{{ _no_log }}"
+      changed_when: false
+      check_mode: false
+
+    - name: Parse stale maintenance results
+      ansible.builtin.set_fact:
+        # A powered-off on-demand VM (CHECK 37) runs no maintenance while off: not stale. Lines start "<fqdn> — last …"
+        stale_maintenance_lines: >-
+          {{ _stale_maintenance_result.query_result[0] | map(attribute='line')
+             | reject('regex', '^(' ~ ((on_demand_off | default([]) | map('regex_escape') | list) + ['(?!x)x']) | join('|') ~ ')[. ]')
+             | list }}
+
+    - name: Record stale maintenance check result
+      ansible.builtin.set_fact:
+        play1_health_results: >-
+          {{ play1_health_results + [{
+            'check_name': 'stale_maintenance',
+            'status': ('warning' if stale_maintenance_lines | length > 0 else 'ok'),
+            'value': (stale_maintenance_lines | length | string + ' stale'),
+            'detail': (stale_maintenance_lines | join(' | ') if stale_maintenance_lines | length > 0 else 'all hosts current')
+          }] }}
+
+  rescue:
+    - name: Set maintenance failed (stale maintenance check error)
+      ansible.builtin.set_fact:
+        maintenance_failed: true
+    - name: Log debug check results
+      ansible.builtin.debug:
+        msg: "CHECK 5 FAILED: Stale maintenance check error — skipping"

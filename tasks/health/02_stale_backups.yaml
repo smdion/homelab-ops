@@ -1,0 +1,76 @@
+---
+# CHECK 2 — Stale backups. Play 1 (localhost) of maintain_health.yaml, which includes this file and sets the run order.
+# Checks: Hosts (in estate_hosts) with no backup row in health_backup_stale_days.
+# Reads:  health_backup_stale_days, estate_hosts (setup_attention.yaml), _prev_open_v
+# Sets:   stale_backup_lines; the stale_backup row in play1_health_results; maintenance_failed on a check error
+
+# ── CHECK 2: Stale backups ─────────────────────────────────────────────────
+- name: Check for stale backups
+  block:
+    - name: Query for hosts with no backup in the last N days, N = {{ health_backup_stale_days }}
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      ansible.mysql.mysql_query:
+        login_host: "{{ vault_logging_db_host }}"
+        login_port: "{{ vault_logging_db_port }}"
+        login_user: "{{ vault_logging_db_user }}"
+        login_password: "{{ vault_logging_db_password }}"
+        login_db: "{{ vault_logging_db_name }}"
+        # Only hosts that exist now (estate_hosts, synced from the inventory above): a retired host's last backup
+        # would otherwise stay stale forever.
+        query: >-
+          SELECT CONCAT(hostname, ' — ',
+          TIMESTAMPDIFF(DAY, MAX(timestamp), UTC_TIMESTAMP()), 'd ago (',
+          DATE_FORMAT(MAX(timestamp), '%%Y-%%m-%%d'), ' UTC)') AS line
+          FROM backups
+          WHERE hostname IN (SELECT hostname FROM estate_hosts)
+          GROUP BY hostname
+          HAVING TIMESTAMPDIFF(HOUR, MAX(timestamp), UTC_TIMESTAMP()) > %s
+          ORDER BY TIMESTAMPDIFF(HOUR, MAX(timestamp), UTC_TIMESTAMP()) DESC
+        positional_args:
+          - "{{ health_backup_stale_days * 24 }}"
+      register: _stale_backup_result
+      no_log: "{{ _no_log }}"
+      changed_when: false
+      check_mode: false
+
+    - name: Parse stale backup results
+      ansible.builtin.set_fact:
+        stale_backup_lines: "{{ _stale_backup_result.query_result[0] | map(attribute='line') | list }}"
+
+    - name: Send alert for stale backups
+      ansible.builtin.include_tasks: tasks/common/notify.yaml
+      when:
+        - stale_backup_lines | length > 0
+        - (controller_fqdn ~ '|stale_backup|' ~ (stale_backup_lines | length | string) ~ ' stale') not in (_prev_open_v | default([]))
+      vars:
+        discord_name: "Semaphore"
+        discord_operation: "Backup Check"
+        discord_status: "warning"
+        discord_detail: "{{ stale_backup_lines | length }} host(s) stale over {{ health_backup_stale_days }} days"
+        discord_color: "{{ discord_color_warning }}"
+        discord_author: "{{ controller_fqdn }}"
+        discord_fields:
+          - name: "Host — last backup"
+            value: "{{ stale_backup_lines | join('\n') }}"
+        discord_footer:
+          text: "ansible_logging backup check"
+        discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+
+    - name: Record stale backup check result
+      ansible.builtin.set_fact:
+        play1_health_results: >-
+          {{ play1_health_results + [{
+            'check_name': 'stale_backup',
+            'status': ('warning' if stale_backup_lines | length > 0 else 'ok'),
+            'value': (stale_backup_lines | length | string + ' stale'),
+            'detail': (stale_backup_lines | join(' | ') if stale_backup_lines | length > 0 else 'all hosts current')
+          }] }}
+
+  rescue:
+    - name: Set maintenance failed (stale backup check error)
+      ansible.builtin.set_fact:
+        maintenance_failed: true
+    - name: Log debug check results
+      ansible.builtin.debug:
+        msg: "CHECK 2 FAILED: Stale backup check error — skipping"

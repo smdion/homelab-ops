@@ -1,0 +1,43 @@
+---
+# CHECK 35 — Reboot pending. Play 2 (each SSH host in health_check_groups, minus parked) of maintain_health.yaml, which
+# includes this file and sets the run order.
+# Checks: Pending reboot (tasks/host/reboot_needed.yaml) on ubuntu, ledgr_runners, debian and proxmox hosts.
+# Reads:  _reboot_needed, _reboot_reason (set by reboot_needed.yaml), update_auto_reboot
+# Sets:   the reboot_required row in host_health_issues (value check_error if the check itself fails)
+
+# ── CHECK 35: Reboot pending ─────────────────────────────────────────────
+# update_systems.yaml announces a pending reboot once, when it upgrades packages. This keeps it visible as current
+# state until the host actually reboots (same detection: tasks/host/reboot_needed.yaml). Hosts with
+# update_auto_reboot: false (standalone Proxmox, PDM) wait for a manual force_reboot run.
+- name: Check for a pending reboot
+  when: >-
+    inventory_hostname in groups['ubuntu'] | default([]) or
+    inventory_hostname in groups['ledgr_runners'] | default([]) or
+    inventory_hostname in groups['debian'] | default([]) or
+    inventory_hostname in groups['proxmox'] | default([])
+  block:
+    - name: Detect a pending reboot
+      ansible.builtin.include_tasks: tasks/host/reboot_needed.yaml
+
+    - name: Record reboot-pending result
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{
+            host_health_issues + [{
+              'check_name': 'reboot_required',
+              'status': 'warning' if _reboot_needed | bool else 'ok',
+              'value': 'pending' if _reboot_needed | bool else 'none',
+              'detail': (
+                (_reboot_reason | replace(' -> ', ' → ') ~ '. ' ~ (
+                  'The next update run reboots it.' if update_auto_reboot | default(true) | bool
+                  else 'Auto-reboot is off. Run: update_systems.yaml --limit ' ~ inventory_hostname.split('.')[0] ~ ' -e force_reboot=true'))
+                if _reboot_needed | bool else ''
+              )
+            }]
+          }}
+
+  rescue:
+    - name: Record reboot-pending check error
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{ host_health_issues + [{'check_name': 'reboot_required', 'status': 'critical', 'value': 'check_error', 'detail': 'reboot-pending check task failed'}] }}
