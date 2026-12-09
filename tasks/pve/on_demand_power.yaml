@@ -1,0 +1,134 @@
+---
+# Power control for an on-demand guest: a VM or LXC container in the inventory group `on_demand`
+# (group_vars/on_demand.yaml) is normally stopped. update_systems.yaml starts it for its update and shuts it down
+# again afterwards; maintain_health.yaml reads its state so "powered off" is not reported as unreachable.
+#
+# Runs on the controller: include it on localhost, or with `apply: {delegate_to: localhost}` from a host play (facts
+# are then set on that host).
+#
+# The guest's definition is found by inventory short name (vm_hostname short name, else the key), in vm_definitions
+# (a VM: vm_id, pve_target_node) or host_definitions (an LXC guest: `lxc: { node, config, spec_var }`, its vmid in
+# vars/configs/<config>.yaml → <spec_var>.vmid). The guest type (qemu | lxc) comes from Proxmox itself.
+#
+# Expects:
+#   _od_name     — inventory short name of the guest (e.g. sandbox, bgw-syslog)
+#   _od_action   — status | start | stop
+#   vars: vm_definitions, host_definitions, pve_definitions, pve_api_port (vars/configs/pve_platform.yaml), PVE API vault keys
+# Sets:
+#   _od_status   — the guest's Proxmox status before any action: running | stopped | missing (no such VMID)
+#   _od_started  — true when this call started it (start only)
+#   _od_off_acc  — status only: list of the short names found stopped, appended across calls
+
+- name: Find the on-demand guest's definition
+  ansible.builtin.set_fact:
+    _od_def: >-
+      {%- set ns = namespace(found={}) -%}
+      {%- for src in [vm_definitions | default({}), host_definitions | default({})] -%}
+      {%- for key, d in src.items()
+            if d is mapping and not ns.found and (d.vm_hostname | default(key, true) | string).split('.')[0] == _od_name -%}
+        {%- set ns.found = d -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ ns.found | to_json }}
+    _od_started: false
+
+- name: Fail when the on-demand guest has no definition
+  ansible.builtin.fail:
+    msg: "on_demand host {{ _od_name }} has no vm_definitions or host_definitions entry (matched on the vm_hostname short name)"
+  when: (_od_def | from_json if _od_def is string else _od_def) | length == 0
+
+- name: Normalise the definition
+  ansible.builtin.set_fact:
+    _od_def: "{{ _od_def | from_json if _od_def is string else _od_def }}"
+
+# Top-level, so the spec's own templates (e.g. {{ bgw_ct_vmid }}) resolve
+- name: Load the LXC guest's config file (holds its vmid)
+  ansible.builtin.include_vars:
+    file: "{{ playbook_dir }}/vars/configs/{{ _od_def.lxc.config }}.yaml"
+  when: _od_def.lxc is defined
+
+- name: Resolve the guest's VMID and node
+  ansible.builtin.set_fact:
+    _od_vmid: "{{ (lookup('vars', _od_def.lxc.spec_var).vmid if _od_def.lxc is defined else _od_def.vm_id) | int }}"
+    _pve_target_node: "{{ _od_def.lxc.node if _od_def.lxc is defined else (_od_def.pve_target_node | default('')) }}"
+
+# The shared power-state read (also used by tasks/pve/parked_hosts.yaml); it resolves _pve for the actions below
+- name: Read the on-demand guest's state from Proxmox
+  ansible.builtin.include_tasks: tasks/pve/pve_guest_state.yaml
+  vars:
+    _gs_node: "{{ _pve_target_node }}"
+
+- name: Record the on-demand guest's state
+  ansible.builtin.set_fact:
+    _od_status: "{{ _od_match.status | default('missing') }}"
+    _od_node: "{{ _od_match.node | default('') }}"
+    _od_type: "{{ _od_match.type | default('qemu') }}"
+  vars:
+    _od_match: "{{ _gs_resources | selectattr('vmid', 'equalto', _od_vmid | int) | first | default({}) }}"
+
+- name: Add a stopped on-demand guest to the powered-off list (status, for maintain_health.yaml)
+  ansible.builtin.set_fact:
+    _od_off_acc: "{{ _od_off_acc | default([]) + [_od_name] }}"
+  when:
+    - _od_action == 'status'
+    - _od_status == 'stopped'
+
+- name: Start the on-demand guest
+  ansible.builtin.uri:
+    url: "https://{{ _pve.api_host }}:{{ pve_api_port }}/api2/json/nodes/{{ _od_node }}/{{ _od_type }}/{{ _od_vmid }}/status/start"
+    method: POST
+    headers:
+      Authorization: "{{ _pve.auth }}"
+    validate_certs: false
+    timeout: 30
+  no_log: "{{ _no_log }}"
+  when:
+    - _od_action == 'start'
+    - _od_status == 'stopped'
+    - not ansible_check_mode
+
+- name: Remember that this run started the on-demand guest
+  ansible.builtin.set_fact:
+    _od_started: true
+  when:
+    - _od_action == 'start'
+    - _od_status == 'stopped'
+    - not ansible_check_mode
+
+# A clean shutdown (qemu agent / ACPI for a VM, the CT's init for LXC); `forceStop` after the timeout so a hung guest
+# cannot stay on. Both guest types take the same two parameters.
+- name: Shut down the on-demand guest
+  ansible.builtin.uri:
+    url: "https://{{ _pve.api_host }}:{{ pve_api_port }}/api2/json/nodes/{{ _od_node }}/{{ _od_type }}/{{ _od_vmid }}/status/shutdown"
+    method: POST
+    headers:
+      Authorization: "{{ _pve.auth }}"
+    body_format: form-urlencoded
+    body:
+      timeout: "{{ on_demand_shutdown_timeout_sec | default(180) }}"
+      forceStop: 1
+    validate_certs: false
+    timeout: 30
+  no_log: "{{ _no_log }}"
+  when:
+    - _od_action == 'stop'
+    - _od_status == 'running'
+    - not ansible_check_mode
+
+- name: Wait until the on-demand guest is stopped
+  ansible.builtin.uri:
+    url: "https://{{ _pve.api_host }}:{{ pve_api_port }}/api2/json/nodes/{{ _od_node }}/{{ _od_type }}/{{ _od_vmid }}/status/current"
+    method: GET
+    headers:
+      Authorization: "{{ _pve.auth }}"
+    validate_certs: false
+    timeout: 15
+  register: _od_current
+  until: (_od_current.json.data.status | default('')) == 'stopped'
+  retries: "{{ ((on_demand_shutdown_timeout_sec | default(180) | int) / 10) | int + 6 }}"
+  delay: 10
+  no_log: "{{ _no_log }}"
+  when:
+    - _od_action == 'stop'
+    - _od_status == 'running'
+    - not ansible_check_mode

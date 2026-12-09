@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # beszel_quiet — open or close a one-time Beszel quiet window for the systems a playbook is about to take down on
-# purpose (a reboot), so planned downtime does not page. Run on the controller by tasks/beszel_quiet.yaml.
+# purpose (a reboot), so planned downtime does not page. Run on the controller by tasks/monitoring/beszel_quiet.yaml.
 #
 # Beszel DROPS notifications inside a quiet window (it does not queue them), so windows are kept short and tied to
 # one run: `open` creates a window from now to now + --minutes for each system; `close` deletes the windows this

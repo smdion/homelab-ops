@@ -2,7 +2,7 @@
 # Category: Maintain
 # Weekly self-heal of the monitoring systems: makes the Beszel hub and the Dozzle log-viewer hub match the definitions
 # in ONE run — Beszel: create/rename systems, default alerts, Discord target (never deletes); Dozzle: the hub's agent
-# list. The build/deploy playbooks already sync at their end (tasks/monitoring_hook.yaml, best effort); this is the safety
+# list. The build/deploy playbooks already sync at their end (tasks/monitoring/monitoring_hook.yaml, best effort); this is the safety
 # net for anything changed outside them, and for runs that skipped the hook (e.g. --limit). Unlike the hook, a failure
 # here FAILS the run (both syncs are still attempted first), so Semaphore's failure alerting fires.
 #
@@ -10,7 +10,7 @@
 # Read-only equivalents: deploy_beszel_monitoring.yaml / deploy_dozzle_hub.yaml (report-only by default);
 # maintain_health CHECK 32 / 33 alert on drift twice daily.
 # Deleting stale Beszel systems is NOT done here — that stays an explicit `beszel_prune=true` run.
-# Also checks the UniFi client records (fixed IP + local DNS record keyed by each VM's vm_mac, tasks/unifi_client_sync.yaml)
+# Also checks the UniFi client records (fixed IP + local DNS record keyed by each VM's vm_mac, tasks/monitoring/unifi_client_sync.yaml)
 # REPORT ONLY: drift = Discord warning + a `maintenance` warning row (Needs Attention); an API error fails the run.
 #
 # Optional extra vars:
@@ -27,12 +27,12 @@
     _mon_failures: []
   tasks:
     - name: Resolve Semaphore task URL for notifications
-      ansible.builtin.include_tasks: tasks/resolve_semaphore_task.yaml
+      ansible.builtin.include_tasks: tasks/common/resolve_semaphore_task.yaml
 
     - name: Sync Beszel
       block:
         - name: Reconcile Beszel with the definitions (apply, no prune)
-          ansible.builtin.include_tasks: tasks/beszel_sync.yaml
+          ansible.builtin.include_tasks: tasks/monitoring/beszel_sync.yaml
           vars:
             beszel_apply: true
             beszel_prune: false
@@ -45,7 +45,7 @@
     - name: Sync Dozzle
       block:
         - name: Reconcile the Dozzle hub's agent list with the definitions (apply)
-          ansible.builtin.include_tasks: tasks/dozzle_sync.yaml
+          ansible.builtin.include_tasks: tasks/monitoring/dozzle_sync.yaml
           vars:
             dozzle_apply: true
       rescue:
@@ -60,10 +60,10 @@
     - name: Check UniFi client records
       block:
         - name: Compare UniFi client records with the definitions (report only unless unifi_apply=true)
-          ansible.builtin.include_tasks: tasks/unifi_client_sync.yaml
+          ansible.builtin.include_tasks: tasks/monitoring/unifi_client_sync.yaml
 
         - name: Warn on Discord about UniFi client drift
-          ansible.builtin.include_tasks: tasks/notify.yaml
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
           when:
             - _unifi_sync.drift | length > 0
             - _is_semaphore | default(false)
@@ -84,7 +84,7 @@
                 inline: false
 
         - name: Log the UniFi client drift result
-          ansible.builtin.include_tasks: tasks/log_mariadb.yaml
+          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
           when:
             - not (_unifi_sync.skipped | default(false))
             - not ansible_check_mode
@@ -101,7 +101,7 @@
             _mon_failures: "{{ _mon_failures + ['UniFi: ' ~ (ansible_failed_result.msg | default('failed'))] }}"
 
     - name: Report monitoring sync failures on Discord
-      ansible.builtin.include_tasks: tasks/notify.yaml
+      ansible.builtin.include_tasks: tasks/common/notify.yaml
       vars:
         discord_name: "Monitoring"
         discord_operation: "Weekly sync"

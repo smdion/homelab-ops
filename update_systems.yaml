@@ -20,12 +20,12 @@
 # Reboot-needed = /var/run/reboot-required exists, or a newer kernel than the running one is installed (all Proxmox hosts).
 # Cluster nodes reboot one at a time: HA node-maintenance, Ceph flags, then a wait for HA services to settle; a failure stops the rest.
 # Hosts with update_wait_runner_idle: true (group_vars/ledgr_runners.yaml, the Ledgr test runners) are upgraded as Ubuntu
-# hosts but only after tasks/wait_runner_idle.yaml finds every test slot idle and claims them; no idle window within the
+# hosts but only after tasks/common/wait_runner_idle.yaml finds every test slot idle and claims them; no idle window within the
 # bounded wait = that host is skipped (no upgrade, no reboot) and reported. They are not in the `ubuntu` group, so
 # "Update — Ubuntu [OS]" never reaches them; "Update — Ledgr Runners [OS]" (hosts_variable=ledgr_runners) does.
 #
 # Hosts in the `on_demand` group (normally stopped VMs, group_vars/on_demand.yaml) are started through the Proxmox API
-# before their update and shut down again afterwards (tasks/on_demand_power.yaml); one already running is left running.
+# before their update and shut down again afterwards (tasks/pve/on_demand_power.yaml); one already running is left running.
 #
 # Semaphore templates do not accept a per-run Limit, so pass it as task args (they replace the template args):
 #   task run <id> --extra-args '["-e","hosts_variable=proxmox","-e","force_reboot=true","--limit","sentinel"]'
@@ -39,7 +39,7 @@
 #   ansible-playbook update_systems.yaml -e hosts_variable=unraid -e config_file=unraid_plugins
 #   ansible-playbook update_systems.yaml -e hosts_variable=ubuntu:debian -e config_file=ubuntu_os   # what the Wednesday run does
 #
-# Parked hosts (definition `parked: true`, or a stopped LXC guest; tasks/parked_hosts.yaml) are skipped and reported
+# Parked hosts (definition `parked: true`, or a stopped LXC guest; tasks/pve/parked_hosts.yaml) are skipped and reported
 # "parked: skipped", never attempted. Debian guests (`debian` group, e.g. the bgw-syslog CT) are upgraded like the
 # Ubuntu VMs: apt upgrade, autoremove, unattended-upgrades policy, reboot when /var/run/reboot-required says so.
 
@@ -48,7 +48,7 @@
   gather_facts: false
   tasks:
     - name: Find the parked hosts among the targets
-      ansible.builtin.include_tasks: tasks/parked_hosts.yaml
+      ansible.builtin.include_tasks: tasks/pve/parked_hosts.yaml
       vars:
         _parked_scope: "{{ query('inventory_hostnames', hosts_variable) }}"
 
@@ -94,7 +94,7 @@
     # the end of tasks shuts it down again, whether the update worked or not. A VM already running is left running.
     - name: Start an on-demand VM for its update
       ansible.builtin.include_tasks:
-        file: tasks/on_demand_power.yaml
+        file: tasks/pve/on_demand_power.yaml
         apply:
           delegate_to: localhost
           become: false
@@ -121,13 +121,13 @@
         - not ansible_check_mode
 
     - name: Assert sufficient disk space for update
-      include_tasks: tasks/assert_disk_space.yaml
+      include_tasks: tasks/common/assert_disk_space.yaml
       vars:
         assert_disk_path: /
         assert_disk_min_gb: "{{ backup_assert_disk_min_gb | default(2) }}"
 
     - name: Run standard pre-flight assertions
-      include_tasks: tasks/pre_task_assertions.yaml
+      include_tasks: tasks/common/pre_task_assertions.yaml
       vars:
         pre_assert_config_file: true
         pre_playbook: "update_systems.yaml"
@@ -221,20 +221,20 @@
 
     # Before anything can reboot the host: a reboot after a changed cloud-init drive must not regenerate SSH host keys.
     - name: Keep SSH host keys across a new cloud-init instance-id
-      ansible.builtin.include_tasks: tasks/cloud_init_keep_identity.yaml
+      ansible.builtin.include_tasks: tasks/vm/cloud_init_keep_identity.yaml
       when:
         - _version_scope == 'os'
         - _is_ubuntu | bool
 
     - name: Set the unattended-upgrades policy (never reboots; this playbook owns reboots)
-      ansible.builtin.include_tasks: tasks/unattended_upgrades_policy.yaml
+      ansible.builtin.include_tasks: tasks/host/unattended_upgrades_policy.yaml
       when:
         - _version_scope == 'os'
         - _is_ubuntu | bool
 
     # Test runners: wait for idle slots and claim them; a runner with no idle window is reported and ended here.
     - name: Wait for an idle test runner (update_wait_runner_idle hosts)
-      ansible.builtin.include_tasks: tasks/wait_runner_idle.yaml
+      ansible.builtin.include_tasks: tasks/common/wait_runner_idle.yaml
       when:
         - _version_scope == 'os'
         - update_wait_runner_idle | default(false) | bool
@@ -329,7 +329,7 @@
 
         # Same detection as maintain_health CHECK 35 (reboot_required), so a pending reboot stays visible there.
         - name: Check whether a reboot is needed
-          ansible.builtin.include_tasks: tasks/reboot_needed.yaml
+          ansible.builtin.include_tasks: tasks/host/reboot_needed.yaml
           when:
             - _version_scope == 'os'
             - _is_ubuntu | bool or _is_pve_node | bool or inventory_hostname in groups["proxmox"] | default([])
@@ -398,7 +398,7 @@
         # Planned downtime must not page: a one-time Beszel quiet window covers this host's reboot (and on cluster
         # nodes the HA settle), closed again below. It expires by itself if the run dies in between.
         - name: Open a Beszel quiet window for the reboot
-          ansible.builtin.include_tasks: tasks/beszel_quiet.yaml
+          ansible.builtin.include_tasks: tasks/monitoring/beszel_quiet.yaml
           vars:
             beszel_quiet_action: open
             beszel_quiet_minutes: 45
@@ -418,7 +418,7 @@
               (inventory_hostname in groups["pikvm"] and _pikvm_update_result.rc | default(0) == 100)
 
         - name: Alert that a reboot is pending (auto-reboot disabled for this host)
-          include_tasks: tasks/notify.yaml
+          include_tasks: tasks/common/notify.yaml
           when:
             - _version_scope == 'os'
             - not (_auto_reboot | bool)
@@ -532,7 +532,7 @@
             - not (_pve_maint_enabled is skipped)
 
         - name: Close the Beszel quiet window after the reboot
-          ansible.builtin.include_tasks: tasks/beszel_quiet.yaml
+          ansible.builtin.include_tasks: tasks/monitoring/beszel_quiet.yaml
           vars:
             beszel_quiet_action: close
           when:
@@ -766,7 +766,7 @@
 
         # A recreated container whose init script failed comes up without what it installs (code-server, 2026-12-09).
         - name: Deploy checks (homelab.deploy_check labels) (stack mode)
-          ansible.builtin.include_tasks: tasks/deploy_checks.yaml
+          ansible.builtin.include_tasks: tasks/docker/deploy_checks.yaml
           vars:
             _deploy_check_stacks: "{{ stack_assignments[inventory_hostname] | default([]) }}"
           when:
@@ -1070,7 +1070,7 @@
           when: _version_scope == 'docker'
 
         - name: Send notification
-          include_tasks: tasks/notify.yaml
+          include_tasks: tasks/common/notify.yaml
           when: (not _is_docker_update | bool) and (not _is_plugin_update | bool) and (update_failed or current_version != previous_version)
           vars:
             discord_name: "{{ update_name }}"
@@ -1084,7 +1084,7 @@
                 inline: true
 
         - name: Log update to MariaDB
-          include_tasks: tasks/log_mariadb.yaml
+          include_tasks: tasks/common/log_mariadb.yaml
           when: (not _is_docker_update | bool) and (not _is_plugin_update | bool) and not ansible_check_mode
           vars:
             log_table: updates
@@ -1114,7 +1114,7 @@
             - not ansible_check_mode
 
         - name: Send Docker update notification
-          include_tasks: tasks/notify.yaml
+          include_tasks: tasks/common/notify.yaml
           when:
             - _is_docker_update | bool
             - update_failed or (docker_update_results | selectattr('updated') | list | length > 0)
@@ -1138,7 +1138,7 @@
             discord_fields: "{{ _discord_fields_updated + (_discord_fields_pf if _pull_failed | bool else []) }}"
 
         - name: Log container versions to MariaDB
-          include_tasks: tasks/log_mariadb.yaml
+          include_tasks: tasks/common/log_mariadb.yaml
           loop: "{{ docker_update_results | rejectattr('pull_failed') | list }}"
           when:
             - _is_docker_update | bool
@@ -1152,7 +1152,7 @@
             log_updated: "{{ item.updated | bool }}"
 
         - name: Log Docker update failure
-          include_tasks: tasks/log_mariadb.yaml
+          include_tasks: tasks/common/log_mariadb.yaml
           when:
             - _is_docker_update | bool
             - update_failed
@@ -1164,7 +1164,7 @@
             log_status: "failed"
 
         - name: Send plugin update notification
-          include_tasks: tasks/notify.yaml
+          include_tasks: tasks/common/notify.yaml
           when:
             - _is_plugin_update | bool
             - update_failed or (plugin_update_results | selectattr('updated') | list | length > 0)
@@ -1179,7 +1179,7 @@
                 value: "{{ plugin_update_results | selectattr('updated') | map(attribute='name') | join(', ') | default('None', true) }}"
 
         - name: Log plugin versions to MariaDB
-          include_tasks: tasks/log_mariadb.yaml
+          include_tasks: tasks/common/log_mariadb.yaml
           loop: "{{ plugin_update_results | list }}"
           when:
             - _is_plugin_update | bool
@@ -1193,7 +1193,7 @@
             log_updated: "{{ item.updated | bool }}"
 
         - name: Log plugin update failure
-          include_tasks: tasks/log_mariadb.yaml
+          include_tasks: tasks/common/log_mariadb.yaml
           when:
             - _is_plugin_update | bool
             - update_failed
@@ -1206,7 +1206,7 @@
 
         - name: Shut down the on-demand VM again (this run started it)
           ansible.builtin.include_tasks:
-            file: tasks/on_demand_power.yaml
+            file: tasks/pve/on_demand_power.yaml
             apply:
               delegate_to: localhost
               become: false

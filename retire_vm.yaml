@@ -4,7 +4,7 @@
 # Retire a VM that build_ubuntu.yaml provisioned, undoing everything the build created OUTSIDE the guest:
 #   * its HA resource (if any), then the VM itself (stop + delete, purged from HA/backup/replication jobs)
 #   * its Guacamole connection, every guacamole_extra_connections entry tied to it (host_ref/vm_ref; the sync would
-#     only skip those, never delete them), and the Guacamole user groups only those referenced (tasks/guacamole_retire.yaml,
+#     only skip those, never delete them), and the Guacamole user groups only those referenced (tasks/guacamole/guacamole_retire.yaml,
 #     shared by the VM and the LXC path); the checklist names the extra entries to delete from vars/configs/guacamole.yaml
 #   * its PBS backups (only with retire_backups=delete — recovery data is kept by default)
 #   * its protection flag (vm_protection), cleared just before the delete
@@ -52,7 +52,7 @@
 
   pre_tasks:
     - name: Run standard pre-flight assertions
-      include_tasks: tasks/pre_task_assertions.yaml
+      include_tasks: tasks/common/pre_task_assertions.yaml
       vars:
         pre_playbook: "retire_vm.yaml"
         pre_hostname: "{{ controller_fqdn }}"
@@ -61,7 +61,7 @@
     # ledgr-test) lives behind that node's own API, never the cluster's (which reported it "not in the cluster", so
     # retire removed nothing). Anything else goes through the cluster, as before.
     - name: Resolve PVE API endpoint
-      include_tasks: tasks/resolve_pve_api.yaml
+      include_tasks: tasks/pve/resolve_pve_api.yaml
       vars:
         _pve_target_node: "{{ (vm_definitions[vm_name | default('')] | default({})).pve_target_node | default('') }}"
 
@@ -153,7 +153,7 @@
 
         # ── Guacamole: its connection, extra connections tied to it (host_ref/vm_ref), user groups only they used ──
         - name: Plan the Guacamole cleanup
-          ansible.builtin.include_tasks: tasks/guacamole_retire.yaml
+          ansible.builtin.include_tasks: tasks/guacamole/guacamole_retire.yaml
           vars:
             _gr_step: plan
             _gr_key: "{{ vm_name }}"
@@ -190,7 +190,7 @@
           no_log: "{{ _no_log }}"
 
         - name: Remove the HA resource and destroy the VM
-          include_tasks: tasks/destroy_vm.yaml
+          include_tasks: tasks/vm/destroy_vm.yaml
           vars:
             _destroy_vmid: "{{ _vm.vm_id }}"
             _destroy_node: "{{ _cluster_vm.node }}"
@@ -211,22 +211,22 @@
           no_log: "{{ _no_log }}"
 
         - name: Remove the VM's Guacamole connections and user groups
-          ansible.builtin.include_tasks: tasks/guacamole_retire.yaml
+          ansible.builtin.include_tasks: tasks/guacamole/guacamole_retire.yaml
           vars:
             _gr_step: apply
             _gr_apply: "{{ retire_apply | bool }}"
 
         # ── UniFi: the client record (keyed by MAC) loses its fixed IP + local DNS record; the record itself stays (UniFi
-        # keeps client history). Report only without retire_apply. tasks/unifi_client_sync.yaml (clear mode).
+        # keeps client history). Report only without retire_apply. tasks/monitoring/unifi_client_sync.yaml (clear mode).
         - name: Clear the VM's UniFi fixed IP and DNS record
-          ansible.builtin.include_tasks: tasks/unifi_client_sync.yaml
+          ansible.builtin.include_tasks: tasks/monitoring/unifi_client_sync.yaml
           vars:
             _unifi_clear: true
             _unifi_write: "{{ retire_apply | bool }}"
             unifi_vm_names: ["{{ vm_name }}"]
           when: _vm.vm_mac is defined
 
-        # Inverse of the build-time inventory check (tasks/inventory_coverage.yaml): which groups still list the VM.
+        # Inverse of the build-time inventory check (tasks/monitoring/inventory_coverage.yaml): which groups still list the VM.
         - name: Find the inventory groups that still list the VM
           ansible.builtin.set_fact:
             _retire_inv_groups: >-
@@ -264,7 +264,7 @@
 
       always:
         - name: Send notification
-          include_tasks: tasks/notify.yaml
+          include_tasks: tasks/common/notify.yaml
           when: (retire_apply | bool) or maintenance_failed
           vars:
             discord_name: "{{ maintenance_name }}"
@@ -275,7 +275,7 @@
             discord_url: "{{ maintenance_url }}"
 
         - name: Log to MariaDB
-          include_tasks: tasks/log_mariadb.yaml
+          include_tasks: tasks/common/log_mariadb.yaml
           when: retire_apply | bool
           vars:
             log_table: maintenance
@@ -325,7 +325,7 @@
             file: "{{ playbook_dir }}/vars/configs/{{ host_definitions[vm_name].lxc.config }}.yaml"
 
         - name: Resolve the PVE API endpoints
-          ansible.builtin.include_tasks: tasks/resolve_pve_api.yaml
+          ansible.builtin.include_tasks: tasks/pve/resolve_pve_api.yaml
           vars:
             _pve_target_node: ""
 
@@ -344,7 +344,7 @@
               fqdn: "{{ host_definitions[vm_name].vm_hostname | default('') }}"
               ip: "{{ (_spec.net0 | default('') | regex_search('ip=([0-9.]+)', '\\1') | default([''], true) | first) }}"
               mac: "{{ (_spec.net0 | default('') | regex_search('hwaddr=([0-9A-Fa-f:]+)', '\\1') | default([''], true) | first) }}"
-              # _pve_apis (tasks/resolve_pve_api.yaml): the cluster VIP, or the standalone node's own API
+              # _pve_apis (tasks/pve/resolve_pve_api.yaml): the cluster VIP, or the standalone node's own API
               base: "{{ _pve_apis[_l.node if _sa else 'cluster'].base }}"
               auth: "{{ _pve_apis[_l.node if _sa else 'cluster'].auth }}"
           no_log: "{{ _no_log | default(true) }}"
@@ -407,7 +407,7 @@
         # Same Guacamole cleanup as the VM path: its connection (post_build creates one when the definition has a
         # guacamole: block), extra connections tied to it, user groups only they used
         - name: Plan the Guacamole cleanup
-          ansible.builtin.include_tasks: tasks/guacamole_retire.yaml
+          ansible.builtin.include_tasks: tasks/guacamole/guacamole_retire.yaml
           vars:
             _gr_step: plan
             _gr_key: "{{ vm_name }}"
@@ -505,13 +505,13 @@
           no_log: "{{ _no_log | default(true) }}"
 
         - name: Remove the CT's Guacamole connections and user groups
-          ansible.builtin.include_tasks: tasks/guacamole_retire.yaml
+          ansible.builtin.include_tasks: tasks/guacamole/guacamole_retire.yaml
           vars:
             _gr_step: apply
             _gr_apply: "{{ retire_apply | bool }}"
 
         - name: Clear the CT's UniFi fixed IP and DNS record
-          ansible.builtin.include_tasks: tasks/unifi_client_sync.yaml
+          ansible.builtin.include_tasks: tasks/monitoring/unifi_client_sync.yaml
           vars:
             _unifi_clear: true
             _unifi_write: "{{ retire_apply | bool }}"
@@ -555,7 +555,7 @@
 
       always:
         - name: Send notification
-          ansible.builtin.include_tasks: tasks/notify.yaml
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
           when: (retire_apply | bool) or maintenance_failed | default(false)
           vars:
             discord_name: "{{ maintenance_name }}"
@@ -566,7 +566,7 @@
             discord_url: "{{ maintenance_url }}"
 
         - name: Log to MariaDB
-          ansible.builtin.include_tasks: tasks/log_mariadb.yaml
+          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
           when: retire_apply | bool
           vars:
             log_table: maintenance
@@ -628,7 +628,7 @@
       when: retire_apply | bool
 
 # ═══════════════════════════════════════════════════════════════════
-# Monitoring — register / clean up in Beszel + Dozzle (best effort, see tasks/monitoring_hook.yaml)
+# Monitoring — register / clean up in Beszel + Dozzle (best effort, see tasks/monitoring/monitoring_hook.yaml)
 # ═══════════════════════════════════════════════════════════════════
 - name: "Sync monitoring (Beszel + Dozzle)"
   hosts: localhost
@@ -639,7 +639,7 @@
     beszel_hook_prune: true
   tasks:
     - name: Resolve Semaphore task URL for notifications
-      ansible.builtin.include_tasks: tasks/resolve_semaphore_task.yaml
+      ansible.builtin.include_tasks: tasks/common/resolve_semaphore_task.yaml
 
     - name: Register / clean up monitoring
-      ansible.builtin.include_tasks: tasks/monitoring_hook.yaml
+      ansible.builtin.include_tasks: tasks/monitoring/monitoring_hook.yaml

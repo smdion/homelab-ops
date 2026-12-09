@@ -38,7 +38,7 @@
 
   pre_tasks:
     - name: Resolve scope (role injection + stack/role filtering)
-      include_tasks: tasks/resolve_scope.yaml
+      include_tasks: tasks/common/resolve_scope.yaml
 
     - name: Put PiKVM device in RW mode (for backup)
       raw: rw
@@ -47,13 +47,13 @@
         - not ansible_check_mode
 
     - name: Assert sufficient disk space on remote backup dir
-      include_tasks: tasks/assert_disk_space.yaml
+      include_tasks: tasks/common/assert_disk_space.yaml
       vars:
         assert_disk_path: "{{ backup_tmp_dir }}"
         assert_disk_min_gb: "{{ backup_assert_disk_min_gb | default(2) }}"
 
     - name: Assert sufficient disk space on controller
-      include_tasks: tasks/assert_disk_space.yaml
+      include_tasks: tasks/common/assert_disk_space.yaml
       vars:
         assert_disk_path: "{{ backup_base_dir }}"
         assert_disk_min_gb: "{{ controller_assert_disk_min_gb | default(2) }}"
@@ -61,7 +61,7 @@
         assert_disk_become: false
 
     - name: Run standard pre-flight assertions for backup_hosts
-      include_tasks: tasks/pre_task_assertions.yaml
+      include_tasks: tasks/common/pre_task_assertions.yaml
       vars:
         pre_assert_config_file: true
         pre_playbook: "backup_hosts.yaml"
@@ -148,7 +148,7 @@
     - block:
         # ===== PER-STACK BACKUP (docker_stacks hosts) =====
         - name: Back up per-stack archives
-          include_tasks: tasks/backup_single_stack.yaml
+          include_tasks: tasks/backup/backup_single_stack.yaml
           loop: "{{ _target_stacks }}"
           loop_control:
             loop_var: _backup_stack
@@ -164,7 +164,7 @@
         # ===== MONOLITHIC BACKUP (non-docker_stacks hosts) =====
         # ===== CAPTURE IMAGE VERSIONS (before stop — containers must exist) =====
         - name: Capture image versions for monolithic Docker backup
-          include_tasks: tasks/capture_image_versions.yaml
+          include_tasks: tasks/docker/capture_image_versions.yaml
           vars:
             _versions_filter: ""
             _versions_label: "{{ inventory_hostname }}"
@@ -175,7 +175,7 @@
             - config_file == 'docker_run'
 
         # ===== STOP DOCKER =====
-        - include_tasks: tasks/docker_stop.yaml
+        - include_tasks: tasks/docker/docker_stop.yaml
           vars:
             _docker_exclude_containers: "{{ backup_exclude_containers | default([]) }}"
           when:
@@ -402,7 +402,7 @@
             - not ansible_check_mode
 
         - name: Back up AMP instances
-          include_tasks: tasks/backup_single_amp_instance.yaml
+          include_tasks: tasks/backup/backup_single_amp_instance.yaml
           loop: "{{ _amp_instances | default([]) }}"
           loop_control:
             loop_var: _amp_instance
@@ -517,7 +517,7 @@
         # nvram, TPM state), libvirt.img, dmidecode/lscpu/lspci/IOMMU, disks.ini. Verified before
         # archiving; a missing or invalid item fails the backup. Check mode previews only.
         - name: Collect unRAID VM/libvirt + hardware snapshot
-          include_tasks: tasks/collect_unraid_system.yaml
+          include_tasks: tasks/backup/collect_unraid_system.yaml
           when:
             - inventory_hostname in groups['unraid'] | default([])
             - config_file == 'unraid_os'
@@ -643,7 +643,7 @@
             - not ansible_check_mode
 
         # ===== START DOCKER =====
-        - include_tasks: tasks/docker_start.yaml
+        - include_tasks: tasks/docker/docker_start.yaml
           vars:
             _docker_wait_ssh: true
           when:
@@ -698,7 +698,7 @@
 
       always:
         # ===== SAFETY NET: ENSURE DOCKER IS RUNNING =====
-        - include_tasks: tasks/docker_start.yaml
+        - include_tasks: tasks/docker/docker_start.yaml
           vars:
             _docker_ignore_errors: true  # best-effort — safety net to restart Docker in always block
           when:
@@ -761,7 +761,7 @@
           when: _should_run_combined_db | bool
           block:
             - name: Back up all database groups
-              include_tasks: tasks/backup_combined_db_group.yaml
+              include_tasks: tasks/backup/backup_combined_db_group.yaml
               loop: "{{ combined_db_configs }}"
               loop_control:
                 loop_var: _db_config_file
@@ -783,7 +783,7 @@
           when: inventory_hostname in groups["docker_stacks"] | default([])
 
         - name: Send per-stack backup notification
-          include_tasks: tasks/notify.yaml
+          include_tasks: tasks/common/notify.yaml
           vars:
             discord_name: "{{ _original_backup_name }}"
             discord_operation: "Backup"
@@ -811,7 +811,7 @@
           when: inventory_hostname in groups["amp"] | default([])
 
         - name: Send per-instance AMP backup notification
-          include_tasks: tasks/notify.yaml
+          include_tasks: tasks/common/notify.yaml
           vars:
             discord_name: "{{ backup_name }}"
             discord_operation: "Backup"
@@ -829,7 +829,7 @@
 
         # ===== REPORTING (monolithic) =====
         - name: Send monolithic backup notification
-          include_tasks: tasks/notify.yaml
+          include_tasks: tasks/common/notify.yaml
           vars:
             discord_name: "{{ backup_name }}"
             discord_operation: "Backup"
@@ -845,7 +845,7 @@
             - inventory_hostname not in groups["amp"] | default([])
 
         - name: Send Docker recovery failure alert
-          include_tasks: tasks/notify.yaml
+          include_tasks: tasks/common/notify.yaml
           when:
             - backup_failed | bool
             - (_docker_start_stacks is defined and _docker_start_stacks is failed) or
@@ -873,7 +873,7 @@
           when: _db_combined_results | default([]) | length > 0
 
         - name: Send combined DB backup notification
-          include_tasks: tasks/notify.yaml
+          include_tasks: tasks/common/notify.yaml
           vars:
             discord_name: "Database"
             discord_operation: "Backup"
@@ -891,7 +891,7 @@
           when: _db_combined_results | default([]) | length > 0
 
         - name: Send combined DB unhandled failure notification
-          include_tasks: tasks/notify.yaml
+          include_tasks: tasks/common/notify.yaml
           when:
             - _combined_db_failed | default(false)
             - _db_combined_results | default([]) | length == 0
@@ -912,7 +912,7 @@
 
         # ===== MARIADB LOGGING (per-stack — one row per stack) =====
         - name: Log per-stack backups to MariaDB
-          include_tasks: tasks/log_mariadb.yaml
+          include_tasks: tasks/common/log_mariadb.yaml
           loop: "{{ _stack_backup_results }}"
           loop_control:
             loop_var: _stack_result
@@ -927,7 +927,7 @@
 
         # ===== MARIADB LOGGING (per-AMP-instance — one row per instance) =====
         - name: Log per-instance AMP backups to MariaDB
-          include_tasks: tasks/log_mariadb.yaml
+          include_tasks: tasks/common/log_mariadb.yaml
           loop: "{{ _amp_backup_results }}"
           loop_control:
             loop_var: _amp_result
@@ -942,7 +942,7 @@
 
         # ===== MARIADB LOGGING (monolithic — single row) =====
         - name: Log monolithic backup to MariaDB
-          include_tasks: tasks/log_mariadb.yaml
+          include_tasks: tasks/common/log_mariadb.yaml
           vars:
             log_table: backups
             log_application: "{{ backup_name }}"
@@ -956,7 +956,7 @@
 
         # ===== MARIADB LOGGING (combined DB — one row per database) =====
         - name: Log combined DB backup results to MariaDB
-          include_tasks: tasks/log_mariadb.yaml
+          include_tasks: tasks/common/log_mariadb.yaml
           loop: "{{ _db_combined_results | default([]) }}"
           loop_control:
             loop_var: _db_result

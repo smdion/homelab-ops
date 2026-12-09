@@ -1,0 +1,37 @@
+---
+# Read the guests (VMs and CTs) a PVE endpoint knows, with their power state: one GET of /cluster/resources?type=vm.
+# The single place that reads Proxmox power state for the scheduled runs. Shared by tasks/pve/on_demand_power.yaml
+# (on-demand VMs: start/stop/status) and tasks/pve/parked_hosts.yaml (stopped LXC guests). Read-only; also runs in check mode.
+#
+# Expects:
+#   _gs_node      the guest's PVE node: a standalone node (pve_definitions standalone: true, e.g. Sentinel) is read
+#                 through its own API, anything else ('' included) through the cluster
+#   pve_definitions, pve_api_port, and for the cluster: vault_pve_api_host, pve_template_node, pve_storage
+#   (vars/configs/pve_platform.yaml) plus the PVE API vault keys
+# Sets:
+#   _pve           the resolved endpoint (tasks/pve/resolve_pve_api.yaml), for a caller that acts on the guest next
+#   _gs_resources  the /cluster/resources entries (vmid, node, type qemu|lxc, status running|stopped, ...)
+
+# A fact, not an include var: a caller may pass _gs_node: "{{ _pve_target_node }}" (on_demand_power.yaml)
+- name: Set the node to resolve
+  ansible.builtin.set_fact:
+    _pve_target_node: "{{ _gs_node | default('') }}"
+
+- name: Resolve the PVE API for the guest's node
+  ansible.builtin.include_tasks: tasks/pve/resolve_pve_api.yaml
+
+- name: Read the guests and their power state from Proxmox
+  ansible.builtin.uri:
+    url: "https://{{ _pve.api_host }}:{{ pve_api_port | default(8006) }}/api2/json/cluster/resources?type=vm"
+    method: GET
+    headers:
+      Authorization: "{{ _pve.auth }}"
+    validate_certs: false
+    timeout: 15
+  register: _gs_read
+  no_log: "{{ _no_log | default(true) }}"
+  check_mode: false
+
+- name: Keep the guest list
+  ansible.builtin.set_fact:
+    _gs_resources: "{{ _gs_read.json.data | default([]) }}"

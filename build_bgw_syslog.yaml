@@ -9,20 +9,20 @@
 #
 # The CT is a managed host like the VMs:
 #   Play 0 (localhost) stops the build in pre-flight unless inventory.yaml matches its definition
-#                      (tasks/inventory_before_build.yaml; skipped while parked)
+#                      (tasks/vm/inventory_before_build.yaml; skipped while parked)
 #   Play 1 (sentinel)  host bridge, the CT (create, pinned MACs, nesting, start), its weekly PBS backup job (created
 #                      only when missing: host_definitions.bgw_syslog.backup), its Proxmox firewall (bgw_ct_firewall:
 #                      inbound DROP except SSH/ICMP from the management LAN, Beszel from the hub, syslog from the
 #                      BGW; node firewall kept off, datacenter switch on), and the bootstrap that needs
 #                      `pct exec` because nothing else can reach a fresh CT: sudo, the ansible user with the vault
 #                      SSH key, passwordless sudo
-#   Play 2 (the CT)    over SSH as ansible, like any host: tasks/ssh_hardening.yaml (incl. the CrowdSec SSH log
-#                      forward), packages, the unattended-upgrades policy (tasks/unattended_upgrades_policy.yaml: never
+#   Play 2 (the CT)    over SSH as ansible, like any host: tasks/host/ssh_hardening.yaml (incl. the CrowdSec SSH log
+#                      forward), packages, the unattended-upgrades policy (tasks/host/unattended_upgrades_policy.yaml: never
 #                      reboots, update_systems owns reboots), rsyslog + udmp-monitor files, the Beszel agent
-#                      (tasks/beszel_agent_binary.yaml), health check. On a first bootstrap (CT created, or the ansible
+#                      (tasks/monitoring/beszel_agent_binary.yaml), health check. On a first bootstrap (CT created, or the ansible
 #                      user created, by this run) it also upgrades every package and reboots the CT if needed, as
 #                      bootstrap_vm does for a new VM; -e bootstrap_upgrade=true forces that on a re-run.
-#   Play 3 (localhost) tasks/post_build.yaml: Beszel + Dozzle, the UniFi client record, SSH known_hosts and the
+#   Play 3 (localhost) tasks/vm/post_build.yaml: Beszel + Dozzle, the UniFi client record, SSH known_hosts and the
 #                      inventory check (host_definitions.bgw_syslog.inventory_groups)
 # Afterwards update_systems (Wednesday, ubuntu:debian), maintain_health and maintain_known_hosts reach it as a normal
 # inventory host (`debian` group).
@@ -33,7 +33,7 @@
 # While host_definitions.bgw_syslog has `parked: true` (the CT is stopped on purpose) it applies only the CT's Proxmox
 # firewall (works on a stopped CT) and stops: it never starts the CT. Unpark first (remove the flag) for a full build.
 # On demand (inventory group on_demand, the owner's choice since 2026-12-01): a full build starts the CT, builds, and
-# Play 3 shuts it down again in always: (tasks/on_demand_power.yaml), unless it was already running before the build.
+# Play 3 shuts it down again in always: (tasks/pve/on_demand_power.yaml), unless it was already running before the build.
 #
 # Optional extra vars:
 #   bootstrap_upgrade=true — upgrade all packages (and reboot the CT if needed) on a re-run too
@@ -54,7 +54,7 @@
   gather_facts: false
   tasks:
     - name: Check the inventory before building the CT
-      ansible.builtin.include_tasks: tasks/inventory_before_build.yaml
+      ansible.builtin.include_tasks: tasks/vm/inventory_before_build.yaml
       vars:
         _ib_name: bgw_syslog
       when: not (host_definitions.bgw_syslog.parked | default(false) | bool)
@@ -67,7 +67,7 @@
     - vars/configs/bgw_syslog.yaml
   vars:
     _stage: /root/bgw-syslog-staging
-    # tasks/lxc_firewall.yaml inputs
+    # tasks/pve/lxc_firewall.yaml inputs
     _fw_vmid: "{{ bgw_ct_vmid }}"
     _fw_node: "{{ host_definitions.bgw_syslog.lxc.node }}"
     _fw_spec: "{{ bgw_ct_firewall }}"
@@ -95,7 +95,7 @@
           check_mode: false
 
         - name: Apply the CT firewall (parked)
-          ansible.builtin.include_tasks: tasks/lxc_firewall.yaml
+          ansible.builtin.include_tasks: tasks/pve/lxc_firewall.yaml
 
         - name: Report the parked run
           ansible.builtin.debug:
@@ -249,10 +249,10 @@
           _backup_jobs.stdout | from_json | selectattr('vmid', 'defined')
           | selectattr('vmid', 'search', '(^|,)' ~ bgw_ct_vmid ~ '(,|$)') | list | length == 0
 
-    # === Proxmox firewall for the CT (bgw_ct_firewall): tasks/lxc_firewall.yaml (node firewall pinned off, NICs
+    # === Proxmox firewall for the CT (bgw_ct_firewall): tasks/pve/lxc_firewall.yaml (node firewall pinned off, NICs
     # firewall=1, the CT's rules, then the datacenter switch on). Also applied while parked (see the top of this play). ===
     - name: Apply the CT firewall
-      ansible.builtin.include_tasks: tasks/lxc_firewall.yaml
+      ansible.builtin.include_tasks: tasks/pve/lxc_firewall.yaml
 
     # === Bootstrap: the one part that needs pct exec (a fresh CT has no user that SSH could log in as) ===
     - name: Install the packages SSH management needs (openssh-server, sudo, python3)
@@ -286,7 +286,7 @@
         state: directory
         mode: "0700"
 
-    # The sudoers line matches tasks/ssh_hardening.yaml, which rewrites the file with its comment over SSH in Play 2
+    # The sudoers line matches tasks/host/ssh_hardening.yaml, which rewrites the file with its comment over SSH in Play 2
     - name: Stage the bootstrap files
       ansible.builtin.copy:
         content: "{{ item.content }}"
@@ -319,7 +319,7 @@
         --perms 0600 --user ansible --group ansible
       when: (_boot_cmp.results | selectattr('item.name', 'equalto', 'authorized_keys') | first).stdout == 'differ'
 
-    # Only when the file is missing: once present, tasks/ssh_hardening.yaml owns it (with its comment), so a re-run
+    # Only when the file is missing: once present, tasks/host/ssh_hardening.yaml owns it (with its comment), so a re-run
     # does not flip it back and forth
     - name: Check whether the CT has the ansible sudoers file
       ansible.builtin.command: pct exec {{ bgw_ct_vmid }} -- test -f /etc/sudoers.d/ansible
@@ -361,7 +361,7 @@
   vars_files:
     - vars/configs/bgw_syslog.yaml
   vars:
-    _beszel: {}                          # no extra_filesystems (tasks/beszel_agent_binary.yaml reads this)
+    _beszel: {}                          # no extra_filesystems (tasks/monitoring/beszel_agent_binary.yaml reads this)
     _bootstrap: "{{ _ct_first_bootstrap | default(false) | bool or bootstrap_upgrade | default(false) | bool }}"
     _ct_files:
       - { src: 10-bgw.conf.j2, dest: /etc/rsyslog.d/10-bgw.conf, mode: "0644", service: rsyslog }
@@ -381,7 +381,7 @@
 
     # === Same baseline as the VMs ===
     - name: Harden SSH, passwordless sudo, forward SSH auth logs to CrowdSec
-      ansible.builtin.include_tasks: tasks/ssh_hardening.yaml
+      ansible.builtin.include_tasks: tasks/host/ssh_hardening.yaml
       vars:
         _ssh_user: ansible
         _ssh_service_name: ssh
@@ -400,7 +400,7 @@
       when: _bootstrap | bool
 
     - name: Set the unattended-upgrades policy (never reboots; update_systems owns reboots)
-      ansible.builtin.include_tasks: tasks/unattended_upgrades_policy.yaml
+      ansible.builtin.include_tasks: tasks/host/unattended_upgrades_policy.yaml
 
     # === Collector ===
     - name: Ensure collector directories exist
@@ -459,11 +459,11 @@
 
     # Same agent as every other binary host (adopts the one the pct-exec build installed)
     - name: Install the Beszel monitoring agent
-      ansible.builtin.include_tasks: tasks/beszel_agent_binary.yaml
+      ansible.builtin.include_tasks: tasks/monitoring/beszel_agent_binary.yaml
 
     # === First bootstrap: reboot if the upgrade asks for it (same detection as update_systems and CHECK 35) ===
     - name: Check whether a reboot is needed
-      ansible.builtin.include_tasks: tasks/reboot_needed.yaml
+      ansible.builtin.include_tasks: tasks/host/reboot_needed.yaml
       when: _bootstrap | bool
 
     - name: Reboot the CT to finish the first bootstrap
@@ -512,7 +512,7 @@
           - "BGW syslog packets in 15s: {{ _h.bgw_pkts_15s }}{{ '  ← none: check the BGW syslog target is ' + bgw_ct_bgw_ip.split('/')[0] if _h.bgw_pkts_15s | int == 0 else '' }}"
 
 # ═══════════════════════════════════════════════════════════════════
-# Post-build — Beszel + Dozzle, UniFi client record, SSH known_hosts, inventory check (tasks/post_build.yaml)
+# Post-build — Beszel + Dozzle, UniFi client record, SSH known_hosts, inventory check (tasks/vm/post_build.yaml)
 # ═══════════════════════════════════════════════════════════════════
 - name: Post-build registration
   hosts: localhost
@@ -525,13 +525,13 @@
     playbook_name: "build_bgw_syslog.yaml"
     beszel_hook_prune: false
     vm_name: bgw_syslog
-    # Inventory short name of the CT (on_demand membership, tasks/on_demand_power.yaml)
+    # Inventory short name of the CT (on_demand membership, tasks/pve/on_demand_power.yaml)
     _bgw_short: "{{ host_definitions.bgw_syslog.vm_hostname.split('.')[0] }}"
   tasks:
     # localhost still runs this play when Play 1 or 2 failed, so the on-demand stop below always gets its chance
     - block:
         - name: Resolve Semaphore task URL for notifications
-          ansible.builtin.include_tasks: tasks/resolve_semaphore_task.yaml
+          ansible.builtin.include_tasks: tasks/common/resolve_semaphore_task.yaml
 
         # post_build takes a host_definitions entry through _vm: the fields its steps read (name, FQDN, IP)
         - name: Describe the CT for post_build
@@ -539,14 +539,14 @@
             _vm: "{{ host_definitions.bgw_syslog | combine({'vm_name': bgw_ct_hostname, 'vm_ip': bgw_ct_mgmt_ip | regex_replace('/.*$', '')}) }}"
 
         - name: Register the CT everywhere outside it
-          ansible.builtin.include_tasks: tasks/post_build.yaml
+          ansible.builtin.include_tasks: tasks/vm/post_build.yaml
           when: not (host_definitions.bgw_syslog.parked | default(false) | bool)  # parked: Play 1 applied only the firewall
 
       always:
         # An on-demand CT that was stopped before the build is stopped again, whether the build worked or not.
         # Unknown pre-build state (Play 1 never got that far) = stop only if Proxmox says it is running now.
         - name: Stop the on-demand CT again (it was stopped before this build)
-          ansible.builtin.include_tasks: tasks/on_demand_power.yaml
+          ansible.builtin.include_tasks: tasks/pve/on_demand_power.yaml
           vars:
             _od_name: "{{ _bgw_short }}"
             _od_action: stop

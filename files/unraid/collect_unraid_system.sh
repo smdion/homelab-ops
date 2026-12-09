@@ -1,6 +1,6 @@
 #!/bin/bash
 # Collect an unRAID host's VM/libvirt state and a hardware snapshot into a staging
-# directory, then verify the copy. Run by tasks/collect_unraid_system.yaml through
+# directory, then verify the copy. Run by tasks/backup/collect_unraid_system.yaml through
 # ansible.builtin.script (no Python needed on the host), as root.
 #
 # READ-ONLY on the host: every command only reads. The only writes go under the

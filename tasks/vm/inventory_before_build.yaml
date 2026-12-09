@@ -1,0 +1,23 @@
+---
+# Inventory before a build: stop a build in pre-flight when the machine's definition and inventory.yaml disagree, before
+# anything is created. Same check as tasks/vm/post_build.yaml step 5 and maintain_health.yaml CHECK 36
+# (tasks/monitoring/inventory_coverage.yaml), run for this one machine. Post-build keeps its own check as the backstop.
+#
+# A machine outside the inventory gets no OS updates, reboot checks or health checks. The runbook adds it to the
+# inventory before the build (homelab-docs runbooks/add-services.md, "Add a New VM", step 4).
+#
+# Expects: vm_definitions loaded (host_definitions too for a host_definitions entry); the real inventory (groups).
+# Input: _ib_name = the vm_definitions key, or the host_definitions key of an entry that opts in with inventory_groups.
+
+- name: Check the machine against inventory.yaml before building it
+  ansible.builtin.include_tasks: tasks/monitoring/inventory_coverage.yaml
+  vars:
+    _ic_names: ["{{ _ib_name }}"]
+
+- name: Stop the build until inventory.yaml matches the definition
+  ansible.builtin.fail:
+    msg: >-
+      {{ _ib_name }} is not ready to build: {{ _inv_findings | join('; ') }}.
+      Add it to inventory.yaml first (vault-encrypted: never ansible-vault edit from a script; use an interactive
+      terminal or VaultLib on a copy), or set unmanaged: <reason> in its definition.
+  when: _inv_findings | length > 0

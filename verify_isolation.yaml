@@ -25,7 +25,7 @@
 
   pre_tasks:
     - name: Run standard pre-flight assertions
-      ansible.builtin.include_tasks: tasks/pre_task_assertions.yaml
+      ansible.builtin.include_tasks: tasks/common/pre_task_assertions.yaml
       vars:
         pre_playbook: "verify_isolation.yaml"
         pre_hostname: "{{ controller_fqdn }}"
@@ -49,7 +49,7 @@
 
   tasks:
     - name: Auto-detect free vm_index for test-vm pool
-      include_tasks: tasks/resolve_test_vm_index.yaml
+      include_tasks: tasks/vm/resolve_test_vm_index.yaml
       when: vm_name == 'test-vm'
 
     - name: Resolve VM definition
@@ -58,7 +58,7 @@
 
     # ===== RESOLVE OR PROVISION VM =====
     - name: Resolve or provision test VM
-      include_tasks: tasks/resolve_or_provision_vm.yaml
+      include_tasks: tasks/vm/resolve_or_provision_vm.yaml
       vars:
         _provision_target_group: test_target
 
@@ -89,7 +89,7 @@
       become: false
 
     - name: Bootstrap Ubuntu with Docker and security hardening
-      include_tasks: tasks/bootstrap_vm.yaml
+      include_tasks: tasks/vm/bootstrap_vm.yaml
       vars:
         _vm: "{{ hostvars['localhost']._vm }}"
       when: hostvars[inventory_hostname]._needs_bootstrap | default(false) or _docker_check.rc != 0
@@ -110,7 +110,7 @@
 
     - block:
         - name: Verify test VLAN isolation from production
-          include_tasks: tasks/verify_network_isolation.yaml
+          include_tasks: tasks/vm/verify_network_isolation.yaml
           vars:
             _vm: "{{ hostvars['localhost']._vm }}"
 
@@ -137,7 +137,7 @@
 
   tasks:
     - name: Destroy test VM
-      include_tasks: tasks/destroy_vm.yaml
+      include_tasks: tasks/vm/destroy_vm.yaml
       vars:
         _destroy_vmid: "{{ vm_definitions[vm_name].vm_id }}"
         _destroy_node: "{{ _vm_actual_node }}"
@@ -157,7 +157,7 @@
         _vd: "{{ hostvars[groups['test_target'][0]]._verify_detail | default('Play 3 did not run') }}"
 
     - name: Log verification result to MariaDB
-      ansible.builtin.include_tasks: tasks/log_mariadb.yaml
+      ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
       vars:
         log_table: maintenance
         log_application: "Test Isolation"
@@ -168,7 +168,7 @@
       when: not ansible_check_mode
 
     - name: Send alert on failure
-      ansible.builtin.include_tasks: tasks/notify.yaml
+      ansible.builtin.include_tasks: tasks/common/notify.yaml
       vars:
         discord_name: "Test Isolation"
         discord_operation: "Verification"

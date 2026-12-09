@@ -56,7 +56,7 @@
 
   pre_tasks:
     - name: Run standard pre-flight assertions
-      include_tasks: tasks/pre_task_assertions.yaml
+      include_tasks: tasks/common/pre_task_assertions.yaml
       vars:
         pre_playbook: "maintain_health.yaml"
         pre_hostname: "{{ controller_fqdn }}"
@@ -127,13 +127,13 @@
           {{ out | unique | list }}
 
     # ── PARKED HOSTS — off on purpose, skipped by Play 2 ──────────────────────────
-    # tasks/parked_hosts.yaml puts each parked host (definition parked: true, or a stopped LXC guest) in the `parked`
+    # tasks/pve/parked_hosts.yaml puts each parked host (definition parked: true, or a stopped LXC guest) in the `parked`
     # group: Play 2 targets <health_check_groups>:!parked, so a parked host is never "unreachable". Play 3 records a
     # `parked` row for it: ok when the flag and the CT state agree, warning (Needs Attention) when they don't.
     - name: Find parked hosts
       block:
         - name: Find the parked hosts among the SSH hosts
-          ansible.builtin.include_tasks: tasks/parked_hosts.yaml
+          ansible.builtin.include_tasks: tasks/pve/parked_hosts.yaml
           vars:
             _parked_scope: "{{ query('inventory_hostnames', health_check_groups | join(':')) }}"
       rescue:
@@ -300,7 +300,7 @@
             msg: "Last check: {{ last_check }} | New failures: {{ new_failures | length }}"
 
         - name: Send alert per failed task
-          include_tasks: tasks/notify.yaml
+          include_tasks: tasks/common/notify.yaml
           loop: "{{ new_failures }}"
           loop_control:
             label: "Task #{{ item.id }}"
@@ -390,7 +390,7 @@
             stale_backup_lines: "{{ _stale_backup_result.query_result[0] | map(attribute='line') | list }}"
 
         - name: Send alert for stale backups
-          include_tasks: tasks/notify.yaml
+          include_tasks: tasks/common/notify.yaml
           when:
             - stale_backup_lines | length > 0
             - (controller_fqdn ~ '|stale_backup|' ~ (stale_backup_lines | length | string) ~ ' stale') not in (_prev_open_v | default([]))
@@ -514,7 +514,7 @@
             failed_maintenance_lines: "{{ _failed_maintenance_result.query_result[0] | map(attribute='line') | list }}"
 
         - name: Send alert for failed maintenance runs
-          include_tasks: tasks/notify.yaml
+          include_tasks: tasks/common/notify.yaml
           when: failed_maintenance_lines | length > 0
           vars:
             discord_name: "Semaphore"
@@ -560,7 +560,7 @@
       when: groups['on_demand'] | default([]) | length > 0
       block:
         - name: Read each on-demand VM's state
-          ansible.builtin.include_tasks: tasks/on_demand_power.yaml
+          ansible.builtin.include_tasks: tasks/pve/on_demand_power.yaml
           loop: "{{ groups['on_demand'] | map('regex_replace', '[.].*$', '') | list }}"
           loop_control:
             loop_var: _od_name
@@ -768,7 +768,7 @@
                  | list }}
 
         - name: Send alert for unreachable appliances
-          include_tasks: tasks/notify.yaml
+          include_tasks: tasks/common/notify.yaml
           when:
             - _unreachable_appliances | length > 0
             - (controller_fqdn ~ '|appliance_reachable|' ~ (_unreachable_appliances | length | string) ~ ' unreachable') not in (_prev_open_v | default([]))
@@ -869,7 +869,7 @@
             msg: "Templates: {{ (_sched_templates.content | from_json) | length }} | Scheduled: {{ _scheduled_ids | length }} | Missing: {{ _missing_schedules | length }}"
 
         - name: Send alert for missing schedules
-          include_tasks: tasks/notify.yaml
+          include_tasks: tasks/common/notify.yaml
           when:
             - _missing_schedules | length > 0
             - (controller_fqdn ~ '|schedule_coverage|' ~ (_missing_schedules | length | string) ~ ' missing') not in (_prev_open_v | default([]))
@@ -907,14 +907,14 @@
 
     # ── CHECK 32: Beszel monitoring drift ─────────────────────────────────────────
     # The hub's system list is UI-managed, so it drifts when hosts are renamed, added or retired. The build/deploy
-    # playbooks re-sync it as changes happen (tasks/monitoring_hook.yaml); this is the safety net for anything changed
+    # playbooks re-sync it as changes happen (tasks/monitoring/monitoring_hook.yaml); this is the safety net for anything changed
     # outside them. Report only — nothing is written. Flags: a defined host missing from the hub, a hub entry that
     # matches no definition, name/address drift, missing or changed alerts, no Discord target, a matched system down
     # for beszel_down_alert_hours, and an agent beszel_agent_max_minor_lag or more minor releases behind the hub.
     - name: Check Beszel monitoring drift
       block:
         - name: Compare the Beszel hub with the definitions (report only)
-          ansible.builtin.include_tasks: tasks/beszel_sync.yaml
+          ansible.builtin.include_tasks: tasks/monitoring/beszel_sync.yaml
           vars:
             beszel_apply: false
 
@@ -937,7 +937,7 @@
               {{ out | to_json }}
 
         - name: Send alert for Beszel monitoring drift
-          include_tasks: tasks/notify.yaml
+          include_tasks: tasks/common/notify.yaml
           when:
             - (_bz_findings | from_json) | length > 0
             - (controller_fqdn ~ '|beszel_monitoring|' ~ ((_bz_findings | from_json) | length | string) ~ ' finding(s)') not in (_prev_open_v | default([]))
@@ -978,11 +978,11 @@
     # added, renamed or retired without touching it silently disappears from the log viewer. Compares the hub's live
     # agent list with the `dozzle:` blocks in the definitions and probes each agent from the hub host, and checks the
     # hub's container alert rules (notifications.yml) match the repo. Report only —
-    # the build/deploy hooks (tasks/monitoring_hook.yaml) and deploy_dozzle_hub.yaml -e dozzle_apply=true fix it.
+    # the build/deploy hooks (tasks/monitoring/monitoring_hook.yaml) and deploy_dozzle_hub.yaml -e dozzle_apply=true fix it.
     - name: Check Dozzle log-viewer drift
       block:
         - name: Compare the Dozzle hub with the definitions (report only)
-          ansible.builtin.include_tasks: tasks/dozzle_sync.yaml
+          ansible.builtin.include_tasks: tasks/monitoring/dozzle_sync.yaml
           vars:
             dozzle_apply: false
 
@@ -1000,7 +1000,7 @@
               {{ out | to_json }}
 
         - name: Send alert for Dozzle drift
-          include_tasks: tasks/notify.yaml
+          include_tasks: tasks/common/notify.yaml
           when:
             - (_dz_findings | from_json) | length > 0
             - (controller_fqdn ~ '|dozzle_agents|' ~ ((_dz_findings | from_json) | length | string) ~ ' finding(s)') not in (_prev_open_v | default([]))
@@ -1043,7 +1043,7 @@
     - name: Check Semaphore templates against the registry
       block:
         - name: Compare live templates with the registry (report only)
-          ansible.builtin.include_tasks: tasks/semaphore_templates_sync.yaml
+          ansible.builtin.include_tasks: tasks/common/semaphore_templates_sync.yaml
           vars:
             semaphore_apply: false
 
@@ -1063,7 +1063,7 @@
               {{ out | to_json }}
 
         - name: Send alert for Semaphore template drift
-          include_tasks: tasks/notify.yaml
+          include_tasks: tasks/common/notify.yaml
           when:
             - (_st_findings | from_json) | length > 0
             - (controller_fqdn ~ '|semaphore_templates|' ~ ((_st_findings | from_json) | length | string) ~ ' finding(s)') not in (_prev_open_v | default([]))
@@ -1102,16 +1102,16 @@
     # ── CHECK 36: Inventory coverage of the VM definitions ───────────────────────
     # inventory.yaml is vault-encrypted and edited by hand, so a VM can be built and never added: it then gets no OS
     # updates, reboot checks or health checks (the Ledgr runners and iVentoy, found 2026-12-01). Every vm_definitions
-    # entry declares inventory_groups or `unmanaged: <reason>`; tasks/inventory_coverage.yaml compares that with the
+    # entry declares inventory_groups or `unmanaged: <reason>`; tasks/monitoring/inventory_coverage.yaml compares that with the
     # live inventory, and also flags an OS-managed inventory host with no definition (e.g. left behind by a retire).
-    # Report only. Builds fail on the same check for their own VM (tasks/post_build.yaml).
+    # Report only. Builds fail on the same check for their own VM (tasks/vm/post_build.yaml).
     - name: Check inventory coverage of the VM definitions
       block:
         - name: Compare vm_definitions with the inventory
-          ansible.builtin.include_tasks: tasks/inventory_coverage.yaml
+          ansible.builtin.include_tasks: tasks/monitoring/inventory_coverage.yaml
 
         - name: Send alert for inventory coverage gaps
-          include_tasks: tasks/notify.yaml
+          include_tasks: tasks/common/notify.yaml
           when:
             - _inv_findings | length > 0
             - (controller_fqdn ~ '|inventory_coverage|' ~ (_inv_findings | length | string) ~ ' finding(s)') not in (_prev_open_v | default([]))
@@ -1187,7 +1187,7 @@
                  | list }}
 
         - name: Send alert for disconnected UniFi devices
-          include_tasks: tasks/notify.yaml
+          include_tasks: tasks/common/notify.yaml
           when:
             - _unifi_disconnected | length > 0
             - (controller_fqdn ~ '|unifi_device_health|' ~ (_unifi_disconnected | length | string) ~ ' disconnected') not in (_prev_open_v | default([]))
@@ -2614,7 +2614,7 @@
 
     # ── CHECK 35: Reboot pending ─────────────────────────────────────────────
     # update_systems.yaml announces a pending reboot once, when it upgrades packages. This keeps it visible as current
-    # state until the host actually reboots (same detection: tasks/reboot_needed.yaml). Hosts with
+    # state until the host actually reboots (same detection: tasks/host/reboot_needed.yaml). Hosts with
     # update_auto_reboot: false (standalone Proxmox, PDM) wait for a manual force_reboot run.
     - name: Check for a pending reboot
       when: >-
@@ -2624,7 +2624,7 @@
         inventory_hostname in groups['proxmox'] | default([])
       block:
         - name: Detect a pending reboot
-          ansible.builtin.include_tasks: tasks/reboot_needed.yaml
+          ansible.builtin.include_tasks: tasks/host/reboot_needed.yaml
 
         - name: Record reboot-pending result
           ansible.builtin.set_fact:
@@ -2662,7 +2662,7 @@
     maintenance_subtype: "Health Check"
     maintenance_url: "{{ semaphore_ext_url }}"
     maintenance_description: "Scheduled health monitoring checks"
-    # Parked hosts (Play 1, tasks/parked_hosts.yaml) were skipped on purpose: not SSH hosts for this run, never unreachable
+    # Parked hosts (Play 1, tasks/pve/parked_hosts.yaml) were skipped on purpose: not SSH hosts for this run, never unreachable
     ssh_hosts: "{{ health_check_groups | map('extract', groups) | map('default', []) | flatten | difference(groups['parked'] | default([])) }}"
     _parked: "{{ hostvars['localhost']['_parked_hosts'] | default([]) }}"
 
@@ -2705,7 +2705,7 @@
              | list }}
 
     - name: Send alert for unreachable hosts
-      include_tasks: tasks/notify.yaml
+      include_tasks: tasks/common/notify.yaml
       when: _unreachable_new | length > 0
       vars:
         discord_name: "Semaphore"
@@ -2726,7 +2726,7 @@
     # not open then). On hosts with a Beszel agent, the live metrics in health_beszel_owned_checks are Beszel's to
     # alert on, so they are left out here (they still reach Needs Attention via health_checks).
     - name: Send alert for hosts with issues
-      include_tasks: tasks/notify.yaml
+      include_tasks: tasks/common/notify.yaml
       loop: "{{ ssh_hosts | unique }}"
       loop_control:
         label: "{{ item }}"
@@ -2836,7 +2836,7 @@
             label: "{{ item.container }}"
 
         - name: Send alert for newly-available image updates
-          include_tasks: tasks/notify.yaml
+          include_tasks: tasks/common/notify.yaml
           when: _image_alerts | length > 0
           vars:
             discord_name: "System"
@@ -2951,7 +2951,7 @@
         label: "{{ item.host }}"
 
     - name: Send alert for parked hosts whose flag and state disagree
-      include_tasks: tasks/notify.yaml
+      include_tasks: tasks/common/notify.yaml
       when:
         - _parked | selectattr('warn') | list | length > 0
         # alert on change: a host whose parked warning was already open last run is not re-sent
@@ -2990,7 +2990,7 @@
           {{ out | unique | list }}
 
     - name: Report what recovered
-      include_tasks: tasks/notify.yaml
+      include_tasks: tasks/common/notify.yaml
       when: _recovered | length > 0
       vars:
         discord_name: "System"
@@ -3007,7 +3007,7 @@
         discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
 
     - name: Batch log all health check results to DB
-      include_tasks: tasks/log_health_checks_batch.yaml
+      include_tasks: tasks/monitoring/log_health_checks_batch.yaml
       when: _all_results | length > 0
 
     - name: Detect partial failures from check errors
@@ -3105,7 +3105,7 @@
       no_log: "{{ _no_log }}"
 
     - name: Send alert on maintenance failure
-      include_tasks: tasks/notify.yaml
+      include_tasks: tasks/common/notify.yaml
       when: maintenance_failed
       vars:
         discord_name: "{{ maintenance_name }}"
@@ -3117,7 +3117,7 @@
         discord_author: "{{ controller_fqdn }}"
 
     - name: Log maintenance to MariaDB
-      include_tasks: tasks/log_mariadb.yaml
+      include_tasks: tasks/common/log_mariadb.yaml
       vars:
         log_table: maintenance
         log_application: "{{ maintenance_name }}"

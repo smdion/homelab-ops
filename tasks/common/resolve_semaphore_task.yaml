@@ -1,0 +1,48 @@
+---
+# Resolve the current Semaphore task URL for inclusion in Discord notifications.
+# Sets _semaphore_task_url fact. Silently skipped if API unavailable or vars missing.
+#
+# Self-contained — derives all needed values from vars/secrets.yaml (loaded for every play
+# through group_vars/all), so it does not depend on vars/configs/health.yaml.
+#
+# Requires (from vars/secrets.yaml):
+#   vault_semaphore_host_url, vault_semaphore_api_token, vault_semaphore_controller_hostname,
+#   vault_domain_ext, vault_domain_local
+
+- name: Query Semaphore API for current task
+  vars:
+    _sem_url: "{{ vault_semaphore_host_url | regex_replace('/$', '') }}"
+    _sem_project: "{{ semaphore_project_id | default(1) }}"
+  become: false
+  delegate_to: localhost
+  ansible.builtin.uri:
+    url: "{{ _sem_url }}/api/project/{{ _sem_project }}/tasks/last?count=1"
+    method: GET
+    headers:
+      Authorization: "Bearer {{ vault_semaphore_api_token }}"
+      Accept: "application/json"
+    return_content: true
+    status_code: 200
+  register: _semaphore_task_response
+  failed_when: false  # pre-flight probe — optional state check; downstream handles missing case
+  when:
+    - vault_semaphore_host_url is defined
+    - vault_semaphore_api_token is defined
+    - _semaphore_task_url is not defined
+    - not ansible_check_mode
+  no_log: "{{ _no_log | default(true) }}"
+
+- name: Set Semaphore task URL fact
+  vars:
+    _sem_ext: "https://{{ vault_semaphore_controller_hostname }}.{{ vault_domain_ext }}"
+    _sem_project: "{{ semaphore_project_id | default(1) }}"
+  ansible.builtin.set_fact:
+    _semaphore_task_url: "{{ _sem_ext }}/api/project/{{ _sem_project }}/tasks/{{ (_semaphore_task_response.content | from_json)[0].id }}/raw_output"
+  when:
+    - _semaphore_task_response is defined
+    - _semaphore_task_response is succeeded
+    - _semaphore_task_response.status | default(0) == 200
+    - (_semaphore_task_response.content | default('[]') | from_json) is sequence
+    - (_semaphore_task_response.content | default('[]') | from_json) is not mapping
+    - (_semaphore_task_response.content | default('[]') | from_json) | length > 0
+  failed_when: false  # pre-flight probe — optional state check; downstream handles missing case

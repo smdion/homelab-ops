@@ -52,7 +52,7 @@
     _cs_dir: "{{ '/tmp/crowdsec-generated/crowdsec' if (dry_run | default(false) | bool) else '/opt/crowdsec/config' }}"
     _swag_bouncer_conf: "{{ '/tmp/crowdsec-generated/crowdsec-nginx-bouncer.conf' if (dry_run | default(false) | bool) else '/opt/swag/crowdsec/crowdsec-nginx-bouncer.conf' }}"
     # Native crowdsec-firewall-bouncer on vps (IP-level enforcement only — see
-    # tasks/bootstrap_host.yaml / host_definitions.yaml for the package install).
+    # tasks/host/bootstrap_host.yaml / host_definitions.yaml for the package install).
     _vps_host: "vps.{{ vault_domain_ext }}"
     _fw_bouncer_conf: "{{ '/tmp/crowdsec-generated/firewall-bouncer.yaml' if (dry_run | default(false) | bool) else '/etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml' }}"
     # SWAG's persisted nginx.conf — we manage two http-level access_log lines in it:
@@ -64,7 +64,7 @@
 
   pre_tasks:
     - name: Run standard pre-flight assertions
-      include_tasks: tasks/pre_task_assertions.yaml
+      include_tasks: tasks/common/pre_task_assertions.yaml
       vars:
         pre_playbook: "deploy_crowdsec_configs.yaml"
         pre_hostname: "{{ controller_fqdn }}"
@@ -163,7 +163,7 @@
             ansible_user: "{{ vm_user }}"
 
         # Native crowdsec-firewall-bouncer-iptables package config (installed via
-        # tasks/bootstrap_host.yaml) — pure IP-level enforcement, pointed at this same
+        # tasks/host/bootstrap_host.yaml) — pure IP-level enforcement, pointed at this same
         # central LAPI. Reaches it via the host route through wireguard's pinned IP
         # (see host_definitions.yaml vps.routes).
         - name: Render firewall-bouncer conf
@@ -341,7 +341,7 @@
 
       always:
         - name: Send notification
-          include_tasks: tasks/notify.yaml
+          include_tasks: tasks/common/notify.yaml
           vars:
             discord_name: "{{ maintenance_name }}"
             discord_operation: "Deploy"
@@ -355,7 +355,7 @@
                 inline: true
 
         - name: Log to MariaDB
-          include_tasks: tasks/log_mariadb.yaml
+          include_tasks: tasks/common/log_mariadb.yaml
           vars:
             log_table: maintenance
             log_hostname: "{{ controller_fqdn }}"
@@ -370,7 +370,7 @@
           when: deploy_failed
 
 # ═══════════════════════════════════════════════════════════════════
-# Monitoring — register / clean up in Beszel + Dozzle (best effort, see tasks/monitoring_hook.yaml)
+# Monitoring — register / clean up in Beszel + Dozzle (best effort, see tasks/monitoring/monitoring_hook.yaml)
 # ═══════════════════════════════════════════════════════════════════
 - name: "Sync monitoring (Beszel + Dozzle)"
   hosts: localhost
@@ -381,7 +381,7 @@
     beszel_hook_prune: false
   tasks:
     - name: Resolve Semaphore task URL for notifications
-      ansible.builtin.include_tasks: tasks/resolve_semaphore_task.yaml
+      ansible.builtin.include_tasks: tasks/common/resolve_semaphore_task.yaml
 
     - name: Register / clean up monitoring
-      ansible.builtin.include_tasks: tasks/monitoring_hook.yaml
+      ansible.builtin.include_tasks: tasks/monitoring/monitoring_hook.yaml
