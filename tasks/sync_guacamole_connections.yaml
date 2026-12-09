@@ -60,26 +60,22 @@
 # standalone VM's VNC connection was never in the desired set. Read-only, so it also runs in check mode.
 - name: Query PVE for VM node placement (cluster + standalone nodes)
   ansible.builtin.uri:
-    url: "https://{{ item.host }}:{{ pve_api_port }}/api2/json/cluster/resources?type=vm"
+    url: "{{ item.value.base }}/cluster/resources?type=vm"
     method: GET
     headers:
-      Authorization: "{{ item.auth }}"
+      Authorization: "{{ item.value.auth }}"
     validate_certs: false
   register: _vm_placement
   check_mode: false
   when: _vnc_vms | length > 0
+  # _pve_apis (tasks/resolve_pve_api.yaml): the cluster plus each standalone node a VNC VM is placed on
   loop: >-
-    {%- set out = [{'name': 'cluster', 'host': _pve.api_host,
-                    'auth': 'PVEAPIToken=' ~ _pve.api_user ~ '!' ~ _pve.api_token_id ~ '=' ~ _pve.api_token_secret}] -%}
-    {%- for n in _vnc_vms | map(attribute='value.pve_target_node') | select('defined') | map('string') | unique
-          if (pve_definitions[n] | default({})).standalone | default(false) | bool -%}
-      {%- set d = pve_definitions[n] -%}
-      {%- set _ = out.append({'name': n, 'host': d.api_host,
-                              'auth': 'PVEAPIToken=' ~ d.api_user ~ '!' ~ d.api_token_id ~ '=' ~ d.api_token_secret}) -%}
-    {%- endfor -%}
-    {{ out }}
+    {{ _pve_apis | dict2items
+       | selectattr('key', 'in', ['cluster'] + (_vnc_vms | map(attribute='value.pve_target_node') | select('defined')
+                                               | map('string') | unique | list))
+       | list }}
   loop_control:
-    label: "{{ item.name }}"
+    label: "{{ item.key }}"
   no_log: "{{ _no_log }}"
 
 - name: Merge the VM placement lists

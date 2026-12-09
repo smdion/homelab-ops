@@ -103,7 +103,7 @@
           ansible.builtin.set_fact:
             _vm: "{{ vm_definitions[vm_name] }}"
             _api_base: "https://{{ _pve.api_host }}:{{ pve_api_port }}/api2/json"
-            _api_auth: "PVEAPIToken={{ _pve.api_user }}!{{ _pve.api_token_id }}={{ _pve.api_token_secret }}"
+            _api_auth: "{{ _pve.auth }}"
 
         - name: Get cluster VMs, HA resources and storages
           ansible.builtin.uri:
@@ -338,6 +338,11 @@
           ansible.builtin.include_vars:
             file: "{{ playbook_dir }}/vars/configs/{{ host_definitions[vm_name].lxc.config }}.yaml"
 
+        - name: Resolve the PVE API endpoints
+          ansible.builtin.include_tasks: tasks/resolve_pve_api.yaml
+          vars:
+            _pve_target_node: ""
+
         - name: Set the CT facts
           vars:
             _l: "{{ host_definitions[vm_name].lxc }}"
@@ -353,10 +358,9 @@
               fqdn: "{{ host_definitions[vm_name].vm_hostname | default('') }}"
               ip: "{{ (_spec.net0 | default('') | regex_search('ip=([0-9.]+)', '\\1') | default([''], true) | first) }}"
               mac: "{{ (_spec.net0 | default('') | regex_search('hwaddr=([0-9A-Fa-f:]+)', '\\1') | default([''], true) | first) }}"
-              base: "https://{{ _n.api_host if _sa else vault_pve_api_host }}:{{ pve_api_port }}/api2/json"
-              auth: >-
-                PVEAPIToken={{ (_n.api_user ~ '!' ~ _n.api_token_id ~ '=' ~ _n.api_token_secret) if _sa
-                else (vault_pve_api_user ~ '!' ~ vault_pve_api_token_id ~ '=' ~ vault_pve_api_token_secret) }}
+              # _pve_apis (tasks/resolve_pve_api.yaml): the cluster VIP, or the standalone node's own API
+              base: "{{ _pve_apis[_l.node if _sa else 'cluster'].base }}"
+              auth: "{{ _pve_apis[_l.node if _sa else 'cluster'].auth }}"
           no_log: "{{ _no_log | default(true) }}"
 
         # Names the known_hosts play removes (short name, FQDN, IP)

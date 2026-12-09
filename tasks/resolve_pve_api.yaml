@@ -1,15 +1,20 @@
 ---
-# Resolve effective PVE API credentials based on target node.
+# Resolve effective PVE API credentials based on target node: the one place the PVE API URL and token header are built.
 # Standalone nodes (pve_definitions[node].standalone == true) use their own
 # API endpoint and credentials. Cluster nodes fall through to the shared VIP.
 #
-# Expects (at least one):
+# Expects (optional):
 #   _pve_target_node   — PVE short node name (from _vm.pve_target_node or extra var)
-#                         May be 'auto', empty, or a concrete name.
+#                         May be 'auto', empty, or a concrete name (empty/auto = the cluster VIP).
 #
 # Sets:
 #   _pve               — dict with api_host, api_user, api_token_id, api_token_secret, template_node,
-#                        storage (node's pve_definitions storage, else pve_storage)
+#                        storage (node's pve_definitions storage, else pve_storage),
+#                        base (https://<host>:<port>/api2/json) and auth (the PVEAPIToken=... header value)
+#   _pve_apis          — {'cluster': {base, auth}, <standalone node>: {base, auth}, ...}: every endpoint, for playbooks
+#                        that talk to the cluster and the standalone nodes in one run
+#
+# Use `Authorization: "{{ _pve.auth }}"` and `url: "{{ _pve.base }}/..."` instead of building them inline.
 #
 # Requires vars_files: vars/secrets.yaml, vars/configs/proxmox.yaml, vars/definitions/pve_definitions.yaml
 
@@ -28,6 +33,7 @@
       template_node: "{{ _pve_target_node }}"
       storage: "{{ pve_definitions[_pve_target_node].storage | default(pve_storage) }}"
   when: _pve_is_standalone | bool
+  no_log: "{{ _no_log | default(true) }}"
 
 - name: Set API credentials for cluster node (default)
   ansible.builtin.set_fact:
@@ -39,3 +45,28 @@
       template_node: "{{ pve_template_node }}"
       storage: "{{ pve_storage }}"
   when: not (_pve_is_standalone | bool)
+  no_log: "{{ _no_log | default(true) }}"
+
+- name: Add the API base URL and token header
+  ansible.builtin.set_fact:
+    _pve: >-
+      {{ _pve | combine({'base': 'https://' ~ _pve.api_host ~ ':' ~ pve_api_port ~ '/api2/json',
+                         'auth': 'PVEAPIToken=' ~ _pve.api_user ~ '!' ~ _pve.api_token_id ~ '=' ~ _pve.api_token_secret}) }}
+  no_log: "{{ _no_log | default(true) }}"
+
+# One entry per endpoint: 'cluster' (the shared VIP) plus every standalone node, keyed by node name.
+- name: Build the map of every PVE API endpoint
+  ansible.builtin.set_fact:
+    _pve_apis: >-
+      {%- set out = {'cluster': {'base': pve_api_base, 'auth': pve_api_auth}} -%}
+      {%- for n, d in (pve_definitions | default({})).items() if d is mapping and d.standalone | default(false) | bool -%}
+        {%- set _ = out.update({n: {'base': 'https://' ~ d.api_host ~ ':' ~ pve_api_port ~ '/api2/json',
+                                    'auth': 'PVEAPIToken=' ~ d.api_user ~ '!' ~ d.api_token_id ~ '=' ~ d.api_token_secret}}) -%}
+      {%- endfor -%}
+      {{ out | to_json }}
+  no_log: "{{ _no_log | default(true) }}"
+
+- name: Normalise the endpoint map
+  ansible.builtin.set_fact:
+    _pve_apis: "{{ _pve_apis if _pve_apis is not string else _pve_apis | from_json }}"
+  no_log: "{{ _no_log | default(true) }}"
