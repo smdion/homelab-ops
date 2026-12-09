@@ -18,7 +18,7 @@
 # Play 3 (localhost):  Aggregate findings, unreachable host alerting,
 #                      alerts per host, image-update alerts, DB logging, save state
 #
-# Hosts covered by Play 2: defined by health_check_groups in vars/configs/semaphore_check.yaml
+# Hosts covered by Play 2: defined by health_check_groups in vars/configs/health.yaml
 # Appliances (pikvm, unifi_network, unifi_protect) — covered via stale backup detection + UniFi API
 #
 # Required variables (vars/secrets.yaml):
@@ -27,7 +27,7 @@
 #   vault_logging_db_host, vault_logging_db_port, vault_logging_db_user, vault_logging_db_password, vault_logging_db_name
 #   vault_domain_local, vault_domain_ext
 #
-# Threshold variables (vars/configs/semaphore_check.yaml — all have defaults):
+# Threshold variables (vars/configs/health.yaml — all have defaults):
 #   health_disk_warn_pct, health_disk_crit_pct, health_mem_warn_pct
 #   health_cpu_load_multiplier, health_journal_errors_max
 #   health_oom_kills_max, health_backup_stale_days
@@ -44,13 +44,6 @@
   gather_facts: true
   gather_subset: ['!all', 'date_time']
   vars_files:
-    - vars/secrets.yaml
-    - vars/configs/semaphore_check.yaml
-    - vars/definitions/vm_definitions.yaml
-    - vars/definitions/host_definitions.yaml
-    - vars/definitions/vip_definitions.yaml
-    - vars/definitions/pve_definitions.yaml
-    - vars/configs/beszel.yaml
     - vars/configs/semaphore_templates.yaml
   vars:
     project_id: "{{ semaphore_project_id }}"
@@ -573,8 +566,6 @@
             loop_var: _od_name
           vars:
             _od_action: status
-            # the cluster VIP: vars/secrets.yaml (in this play's vars_files) carries an older value of this variable
-            vault_pve_api_host: "{{ vault_pve_vip }}"
 
         # on_demand_power.yaml appends each stopped VM to _od_off_acc (a loop leaves only the last _od_status)
         - name: Collect the on-demand VMs that are powered off
@@ -1321,11 +1312,10 @@
   gather_facts: false
   ignore_unreachable: true
   vars_files:
-    - vars/secrets.yaml
-    - vars/configs/semaphore_check.yaml
+    # hosts: above is templated before any host exists, where group_vars are not available: health_check_groups must
+    # come from vars_files (it is also loaded through group_vars/all for everything else)
+    - vars/configs/health.yaml
     # CHECK 14: what each Docker host should run (stack_assignments, unRAID unraid_containers)
-    - vars/definitions/vm_definitions.yaml
-    - vars/definitions/host_definitions.yaml
     - vars/configs/docker_stacks.yaml
   tasks:
 
@@ -2666,9 +2656,6 @@
   hosts: localhost
   gather_facts: true
   gather_subset: ['!all', 'date_time']
-  vars_files:
-    - vars/secrets.yaml
-    - vars/configs/semaphore_check.yaml
   vars:
     maintenance_name: "Semaphore"
     maintenance_type: "Local"
