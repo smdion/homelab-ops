@@ -18,12 +18,20 @@
 #   default   report only — nothing is written
 #   --apply   create and update
 #   --prune   with --apply, ALSO delete EXTRA templates (refuses if the registry is suspiciously small)
+#   --apply-descriptions-only
+#             write ONLY drifted descriptions (maintain_health CHECK 34), even when other drift exists, and report
+#             everything else exactly as report mode does. Each PUT is the live template as Semaphore returned it with
+#             only `description` replaced (description_body), never the registry view, so no other field can change.
+#             Descriptions are derived from playbook headers, so a header edit would otherwise alert until template
+#             143 ran. Skips duplicate live names (which template is meant is ambiguous). Not combinable with --apply.
 #
 # desired.json: {"defaults": {...}, "templates": [{"name","playbook","view","inventory","environment", ...}]}
 # The API token comes from the environment (SEMAPHORE_TOKEN), never argv. Output: report on stderr, one JSON document on
-# stdout. Exit 0 = in sync / applied, 2 = drift (report mode), 1 = error.
+# stdout. Exit 0 = in sync / applied, 2 = drift (report mode; with --apply-descriptions-only: drift left after the
+# description writes), 1 = error. JSON `descriptions_synced` lists the templates whose description was written.
 
 import argparse
+import copy
 import json
 import os
 import subprocess
@@ -201,6 +209,40 @@ def body_from(want, live=None):
     return b
 
 
+def description_body(live, description):
+    """PUT body for --apply-descriptions-only: a deep copy of the live template exactly as GET returned it (vaults,
+    task_params, survey vars, ... included) with only `description` replaced. Deliberately NOT body_from(): that
+    writes every managed field from the registry view, and this mode must never change anything but the description."""
+    b = copy.deepcopy(live)
+    b["description"] = description or ""
+    return b
+
+
+def apply_descriptions(api, updates, live_by_name, skip=()):
+    """Write the description of every update whose diff includes it (names in `skip` are left alone).
+
+    Returns (synced names, error strings, remaining updates): a written description is dropped from its update's diff
+    and an update left with no diff is dropped, so `remaining` is exactly the drift that still needs reporting. A failed
+    write stays in the diff and is returned as an error (never swallowed)."""
+    synced, errors, remaining = [], [], []
+    for u in updates:
+        diff = dict(u["diff"])
+        if "description" in diff and u["name"] not in skip:
+            try:
+                st, res = api.call("PUT", f"/templates/{u['id']}",
+                                   description_body(live_by_name[u["name"]], diff["description"][1]))
+            except OSError as e:
+                st, res = None, str(e)
+            if st in (200, 204):
+                synced.append(u["name"])
+                del diff["description"]
+            else:
+                errors.append(f"description {u['name']}: HTTP {st} {res}")
+        if diff:
+            remaining.append({**u, "diff": diff})
+    return synced, errors, remaining
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--url", required=True)
@@ -209,7 +251,11 @@ def main():
     ap.add_argument("--repo-root", default=os.getcwd(), help="repo checkout (for the playbook headers descriptions derive from)")
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--prune", action="store_true")
+    ap.add_argument("--apply-descriptions-only", action="store_true",
+                    help="write only drifted descriptions (live template + new description); report all other drift")
     args = ap.parse_args()
+    if args.apply_descriptions_only and (args.apply or args.prune):
+        ap.error("--apply-descriptions-only cannot be combined with --apply/--prune")
 
     def say(m):
         print(m, file=sys.stderr)
@@ -250,8 +296,13 @@ def main():
         return 1
     p = plan(desired, defaults, live_by_name, ids, derived)
     sp = plan_schedules(desired, live_sched, {n: t["id"] for n, t in live_by_name.items()})
+    synced, desc_errors = [], []
+    if args.apply_descriptions_only:
+        synced, desc_errors, p["updates"] = apply_descriptions(api, p["updates"], live_by_name, skip=dups)
 
     say(f"semaphore: {len(live_full)} live template(s), {len(desired)} in the registry")
+    for n in synced:
+        say(f"  DESC    {n}: description synced from the playbook header")
     for c in p["creates"]:
         say(f"  CREATE  {c['name']}")
     for u in p["updates"]:
@@ -271,7 +322,8 @@ def main():
 
     drift = bool(p["creates"] or p["updates"] or p["extras"] or dups or p["problems"]
                  or sp["creates"] or sp["updates"] or sp["extras"])
-    result = {"drift": drift, "applied": False, "errors": [], "deleted": [],
+    result = {"drift": drift, "applied": False, "errors": list(desc_errors), "deleted": [],
+              "descriptions_synced": synced,
               "counts": {**{k: len(v) for k, v in p.items()}, **{f"sched_{k}": len(v) for k, v in sp.items()}},
               "details": {"missing": [c["name"] for c in p["creates"]],
                           "changed": [f"{u['name']} ({', '.join(u['diff'])})" for u in p["updates"]],
@@ -336,6 +388,14 @@ def main():
         result["applied"] = True
         for e in result["errors"]:
             say(f"  ERROR {e}")
+    elif args.apply_descriptions_only:
+        for e in result["errors"]:
+            say(f"  ERROR {e}")
+        if synced:
+            say(f"synced {len(synced)} description(s)")
+        if drift:
+            say("everything else is report only — nothing else written (deploy_semaphore_templates.yaml "
+                "-e semaphore_apply=true fixes it)")
     elif drift:
         say("report only — nothing written (re-run with --apply; --prune also deletes EXTRA templates)")
 
