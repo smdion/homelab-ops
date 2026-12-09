@@ -334,7 +334,7 @@ def _entry_tiles(entry, container_definitions, vm_definitions, vip_definitions, 
         if not dash:
             return
         proxy = entry.get('proxy') or {}
-        root = next((l for l in swag['locations'] if l.get('path', '/') == '/'), swag['locations'][0])
+        root = next((loc for loc in swag['locations'] if loc.get('path', '/') == '/'), swag['locations'][0])
         raw_port = root.get('port', swag['port'])
         addr, port = (proxy.get('upstream_ip'), _published_port(definition, raw_port)) if proxy.get('upstream_ip') \
             else _local_target(entry['key'], definition, entry['role'], local_role, raw_port)
@@ -346,7 +346,7 @@ def _entry_tiles(entry, container_definitions, vm_definitions, vip_definitions, 
         return
     proxy = entry['proxy']
     if proxy.get('dashboard'):
-        root = next((l for l in swag['locations'] if l.get('path', '/') == '/'), swag['locations'][0])
+        root = next((loc for loc in swag['locations'] if loc.get('path', '/') == '/'), swag['locations'][0])
         yield _tile(swag['subdomain'], proxy['dashboard'], swag['subdomain'],
                     root.get('upstream_app') or swag['upstream_ip'], root.get('port', swag['port']), '',
                     root.get('proto', swag['proto']), domain, entry['kind'])
@@ -383,7 +383,7 @@ def _named_units(locations):
     redirect (``redirect_only: true``), a known helper suffix (``/wss``, ``/api``,
     …), or — when the entry has a root "/" location — anything hitting that same
     port, which just means "another route into the same backend"."""
-    root_port = next((l.get('port') for l in locations if str(l.get('path', '/')).strip() == '/'), None)
+    root_port = next((loc.get('port') for loc in locations if str(loc.get('path', '/')).strip() == '/'), None)
     units = []
     for loc in locations:
         if loc.get('redirect_only') or (root_port is not None and loc.get('port') == root_port):
