@@ -47,7 +47,12 @@ _SEMAPHORE_LABELS = (
 #   item_subs (pattern, replacement) applied to each item
 #   labels    findings with a fixed label set: a part that starts with none of them continues the label before it
 #   skip      parts that start with this are not findings
+#   (mode)    labelled  every part is "<label>: <a> <b>" with a label from `labels`, its list split on `inner`;
+#                       a part without a ':' is an older detail that had no labels: its list gets `legacy_label`
+#                       (not the rescue text "... task failed"); any other part (a probe error) is one item
 # Splitting ignores separators inside (...) and [...], so "T1 (a, b)" stays one item.
+# Formats that changed (PR 162: smart_health labels, zfs_pool ONLINE(errors), btrfs_health unreadable mounts) read the
+# rows stored before the change as the same items, so the first run after it re-alerts nothing that is unchanged.
 ITEM_RULES = {
     # ── Play 1 (hostname = the controller) ──
     'stale_backup': {'mode': 'list', 'sep': ' | ', 'item_subs': [(r' — .*$', '')]},   # "host — 5d ago (...)"
@@ -64,8 +69,19 @@ ITEM_RULES = {
     # "2 not running: a (missing), b (exited) | 1 unhealthy: c" -> "not running: a", "not running: b", "unhealthy: c"
     'docker_health': {'mode': 'findings', 'sep': ' | ', 'seg_subs': [(r'^\d+ ', '')],
                       'item_subs': [(r' \([^()]*\)$', '')]},
-    'smart_health': {'mode': 'list', 'sep': ' '},             # "sda sdb"
-    'zfs_pool': {'mode': 'list', 'sep': ' '},                 # "tank:DEGRADED pool2:FAULTED"
+    # "failing: sda sdb; unreadable: sdc; prefail: nvme0" (before PR 162: "sda sdb", every disk failing). A disk
+    # that moves from prefail to failing is a new item.
+    'smart_health': {'mode': 'labelled', 'sep': '; ', 'inner': ' ', 'labels': ('failing', 'unreadable', 'prefail'),
+                     'legacy_label': 'failing'},
+    # "<pool>:<HEALTH>" per pool that is not ok, ONLINE with errors as "<pool>:ONLINE(errors)": pool + state
+    'zfs_pool': {'mode': 'list', 'sep': ' '},
+    # "/data: 1 error counters; /x: 2 error counters;" -> "/data", "/x" (the counter count is not the identity);
+    # "device stats unreadable: / /data" -> "device stats unreadable: /", "device stats unreadable: /data"
+    'btrfs_health': {'mode': 'labelled', 'sep': '; ', 'inner': ' ', 'labels': ('device stats unreadable',),
+                     'item_subs': [(r';$', ''), (r': \d+ error counters$', '')]},
+    # "2 OOM kills — processes: java, node" -> "java", "node": a process not killed last run is new. The count is
+    # not; journal_errors (a count only) keeps its status key.
+    'oom_kills': {'mode': 'list', 'sep': ', ', 'seg_subs': [(r'^\d+ OOM kills — (processes: )?', '')]},
     'docker_http': {'mode': 'list', 'sep': ', '},
     'known_hosts': {'mode': 'list', 'sep': ', '},
     'ssl_cert': {'mode': 'list', 'sep': ', ', 'item_subs': [(r' -?\d+d$', '')]},   # "name 12d" -> "name"
@@ -110,7 +126,17 @@ def health_items(detail, check_name):
     text = '' if detail is None else str(detail)
     items = []
     if rule['mode'] == 'list':
+        text = _subs(text, rule.get('seg_subs'))     # on the whole detail
         items = [_subs(p, rule.get('item_subs')) for p in _split_top(text, rule['sep'])]
+    elif rule['mode'] == 'labelled':
+        for seg in _split_top(text, rule['sep']):
+            label = next((lb for lb in rule['labels'] if seg.startswith(lb + ': ')), None)
+            if label is not None:
+                items += ['%s: %s' % (label, x) for x in _split_top(seg[len(label) + 2:], rule['inner'])]
+            elif ':' not in seg and rule.get('legacy_label') and not seg.endswith('task failed'):
+                items += ['%s: %s' % (rule['legacy_label'], x) for x in _split_top(seg, rule['inner'])]
+            else:
+                items.append(_subs(seg, rule.get('item_subs')))
     else:
         labels = rule.get('labels')
         current = None

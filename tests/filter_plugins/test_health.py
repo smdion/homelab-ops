@@ -5,6 +5,8 @@ check files use today (read from the YAML) with Ansible's own templar, on rows s
 them, so a change to a check's detail format that breaks its item rule fails here.
 """
 
+import json
+
 import health
 import pytest
 import yaml
@@ -51,8 +53,22 @@ def _plan(row, previous, host=CTRL):
       'Registry problems: n2: worse']),
     ('docker_health', '2 not running: web (missing), stack media (unreadable) | 1 unhealthy: db',
      ['not running: stack media', 'not running: web', 'unhealthy: db']),
-    ('smart_health', 'sda sdb', ['sda', 'sdb']),
+    ('smart_health', 'failing: sda sdb; unreadable: sdc; prefail: nvme0',
+     ['failing: sda', 'failing: sdb', 'prefail: nvme0', 'unreadable: sdc']),
+    ('smart_health', 'failing: sda[megaraid,0]', ['failing: sda[megaraid,0]']),
+    # stored before PR 162: the failing disks only, unlabelled
+    ('smart_health', 'sda sdb', ['failing: sda', 'failing: sdb']),
+    ('smart_health', 'smartctl --scan exit 1: smartctl: cannot scan', ['smartctl --scan exit 1: smartctl: cannot scan']),
+    ('smart_health', 'smart check task failed', ['smart check task failed']),
     ('zfs_pool', 'tank:DEGRADED pool2:FAULTED', ['pool2:FAULTED', 'tank:DEGRADED']),
+    ('zfs_pool', 'rpool:FAULTED tank:DEGRADED data:ONLINE(errors)',
+     ['data:ONLINE(errors)', 'rpool:FAULTED', 'tank:DEGRADED']),
+    ('btrfs_health', '/data: 1 error counters; /: 3 error counters;', ['/', '/data']),
+    ('btrfs_health', '/data: 1 error counters;', ['/data']),
+    ('btrfs_health', 'device stats unreadable: / /data',
+     ['device stats unreadable: /', 'device stats unreadable: /data']),
+    ('oom_kills', '2 OOM kills — processes: java, node', ['java', 'node']),
+    ('oom_kills', '1 OOM kills — process names unavailable', ['process names unavailable']),
     ('docker_http', 'radarr, sonarr', ['radarr', 'sonarr']),
     ('known_hosts', 'a.lan, a', ['a', 'a.lan']),
     ('ssl_cert', 'one.example 12d, two.example -3d', ['one.example', 'two.example']),
@@ -66,6 +82,7 @@ def test_health_items(check, detail, want):
 
 def test_health_items_no_rule():
     assert health.health_items('91.2% used', 'disk_space') is None
+    assert health.health_items('6 journal errors since last check', 'journal_errors') is None
 
 
 # ── health_alert_plan: the decisions ──────────────────────────────────────────
@@ -116,6 +133,26 @@ def test_health_items_no_rule():
     # docker: a second container under the same critical status
     (_row('docker_health', 'critical', '2 not running: web (missing), db (exited)'),
      [_prev('docker_health', 'critical', '1 not running: web (missing)')], 'alert', ['not running: db']),
+    # SMART: a disk moving from prefail to failing is new (and worse); the same set is quiet
+    (_row('smart_health', 'critical', 'failing: sda'), [_prev('smart_health', 'warning', 'prefail: sda')], 'alert',
+     ['failing: sda']),
+    (_row('smart_health', 'warning', 'unreadable: sdc; prefail: nvme0'),
+     [_prev('smart_health', 'warning', 'unreadable: sdc; prefail: nvme0')], 'open', []),
+    (_row('smart_health', 'warning', 'unreadable: sdc; prefail: nvme0'),
+     [_prev('smart_health', 'warning', 'prefail: nvme0')], 'alert', ['unreadable: sdc']),
+    # SMART row stored before PR 162 ("sda", failing): the same failing disk now is not new
+    (_row('smart_health', 'critical', 'failing: sda'), [_prev('smart_health', 'critical', 'sda')], 'open', []),
+    # ZFS: same pool, worse state is a new item
+    (_row('zfs_pool', 'critical', 'tank:FAULTED'), [_prev('zfs_pool', 'critical', 'rpool:FAULTED tank:DEGRADED')],
+     'alert', ['tank:FAULTED']),
+    # OOM: a process not killed last run is new; the count is not
+    (_row('oom_kills', 'critical', '3 OOM kills — processes: java'),
+     [_prev('oom_kills', 'critical', '1 OOM kills — processes: java')], 'open', []),
+    (_row('oom_kills', 'critical', '2 OOM kills — processes: java, node'),
+     [_prev('oom_kills', 'critical', '1 OOM kills — processes: java')], 'alert', ['node']),
+    # journal_errors keeps its status key
+    (_row('journal_errors', 'warning', '9 journal errors since last check'),
+     [_prev('journal_errors', 'warning', '6 journal errors since last check')], 'open', []),
     # docker: the same container changing state is not new
     (_row('docker_health', 'critical', '1 not running: web (exited)'),
      [_prev('docker_health', 'critical', '1 not running: web (missing)')], 'open', []),
@@ -244,3 +281,104 @@ def test_round_trip_play1_rows():
     assert p3['action'] == 'open'
     p4, _ = run(['udmp', 'unvr'], s3)
     assert (p4['action'], p4['new_items']) == ('alert', ['unvr'])
+
+
+# ── Play 2 rows as the real check files build them (PR 162 formats) ───────────
+# The set_fact tasks of a check's block run in order with Ansible's templar on a given probe output (the shell task
+# itself is covered by tests/test_health_probes.py), so the detail parsed here is the one the check writes.
+
+def _check_row(path, raw_name, stdout, rc=0, extra=None):
+    variables = {'host_health_issues': [], 'health_oom_kills_max': 1, 'health_journal_errors_max': 5}
+    variables.update(extra or {})
+    variables[raw_name] = {'stdout': stdout, 'stdout_lines': stdout.splitlines(), 'rc': rc, 'stderr': ''}
+    block = yaml.safe_load((ROOT / path).read_text())[0]['block']
+    for task in block:
+        facts = task.get('ansible.builtin.set_fact')
+        if facts is None:
+            continue
+        templates = {k: v for k, v in (task.get('vars') or {}).items()}
+        for k, v in facts.items():
+            value = render(v, variables, templates) if isinstance(v, str) else v
+            # a fact is plain data afterwards (strings stay strings, as set_fact stores them)
+            variables[k] = value.strip() if isinstance(value, str) else json.loads(json.dumps(value))
+    rows = variables['host_health_issues']
+    assert len(rows) == 1
+    return rows[0]
+
+
+SMART_OUT = {
+    'prefail': 'dev|sda|prefail|16\ndev|nvme0|ok|0\nend|2',
+    'failing': 'dev|sda|failing|8\ndev|nvme0|ok|0\nend|2',
+    'mixed': 'dev|sda|failing|8\ndev|sdb|failing|8\ndev|sdc|unreadable|2\ndev|nvme0|prefail|32\nend|4',
+    'mixed_same': 'dev|nvme0|prefail|32\ndev|sdc|unreadable|2\ndev|sdb|failing|8\ndev|sda|failing|8\nend|4',
+    'ok': 'dev|sda|ok|0\nend|1',
+}
+
+
+def _smart(name):
+    return _check_row('tasks/health/15_smart_health.yaml', '_smart_raw', SMART_OUT[name])
+
+
+def test_smart_rows_from_the_task_file():
+    mixed = _smart('mixed')
+    assert (mixed['status'], mixed['detail']) == ('critical', 'failing: sda sdb; unreadable: sdc; prefail: nvme0')
+    assert health.health_items(mixed['detail'], 'smart_health') == [
+        'failing: sda', 'failing: sdb', 'prefail: nvme0', 'unreadable: sdc']
+
+    def plan(row, before):
+        return _plan(row, [_prev('smart_health', before['status'], before['detail'])])
+
+    prefail, failing = _smart('prefail'), _smart('failing')
+    assert prefail['status'] == 'warning'
+    assert (plan(failing, prefail)['action'], plan(failing, prefail)['new_items']) == ('alert', ['failing: sda'])
+    assert plan(_smart('mixed_same'), mixed)['action'] == 'open'          # same set, other order
+    assert _plan(mixed, [_prev('smart_health', 'critical', 'sda sdb')])['new_items'] == [   # pre-162 row
+        'prefail: nvme0', 'unreadable: sdc']
+    assert _smart('ok')['status'] == 'ok'
+
+
+def _zfs(listing, xerr=()):
+    out = ''.join('pool|%s|%s\n' % p for p in listing) + ''.join('xerr|%s\n' % x for x in xerr) + 'end'
+    return _check_row('tasks/health/24_zfs_pool.yaml', '_zfs_pool_raw', out)
+
+
+def test_zfs_rows_from_the_task_file():
+    row = _zfs([('rpool', 'FAULTED'), ('tank', 'DEGRADED'), ('data', 'ONLINE'), ('ok', 'ONLINE')], xerr=['data'])
+    assert (row['status'], row['detail']) == ('critical', 'rpool:FAULTED tank:DEGRADED data:ONLINE(errors)')
+    assert health.health_items(row['detail'], 'zfs_pool') == ['data:ONLINE(errors)', 'rpool:FAULTED', 'tank:DEGRADED']
+    # a pre-162 row of the same pools reads as the same items
+    old = _prev('zfs_pool', 'critical', 'rpool:FAULTED tank:DEGRADED')
+    assert _plan(_zfs([('rpool', 'FAULTED'), ('tank', 'DEGRADED')]), [old])['action'] == 'open'
+    # the same pool getting worse is new
+    worse = _plan(_zfs([('rpool', 'FAULTED'), ('tank', 'FAULTED')]), [old])
+    assert (worse['action'], worse['new_items']) == ('alert', ['tank:FAULTED'])
+
+
+def _btrfs(last, rc=0):
+    return _check_row('tasks/health/25_btrfs_health.yaml', '_btrfs_raw', last, rc)
+
+
+def test_btrfs_rows_from_the_task_file():
+    one = _btrfs('errors|/data: 1 error counters; ')
+    two = _btrfs('errors|/data: 4 error counters; /: 1 error counters; ')
+    assert health.health_items(one['detail'], 'btrfs_health') == ['/data']
+    assert health.health_items(two['detail'], 'btrfs_health') == ['/', '/data']
+    p = _plan(two, [_prev('btrfs_health', one['status'], one['detail'])])
+    assert (p['action'], p['new_items']) == ('alert', ['/'])
+    unreadable = _btrfs('unreadable|/ /data ')
+    assert health.health_items(unreadable['detail'], 'btrfs_health') == [
+        'device stats unreadable: /', 'device stats unreadable: /data']
+
+
+def _oom(procs):
+    out = 'count|%d\n' % len(procs) + ''.join('proc|%s\n' % p for p in procs)
+    return _check_row('tasks/health/13_oom_kills.yaml', '_oom_raw', out)
+
+
+def test_oom_rows_from_the_task_file():
+    java, both = _oom(['java']), _oom(['java', 'node'])
+    assert both['detail'] == '2 OOM kills — processes: java, node'
+    p = _plan(both, [_prev('oom_kills', java['status'], java['detail'])])
+    assert (p['action'], p['new_items']) == ('alert', ['node'])
+    again = _plan(_oom(['java', 'java']), [_prev('oom_kills', java['status'], java['detail'])])
+    assert again['action'] == 'open'
