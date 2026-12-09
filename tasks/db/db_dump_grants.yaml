@@ -2,6 +2,13 @@
 # Dump MariaDB user accounts and grants to a standalone SQL file.
 # Produces a file that can be sourced with: mysql -u root -p < grants.sql
 #
+# Same safety as db_dump.yaml: bash with pipefail, written to <dest>.partial, gzip -t, then moved into place,
+# so a failed run never replaces the previous grants file. Every mysql call inside the container must succeed:
+# the user list query and each SHOW GRANTS (errors are no longer sent to /dev/null).
+# Roles (mysql.user rows with an empty host) are skipped: SHOW GRANTS FOR role@'' is not valid for a role, and the
+# old 2>/dev/null dropped those rows silently. No size floor: a server with no users besides root legitimately
+# produces an empty file.
+#
 # Expects:
 #   _db_container  — MariaDB container name
 #   _db_username   — DB admin user (typically root)
@@ -13,18 +20,30 @@
 
 - name: "Dump MariaDB grants"
   ansible.builtin.shell: |
+    set -eo pipefail
     {{ _gz_detect }}
+    dest={{ _db_dest_file | quote }}
+    tmp="$dest.partial"
+    rm -f "$tmp"
+    trap 'rm -f "$tmp"' EXIT
     docker exec -e MYSQL_PWD="$DB_PASSWORD" {{ _db_container }} sh -c '
-      mysql --skip-column-names -u {{ _db_username }} -e "
+      stmts=$(mysql --skip-column-names -u {{ _db_username }} -e "
         SELECT DISTINCT CONCAT(
           \"SHOW GRANTS FOR \", QUOTE(user), \"@\", QUOTE(host), \";\"
         ) FROM mysql.user
-        WHERE user NOT IN (\"root\", \"mariadb.sys\", \"\")
-      " | while IFS= read -r stmt; do
-        mysql --skip-column-names -u {{ _db_username }} -e "$stmt" 2>/dev/null \
-          | sed "s/$/;/"
+        WHERE user NOT IN (\"root\", \"mariadb.sys\", \"\") AND host <> \"\"
+      ") || exit 1
+      printf "%s\n" "$stmts" | while IFS= read -r stmt; do
+        [ -n "$stmt" ] || continue
+        out=$(mysql --skip-column-names -u {{ _db_username }} -e "$stmt") || exit 1
+        printf "%s\n" "$out" | sed "s/$/;/"
       done
-    ' | $_gz -1 > {{ _db_dest_file }}
+    ' | $_gz -1 > "$tmp"
+    $_gz -t "$tmp"
+    mv -f "$tmp" "$dest"
+    trap - EXIT
+  args:
+    executable: /bin/bash
   environment:
     DB_PASSWORD: "{{ _db_password | default('') }}"
   register: _db_grant_dump_result

@@ -3,20 +3,37 @@
 # Called in a loop from rollback_docker.yaml with loop_var: _db_dep.
 # _db_dep is a dict2items entry from app_definitions: {key: app_name, value: {stack, db_stack, db_config, db_names}}.
 #
+# Picks, per database, the newest dump taken BEFORE the app stack's rollback snapshot
+# (tasks/restore/resolve_rollback_cutoff.yaml): a dump from after the update was already migrated by the new
+# version. Fails if a database has none.
+#
 # Required (from caller scope):
 #   _db_dep            — app_definitions entry (key=app_name, value={db_stack, db_config, db_names})
 #   backup_base_dir    — controller-side backup root
 #   backup_tmp_dir     — temp directory on target host
+# Appends to: _rollback_backups_used (list of "<file> (<age>)" strings for the notification)
 
 - name: Load DB config for {{ _db_dep.key }}
   ansible.builtin.include_vars:
     file: "vars/configs/{{ _db_dep.value.db_config }}.yaml"
     name: _rb_db_vars
 
-- name: Find DB backup files for {{ _db_dep.key }}
-  ansible.builtin.shell: >
-    ls -t {{ backup_base_dir }}/{{ _db_dep.value.db_stack }}/backup_{{ item }}_{{ restore_date | default('') }}*.{{ _rb_db_vars.backup_ext | default('sql.gz') }}
-    2>/dev/null | head -1
+- name: Resolve the rollback cutoff for {{ _db_dep.key }}
+  ansible.builtin.include_tasks: tasks/restore/resolve_rollback_cutoff.yaml
+  vars:
+    _rb_cutoff_stack: "{{ _db_dep.value.stack }}"
+
+# Prints three lines per database: path, mtime (epoch), age in seconds. Nothing when no dump predates the snapshot.
+- name: Find newest DB dump older than the snapshot for {{ _db_dep.key }}
+  ansible.builtin.shell: |
+    now=$(date +%s)
+    for f in $(ls -t {{ backup_base_dir }}/{{ _db_dep.value.db_stack }}/backup_{{ item }}_{{ restore_date | default('') }}*.{{ _rb_db_vars.backup_ext | default('sql.gz') }} 2>/dev/null); do
+      m=$(stat -c %Y "$f")
+      if [ "$m" -lt {{ _rb_snapshot_epoch | int }} ]; then
+        printf '%s\n%s\n%s\n' "$f" "$m" "$((now - m))"
+        exit 0
+      fi
+    done
   loop: "{{ _db_dep.value.db_names }}"
   register: _rb_db_files
   delegate_to: localhost
@@ -26,16 +43,30 @@
 
 - name: Assert DB backup files exist for {{ _db_dep.key }}
   ansible.builtin.assert:
-    that: _rb_db_files.results[idx].stdout | length > 0
-    fail_msg: "No backup found for database {{ item }}"
+    that: _rb_db_files.results[idx].stdout_lines | length == 3
+    fail_msg: >-
+      No dump of database {{ item }} older than the rollback snapshot of stack
+      '{{ _db_dep.value.stack }}' ({{ _rb_snapshot_ts }}). A newer dump was taken after the update.
   loop: "{{ _db_dep.value.db_names }}"
   loop_control:
     index_var: idx
 
+- name: Record the dumps used for {{ _db_dep.key }}
+  ansible.builtin.set_fact:
+    _rollback_backups_used: >-
+      {{ _rollback_backups_used | default([])
+         + [(item.stdout_lines[0] | basename) ~ ' ('
+            ~ ((item.stdout_lines[2] | int) / 86400) | round(1) ~ ' days old, '
+            ~ (((_rb_snapshot_epoch | int) - (item.stdout_lines[1] | int)) / 86400) | round(1)
+            ~ ' days before the update)'] }}
+  loop: "{{ _rb_db_files.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
 - name: Copy DB backup files to target for {{ _db_dep.key }}
   ansible.builtin.copy:
     mode: "0600"
-    src: "{{ _rb_db_files.results[idx].stdout }}"
+    src: "{{ _rb_db_files.results[idx].stdout_lines[0] }}"
     dest: "{{ backup_tmp_dir }}/restore_{{ item }}.{{ _rb_db_vars.backup_ext | default('sql.gz') }}"
   loop: "{{ _db_dep.value.db_names }}"
   loop_control:

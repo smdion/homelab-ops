@@ -53,3 +53,29 @@ def test_db_archive_map_unit():
     }
     assert backup.db_archive_map([]) == {}
     assert backup.db_archive_map([{'item': 'x', 'skipped': True}]) == {}
+
+
+@pytest.mark.parametrize('a,b,same', [
+    ('/b/auth/backup_auth_appdata_2026-12-01.tar.gz', '/b/auth/backup_auth_appdata_2026-11-24.tar.gz', True),
+    ('/b/h/backup_h_appdata_2026-12-01.tar.gz', '/b/h/backup_h_config_2026-12-01.tar.gz', False),
+    ('/b/databases/backup_ledgr_2026-12-01.sql.gz', '/b/databases/backup_ledgrdemo_2026-12-01.sql.gz', False),
+    ('/b/databases/grants_2026-12-01.sql.gz', '/b/databases/grants_2026-11-01.sql.gz', True),
+    ('/b/u/autobackup_9.0.114_20261201_0300_1733000000000.unf',
+     '/b/u/autobackup_9.0.114_20261124_0300_1732400000000.unf', True),
+    ('/b/x/backup_a_2026-12-01.tar.gz', '/b/y/backup_a_2026-12-01.tar.gz', False),       # other directory
+])
+def test_backup_retention_group(a, b, same):
+    assert (backup.backup_retention_group(a) == backup.backup_retention_group(b)) is same
+
+
+def test_backup_prune_candidates_keeps_newest_per_group():
+    def f(path, mtime):
+        return {'path': path, 'mtime': mtime}
+    active = [f('/b/s/backup_s_2026-12-%02d.tar.gz' % d, d) for d in range(1, 9)]       # mtime = day
+    stopped = [f('/b/old/backup_old_2026-01-%02d.tar.gz' % d, -100 + d) for d in range(1, 7)]
+    old = [x for x in active if x['mtime'] <= 4] + stopped                                 # past the age limit
+    prune = backup.backup_prune_candidates(old, active + stopped, 4)
+    assert [x['path'] for x in prune] == [x['path'] for x in active if x['mtime'] <= 4] + [
+        '/b/old/backup_old_2026-01-01.tar.gz', '/b/old/backup_old_2026-01-02.tar.gz']
+    assert backup.backup_prune_candidates(old, active + stopped, 0) == old
+    assert backup.backup_prune_candidates([], active, 4) == []

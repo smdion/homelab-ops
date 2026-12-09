@@ -14,6 +14,11 @@
 #   app=<name>    — verify a single app's stack archive, resolves via app_definitions (docker_stacks only)
 #   role=<name>   — verify all stacks in a role (docker_stacks only)
 #
+# Options:
+#   verify_max_age_days=<n> — fail any verified archive / dump older than n days (default 8: every backup is weekly)
+#
+# A database verify fails when the restored copy has zero tables.
+#
 # Usage:
 #   ansible-playbook verify_backups.yaml -e hosts_variable=db_primary_postgres
 #   ansible-playbook verify_backups.yaml -e hosts_variable=proxmox
@@ -175,7 +180,9 @@
                   'db_name': db_names[_idx],
                   'source_file': _db_backup_files.results[_idx].stdout | basename,
                   'table_count': _db_count_results['_restore_test_' + db_names[_idx]] | default('0'),
-                  'status': 'success'
+                  'status': ('failed'
+                             if (_db_count_results['_restore_test_' + db_names[_idx]] | default('0') | int) == 0
+                             else 'success')
                 }]
               }}
           loop: "{{ range(0, db_names | length) | list }}"
@@ -247,7 +254,8 @@
           register: _stack_tar_extract
           delegate_to: localhost
           become: false
-          failed_when: item.rc is defined and item.rc != 0 and 'Cannot hard link' not in (item.stderr | default(''))
+          # In a loop, the registered name is the current item result here (item is the ls result, rc 0)
+          failed_when: _stack_tar_extract.rc != 0 and 'Cannot hard link' not in (_stack_tar_extract.stderr | default(''))
           when:
             - inventory_hostname in groups["docker_stacks"] | default([])
             - not (_is_db_verify | bool)
@@ -381,9 +389,10 @@
           register: _amp_tar_extract
           delegate_to: localhost
           become: false
+          # In a loop, the registered name is the current item result here (item is the ls result, rc 0)
           failed_when: >-
-            item.rc is defined and item.rc != 0
-            and 'Cannot hard link' not in (item.stderr | default(''))
+            _amp_tar_extract.rc != 0
+            and 'Cannot hard link' not in (_amp_tar_extract.stderr | default(''))
           when:
             - inventory_hostname in groups["amp"] | default([])
             - not (_is_db_verify | bool)
@@ -434,8 +443,11 @@
             - not ansible_check_mode
 
         # ===== MONOLITHIC CONFIG VERIFICATION (non-docker_stacks hosts) =====
+        # Glob by subtype: several configs share /backup/<host>/ (docker_run Appdata and unraid_os Config on unRAID)
         - name: Find latest config backup on controller
-          ansible.builtin.shell: ls -t {{ backup_base_dir }}/{{ inventory_hostname }}/backup_*.tar.gz 2>/dev/null | head -1
+          ansible.builtin.shell: >-
+            ls -t {{ backup_base_dir }}/{{ inventory_hostname }}/backup_{{ _backup_id | default(inventory_hostname) }}_{{ backup_subtype | lower }}_*.tar.gz
+            2>/dev/null | head -1
           register: _config_backup_file
           delegate_to: localhost
           become: false
@@ -570,7 +582,50 @@
             - inventory_hostname not in groups["docker_stacks"] | default([])
             - not ansible_check_mode
 
-        - name: Set verify failed if any archive had zero files
+        # ===== AGE CHECK (every verified archive / dump) =====
+        # A verify that passes on an old archive hides a backup job that stopped producing new ones.
+        - name: Collect verified backup paths for the age check
+          ansible.builtin.set_fact:
+            _verify_paths: >-
+              {{ ((_db_backup_files.results | default([]))
+                  + (_valid_stack_archives | default([]))
+                  + (_valid_amp_archives | default([])))
+                 | selectattr('stdout', 'defined') | map(attribute='stdout') | select | list
+                 + ([_config_backup_file.stdout] if (_config_backup_file.stdout | default('')) | length > 0 else []) }}
+          when: not ansible_check_mode
+
+        - name: Find backups older than the age limit — days {{ verify_max_age_days | default(8) }}
+          ansible.builtin.command:
+            argv: "{{ ['find'] + _verify_paths + ['-maxdepth', '0', '-mmin', '+' ~ ((verify_max_age_days | default(8) | int) * 1440)] }}"
+          register: _verify_stale
+          delegate_to: localhost
+          become: false
+          changed_when: false
+          check_mode: false
+          when:
+            - not ansible_check_mode
+            - _verify_paths | length > 0
+
+        - name: Mark stale backups as failed
+          ansible.builtin.set_fact:
+            _verify_aged: >-
+              {{ _verify_aged | default([])
+                 + [item | combine({'status': 'failed', 'stale': true})
+                    if item.source_file in (_verify_stale.stdout_lines | default([]) | map('basename') | list)
+                    else item] }}
+          loop: "{{ combined_results }}"
+          loop_control:
+            label: "{{ item.db_name }}"
+          when: not ansible_check_mode
+
+        - name: Apply age check to verification results
+          ansible.builtin.set_fact:
+            combined_results: "{{ _verify_aged | default([]) }}"
+          when:
+            - not ansible_check_mode
+            - combined_results | length > 0
+
+        - name: Set verify failed if any archive had zero files, zero tables or was too old
           ansible.builtin.set_fact:
             verify_failed: true
           when: combined_results | selectattr('status', 'eq', 'failed') | list | length > 0
@@ -629,7 +684,8 @@
             _verify_discord_fields: >-
               {{ (_verify_discord_fields | default([])) +
                  [{'name': ('❌ ' if item.status == 'failed' else '✅ ') + item.db_name,
-                   'value': 'FAILED' if item.status == 'failed' else (item.table_count | string + ' ' + ('tables' if is_postgres | default(false) | bool or is_mariadb | default(false) | bool else 'files')),
+                   'value': ('STALE (older than ' ~ (verify_max_age_days | default(8)) ~ ' days)' if item.stale | default(false)
+                             else 'FAILED') if item.status == 'failed' else (item.table_count | string + ' ' + ('tables' if is_postgres | default(false) | bool or is_mariadb | default(false) | bool else 'files')),
                    'inline': true}] }}
           loop: "{{ combined_results }}"
           when: combined_results | length > 0
@@ -669,7 +725,10 @@
             restore_subtype: "{{ backup_subtype }}"
             restore_operation: "verify"
             restore_status: "{{ 'failed' if verify_failed or _verify_result.status == 'failed' else 'success' }}"
-            restore_detail: "{{ _verify_result.table_count }} {{ 'tables' if _is_db_verify | bool else 'files' }} verified"
+            restore_detail: >-
+              {{ _verify_result.table_count }} {{ 'tables' if _is_db_verify | bool else 'files' }} verified{{
+                 (', archive older than ' ~ (verify_max_age_days | default(8)) ~ ' days')
+                 if _verify_result.stale | default(false) else '' }}
 
         - name: Log unhandled failure to restores table
           ansible.builtin.include_tasks: tasks/restore/log_restore.yaml

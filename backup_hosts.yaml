@@ -762,6 +762,8 @@
         - name: Run combined database backups (all groups)
           when: _should_run_combined_db | bool
           block:
+            # Each group rescues its own failure (recorded as failed rows + _combined_db_failed) so one
+            # unreachable DB host does not stop the other groups.
             - name: Back up all database groups
               ansible.builtin.include_tasks: tasks/backup/backup_combined_db_group.yaml
               loop: "{{ combined_db_configs }}"
@@ -772,6 +774,13 @@
             - name: Set combined DB backup failed flag (rescue)
               ansible.builtin.set_fact:
                 _combined_db_failed: true
+
+        - name: Set combined DB failed flag from the results
+          ansible.builtin.set_fact:
+            _combined_db_failed: >-
+              {{ (_combined_db_failed | default(false) | bool)
+                 or (_db_combined_results | default([]) | selectattr('backup_rc', 'ne', 0) | list | length > 0) }}
+          when: _should_run_combined_db | default(false) | bool
 
         # ===== REPORTING (per-stack) =====
         - name: Build per-stack notification fields for backup results
@@ -881,11 +890,11 @@
             discord_operation: "Backup"
             discord_author: "Databases"
             discord_status: >-
-              {{ 'successful' if (_db_combined_results | selectattr('backup_rc', 'ne', 0) | list | length == 0)
+              {{ 'successful' if not (_combined_db_failed | default(false) | bool)
                  else ('failed' if (_db_combined_results | selectattr('backup_rc', 'eq', 0) | list | length == 0)
                        else 'partial') }}
             discord_color: >-
-              {{ discord_color_success if (_db_combined_results | selectattr('backup_rc', 'ne', 0) | list | length == 0)
+              {{ discord_color_success if not (_combined_db_failed | default(false) | bool)
                  else (discord_color_failure if (_db_combined_results | selectattr('backup_rc', 'eq', 0) | list | length == 0)
                        else discord_color_warning) }}
             discord_url: "https://sql.{{ vault_domain_ext }}"
@@ -969,6 +978,9 @@
             log_file_name: "{{ ('FAILED_' if _db_result.backup_rc != 0 else '') + _db_result.file_name }}"
             log_file_size: "{{ (_db_result.file_size / 1024 / 1024) | round(2) if _db_result.backup_rc == 0 else 0 }}"
             log_backup_level: "db"
+            # the DB config values, recorded per row (the configs are no longer loaded into play scope)
+            backup_type: "{{ _db_result.backup_type | default('Servers', true) }}"  # every db_* config says Servers
+            backup_subtype: "{{ _db_result.backup_subtype | default('Database', true) }}"
           when: _db_combined_results | default([]) | length > 0
 
         # ===== CLEANUP RUN-SCOPED TEMP DIRECTORY =====
@@ -988,5 +1000,7 @@
 
         - name: Fail play if backup failed
           ansible.builtin.fail:
-            msg: "Backup failed — see notification for details"
-          when: backup_failed
+            msg: >-
+              Backup failed{{ ' (combined database backup)' if (_combined_db_failed | default(false) | bool) else '' }}
+              — see notification for details
+          when: (backup_failed | bool) or (_combined_db_failed | default(false) | bool)
