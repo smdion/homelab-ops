@@ -6,14 +6,19 @@
 #
 # Optional extra vars:
 #   action=status|change|decrypt|encrypt|validate  — vault operation (default: status)
-#   vault_pass_file=<path>  — path to vault password file (also: ANSIBLE_VAULT_PASSWORD_FILE env var)
+#   vault_pass_file=<path>  — overrides which password file the action itself uses. It cannot unlock the vault on
+#                             its own: group_vars/all/10_secrets.yaml makes every play (this one included) decrypt
+#                             vars/secrets.yaml while loading vars, before any task runs, so a local run with only
+#                             -e vault_pass_file= fails with "Attempting to decrypt but no vault secrets found".
+#                             Set ANSIBLE_VAULT_PASSWORD_FILE instead; the action falls back to it. (Semaphore attaches
+#                             the vault key itself, so its runs are unaffected.)
 #
-# Usage:
-#   ansible-playbook manage_vault.yaml
-#   ansible-playbook manage_vault.yaml -e action=change -e vault_pass_file=~/.vault_pass
-#   ansible-playbook manage_vault.yaml -e action=decrypt -e vault_pass_file=~/.vault_pass
-#   ansible-playbook manage_vault.yaml -e action=encrypt -e vault_pass_file=~/.vault_pass
-#   ansible-playbook manage_vault.yaml -e action=validate -e vault_pass_file=~/.vault_pass
+# Usage (every action, status included, needs the password while the vault is encrypted):
+#   ANSIBLE_VAULT_PASSWORD_FILE=~/.vault_pass ansible-playbook manage_vault.yaml
+#   ANSIBLE_VAULT_PASSWORD_FILE=~/.vault_pass ansible-playbook manage_vault.yaml -e action=change
+#   ANSIBLE_VAULT_PASSWORD_FILE=~/.vault_pass ansible-playbook manage_vault.yaml -e action=decrypt
+#   ANSIBLE_VAULT_PASSWORD_FILE=~/.vault_pass ansible-playbook manage_vault.yaml -e action=encrypt
+#   ANSIBLE_VAULT_PASSWORD_FILE=~/.vault_pass ansible-playbook manage_vault.yaml -e action=validate
 #
 # Interactive commands (not wrapped — use ansible-vault directly):
 #   ansible-vault view vars/secrets.yaml --ask-vault-pass
@@ -63,7 +68,7 @@
         that: _pass_file | length > 0
         fail_msg: >-
           Vault password file required for '{{ action }}' action.
-          Pass -e vault_pass_file=/path or set ANSIBLE_VAULT_PASSWORD_FILE env var.
+          Set the ANSIBLE_VAULT_PASSWORD_FILE env var (or pass -e vault_pass_file=/path alongside it).
         quiet: true
       when: action in ['change', 'decrypt', 'encrypt', 'validate']
 
@@ -136,7 +141,7 @@
       ansible.builtin.debug:
         msg: >-
           Vault is now DECRYPTED — plaintext secrets on disk.
-          Re-encrypt when done: ansible-playbook manage_vault.yaml -e action=encrypt -e vault_pass_file={{ _pass_file }}
+          Re-encrypt when done: ANSIBLE_VAULT_PASSWORD_FILE={{ _pass_file }} ansible-playbook manage_vault.yaml -e action=encrypt
       when: action == 'decrypt'
 
     # ── Action: encrypt ─────────────────────────────────────────────
@@ -150,7 +155,9 @@
 
     - name: Encrypt vault file
       ansible.builtin.command:
-        cmd: ansible-vault encrypt "{{ vault_file }}" --vault-password-file "{{ _pass_file }}"
+        # --encrypt-vault-id: with ANSIBLE_VAULT_PASSWORD_FILE set, the env var and --vault-password-file both load a
+        # "default" vault id, and ansible-vault refuses to pick one to encrypt with unless told.
+        cmd: ansible-vault encrypt "{{ vault_file }}" --vault-password-file "{{ _pass_file }}" --encrypt-vault-id default
       when: action == 'encrypt'
 
     - name: Set vault file permissions
@@ -209,7 +216,7 @@
     - name: "Parse required keys from example (uncommented key: lines)"
       ansible.builtin.set_fact:
         _required_keys: >-
-          {{ (_example_raw.content | b64decode).split('\n')
+          {{ (_example_raw.content | b64decode).splitlines()
              | select('match', '^[a-z_]+:')
              | map('regex_replace', ':.*$', '')
              | list }}
@@ -218,7 +225,7 @@
     - name: "Parse optional keys from example (commented # key: lines)"
       ansible.builtin.set_fact:
         _optional_keys: >-
-          {{ (_example_raw.content | b64decode).split('\n')
+          {{ (_example_raw.content | b64decode).splitlines()
              | select('match', '^# [a-z_]+:')
              | map('regex_replace', '^# ', '')
              | map('regex_replace', ':.*$', '')

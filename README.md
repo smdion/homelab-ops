@@ -137,7 +137,7 @@ ansible-playbook backup_databases.yaml -e hosts_variable=db_primary_postgres
 ansible-playbook update_systems.yaml -e hosts_variable=ubuntu -e config_file=ubuntu_os
 
 # Run health checks
-ansible-playbook maintain_health.yaml -e hosts_variable=semaphore_check
+ansible-playbook maintain_health.yaml
 
 # Deploy stacks to a single role
 ansible-playbook deploy_stacks.yaml -e hosts_variable=docker_stacks -e role=core
@@ -158,11 +158,11 @@ ansible-playbook verify_backups.yaml -e hosts_variable=db_primary_postgres
 | **Restore** | `restore_hosts`, `restore_databases`, `restore_amp`, `restore_app` | `confirm=yes`, `restore_app=`, `stack=` |
 | **Rollback** | `rollback_docker` | `confirm=yes`, `stack=`, `with_backup=yes` |
 | **Update** | `update_systems` | `hosts_variable`, `config_file` |
-| **Health** | `maintain_health`, `check_logging_db` | `hosts_variable=semaphore_check` |
+| **Health** | `maintain_health`, `check_logging_db` | — |
 | **Maintenance** | `maintain_docker`, `maintain_semaphore`, `maintain_logging_db`, `maintain_pve`, `maintain_amp`, `maintain_unifi`, `maintain_guacamole` | `hosts_variable` |
 | **Deploy** | `deploy_stacks`, `deploy_grafana`, `deploy_docs` | `role=`, `stack=` |
 | **Build** | `build_ubuntu`, `bootstrap_amp` | `confirm=yes`, `vm_state=` |
-| **DR/Test** | `dr_rebuild`, `test_restore`, `test_backup_restore` | `confirm=yes`, `role=`, `dr_mode=yes` |
+| **DR/Test** | `dr_rebuild`, `test_backup_restore`, `build_ubuntu` (`role=` runs its restore test) | `confirm=yes`, `role=`, `dr_mode=yes` |
 | **Setup** | `setup_ansible_user`, `setup_pve_vip`, `setup_test_network` | One-time, platform-specific |
 | **Utility** | `manage_vault`, `review_pve`, `cleanup_test_vms`, `reip_vmid` | `action=`, `confirm=yes` |
 
