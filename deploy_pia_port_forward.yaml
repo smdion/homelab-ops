@@ -158,36 +158,21 @@
             color_failure: "{{ discord_color_failure }}"
       no_log: true
 
-    - name: Ensure User Scripts entry directory exists
-      become: true
-      ansible.builtin.file:
-        path: "/boot/config/plugins/user.scripts/scripts/{{ user_scripts_name }}"
-        state: directory
-        mode: "0700"
-
-    - name: Set User Scripts display name
-      become: true
-      ansible.builtin.copy:
-        content: "{{ user_scripts_name }}"
-        dest: "/boot/config/plugins/user.scripts/scripts/{{ user_scripts_name }}/name"
-        mode: "0600"
-
-    # 0600 and not executable, matching the other entries — User Scripts
-    # bash-execs the file content rather than relying on the execute bit.
+    # The entry itself (directory, display name, script; 0600 like the other
+    # entries, no schedule): tasks/host/unraid_user_script.yaml.
     # The tail afterwards surfaces recent history in the plugin's "View Log",
     # which otherwise only ever shows the single latest invocation.
-    - name: Deploy User Scripts wrapper
-      become: true
-      ansible.builtin.copy:
-        content: |
+    - name: Register the pia-port-forward User Scripts entry
+      ansible.builtin.include_tasks: tasks/host/unraid_user_script.yaml
+      vars:
+        _user_script_name: "{{ user_scripts_name }}"
+        _user_script_content: |
           #!/bin/bash
           # Tunnel first: a rotation changes the endpoint, which pia_port_forward.py then follows.
           python3 {{ transmission_appdata_dir }}/scripts/pia_wg_rotate.py
           python3 {{ transmission_appdata_dir }}/scripts/pia_port_forward.py
           echo "--- recent history (last 200 lines) ---"
           tail -n 200 {{ pia_pf_dir }}/pia_pf.log 2>/dev/null
-        dest: "/boot/config/plugins/user.scripts/scripts/{{ user_scripts_name }}/script"
-        mode: "0600"
 
     # Reconcile pass: proves the deploy is functional and repairs any drift
     # between PIA's bind, the UniFi port-group and Transmission's peer-port.
