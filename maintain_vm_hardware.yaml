@@ -39,18 +39,23 @@
 # a vzdump job on the node that covers the CT with that schedule and storage; and, when lxc.firewall_var names a
 # firewall spec, the CT's Proxmox firewall (enable, policies, the rules in order, firewall=1 on each NIC), the
 # datacenter switch that must be on for it to be enforced, and the node firewall the build keeps off. Each CT gets a maintenance row
-# ("LXC Config" / "Drift"): warning with a Discord alert while anything differs (Needs Attention), success once it
-# matches. With hw_apply and its key in hw_vm_names, cores/memory/swap/onboot/hostname/nameserver are written (an LXC
+# ("LXC Config" / "Drift"): warning while anything differs (Needs Attention), success once it matches. With hw_apply and its key in hw_vm_names, cores/memory/swap/onboot/hostname/nameserver are written (an LXC
 # takes them at once; hostname/nameserver at the next start). rootfs, NICs, flags and the backup job stay report-only:
 # the build (template 134) owns the NICs and the backup job, a disk move or resize is a manual decision.
 # VMs (Play 1) get the same coverage: one maintenance row per VM ("VM Hardware" / "Drift", hostname = the VM's
 # inventory host): warning while its hardware or disk flags differ or a change waits for a restart (Needs Attention),
-# success once it matches; each drifting VM gets its own Discord alert (author = its host), which is also the row's
-# detail on Needs Attention.
+# success once it matches.
+#
+# Alerts (both plays) are sent on CHANGE, like maintain_health: a guest gets a Discord alert (author = its host) when
+# its drift is new or its drift lines changed since the last run, and one "successful" message lists the guests that
+# match again. Unchanged drift is not re-sent; it is still written to alert_log, so its Needs Attention row keeps the
+# findings. State = the logging DB (latest maintenance row + latest alert_log row per guest). tasks/pve/drift_alerts.yaml.
+#   vm_hw_alert=always     — send every drifting guest again, changed or not (default: change)
 # Scheduled weekly (Sunday 05:30), report only.
 #
 # Usage:
 #   ansible-playbook maintain_vm_hardware.yaml                                        # report drift for every cluster VM + CT
+#   ansible-playbook maintain_vm_hardware.yaml -e vm_hw_alert=always                  # ...and re-send every drift alert
 #   ansible-playbook maintain_vm_hardware.yaml -e hw_vm_names=amp -e hw_apply=true     # write, restart later
 #   ansible-playbook maintain_vm_hardware.yaml -e hw_vm_names=amp -e hw_apply=true -e hw_restart=true
 #
@@ -66,6 +71,7 @@
     hw_apply: false
     hw_restart: false
     hw_vm_names: []
+    vm_hw_alert: change        # always = re-send unchanged drift too
     maintenance_name: "VM Hardware"
     maintenance_type: "Appliances"
     maintenance_subtype: "Maintenance"
@@ -272,30 +278,21 @@
                                              _hw_disk_re, pve_disk_flags) }}
 
         # Coverage rule: the warning is recorded (maintenance row, Needs Attention), not only sent to Discord.
-        # One alert per drifting VM, authored by the VM's host (as the LXC play does): Needs Attention matches a
-        # maintenance row to its alert on hostname + name + operation, so a combined alert would leave every row
-        # without its detail. The field value is double-quoted so YAML turns \n into a newline.
-        - name: Alert on VM drift
-          ansible.builtin.include_tasks: tasks/common/notify.yaml
-          loop: "{{ _hw_left | selectattr('left') | list }}"
-          loop_control:
-            loop_var: _hw_item
-            label: "{{ _hw_item.name }}"
+        # Alert on change: one Discord alert per VM whose drift is new or changed, one "recovered" message per run;
+        # unchanged drift is recorded in alert_log only (tasks/pve/drift_alerts.yaml). Before the log task below:
+        # the previous run's state is its maintenance rows.
+        - name: Alert on new or changed VM drift
+          ansible.builtin.include_tasks: tasks/pve/drift_alerts.yaml
           vars:
-            discord_name: "{{ maintenance_name }}"
-            discord_operation: "Drift"
-            discord_status: "warning"
-            discord_detail: "VM {{ _hw_item.vmid }} on {{ _hw_item.node }} ({{ _hw_item.status }}) differs from its definition"
-            discord_color: "{{ discord_color_warning }}"
-            discord_author: "{{ _hw_item.host }}"
-            discord_fields:
-              - name: "⚠️ Drift"
-                value: "{{ _hw_item.lines | join('\n') | truncate(1000) }}"
-              - name: "Fix"
-                value: >-
-                  maintain_vm_hardware.yaml -e hw_vm_names={{ _hw_item.name }} -e hw_apply=true
-                  {{ '-e hw_restart=true (restarts the VM: pick the time)' if _hw_item.status == 'running'
-                     else '(it is stopped: the change applies at its next start)' }}
+            _da_items: "{{ _hw_left }}"
+            _da_name: "{{ maintenance_name }}"
+            _da_operation: "Drift"
+            _da_kind: "VM"
+            _da_detail: "VM {{ _drift_item.vmid }} on {{ _drift_item.node }} ({{ _drift_item.status }}) differs from its definition"
+            _da_fix: >-
+              maintain_vm_hardware.yaml -e hw_vm_names={{ _drift_item.name }} -e hw_apply=true
+              {{ '-e hw_restart=true (restarts the VM: pick the time)' if _drift_item.status == 'running'
+                 else '(it is stopped: the change applies at its next start)' }}
 
         - name: Log each VM's drift state
           ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
@@ -334,6 +331,7 @@
   vars:
     hw_apply: false
     hw_vm_names: []
+    vm_hw_alert: change        # always = re-send unchanged drift too
     maintenance_name: "LXC Config"
     maintenance_type: "Servers"
     maintenance_subtype: "Drift"
@@ -500,27 +498,20 @@
             _lxc_left: "{{ _lxc_plan | lxc_config_left(hw_apply | bool) }}"
           no_log: "{{ _no_log }}"
 
-        # Coverage rule: the warning is recorded (maintenance row, Needs Attention), not only sent to Discord
-        - name: Alert on config drift
-          ansible.builtin.include_tasks: tasks/common/notify.yaml
-          loop: "{{ _lxc_left | selectattr('left') | list }}"
-          loop_control:
-            loop_var: _lxc_item
-            label: "{{ _lxc_item.name }}"
+        # Coverage rule: the warning is recorded (maintenance row, Needs Attention), not only sent to Discord.
+        # Alert on change, as in the VM play (tasks/pve/drift_alerts.yaml); before the log task below.
+        - name: Alert on new or changed config drift
+          ansible.builtin.include_tasks: tasks/pve/drift_alerts.yaml
           vars:
-            discord_name: "{{ maintenance_name }}"
-            discord_operation: "{{ maintenance_subtype }}"
-            discord_status: "warning"
-            discord_detail: "CT {{ _lxc_item.vmid }} on {{ _lxc_item.node }} differs from its definition ({{ _lxc_item.left | length }})"
-            discord_color: "{{ discord_color_warning }}"
-            discord_author: "{{ _lxc_item.host }}"
-            discord_fields:
-              - name: "⚠️ Drift"
-                value: "{{ _lxc_item.left | join('\n') | truncate(1000) }}"
-              - name: "Fix"
-                value: >-
-                  maintain_vm_hardware.yaml -e hw_vm_names={{ _lxc_item.name }} -e hw_apply=true
-                  (cores/memory/swap/onboot/hostname/nameserver); NICs, firewall and the backup job: rerun the build; disk: by hand
+            _da_items: "{{ _lxc_left }}"
+            _da_lines_key: "left"
+            _da_name: "{{ maintenance_name }}"
+            _da_operation: "{{ maintenance_subtype }}"
+            _da_kind: "CT"
+            _da_detail: "CT {{ _drift_item.vmid }} on {{ _drift_item.node }} differs from its definition ({{ _drift_item.left | length }})"
+            _da_fix: >-
+              maintain_vm_hardware.yaml -e hw_vm_names={{ _drift_item.name }} -e hw_apply=true
+              (cores/memory/swap/onboot/hostname/nameserver); NICs, firewall and the backup job: rerun the build; disk: by hand
 
         - name: Log each CT's drift state
           ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
