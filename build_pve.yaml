@@ -84,33 +84,8 @@
       when: _apt_upgrade.stdout_lines is defined
 
     # === Ansible user + SSH hardening ===
-    - name: Install sudo
-      ansible.builtin.apt:
-        name: sudo
-        state: present
-
-    - name: Add ansible user
-      ansible.builtin.user:
-        name: ansible
-        comment: ansible
-
-    - name: Add ansible user to sudo group
-      ansible.builtin.user:
-        name: ansible
-        groups: sudo
-        append: true
-
-    - name: Deploy SSH public key for ansible user
-      ansible.posix.authorized_key:
-        user: ansible
-        key: "{{ vault_ansible_user_ssh_pubkey }}"
-        state: present
-
-    - name: Harden SSH and configure passwordless sudo
-      ansible.builtin.include_tasks: tasks/host/ssh_hardening.yaml
-      vars:
-        _ssh_user: ansible
-        _ssh_service_name: sshd
+    - name: Ensure the ansible user (sudo, SSH key, SSH hardening)
+      ansible.builtin.include_tasks: tasks/pve/ansible_user.yaml
 
     # === PVE API token (standalone nodes only) ===
     # A joining node gets the cluster's /etc/pve on join, so a token made here would vanish; the cluster's own token
@@ -337,26 +312,8 @@
               delay: 10
               until: _pvecm_after.rc == 0 and (_pvecm_after.stdout | regex_search('Quorate:\\s+Yes')) is not none
 
-        - name: Install keepalived
-          ansible.builtin.apt:
-            name: keepalived
-            state: present
-            update_cache: true
-
-        - name: Template keepalived config
-          ansible.builtin.template:
-            src: templates/keepalived.conf.j2
-            dest: /etc/keepalived/keepalived.conf
-            owner: root
-            group: root
-            mode: "0640"
-          notify: Restart keepalived
-
-        - name: Enable and start keepalived
-          ansible.builtin.service:
-            name: keepalived
-            state: started
-            enabled: true
+        - name: Install and configure keepalived
+          ansible.builtin.include_tasks: tasks/pve/keepalived.yaml
 
         - name: Reminder — update vault priorities
           ansible.builtin.debug:
