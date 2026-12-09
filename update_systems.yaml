@@ -2,7 +2,8 @@
 # Category: Update
 # Update OS packages, Docker containers, and unRAID plugins.
 # Handles apt upgrade (Ubuntu/Proxmox), PiKVM update, AMP update,
-# Docker Compose pull+recreate, unRAID container updates, and unRAID plugin updates.
+# Docker Compose pull+recreate (a failed docker compose up fails that host), unRAID container updates, and unRAID
+# plugin updates.
 # Saves a rollback snapshot before Docker Compose updates (see rollback_docker.yaml).
 # Sends notification and logs version changes to MariaDB.
 #
@@ -18,7 +19,10 @@
 # Hosts with update_auto_reboot: false (group_vars: pve_standalone, pdm) get their packages upgraded but are NOT
 # rebooted — a Discord "reboot pending" alert is sent on every run until the reboot happens.
 # Reboot-needed = /var/run/reboot-required exists, or a newer kernel than the running one is installed (all Proxmox hosts).
-# Cluster nodes reboot one at a time: HA node-maintenance, Ceph flags, then a wait for HA services to settle; a failure stops the rest.
+# Cluster nodes reboot one at a time: HA node-maintenance, a wait until every running HA service has left the node (a
+# timeout, pve_ha_migrate_timeout_sec default 600, fails the node without rebooting it), Ceph flags, then a wait for HA
+# services to settle; a failed cluster node halts the remaining cluster nodes. Any other failed host is recorded and
+# the run goes on to the next host; the run fails at the end, listing every failed host.
 # Hosts with update_wait_runner_idle: true (group_vars/ledgr_runners.yaml, the Ledgr test runners) are upgraded as Ubuntu
 # hosts but only after tasks/common/wait_runner_idle.yaml finds every test slot idle and claims them; no idle window within the
 # bounded wait = that host is skipped (no upgrade, no reboot) and reported. They are not in the `ubuntu` group, so
@@ -89,116 +93,166 @@
       amp: "ampinstmgr -version | sed -n 's/.*\\(v[0-9]\\+\\.[0-9]\\+\\.[0-9]\\+\\).*/\\1/p'"
   hosts: "{{ hosts_variable }}:!parked"
 
+  # A failing host never fails inside this serial play (that would end the run for every later host): pre-flight
+  # and update failures record _update_host_failed, the host ends, and the last play fails the run listing them.
+  # Cluster nodes are the exception that keeps the stop: once one cluster node failed, every later cluster node is
+  # halted untouched (first pre-task below), so no second node reboots while the first is in an unknown state.
   pre_tasks:
-    # On-demand VMs (inventory group on_demand) are normally stopped: start one for its update. The always: section at
-    # the end of tasks shuts it down again, whether the update worked or not. A VM already running is left running.
-    - name: Start an on-demand VM for its update
-      ansible.builtin.include_tasks:
-        file: tasks/pve/on_demand_power.yaml
-        apply:
-          delegate_to: localhost
-          become: false
-      vars:
-        _od_name: "{{ inventory_hostname_short }}"
-        _od_action: start
-      when: inventory_hostname in groups['on_demand'] | default([])
-
-    - name: Wait for the on-demand VM to answer SSH
-      ansible.builtin.wait_for_connection:
-        delay: 10
-        timeout: "{{ on_demand_boot_timeout_sec | default(300) }}"
-      when: _od_started | default(false) | bool
-
-    - name: Gather facts
-      ansible.builtin.setup:
-        gather_subset: ['!all', 'date_time', 'hardware']
-
-    - name: Put device in RW mode
-      ansible.builtin.raw: rw
+    - name: Halt this cluster node because an earlier cluster node failed
       when:
         - _version_scope == 'os'
-        - inventory_hostname in groups["pikvm"]
-        - not ansible_check_mode
-
-    - name: Assert sufficient disk space for update
-      ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml
-      vars:
-        assert_disk_path: /
-        assert_disk_min_gb: "{{ backup_assert_disk_min_gb | default(2) }}"
-
-    - name: Run standard pre-flight assertions
-      ansible.builtin.include_tasks: tasks/common/pre_task_assertions.yaml
-      vars:
-        pre_assert_config_file: true
-        pre_playbook: "update_systems.yaml"
-
-    - name: Check Proxmox cluster quorum before update
-      when: inventory_hostname in groups['pve'] | default([])
+        - inventory_hostname in groups['pve'] | default([])
+        - groups['pve'] | map('extract', hostvars, '_update_host_failed') | select('defined') | select | list | length > 0
       block:
-        - name: Get cluster quorum status
-          become: true
-          ansible.builtin.shell: pvecm status 2>/dev/null
-          register: _pvecm_pre
-          changed_when: false
-          failed_when: false  # pre-flight probe — node may not be in a cluster
-          check_mode: false
-        - name: Abort if cluster is not quorate
+        - name: Record the halted cluster node
+          ansible.builtin.set_fact:
+            _update_host_failed: true
+            _update_host_failure: >-
+              halted, not touched: an earlier cluster node failed
+              ({% for h in groups['pve'] if h != inventory_hostname and hostvars[h]._update_host_failed | default(false)
+                 and not (hostvars[h]._update_host_failure | default('')).startswith('halted') %}{{ h }}{{ ' ' if not loop.last }}{% endfor %})
+
+        - name: End this cluster node
+          ansible.builtin.meta: end_host
+
+    - block:
+        # On-demand VMs (inventory group on_demand) are normally stopped: start one for its update. The always:
+        # section at the end of tasks (or the rescue below, if a pre-flight step fails) shuts it down again. A VM
+        # already running is left running.
+        - name: Start an on-demand VM for its update
+          ansible.builtin.include_tasks:
+            file: tasks/pve/on_demand_power.yaml
+            apply:
+              delegate_to: localhost
+              become: false
+          vars:
+            _od_name: "{{ inventory_hostname_short }}"
+            _od_action: start
+          when: inventory_hostname in groups['on_demand'] | default([])
+
+        - name: Wait for the on-demand VM to answer SSH
+          ansible.builtin.wait_for_connection:
+            delay: 10
+            timeout: "{{ on_demand_boot_timeout_sec | default(300) }}"
+          when: _od_started | default(false) | bool
+
+        # An unreachable host is not caught by rescue, and serial: 1 would end the whole run on it.
+        - name: Gather facts
+          ansible.builtin.setup:
+            gather_subset: ['!all', 'date_time', 'hardware']
+          ignore_unreachable: true
+          register: _update_facts
+
+        - name: Stop this host when it is unreachable
           ansible.builtin.fail:
-            msg: "PVE cluster is not quorate — aborting update to avoid instability. Run: pvecm status"
-          when: (_pvecm_pre.stdout | regex_search('Quorate:\\s+Yes')) is none
+            msg: "{{ inventory_hostname }} is unreachable: {{ _update_facts.msg | default('') }}"
+          when: _update_facts is unreachable
 
-    - name: Deploy get_push_epoch helper script
-      ansible.builtin.copy:
-        src: files/get_push_epoch.sh
-        dest: /tmp/get_push_epoch.sh
-        mode: "0644"
-      when:
-        - _version_scope == 'docker'
-        - inventory_hostname in groups["docker_stacks"] | default([]) or
-          inventory_hostname in groups["docker_run"] | default([])
-        - update_delay_days | default(0) | int > 0
+        - name: Put device in RW mode
+          ansible.builtin.raw: rw
+          when:
+            - _version_scope == 'os'
+            - inventory_hostname in groups["pikvm"]
+            - not ansible_check_mode
 
-    - name: Deploy pull_with_retry helper script
-      ansible.builtin.copy:
-        src: files/pull_with_retry.sh
-        dest: /tmp/pull_with_retry.sh
-        mode: "0644"
-      when:
-        - _version_scope == 'docker'
-        - inventory_hostname in groups["docker_stacks"] | default([]) or
-          inventory_hostname in groups["docker_run"] | default([])
+        - name: Assert sufficient disk space for update
+          ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml
+          vars:
+            assert_disk_path: /
+            assert_disk_min_gb: "{{ backup_assert_disk_min_gb | default(2) }}"
 
-    - name: Assert unRAID update_container script exists
-      ansible.builtin.stat:
-        path: /usr/local/emhttp/plugins/dynamix.docker.manager/scripts/update_container
-      register: _unraid_update_script
-      when:
-        - _version_scope == 'docker'
-        - inventory_hostname in groups["docker_run"] | default([])
+        - name: Run standard pre-flight assertions
+          ansible.builtin.include_tasks: tasks/common/pre_task_assertions.yaml
+          vars:
+            pre_assert_config_file: true
+            pre_playbook: "update_systems.yaml"
 
-    - name: Fail if update_container script missing
-      ansible.builtin.fail:
-        msg: "unRAID update_container script not found — install the Dynamix Docker Manager plugin"
-      when:
-        - _version_scope == 'docker'
-        - inventory_hostname in groups["docker_run"] | default([])
-        - not (_unraid_update_script.stat.exists | default(false))
+        - name: Check Proxmox cluster quorum before update
+          when: inventory_hostname in groups['pve'] | default([])
+          block:
+            - name: Get cluster quorum status
+              become: true
+              ansible.builtin.shell: pvecm status 2>/dev/null
+              register: _pvecm_pre
+              changed_when: false
+              failed_when: false  # pre-flight probe — node may not be in a cluster
+              check_mode: false
+            - name: Abort if cluster is not quorate
+              ansible.builtin.fail:
+                msg: "PVE cluster is not quorate — aborting update to avoid instability. Run: pvecm status"
+              when: (_pvecm_pre.stdout | regex_search('Quorate:\\s+Yes')) is none
 
-    - name: Assert unRAID plugin command exists
-      ansible.builtin.stat:
-        path: /usr/local/sbin/plugin
-      register: _unraid_plugin_cmd
-      when:
-        - _version_scope == 'plugin'
-        - inventory_hostname in groups["unraid"] | default([])
+        - name: Deploy get_push_epoch helper script
+          ansible.builtin.copy:
+            src: files/get_push_epoch.sh
+            dest: /tmp/get_push_epoch.sh
+            mode: "0644"
+          when:
+            - _version_scope == 'docker'
+            - inventory_hostname in groups["docker_stacks"] | default([]) or
+              inventory_hostname in groups["docker_run"] | default([])
+            - update_delay_days | default(0) | int > 0
 
-    - name: Fail if plugin command missing
-      ansible.builtin.fail:
-        msg: "unRAID plugin command not found at /usr/local/sbin/plugin — expected on unRAID 6.x+"
-      when:
-        - _version_scope == 'plugin'
-        - inventory_hostname in groups["unraid"] | default([])
-        - not (_unraid_plugin_cmd.stat.exists | default(false))
+        - name: Deploy pull_with_retry helper script
+          ansible.builtin.copy:
+            src: files/pull_with_retry.sh
+            dest: /tmp/pull_with_retry.sh
+            mode: "0644"
+          when:
+            - _version_scope == 'docker'
+            - inventory_hostname in groups["docker_stacks"] | default([]) or
+              inventory_hostname in groups["docker_run"] | default([])
+
+        - name: Assert unRAID update_container script exists
+          ansible.builtin.stat:
+            path: /usr/local/emhttp/plugins/dynamix.docker.manager/scripts/update_container
+          register: _unraid_update_script
+          when:
+            - _version_scope == 'docker'
+            - inventory_hostname in groups["docker_run"] | default([])
+
+        - name: Fail if update_container script missing
+          ansible.builtin.fail:
+            msg: "unRAID update_container script not found — install the Dynamix Docker Manager plugin"
+          when:
+            - _version_scope == 'docker'
+            - inventory_hostname in groups["docker_run"] | default([])
+            - not (_unraid_update_script.stat.exists | default(false))
+
+        - name: Assert unRAID plugin command exists
+          ansible.builtin.stat:
+            path: /usr/local/sbin/plugin
+          register: _unraid_plugin_cmd
+          when:
+            - _version_scope == 'plugin'
+            - inventory_hostname in groups["unraid"] | default([])
+
+        - name: Fail if plugin command missing
+          ansible.builtin.fail:
+            msg: "unRAID plugin command not found at /usr/local/sbin/plugin — expected on unRAID 6.x+"
+          when:
+            - _version_scope == 'plugin'
+            - inventory_hostname in groups["unraid"] | default([])
+            - not (_unraid_plugin_cmd.stat.exists | default(false))
+      rescue:
+        - name: Record the pre-flight failure (the run fails at the end; later hosts still update)
+          ansible.builtin.set_fact:
+            _update_host_failed: true
+            _update_host_failure: "pre-flight: {{ ansible_failed_result.msg | default('see log') }}"
+
+        - name: Shut down the on-demand VM again (this run started it)
+          ansible.builtin.include_tasks:
+            file: tasks/pve/on_demand_power.yaml
+            apply:
+              delegate_to: localhost
+              become: false
+          vars:
+            _od_name: "{{ inventory_hostname_short }}"
+            _od_action: stop
+          when: _od_started | default(false) | bool
+
+        - name: End this host
+          ansible.builtin.meta: end_host
 
   tasks:
     - name: Initialize update state
@@ -211,36 +265,28 @@
         docker_update_results: []
         plugin_update_results: []
 
-    - name: Stop before rebooting another cluster node if an earlier one failed
-      ansible.builtin.fail:
-        msg: "An earlier cluster node failed its update (HA settle / reboot); not touching {{ inventory_hostname }} until that is resolved"
-      when:
-        - _version_scope == 'os'
-        - inventory_hostname in groups['pve'] | default([])
-        - groups['pve'] | map('extract', hostvars, 'update_failed') | select('defined') | select | list | length > 0
-
-    # Before anything can reboot the host: a reboot after a changed cloud-init drive must not regenerate SSH host keys.
-    - name: Keep SSH host keys across a new cloud-init instance-id
-      ansible.builtin.include_tasks: tasks/vm/cloud_init_keep_identity.yaml
-      when:
-        - _version_scope == 'os'
-        - _is_ubuntu | bool
-
-    - name: Set the unattended-upgrades policy (never reboots; this playbook owns reboots)
-      ansible.builtin.include_tasks: tasks/host/unattended_upgrades_policy.yaml
-      when:
-        - _version_scope == 'os'
-        - _is_ubuntu | bool
-
-    # Test runners: wait for idle slots and claim them; a runner with no idle window is reported and ended here.
-    - name: Wait for an idle test runner (update_wait_runner_idle hosts)
-      ansible.builtin.include_tasks: tasks/common/wait_runner_idle.yaml
-      when:
-        - _version_scope == 'os'
-        - update_wait_runner_idle | default(false) | bool
-        - not ansible_check_mode
-
     - block:
+        # Before anything can reboot the host: a reboot after a changed cloud-init drive must not regenerate SSH host keys.
+        - name: Keep SSH host keys across a new cloud-init instance-id
+          ansible.builtin.include_tasks: tasks/vm/cloud_init_keep_identity.yaml
+          when:
+            - _version_scope == 'os'
+            - _is_ubuntu | bool
+
+        - name: Set the unattended-upgrades policy (never reboots; this playbook owns reboots)
+          ansible.builtin.include_tasks: tasks/host/unattended_upgrades_policy.yaml
+          when:
+            - _version_scope == 'os'
+            - _is_ubuntu | bool
+
+        # Test runners: wait for idle slots and claim them; a runner with no idle window is reported and ended here.
+        - name: Wait for an idle test runner (update_wait_runner_idle hosts)
+          ansible.builtin.include_tasks: tasks/common/wait_runner_idle.yaml
+          when:
+            - _version_scope == 'os'
+            - update_wait_runner_idle | default(false) | bool
+            - not ansible_check_mode
+
         - name: Get previous version from DB
           vars:
             ansible_python_interpreter: "{{ ansible_playbook_python }}"
@@ -358,22 +404,38 @@
             - _reboot_needed | default(false) | bool
             - _auto_reboot | bool
 
+        # Reboot only once maintenance mode has moved every running HA service off this node and no migration is in
+        # flight (filter_plugins/pve_ha.py reads /cluster/ha/status/current). The old check grepped `ha-manager status`
+        # for "node <host>," which that output never contains, so it passed at once and rebooted mid-migration. A
+        # timeout fails this node before the reboot: the rescue below takes it out of maintenance mode and the
+        # remaining cluster nodes are halted.
         - name: Wait for HA guests to migrate off this node
-          ansible.builtin.shell: |
-            for i in $(seq 1 36); do
-              remaining=$(ha-manager status 2>/dev/null | grep -c "node {{ ansible_facts.hostname }},") || remaining=0
-              [ "$remaining" -eq 0 ] && echo "ALL_MIGRATED" && exit 0
-              sleep 5
-            done
-            echo "TIMEOUT: $(ha-manager status 2>/dev/null | grep 'node {{ ansible_facts.hostname }},')"
-            exit 1
+          ansible.builtin.command: pvesh get /cluster/ha/status/current --output-format json
           register: _ha_migrate_wait
           changed_when: false
+          failed_when: false  # judged by until below; an unreadable status counts as not settled yet
           become: true
+          retries: "{{ ((pve_ha_migrate_timeout_sec | default(600) | int) / 10) | round(0, 'ceil') | int }}"
+          delay: 10
+          until: >-
+            _ha_migrate_wait.rc == 0
+            and (_ha_migrate_wait.stdout | from_json | ha_migration_blockers(ansible_facts.hostname) | length == 0)
           when:
             - _version_scope == 'os'
             - inventory_hostname in groups['pve'] | default([])
             - _pve_maint_enabled is not skipped
+
+        - name: Fail before the reboot when HA guests are still on this node
+          ansible.builtin.fail:
+            msg: >-
+              HA services did not leave {{ ansible_facts.hostname }} within
+              {{ pve_ha_migrate_timeout_sec | default(600) }}s; not rebooting. Still blocking:
+              {{ (_ha_migrate_wait.stdout | from_json | ha_migration_blockers(ansible_facts.hostname) | join(', '))
+                 if (_ha_migrate_wait.rc == 0) else ('pvesh failed: ' ~ (_ha_migrate_wait.stderr | default('') | trim)) }}
+          when:
+            - _ha_migrate_wait is not skipped
+            - _ha_migrate_wait is failed or _ha_migrate_wait.rc != 0
+              or (_ha_migrate_wait.stdout | from_json | ha_migration_blockers(ansible_facts.hostname) | length > 0)
 
         - name: Check if Ceph is available
           ansible.builtin.shell: command -v ceph >/dev/null 2>&1
@@ -663,7 +725,7 @@
             fi
             target_services="{{ (_stack_service_map[item] | default([])) | difference(update_exclude_services | default([])) | join(' ') }}"
             for svc in $target_services; do
-              cid=$(docker compose ps -q "$svc" 2>/dev/null)
+              cid=$(docker compose ps -aq "$svc" 2>/dev/null | head -n1)
               if [ -n "$cid" ]; then
                 iid=$(docker inspect --format {% raw %}'{{.Image}}'{% endraw %} "$cid" | cut -c8-19)
                 echo "${svc}|${iid}" >> "$before_file"
@@ -708,16 +770,21 @@
                 fi
               fi
             done
+            # A failed or timed-out up marks every approved service up_failed; the task after the results fails the host.
+            up_rc=0
             if [ -n "$approved" ]; then
-              timeout 300 docker compose up -d $approved >&2
+              timeout 300 docker compose up -d $approved >&2 || up_rc=$?
+              [ "$up_rc" -ne 0 ] && echo "[update] docker compose up exited $up_rc for:$approved" >&2
             fi
             echo '['
             first=true
             for svc in $target_services; do
-              cid=$(docker compose ps -q "$svc" 2>/dev/null)
+              # -a: a container that exited after the recreate is still listed, with its state
+              cid=$(docker compose ps -aq "$svc" 2>/dev/null | head -n1)
               if [ -n "$cid" ]; then
                 img=$(docker inspect --format {% raw %}'{{.Config.Image}}'{% endraw %} "$cid")
                 new_id=$(docker inspect --format {% raw %}'{{.Image}}'{% endraw %} "$cid" | cut -c8-19)
+                state=$(docker inspect --format {% raw %}'{{.State.Status}}'{% endraw %} "$cid" 2>/dev/null)
                 old_id=$(grep "^${svc}|" "$before_file" | cut -d'|' -f2)
                 version=""
                 for label in "org.opencontainers.image.version" "org.label-schema.version" "version"; do
@@ -732,17 +799,24 @@
                 [ -n "$old_id" ] && [ "$old_id" != "$new_id" ] && updated=true
                 svc_pull_failed=false
                 case " $failed_services " in *" $svc "*) svc_pull_failed=true ;; esac
+                svc_up_failed=false
+                if [ "$up_rc" -ne 0 ]; then
+                  case " $approved " in *" $svc "*) svc_up_failed=true ;; esac
+                fi
                 $first || echo ','
                 first=false
-                printf '{"name":"%s","image":"%s","old_id":"%s","new_id":"%s","tag":"%s","updated":%s,"pull_failed":%s}' \
-                  "$svc" "$img" "$old_id" "$new_id" "$version" "$updated" "$svc_pull_failed"
+                printf '{"name":"%s","image":"%s","old_id":"%s","new_id":"%s","tag":"%s","updated":%s,"pull_failed":%s,"up_failed":%s,"state":"%s"}' \
+                  "$svc" "$img" "$old_id" "$new_id" "$version" "$updated" "$svc_pull_failed" "$svc_up_failed" "${state:-unknown}"
               fi
             done
             echo ']'
+            # rc 3 = the results above are valid but docker compose up failed (judged after the results are kept)
+            [ "$up_rc" -eq 0 ] || exit 3
           args:
             chdir: "{{ stacks_base_path }}/{{ item }}"
           register: _compose_update_stacks
           changed_when: true
+          failed_when: _compose_update_stacks.rc not in [0, 3]
           loop: "{{ stack_assignments[inventory_hostname] | default([]) }}"
           when:
             - _version_scope == 'docker'
@@ -763,6 +837,23 @@
             - _version_scope == 'docker'
             - inventory_hostname in groups["docker_stacks"] | default([])
             - inventory_hostname in (stack_assignments | default({}))
+
+        - name: Fail when docker compose up failed (stack mode)
+          ansible.builtin.fail:
+            msg: >-
+              docker compose up failed in {{ _up_failed_stacks | join(', ') }}
+              (services: {{ docker_update_results | selectattr('up_failed', 'defined') | selectattr('up_failed')
+                            | map(attribute='name') | join(', ') | default('none listed', true) }}; states:
+              {{ docker_update_results | selectattr('up_failed', 'defined') | selectattr('up_failed')
+                 | map(attribute='state') | join(', ') | default('-', true) }})
+          vars:
+            _up_failed_stacks: >-
+              {{ _compose_update_stacks.results | default([]) | selectattr('rc', 'defined')
+                 | selectattr('rc', 'eq', 3) | map(attribute='item') | list }}
+          when:
+            - _version_scope == 'docker'
+            - inventory_hostname in groups["docker_stacks"] | default([])
+            - _up_failed_stacks | length > 0
 
         # A recreated container whose init script failed comes up without what it installs (code-server, 2026-12-09).
         - name: Deploy checks (homelab.deploy_check labels) (stack mode)
@@ -1022,6 +1113,7 @@
         - name: Set update failed flag
           ansible.builtin.set_fact:
             update_failed: true
+            _update_failed_step: "{{ ansible_failed_task.name | default('?') }}: {{ ansible_failed_result.msg | default('see log') | truncate(300) }}"
 
         - name: Best-effort cleanup — unset Ceph flags and disable node maintenance
           ansible.builtin.shell: |
@@ -1215,7 +1307,30 @@
             _od_action: stop
           when: _od_started | default(false) | bool
 
-        - name: Fail play if update failed
-          ansible.builtin.fail:
-            msg: "Update failed — see notification for details"
+        - name: Record the update failure (the run fails at the end; later hosts still update)
+          ansible.builtin.set_fact:
+            _update_host_failed: true
+            _update_host_failure: "{{ _update_failed_step | default('update failed, see notification') }}"
           when: update_failed
+
+# ═══════════════════════════════════════════════════════════════════
+# Result — fail the run if any host failed (each host already notified and logged its own result)
+# ═══════════════════════════════════════════════════════════════════
+# Targets the update hosts, not localhost: a --limit (e.g. one cluster node) would skip a localhost play and let a
+# failed run pass.
+- name: Fail the run if any host failed
+  hosts: "{{ hosts_variable }}:!parked"
+  gather_facts: false
+  tasks:
+    - name: Fail when a host failed its update
+      run_once: true
+      ansible.builtin.fail:
+        msg: "Update failed on {{ _failed_hosts | length }} host(s): {{ _failed_hosts | join(' | ') }}"
+      vars:
+        _failed_hosts: >-
+          {%- set out = [] -%}
+          {%- for h in query('inventory_hostnames', hosts_variable) if hostvars[h]._update_host_failed | default(false) -%}
+            {%- set _ = out.append(h ~ ': ' ~ (hostvars[h]._update_host_failure | default('failed'))) -%}
+          {%- endfor -%}
+          {{ out }}
+      when: _failed_hosts | length > 0
