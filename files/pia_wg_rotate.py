@@ -293,7 +293,7 @@ def build_conf(priv, reg, region_id):
 
 def notify(cfg, status, detail, fields):
     """
-    Post an embed shaped like tasks/notify.yaml's, so this alert looks like every other
+    Post an embed shaped like tasks/common/notify.yaml's, so this alert looks like every other
     Ansible alert: "{name} {operation}" title, "Status — detail" description, host as
     author. Colors and images come from group_vars via config.json "discord".
     fields: (name, value, inline) tuples.

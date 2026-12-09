@@ -1,0 +1,127 @@
+---
+# Wait until a test runner is idle, then claim all its test slots for the update + reboot (update_systems.yaml, hosts
+# with update_wait_runner_idle: true; settings in group_vars/ledgr_runners.yaml).
+#
+# Idle = every <runner_release_dir>/slotN.lock (N = 1..runner_slot_count) can be locked (`flock -n` succeeds) AND
+# <runner_release_dir>/build.pending is absent or older than runner_idle_pending_max_age_min. Polls every
+# runner_idle_poll_sec for up to runner_idle_max_wait_min.
+#
+# Claim: one detached `flock -n slot1 flock -n slot2 ... sleep` chain in its own session holds every slot, so the Ledgr
+# release tools see the runner as full and use the other runner while this one upgrades and reboots. The hold ends at the
+# reboot, at release ("Release the test-slot hold" in the always section of update_systems.yaml), or after
+# runner_idle_hold_max_min at the latest. If a slot is taken between the idle check and the claim, the chain fails as a
+# whole and the wait goes on.
+#
+# Sets:
+#   _runner_idle_claimed  true when the slots are held (the update may proceed)
+#   _runner_idle_detail   human-readable outcome
+# On timeout: Discord warning (tasks/common/notify.yaml style) + a `maintenance` row with status warning (Needs Attention
+# coverage rule), then this host is ended for the run: no upgrade, no reboot. A claimed run logs the same row as
+# success, which clears the item.
+
+- name: Wait for idle test slots, then claim them
+  ansible.builtin.shell: |
+    D="{{ runner_release_dir }}"
+    N={{ runner_slot_count | int }}
+    H="$D/.update-hold.pid"
+    deadline=$(( $(date +%s) + {{ runner_idle_max_wait_min | int }} * 60 ))
+    reason="never checked"
+    while :; do
+      busy=""
+      i=1
+      while [ "$i" -le "$N" ]; do
+        [ -e "$D/slot$i.lock" ] || : > "$D/slot$i.lock"
+        flock -n "$D/slot$i.lock" true || busy="$busy slot$i"
+        i=$((i + 1))
+      done
+      pending=""
+      if [ -e "$D/build.pending" ] && [ -n "$(find "$D/build.pending" -mmin -{{ runner_idle_pending_max_age_min | int }} 2>/dev/null)" ]; then
+        pending="build.pending"
+      fi
+      if [ -z "$busy" ] && [ -z "$pending" ]; then
+        chain=""
+        i=1
+        while [ "$i" -le "$N" ]; do
+          chain="$chain flock -n $D/slot$i.lock"
+          i=$((i + 1))
+        done
+        # setsid gives the chain its own process group, so release can stop every link at once
+        setsid sh -c "echo \$\$ > $H; exec $chain sleep {{ runner_idle_hold_max_min | int * 60 }}" </dev/null >/dev/null 2>&1 &
+        sleep 3
+        held=1
+        i=1
+        while [ "$i" -le "$N" ]; do
+          flock -n "$D/slot$i.lock" true && held=0
+          i=$((i + 1))
+        done
+        pg=$(cat "$H" 2>/dev/null || true)
+        if [ "$held" = 1 ] && [ -n "$pg" ] && kill -0 "$pg" 2>/dev/null; then
+          echo "CLAIMED $pg"
+          exit 0
+        fi
+        # a run took a slot in between: stop what is left of the chain and keep waiting
+        [ -n "$pg" ] && kill -- "-$pg" 2>/dev/null
+        rm -f "$H"
+        reason="a slot was taken while claiming"
+      else
+        reason="busy:${busy:- none} ${pending}"
+      fi
+      if [ "$(date +%s)" -ge "$deadline" ]; then
+        echo "TIMEOUT $reason"
+        exit 0
+      fi
+      sleep {{ runner_idle_poll_sec | int }}
+    done
+  args:
+    executable: /bin/bash
+  become: false
+  register: _runner_idle_wait
+  changed_when: _runner_idle_wait.stdout is search('^CLAIMED', multiline=true)
+  async: "{{ (runner_idle_max_wait_min | int + 5) * 60 }}"
+  poll: 30
+
+- name: Record the idle-gate outcome
+  ansible.builtin.set_fact:
+    _runner_idle_claimed: "{{ _runner_idle_wait.stdout is search('^CLAIMED', multiline=true) }}"
+    _runner_idle_detail: >-
+      {{ ('test slots idle; claimed all ' ~ runner_slot_count ~ ' for the update')
+         if _runner_idle_wait.stdout is search('^CLAIMED', multiline=true)
+         else ('no idle window within ' ~ runner_idle_max_wait_min ~ ' min (last state: '
+               ~ (_runner_idle_wait.stdout_lines | default(['?']) | last | regex_replace('^TIMEOUT ', '')) ~ ')') }}
+
+- name: Show the idle-gate outcome
+  ansible.builtin.debug:
+    msg: "{{ inventory_hostname }}: {{ _runner_idle_detail }}"
+
+- name: Report a skipped runner on Discord
+  ansible.builtin.include_tasks: notify.yaml
+  when: not (_runner_idle_claimed | bool)
+  vars:
+    discord_name: "{{ update_name }}"
+    discord_operation: "Update"
+    discord_status: "partial"
+    discord_detail: "skipped {{ inventory_hostname }}: tests still running"
+    discord_color: "{{ discord_color_warning }}"
+    discord_url: "{{ backup_url | default('') }}"
+    discord_fields:
+      - name: "⚠️ Skipped"
+        value: "{{ _runner_idle_detail }}"
+        inline: false
+      - name: "Detail"
+        value: "No upgrade and no reboot this run. The next scheduled run tries again, or run the template when the runner is idle."
+        inline: false
+
+- name: Log the idle-gate outcome (a warning row keeps a skip on Needs Attention until a run gets through)
+  ansible.builtin.include_tasks: log_mariadb.yaml
+  when: not ansible_check_mode
+  vars:
+    log_table: maintenance
+    log_application: "{{ update_name }}"
+    log_hostname: "{{ inventory_hostname }}"
+    log_type: "Servers"
+    log_subtype: "Update Idle Gate"
+    log_status: "{{ 'success' if _runner_idle_claimed | bool else 'warning' }}"
+
+- name: End this runner for the run (no upgrade, no reboot)
+  ansible.builtin.meta: end_host
+  when: not (_runner_idle_claimed | bool)

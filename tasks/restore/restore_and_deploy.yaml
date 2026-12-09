@@ -1,0 +1,234 @@
+---
+# Shared restore-deploy-verify pipeline for test_restore and dr_rebuild.
+# Extracts appdata, patches SWAG, deploys stacks, restores DBs, and runs health checks.
+#
+# Called inside a block: in the caller's play — caller retains rescue:/always: for
+# notification, logging, and cleanup.
+#
+# Required facts (set by caller's Play 1 on localhost):
+#   hostvars['localhost']._archive_files     — list of appdata archive paths
+#   hostvars['localhost']._stacks            — list of stacks to deploy
+#   hostvars['localhost']._db_archive_map    — dict of db_name -> archive path
+#   hostvars['localhost']._db_postgres_names — list of postgres DB names to restore
+#   hostvars['localhost']._db_mariadb_names  — list of mariadb DB names to restore
+#   hostvars['localhost']._db_postgres_container — postgres container name
+#   hostvars['localhost']._db_mariadb_container  — mariadb container name
+#   hostvars['localhost']._db_postgres_username  — postgres username
+#   hostvars['localhost']._db_mariadb_username   — mariadb username
+#   hostvars['localhost']._vm                    — VM definition dict
+#
+# Optional vars (pass via vars: on include_tasks):
+#   _test_mode — true for test_restore (adjusts deploy/health), false/absent for dr_rebuild
+
+# ===== EXTRACT APPDATA FROM BACKUP =====
+- name: Ensure backup_tmp_dir exists
+  ansible.builtin.file:
+    path: "{{ backup_tmp_dir }}"
+    state: directory
+    mode: '0755'
+  become: true
+
+- name: Compute selective extract path for {{ restore_app | default('') }}
+  ansible.builtin.set_fact:
+    _extract_path: "{{ (src_raw_files[0] | regex_replace('^/', '')) + '/' + ((app_definitions[restore_app] | default({})).appdata_dir | default(restore_app)) }}"
+  when: restore_app | default('') | length > 0
+
+- name: Restore appdata from production backup
+  include_tasks: tasks/restore/restore_appdata.yaml
+  loop: "{{ hostvars['localhost']._archive_files }}"
+  loop_control:
+    loop_var: _current_archive
+  vars:
+    _restore_archive_path: "{{ _current_archive }}"
+    _restore_extract_path: "{{ _extract_path | default('') }}"
+    _restore_app_name: "{{ restore_app | default('') }}"
+
+# ===== DEPLOY DATABASES STACK FIRST =====
+# DB containers must be running and populated before app stacks start,
+# otherwise apps (authentik, seerr, etc.) connect to empty databases.
+- name: Deploy databases stack first
+  include_tasks: tasks/docker/deploy_single_stack.yaml
+  vars:
+    _current_stack: databases
+  when: "'databases' in hostvars['localhost']._stacks"
+
+- name: Reset DB passwords to match vault (restored data may differ)
+  include_tasks: tasks/db/reset_db_auth.yaml
+  vars:
+    _db_mariadb_password: "{{ vault_db_password }}"
+    _db_postgres_password: "{{ vault_docker_postgres_password }}"
+    _db_mariadb_container: "{{ hostvars['localhost']._db_mariadb_container | default('mariadb') }}"
+    _db_postgres_container: "{{ hostvars['localhost']._db_postgres_container | default('postgres') }}"
+  when: "'databases' in hostvars['localhost']._stacks"
+
+# ===== RESTORE SQL DUMPS =====
+- name: Wait for database containers to accept authenticated connections
+  ansible.builtin.shell: |
+    found_any=false
+    for i in $(seq 1 60); do
+      all_ready=true
+      if [ -n "$PG_CONTAINER" ] && docker ps -q --filter "name=$PG_CONTAINER" | grep -q .; then
+        found_any=true
+        docker exec "$PG_CONTAINER" pg_isready -U "$PG_USER" >/dev/null 2>&1 || all_ready=false
+      fi
+      if [ -n "$MARIA_CONTAINER" ] && docker ps -q --filter "name=$MARIA_CONTAINER" | grep -q .; then
+        found_any=true
+        docker exec -e MYSQL_PWD="$DB_PASSWORD" "$MARIA_CONTAINER" mysql -u "$MARIA_USER" -e "SELECT 1" >/dev/null 2>&1 || all_ready=false
+      fi
+      if [ -n "$PG2_CONTAINER" ] && docker ps -q --filter "name=$PG2_CONTAINER" | grep -q .; then
+        found_any=true
+        docker exec "$PG2_CONTAINER" pg_isready -U "$PG2_USER" >/dev/null 2>&1 || all_ready=false
+      fi
+      if $found_any && $all_ready; then
+        echo "ready"
+        exit 0
+      fi
+      sleep 2
+    done
+    echo "timeout — found_any=$found_any"
+    exit 1
+  environment:
+    DB_PASSWORD: "{{ vault_db_password | default('') }}"
+    PG_CONTAINER: "{{ hostvars['localhost']._db_postgres_container | default('') }}"
+    PG_USER: "{{ hostvars['localhost']._db_postgres_username | default('postgres') }}"
+    MARIA_CONTAINER: "{{ hostvars['localhost']._db_mariadb_container | default('') }}"
+    MARIA_USER: "{{ hostvars['localhost']._db_mariadb_username | default('root') }}"
+    PG2_CONTAINER: "{{ hostvars['localhost']._db_secondary_postgres_container | default('') }}"
+    PG2_USER: "{{ hostvars['localhost']._db_secondary_postgres_username | default('postgres') }}"
+  become: true
+  changed_when: false
+  when: hostvars['localhost']._db_archive_map | default({}) | length > 0
+
+- name: Create DB restore staging directory
+  ansible.builtin.file:
+    path: /tmp/db_restore_staging
+    state: directory
+    mode: '0755'
+  become: true
+  when: hostvars['localhost']._db_archive_map | default({}) | length > 0
+
+- name: Copy production DB backup
+  ansible.builtin.synchronize:
+    src: "{{ item.value }}"
+    dest: "/tmp/db_restore_staging/{{ item.value | basename }}"
+    compress: false
+    rsync_opts:
+      - "--timeout={{ rsync_timeout }}"
+      - "--whole-file"
+  become: true
+  ignore_errors: true  # best-effort — cleanup/recovery; primary op tracked separately
+  register: _db_rsync_result
+  loop: "{{ hostvars['localhost']._db_archive_map | default({}) | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  when: hostvars['localhost']._db_archive_map | default({}) | length > 0
+
+- name: "Rsync stalled — copy DB backup via Ansible"
+  ansible.builtin.copy:
+    src: "{{ item.value }}"
+    dest: "/tmp/db_restore_staging/{{ item.value | basename }}"
+    mode: "0644"
+  become: true
+  loop: "{{ hostvars['localhost']._db_archive_map | default({}) | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  when:
+    - hostvars['localhost']._db_archive_map | default({}) | length > 0
+    - _db_rsync_result is failed
+
+- name: Restore postgres database — {{ _db_item }}
+  include_tasks: tasks/db/db_restore.yaml
+  loop: "{{ hostvars['localhost']._db_postgres_names | default([]) }}"
+  loop_control:
+    loop_var: _db_item
+  vars:
+    _db_name: "{{ _db_item }}"
+    _db_container: "{{ hostvars['localhost']._db_postgres_container }}"
+    _db_username: "{{ hostvars['localhost']._db_postgres_username }}"
+    _db_password: "{{ vault_db_password | default('') }}"
+    _db_source_file: "/tmp/db_restore_staging/{{ hostvars['localhost']._db_archive_map[_db_item] | basename }}"
+    _db_is_postgres: true
+    _db_is_mariadb: false
+  when: hostvars['localhost']._db_postgres_names | default([]) | length > 0
+
+- name: Restore mariadb database — {{ _db_item }}
+  include_tasks: tasks/db/db_restore.yaml
+  loop: "{{ hostvars['localhost']._db_mariadb_names | default([]) }}"
+  loop_control:
+    loop_var: _db_item
+  vars:
+    _db_name: "{{ _db_item }}"
+    _db_container: "{{ hostvars['localhost']._db_mariadb_container }}"
+    _db_username: "{{ hostvars['localhost']._db_mariadb_username }}"
+    _db_password: "{{ vault_db_password | default('') }}"
+    _db_source_file: "/tmp/db_restore_staging/{{ hostvars['localhost']._db_archive_map[_db_item] | basename }}"
+    _db_is_postgres: false
+    _db_is_mariadb: true
+  when: hostvars['localhost']._db_mariadb_names | default([]) | length > 0
+
+- name: Restore secondary postgres database — {{ _db_item }}
+  include_tasks: tasks/db/db_restore.yaml
+  loop: "{{ hostvars['localhost']._db_secondary_postgres_names | default([]) }}"
+  loop_control:
+    loop_var: _db_item
+  vars:
+    _db_name: "{{ _db_item }}"
+    _db_container: "{{ hostvars['localhost']._db_secondary_postgres_container }}"
+    _db_username: "{{ hostvars['localhost']._db_secondary_postgres_username }}"
+    _db_password: "{{ vault_db_password | default('') }}"
+    _db_source_file: "/tmp/db_restore_staging/{{ hostvars['localhost']._db_archive_map[_db_item] | basename }}"
+    _db_is_postgres: true
+    _db_is_mariadb: false
+  when: hostvars['localhost']._db_secondary_postgres_names | default([]) | length > 0
+
+- name: Clean up DB restore staging directory
+  ansible.builtin.file:
+    path: /tmp/db_restore_staging
+    state: absent
+  become: true
+  when: hostvars['localhost']._db_archive_map | default({}) | length > 0
+
+# ===== DEPLOY REMAINING STACKS =====
+- name: "Deploy stack — {{ _current_stack }}"
+  include_tasks: tasks/docker/deploy_single_stack.yaml
+  loop: "{{ hostvars['localhost']._stacks | reject('equalto', 'databases') | list }}"
+  loop_control:
+    loop_var: _current_stack
+
+# ===== HEALTH CHECK =====
+- name: Verify container health
+  include_tasks: tasks/docker/verify_docker_health.yaml
+
+# ===== NETWORK VERIFICATION =====
+- name: Verify Docker network connectivity
+  include_tasks: tasks/docker/verify_docker_network.yaml
+  vars:
+    _db_service_names: >-
+      {{ [hostvars['localhost']._db_postgres_container | default(''),
+          hostvars['localhost']._db_mariadb_container | default('')]
+         | select | list }}
+    _db_service_ports: >-
+      {{ {} | combine(
+           {hostvars['localhost']._db_postgres_container: 5432}
+           if hostvars['localhost']._db_postgres_container | default('') | length > 0
+           else {})
+         | combine(
+           {hostvars['localhost']._db_mariadb_container: 3306}
+           if hostvars['localhost']._db_mariadb_container | default('') | length > 0
+           else {}) }}
+
+# ===== NETWORK ISOLATION VERIFICATION =====
+- name: Verify test VLAN isolation from production
+  include_tasks: tasks/vm/verify_network_isolation.yaml
+  vars:
+    _vm: "{{ hostvars['localhost']._vm }}"
+
+# ===== VIP VERIFICATION =====
+- name: Verify VIP is active
+  include_tasks: tasks/docker/verify_vip.yaml
+
+- name: Record success detail
+  ansible.builtin.set_fact:
+    _restore_test_detail: >-
+      {{ restore_app | default('full') }} restore verified
+      — {{ hostvars['localhost']._stacks | join(', ') }} stack(s)

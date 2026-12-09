@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # semaphore_templates_sync — make Semaphore's templates match vars/configs/semaphore_templates.yaml.
-# Run on the controller by tasks/semaphore_templates_sync.yaml (playbook deploy_semaphore_templates.yaml, and
+# Run on the controller by tasks/common/semaphore_templates_sync.yaml (playbook deploy_semaphore_templates.yaml, and
 # maintain_health CHECK 34 in report mode). Design: homelab-docs semaphore/index.md ("Templates are IaC").
 #
 # Semaphore stores templates in its own database, so a template created or edited by hand (UI, CLI, API) is invisible to

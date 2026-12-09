@@ -6,7 +6,7 @@
 # Layers: OS -> Network -> Docker -> Application -> Verification.
 # Basic VMs (no stacks) get OS + Network only; Docker/Application/Verification auto-skipped.
 # Non-VM hosts skip the VM Network/VIP layers, but get their own generic OS layer
-# (tasks/bootstrap_host.yaml — apt repos/packages/routes, all opt-in per host);
+# (tasks/host/bootstrap_host.yaml — apt repos/packages/routes, all opt-in per host);
 # Docker/Application layers apply normally for both.
 #
 # Play 1 (localhost): Validate inputs, look up definition(s), determine scope.
@@ -58,7 +58,7 @@
       when: role is defined
 
     - name: Run standard pre-flight assertions
-      include_tasks: tasks/pre_task_assertions.yaml
+      include_tasks: tasks/common/pre_task_assertions.yaml
       vars:
         pre_playbook: "apply_role.yaml"
         pre_hostname: "{{ controller_fqdn }}"
@@ -80,7 +80,7 @@
                      | map(attribute='key') | list) }}
 
     - name: "Resolve and add target — {{ _current_role }}"
-      include_tasks: tasks/apply_role_resolve.yaml
+      include_tasks: tasks/host/apply_role_resolve.yaml
       loop: "{{ _target_roles }}"
       loop_control:
         loop_var: _current_role
@@ -104,14 +104,14 @@
 
   tasks:
     - name: Resolve Semaphore task URL for notifications
-      include_tasks: tasks/resolve_semaphore_task.yaml
+      include_tasks: tasks/common/resolve_semaphore_task.yaml
 
     - name: Set role for this host
       ansible.builtin.set_fact:
         role: "{{ _target_role }}"
 
     - name: Resolve scope (role injection for unmapped hosts)
-      include_tasks: tasks/resolve_scope.yaml
+      include_tasks: tasks/common/resolve_scope.yaml
 
     - name: Inject VRRP priority for unmapped hosts (test VMs)
       ansible.builtin.set_fact:
@@ -132,7 +132,7 @@
     - block:
         # ===== OS + NETWORK LAYERS =====
         - name: Apply OS + Network layers (bootstrap)
-          include_tasks: tasks/bootstrap_vm.yaml
+          include_tasks: tasks/vm/bootstrap_vm.yaml
           vars:
             _vm: "{{ _target_vm }}"
             _install_docker: "{{ _target_is_docker_vm }}"
@@ -142,7 +142,7 @@
 
         # ===== OS LAYER (non-VM hosts) =====
         - name: Apply host-level OS provisioning (non-VM hosts)
-          include_tasks: tasks/bootstrap_host.yaml
+          include_tasks: tasks/host/bootstrap_host.yaml
           vars:
             _host: "{{ _target_vm }}"
           when:
@@ -160,7 +160,7 @@
 
         # ===== APPLICATION LAYER =====
         - name: "Deploy stack — {{ _current_stack }}"
-          include_tasks: tasks/deploy_single_stack.yaml
+          include_tasks: tasks/docker/deploy_single_stack.yaml
           loop: >-
             {{ [stack] if stack is defined
                else _target_stacks }}
@@ -178,20 +178,20 @@
 
         # ===== VERIFICATION LAYER =====
         - name: Verify container health
-          include_tasks: tasks/verify_docker_health.yaml
+          include_tasks: tasks/docker/verify_docker_health.yaml
           when:
             - _target_is_docker_vm | bool
             - not (skip_verify | default(false) | bool)
 
         - name: Verify Docker network connectivity
-          include_tasks: tasks/verify_docker_network.yaml
+          include_tasks: tasks/docker/verify_docker_network.yaml
           when:
             - _target_is_docker_vm | bool
             - _target_role in vm_definitions
             - not (skip_verify | default(false) | bool)
 
         - name: Verify VIP is active
-          include_tasks: tasks/verify_vip.yaml
+          include_tasks: tasks/docker/verify_vip.yaml
           when:
             - _target_is_vm | bool
             - _target_is_docker_vm | bool
@@ -211,7 +211,7 @@
 
       always:
         - name: Send notification
-          include_tasks: tasks/notify.yaml
+          include_tasks: tasks/common/notify.yaml
           vars:
             discord_name: "{{ maintenance_name }}"
             discord_operation: "Apply Role"
@@ -228,7 +228,7 @@
           when: not ansible_check_mode
 
         - name: Log to MariaDB
-          include_tasks: tasks/log_mariadb.yaml
+          include_tasks: tasks/common/log_mariadb.yaml
           vars:
             log_table: maintenance
             log_application: "{{ maintenance_name }}"
@@ -244,7 +244,7 @@
           when: _apply_failed
 
 # ═══════════════════════════════════════════════════════════════════
-# Monitoring — register / clean up in Beszel + Dozzle (best effort, see tasks/monitoring_hook.yaml)
+# Monitoring — register / clean up in Beszel + Dozzle (best effort, see tasks/monitoring/monitoring_hook.yaml)
 # ═══════════════════════════════════════════════════════════════════
 - name: "Sync monitoring (Beszel + Dozzle)"
   hosts: localhost
@@ -255,7 +255,7 @@
     beszel_hook_prune: false
   tasks:
     - name: Resolve Semaphore task URL for notifications
-      ansible.builtin.include_tasks: tasks/resolve_semaphore_task.yaml
+      ansible.builtin.include_tasks: tasks/common/resolve_semaphore_task.yaml
 
     - name: Register / clean up monitoring
-      ansible.builtin.include_tasks: tasks/monitoring_hook.yaml
+      ansible.builtin.include_tasks: tasks/monitoring/monitoring_hook.yaml

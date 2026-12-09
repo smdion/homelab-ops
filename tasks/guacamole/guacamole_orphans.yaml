@@ -1,0 +1,92 @@
+---
+# Guacamole orphan connections — REPORT ONLY, never deletes or moves anything.
+# Included by maintain_guacamole.yaml right after tasks/guacamole/sync_guacamole_connections.yaml, which leaves the desired
+# connection set (_desired_connections: every definition's guacamole: block plus guacamole_extra_connections).
+#
+# An orphan is a connection in the Guacamole DB whose name is not in the desired set and not in
+# guacamole_unmanaged_connections (vars/configs/guacamole.yaml: hand-made connections the owner keeps, each with a
+# reason). It is what is left behind when a definition or an extra entry goes away without retire_vm.yaml, or a
+# connection made by hand in the UI. Coverage rule (Needs Attention): every run logs a `maintenance` row, application
+# "Guacamole", subtype "Orphans": `warning` plus a Discord warning while orphans exist, `success` when there are none.
+# Removing one stays a deliberate step: retire_vm.yaml for a retired guest, the Guacamole UI, or the existing
+# opt-in `-e remove_unmanaged=yes [-e confirm=yes]` of maintain_guacamole.yaml (allow-listed connections excluded).
+#
+# Expects: _desired_connections, guac_target in the inventory (the sync adds it), _guac_container, _guac_db_user,
+#   _guac_db_name, guacamole_unmanaged_connections (optional), controller_fqdn.
+# Sets: _guac_db_connections [{id, name, group}], _guac_orphans (same shape), _guac_allowed (names)
+
+- name: Assert every allow-listed connection has a reason
+  ansible.builtin.assert:
+    that: (item.name | default('') | string | length > 0) and (item.reason | default('') | string | trim | length > 0)
+    fail_msg: "guacamole_unmanaged_connections entries need a name and a reason: {{ item }}"
+    quiet: true
+  loop: "{{ guacamole_unmanaged_connections | default([]) }}"
+
+- name: Read every connection in the Guacamole DB (read-only)
+  ansible.builtin.shell: >-
+    docker exec -i {{ _guac_container }} psql -U {{ _guac_db_user }}
+    -d {{ _guac_db_name }} -t -A -F'|'
+    -c "SELECT c.connection_id, c.connection_name, COALESCE(g.connection_group_name, '(no group)')
+        FROM guacamole_connection c
+        LEFT JOIN guacamole_connection_group g ON c.parent_id = g.connection_group_id
+        ORDER BY c.connection_name"
+  delegate_to: guac_target
+  register: _guac_db_raw
+  changed_when: false
+  check_mode: false
+
+- name: Find the orphan connections
+  ansible.builtin.set_fact:
+    _guac_allowed: "{{ guacamole_unmanaged_connections | default([]) | map(attribute='name') | list }}"
+    _guac_db_connections: >-
+      {%- set out = [] -%}
+      {%- for line in _guac_db_raw.stdout_lines | default([]) if '|' in line -%}
+        {%- set p = line.split('|') -%}
+        {%- set _ = out.append({'id': p[0] | int, 'name': p[1], 'group': p[2]}) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: Keep the orphans (not desired, not allow-listed)
+  ansible.builtin.set_fact:
+    _guac_orphans: >-
+      {{ _guac_db_connections
+         | rejectattr('name', 'in', _desired_connections | map(attribute='name') | list)
+         | rejectattr('name', 'in', _guac_allowed)
+         | list }}
+
+- name: Report orphan connections
+  ansible.builtin.debug:
+    msg: >-
+      Guacamole: {{ _guac_db_connections | length }} connections in the DB, {{ _desired_connections | length }} desired,
+      {{ _guac_allowed | length }} allow-listed — {{ _guac_orphans | length }} orphan(s){{ ': ' ~ (_guac_orphans
+      | map(attribute='name') | zip(_guac_orphans | map(attribute='group')) | map('join', ' / ') | join(', ')) if _guac_orphans else '' }}
+
+- name: Warn on Discord about orphan connections
+  ansible.builtin.include_tasks: tasks/common/notify.yaml
+  when: _guac_orphans | length > 0
+  vars:
+    discord_name: "Guacamole"
+    discord_operation: "Orphans"
+    discord_status: "warning"
+    discord_detail: "{{ _guac_orphans | length }} connection(s) in Guacamole that no definition or extra entry produces"
+    discord_color: "{{ discord_color_warning }}"
+    discord_author: "{{ controller_fqdn }}"
+    discord_fields:
+      - name: "⚠️ Orphans"
+        value: >-
+          {{ _guac_orphans | map(attribute='name') | zip(_guac_orphans | map(attribute='group'))
+             | map('join', ' / ') | join('\n') | truncate(1000) }}
+      - name: "Fix"
+        value: >-
+          Delete it (Guacamole UI, or retire_vm.yaml for a retired guest), add it back to a definition / guacamole.yaml,
+          or keep it on purpose: guacamole_unmanaged_connections with a reason
+
+- name: Log the orphan check (Needs Attention)
+  ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
+  vars:
+    log_table: maintenance
+    log_application: "Guacamole"
+    log_hostname: "{{ controller_fqdn }}"
+    log_type: "Local"
+    log_subtype: "Orphans"
+    log_status: "{{ 'warning' if _guac_orphans | length > 0 else 'success' }}"

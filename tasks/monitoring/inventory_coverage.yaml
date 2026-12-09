@@ -1,0 +1,89 @@
+---
+# Inventory coverage: does every VM definition say where it lives in inventory.yaml, and is it really there?
+# Shared by tasks/vm/post_build.yaml (end of a build, one VM) and maintain_health.yaml CHECK 36 (every VM).
+#
+# The inventory is vault-encrypted and edited by hand, so a new VM can be built and then never appear in it: no OS
+# updates, no reboot checks, no health checks (the 2026-12-01 audit found the Ledgr runners and iVentoy like that).
+# Each vm_definitions entry declares exactly one of:
+#   inventory_groups: [ubuntu, core]   the inventory groups the VM must be in (a host whose short name is the key)
+#   unmanaged: "<reason>"              deliberately not in the inventory (e.g. never built, normally stopped)
+# host_definitions entries are checked when they opt in with inventory_groups (the bgw-syslog CT: [debian]); they are
+# matched on their vm_hostname short name, since their keys use underscores (bgw_syslog -> bgw-syslog).
+#
+# Findings (one string each):
+#   - neither key, or both, or an empty unmanaged reason
+#   - a listed group that does not exist in the inventory, or that does not contain the VM
+#   - unmanaged, but the VM is in the inventory anyway (stale reason)
+#   - full check only: a host in an OS-managed group (ubuntu, ledgr_runners, docker_stacks, debian) that has no
+#     vm_definitions or host_definitions entry: the inverse, e.g. an inventory line left behind after retire_vm.yaml
+#
+# Expects: vm_definitions loaded; the real inventory (groups). Optional: _ic_names = list of definition keys to check
+# (default: every entry with a vm_id, plus the reverse check); host_definitions (opted-in entries, reverse check);
+# _ic_reverse_groups (default [ubuntu, ledgr_runners, docker_stacks, debian]).
+# Sets: _inv_findings (list of strings), _inv_checked (int)
+
+- name: Check inventory coverage of the VM definitions
+  ansible.builtin.set_fact:
+    _inv_findings: >-
+      {%- set out = [] -%}
+      {%- set inv_short = groups['all'] | map('regex_replace', '[.].*$', '') | list -%}
+      {%- set ns = namespace(n=0) -%}
+      {#- VMs (every vm_definitions entry with a vm_id; matched on the key) plus the host_definitions entries that opt in
+          with inventory_groups (e.g. the bgw-syslog CT; matched on the vm_hostname short name) -#}
+      {%- set entries = [] -%}
+      {%- for name, d in vm_definitions.items() if d is mapping and d.vm_id is defined -%}
+        {%- set _ = entries.append([name, name, d]) -%}
+      {%- endfor -%}
+      {%- for key, d in (host_definitions | default({})).items() if d is mapping and d.inventory_groups is defined -%}
+        {%- set _ = entries.append([key, (d.vm_hostname | default(key, true) | string).split('.')[0], d]) -%}
+      {%- endfor -%}
+      {%- for key, name, d in entries if (_ic_names | default([]) | length == 0 or key in _ic_names) -%}
+        {%- set ns.n = ns.n + 1 -%}
+        {#- on_demand (started for updates) and parked (left alone) exclude each other -#}
+        {%- if (d.parked | default(false) | bool)
+              and ('on_demand' in (d.inventory_groups | default([])) or name in (groups['on_demand'] | default([]) | map('regex_replace', '[.].*$', '') | list)) -%}
+          {%- set _ = out.append(name ~ ': both parked and on_demand (pick one: on_demand = started for its updates, parked = left alone)') -%}
+        {%- endif -%}
+        {%- set has_groups = d.inventory_groups is defined -%}
+        {%- set has_unmanaged = d.unmanaged is defined -%}
+        {%- if has_groups and has_unmanaged -%}
+          {%- set _ = out.append(name ~ ': has both inventory_groups and unmanaged (pick one)') -%}
+        {%- elif not has_groups and not has_unmanaged -%}
+          {%- set _ = out.append(name ~ ': no inventory_groups and no unmanaged reason in vm_definitions') -%}
+        {%- elif has_unmanaged -%}
+          {%- if (d.unmanaged | string | trim | length) == 0 -%}
+            {%- set _ = out.append(name ~ ': unmanaged needs a reason') -%}
+          {%- elif name in inv_short -%}
+            {%- set _ = out.append(name ~ ': marked unmanaged (' ~ d.unmanaged ~ ') but it is in the inventory') -%}
+          {%- endif -%}
+        {%- else -%}
+          {%- if d.inventory_groups is string or (d.inventory_groups | length) == 0 -%}
+            {%- set _ = out.append(name ~ ': inventory_groups must be a non-empty list') -%}
+          {%- else -%}
+            {%- for g in d.inventory_groups -%}
+              {%- if g not in groups -%}
+                {%- set _ = out.append(name ~ ': inventory group ' ~ g ~ ' does not exist') -%}
+              {%- elif name not in (groups[g] | map('regex_replace', '[.].*$', '') | list) -%}
+                {%- set _ = out.append(name ~ ': not in inventory group ' ~ g) -%}
+              {%- endif -%}
+            {%- endfor -%}
+          {%- endif -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {#- Reverse (full check only): a host in an OS-managed group with no definition at all, e.g. left behind by a retire -#}
+      {%- if _ic_names | default([]) | length == 0 -%}
+        {%- set known = (vm_definitions.keys() | list) + ((host_definitions | default({})).keys() | list)
+              + ((host_definitions | default({})).values() | select('mapping') | selectattr('vm_hostname', 'defined')
+                 | map(attribute='vm_hostname') | map('string') | map('regex_replace', '[.].*$', '') | list) -%}
+        {%- for g in _ic_reverse_groups | default(['ubuntu', 'ledgr_runners', 'docker_stacks', 'debian']) if g in groups -%}
+          {%- for h in groups[g] if (h | regex_replace('[.].*$', '')) not in known -%}
+            {%- set _ = out.append((h | regex_replace('[.].*$', '')) ~ ': in inventory group ' ~ g ~ ' but has no vm_definitions or host_definitions entry') -%}
+          {%- endfor -%}
+        {%- endfor -%}
+      {%- endif -%}
+      {{ {'findings': out | unique | list, 'checked': ns.n} | to_json }}
+
+- name: Unpack the inventory coverage result
+  ansible.builtin.set_fact:
+    _inv_checked: "{{ (_inv_findings | from_json).checked if _inv_findings is string else _inv_findings.checked }}"
+    _inv_findings: "{{ (_inv_findings | from_json).findings if _inv_findings is string else _inv_findings.findings }}"

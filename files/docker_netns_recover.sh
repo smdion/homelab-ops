@@ -14,7 +14,7 @@
 # with that error and whose network container is now running, and starts them. Containers that
 # were stopped on purpose never carry that error, so they are left alone.
 #
-# Deployed by deploy_stacks.yaml (tasks/docker_netns_recovery.yaml) to every stack host.
+# Deployed by deploy_stacks.yaml (tasks/docker/docker_netns_recovery.yaml) to every stack host.
 
 RECOVER_TIMEOUT="${RECOVER_TIMEOUT:-300}"
 INTERVAL=5

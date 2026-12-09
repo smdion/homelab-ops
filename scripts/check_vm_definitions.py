@@ -10,7 +10,7 @@ Checks (homelab-docs infrastructure/vmid-scheme.md):
       hex      XXYY = the VMID as 4 hex digits         (900 -> 03:84, 902 -> 03:86)
     MAC_EXCEPTIONS lists the VMs that keep another MAC, each with its reason
   * inventory: each entry has exactly one of inventory_groups (non-empty list) or unmanaged (non-empty reason),
-    the static half of maintain_health CHECK 36 (tasks/inventory_coverage.yaml checks the live inventory)
+    the static half of maintain_health CHECK 36 (tasks/monitoring/inventory_coverage.yaml checks the live inventory)
   * Beszel: every `beszel: { agent: none }` in vm_definitions and host_definitions carries a non-empty reason
   * a definition is not both `parked: true` and in inventory group on_demand (left alone vs started for updates)
   * backup: every VM (and every LXC guest in host_definitions) states its backup decision, like beszel:
@@ -145,7 +145,7 @@ def main():
             problems.extend(_backup_problems(f"vm_definitions.{name}", d))
 
     # Beszel: agent none needs a reason. Parked and on_demand exclude each other (on_demand = started for its updates,
-    # parked = left alone; tasks/parked_hosts.yaml).
+    # parked = left alone; tasks/pve/parked_hosts.yaml).
     for src, defs in (("vm_definitions", vms), ("host_definitions", hosts)):
         for name, d in defs.items():
             b = d.get("beszel") if isinstance(d, dict) else None

@@ -2,7 +2,7 @@
 """Fail if a build/deploy/retire/restore playbook is missing the monitoring hook (Beszel + Dozzle).
 
 Every playbook that creates, changes, retires or restores a host must end with the "Sync monitoring" play
-(tasks/monitoring_hook.yaml), so monitoring is registered and cleaned up as part of the same run. See
+(tasks/monitoring/monitoring_hook.yaml), so monitoring is registered and cleaned up as part of the same run. See
 homelab-docs infrastructure/monitoring.md. A new build_*/deploy_* playbook is covered automatically by the
 glob below; anything else that touches hosts goes in EXTRA. Opting out needs a reason in EXEMPT.
 
@@ -13,15 +13,15 @@ import os
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-HOOK = "tasks/monitoring_hook.yaml"
-# tasks/post_build.yaml runs the hook as its first step, so a playbook ending with it is hooked too.
-POST_BUILD = "tasks/post_build.yaml"
+HOOK = "tasks/monitoring/monitoring_hook.yaml"
+# tasks/vm/post_build.yaml runs the hook as its first step, so a playbook ending with it is hooked too.
+POST_BUILD = "tasks/vm/post_build.yaml"
 GLOBS = ["build_*.yaml", "deploy_*.yaml"]
 EXTRA = ["bootstrap_amp", "apply_role", "dr_rebuild", "reip_vmid", "retire_vm", "cleanup_test_vms",
          "restore_hosts", "restore_app", "restore_databases", "restore_amp"]
 EXEMPT = {
-    "deploy_beszel_monitoring": "it IS the Beszel sync (tasks/beszel_sync.yaml); hooking it would run the sync twice",
-    "deploy_dozzle_hub": "it IS the Dozzle sync (tasks/dozzle_sync.yaml); hooking it would run the sync twice",
+    "deploy_beszel_monitoring": "it IS the Beszel sync (tasks/monitoring/beszel_sync.yaml); hooking it would run the sync twice",
+    "deploy_dozzle_hub": "it IS the Dozzle sync (tasks/monitoring/dozzle_sync.yaml); hooking it would run the sync twice",
 }
 
 

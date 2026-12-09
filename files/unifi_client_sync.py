@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # unifi_client_sync — make the UniFi Network client records (fixed IP + local DNS record) of the IaC VMs match the
-# definitions. Run on the controller by tasks/unifi_client_sync.yaml. Design: homelab-docs runbooks/add-services.md.
+# definitions. Run on the controller by tasks/monitoring/unifi_client_sync.yaml. Design: homelab-docs runbooks/add-services.md.
 #
 # UniFi keys a client by MAC. For every VM with a static vm_mac + vm_ip, the record should carry:
 #   name                      unifi.name, else "Inf-<Title-cased vm_name>" (the live convention: Inf-Amp, Inf-Core+VIP)

@@ -76,18 +76,18 @@
 
   pre_tasks:
     - name: Run standard pre-flight assertions
-      include_tasks: tasks/pre_task_assertions.yaml
+      include_tasks: tasks/common/pre_task_assertions.yaml
       vars:
         pre_playbook: "maintain_vm_hardware.yaml"
         pre_hostname: "{{ controller_fqdn }}"
 
     - name: Resolve PVE API endpoint
-      include_tasks: tasks/resolve_pve_api.yaml
+      include_tasks: tasks/pve/resolve_pve_api.yaml
       vars:
         _pve_target_node: ""
 
     # One API per endpoint: 'cluster' (shared VIP) plus every standalone node, keyed by node name
-    # (_pve_apis from tasks/resolve_pve_api.yaml).
+    # (_pve_apis from tasks/pve/resolve_pve_api.yaml).
     - name: Use the shared endpoint map
       ansible.builtin.set_fact:
         _hw_apis: "{{ _pve_apis }}"
@@ -389,7 +389,7 @@
         # maintenance row to its alert on hostname + name + operation, so a combined alert would leave every row
         # without its detail. The field value is double-quoted so YAML turns \n into a newline.
         - name: Alert on VM drift
-          ansible.builtin.include_tasks: tasks/notify.yaml
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
           loop: "{{ _hw_left | selectattr('left') | list }}"
           loop_control:
             loop_var: _hw_item
@@ -411,7 +411,7 @@
                      else '(it is stopped: the change applies at its next start)' }}
 
         - name: Log each VM's drift state
-          ansible.builtin.include_tasks: tasks/log_mariadb.yaml
+          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
           loop: "{{ _hw_left }}"
           loop_control:
             loop_var: _hw_item
@@ -431,7 +431,7 @@
 
       always:
         - name: Finish (alert on failure, log, fail on failure)
-          ansible.builtin.include_tasks: tasks/maintenance_finish.yaml
+          ansible.builtin.include_tasks: tasks/common/maintenance_finish.yaml
           vars:
             finish_host: "{{ controller_fqdn }}"
             finish_log: "{{ hw_apply | bool }}"
@@ -458,7 +458,7 @@
 
   pre_tasks:
     - name: Run standard pre-flight assertions
-      ansible.builtin.include_tasks: tasks/pre_task_assertions.yaml
+      ansible.builtin.include_tasks: tasks/common/pre_task_assertions.yaml
       vars:
         pre_playbook: "maintain_vm_hardware.yaml"
         pre_hostname: "{{ controller_fqdn }}"
@@ -486,7 +486,7 @@
           loop: "{{ _lxc_defs | map(attribute='value.lxc.config') | unique | list }}"
 
         - name: Resolve the PVE API endpoints
-          ansible.builtin.include_tasks: tasks/resolve_pve_api.yaml
+          ansible.builtin.include_tasks: tasks/pve/resolve_pve_api.yaml
           vars:
             _pve_target_node: ""
 
@@ -706,7 +706,7 @@
 
         # Coverage rule: the warning is recorded (maintenance row, Needs Attention), not only sent to Discord
         - name: Alert on config drift
-          ansible.builtin.include_tasks: tasks/notify.yaml
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
           loop: "{{ _lxc_left | selectattr('left') | list }}"
           loop_control:
             loop_var: _lxc_item
@@ -727,7 +727,7 @@
                   (cores/memory/swap/onboot/hostname/nameserver); NICs, firewall and the backup job: rerun the build; disk: by hand
 
         - name: Log each CT's drift state
-          ansible.builtin.include_tasks: tasks/log_mariadb.yaml
+          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
           loop: "{{ _lxc_left }}"
           loop_control:
             loop_var: _lxc_item
@@ -746,7 +746,7 @@
             maintenance_failed: true
 
         - name: Alert on failure
-          ansible.builtin.include_tasks: tasks/notify.yaml
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
           vars:
             discord_name: "{{ maintenance_name }}"
             discord_operation: "{{ maintenance_subtype }}"

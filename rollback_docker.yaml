@@ -58,11 +58,11 @@
         - stack is not defined
 
     - name: Resolve scope (role injection + stack/role filtering)
-      include_tasks: tasks/resolve_scope.yaml
+      include_tasks: tasks/common/resolve_scope.yaml
 
 
     - name: Run standard pre-flight assertions
-      include_tasks: tasks/pre_task_assertions.yaml
+      include_tasks: tasks/common/pre_task_assertions.yaml
       vars:
         pre_assert_config_file: true
         pre_playbook: "rollback_docker.yaml"
@@ -160,7 +160,7 @@
         # WITH_BACKUP — stop stacks, restore appdata + DBs, then rollback
         # ═══════════════════════════════════════════════════════════════════
         - name: Stop target stacks for backup restore
-          include_tasks: tasks/docker_stop.yaml
+          include_tasks: tasks/docker/docker_stop.yaml
           vars:
             _docker_selective_stacks: "{{ _rollback_target_stacks }}"
           when:
@@ -168,7 +168,7 @@
             - not ansible_check_mode
 
         - name: Find and restore appdata per stack
-          include_tasks: tasks/rollback_restore_stack.yaml
+          include_tasks: tasks/restore/rollback_restore_stack.yaml
           loop: "{{ _rollback_target_stacks }}"
           loop_control:
             loop_var: _rollback_stack
@@ -184,7 +184,7 @@
           when: with_backup | default('') == 'yes'
 
         - name: Start database containers for DB restore
-          include_tasks: tasks/docker_start.yaml
+          include_tasks: tasks/docker/docker_start.yaml
           vars:
             _docker_selective_stacks: ["databases"]
           when:
@@ -194,7 +194,7 @@
             - not ansible_check_mode
 
         - name: Restore auto-detected DB dumps
-          include_tasks: tasks/rollback_restore_dbs.yaml
+          include_tasks: tasks/restore/rollback_restore_dbs.yaml
           loop: "{{ _rollback_db_deps | default([]) }}"
           loop_control:
             loop_var: _db_dep
@@ -206,7 +206,7 @@
         # ═══════════════════════════════════════════════════════════════════
         # IMAGE ROLLBACK — re-tag or pull old images
         # ═══════════════════════════════════════════════════════════════════
-        - include_tasks: tasks/rollback_images.yaml
+        - include_tasks: tasks/docker/rollback_images.yaml
 
         # ═══════════════════════════════════════════════════════════════════
         # RECREATE — bring containers back with old images
@@ -254,7 +254,7 @@
             _rollback_detail: "Error: {{ ansible_failed_result.msg | default('unknown') }}"
 
         - name: Attempt to restart stacks after failure
-          include_tasks: tasks/docker_start.yaml
+          include_tasks: tasks/docker/docker_start.yaml
           vars:
             _docker_selective_stacks: "{{ _rollback_target_stacks }}"
             _docker_ignore_errors: true  # best-effort — safety net to restart stacks in rescue block
@@ -262,7 +262,7 @@
 
       always:
         - name: Send notification
-          include_tasks: tasks/notify.yaml
+          include_tasks: tasks/common/notify.yaml
           vars:
             discord_name: "{{ update_name | default('Docker') }}"
             discord_operation: "Rollback"
@@ -280,7 +280,7 @@
                 value: "{{ _rollback_detail | default('') }}"
 
         - name: Log rollback to MariaDB
-          include_tasks: tasks/log_restore.yaml
+          include_tasks: tasks/restore/log_restore.yaml
           loop: "{{ _rollback_targets }}"
           vars:
             log_hostname: "{{ inventory_hostname }}"

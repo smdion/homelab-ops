@@ -40,19 +40,19 @@
         vm_name: "{{ vm_name | default('test-vm') }}"
 
     - name: Run shared test pre-flight assertions
-      include_tasks: tasks/pre_test_assertions.yaml
+      include_tasks: tasks/vm/pre_test_assertions.yaml
       vars:
         _require_source_host: true
 
     - name: Run standard pre-flight assertions for test_backup_restore
-      include_tasks: tasks/pre_task_assertions.yaml
+      include_tasks: tasks/common/pre_task_assertions.yaml
       vars:
         pre_playbook: "test_backup_restore.yaml"
         pre_hostname: "{{ controller_fqdn }}"
 
   tasks:
     - name: Auto-detect free vm_index for test-vm pool
-      include_tasks: tasks/resolve_test_vm_index.yaml
+      include_tasks: tasks/vm/resolve_test_vm_index.yaml
       when: vm_name == 'test-vm'
 
     - name: Resolve VM configuration from vm_definitions[{{ vm_name }}]
@@ -60,7 +60,7 @@
         _vm: "{{ vm_definitions[vm_name] }}"
 
     - name: Resolve PVE API endpoint for target node
-      include_tasks: tasks/resolve_pve_api.yaml
+      include_tasks: tasks/pve/resolve_pve_api.yaml
       vars:
         _pve_target_node: "{{ _vm.pve_target_node | default('') }}"
 
@@ -141,7 +141,7 @@
 
     # ===== RESOLVE OR PROVISION VM =====
     - name: Resolve or provision test VM
-      include_tasks: tasks/resolve_or_provision_vm.yaml
+      include_tasks: tasks/vm/resolve_or_provision_vm.yaml
       vars:
         _provision_target_group: test_target
 
@@ -170,7 +170,7 @@
       become: false
 
     - name: Bootstrap Ubuntu with security hardening
-      include_tasks: tasks/bootstrap_vm.yaml
+      include_tasks: tasks/vm/bootstrap_vm.yaml
       vars:
         _vm: "{{ hostvars['localhost']._vm }}"
         _install_docker: "{{ hostvars['localhost']._vm.install_docker | default(true) | bool }}"
@@ -244,19 +244,19 @@
 
   tasks:
     - name: Assert sufficient disk space on /tmp (staging)
-      include_tasks: tasks/assert_disk_space.yaml
+      include_tasks: tasks/common/assert_disk_space.yaml
       vars:
         assert_disk_path: /tmp
         assert_disk_min_gb: 2
 
     - name: Assert sufficient disk space on /opt (appdata)
-      include_tasks: tasks/assert_disk_space.yaml
+      include_tasks: tasks/common/assert_disk_space.yaml
       vars:
         assert_disk_path: /opt
         assert_disk_min_gb: 5
 
     - name: Verify test VLAN isolation from production
-      include_tasks: tasks/verify_network_isolation.yaml
+      include_tasks: tasks/vm/verify_network_isolation.yaml
       vars:
         _vm: "{{ hostvars['localhost']._vm }}"
 
@@ -276,7 +276,7 @@
         _app_restore_results: []
 
     - name: Restore and verify — {{ _test_app }}
-      include_tasks: tasks/restore_app_step.yaml
+      include_tasks: tasks/restore/restore_app_step.yaml
       loop: "{{ hostvars['localhost']._test_apps }}"
       loop_control:
         loop_var: _test_app
@@ -332,7 +332,7 @@
       loop: "{{ _all_results }}"
 
     - name: Send test restore summary
-      include_tasks: tasks/notify.yaml
+      include_tasks: tasks/common/notify.yaml
       vars:
         discord_name: "{{ maintenance_name }}"
         discord_operation: "App Restore Test"
@@ -344,7 +344,7 @@
         discord_fields: "{{ _app_discord_fields }}"
 
     - name: Log app restore test to MariaDB
-      include_tasks: tasks/log_mariadb.yaml
+      include_tasks: tasks/common/log_mariadb.yaml
       vars:
         log_table: maintenance
         log_application: "{{ maintenance_name }}"
@@ -397,7 +397,7 @@
       when: _any_failed | bool
 
 # ═══════════════════════════════════════════════════════════════════
-# Post-build registration (tasks/post_build.yaml): the same last step as build_ubuntu.yaml and dr_rebuild.yaml.
+# Post-build registration (tasks/vm/post_build.yaml): the same last step as build_ubuntu.yaml and dr_rebuild.yaml.
 # For the test pool it is mostly a no-op (test VMs carry a VLAN tag and are unmanaged), but a named VM passed as
 # vm_name gets the same monitoring / UniFi / Guacamole / known_hosts / inventory treatment as a build.
 # ═══════════════════════════════════════════════════════════════════
@@ -412,7 +412,7 @@
     beszel_hook_prune: false
   tasks:
     - name: Resolve Semaphore task URL for notifications
-      ansible.builtin.include_tasks: tasks/resolve_semaphore_task.yaml
+      ansible.builtin.include_tasks: tasks/common/resolve_semaphore_task.yaml
 
     - name: Post-build registration
-      ansible.builtin.include_tasks: tasks/post_build.yaml
+      ansible.builtin.include_tasks: tasks/vm/post_build.yaml

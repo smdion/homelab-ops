@@ -5,7 +5,7 @@ Guidelines for modifying or extending this project.
 ## Code Style
 
 - **File extension:** `.yaml` everywhere (playbooks, vars, tasks, group_vars, requirements)
-- **Shared tasks:** Reusable logic goes in `tasks/` — not duplicated across playbooks
+- **Shared tasks:** Reusable logic goes in `tasks/<area>/` (common, host, pve, vm, docker, db, backup, restore, monitoring, guacamole) — not duplicated across playbooks. `scripts/check_task_includes.py` (CI) fails on a file left directly in `tasks/` or a path that does not exist
 - **Vars separation:** Deployment-specific values (URLs, paths, containers, thresholds) go in
   `vars/` files. Operation metadata (names, types, descriptions) stays in play-level `vars:`
 - **No hardcoded values:** Anything that would change between deployments belongs in a vars file
@@ -70,7 +70,7 @@ notification, and MariaDB logging patterns as backup playbooks. Additional conve
 - **`gunzip -cf`:** Always use `-cf` (not `-c`) when piping backup files to restore commands. The
   `-f` flag handles both gzipped and plain SQL files transparently.
 - **Logging:** Verify operations log with `operation: verify`, restore operations log with
-  `operation: restore` to the `restores` table via `tasks/log_restore.yaml`.
+  `operation: restore` to the `restores` table via `tasks/restore/log_restore.yaml`.
 
 ## Public Repository — Security
 
