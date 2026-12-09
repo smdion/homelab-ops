@@ -95,160 +95,24 @@
     (item.host_ref is defined and item.host_ref not in host_definitions) or
     (item.vm_ref is defined and item.vm_ref not in vm_definitions)
 
-# Build complete desired connection list
+# Build complete desired connection list (filter_plugins/guacamole.py), in this order:
+#   SSH       pve_definitions (node_ip), vm_definitions not on a VLAN and host_definitions (vm_hostname) with a
+#             guacamole block whose protocol is ssh; host entries add username/password (guacamole block, else
+#             _semaphore_inv_creds) and command
+#   VNC       vm_definitions with vnc_display, resolved through the PVE placement read above to their node's node_ip
+#   container container_definitions with guacamole + stack, resolved through stack_roles to the role's vm_hostname.
+#             Same-host optimisation: when the container runs on the Guacamole host, Docker hairpin NAT prevents
+#             reaching mapped ports via the host IP, so the Docker container name and the internal port (from
+#             compose.ports) are used and traffic stays on the shared Docker network.
+#   extra     guacamole_extra_connections; host_ref/vm_ref entries take the referenced definition's vm_hostname and
+#             are skipped when the key no longer exists (definitions are source of truth)
 - name: Build desired connections
   ansible.builtin.set_fact:
-    _desired_connections: "{{ _ssh_connections + (_vnc_json | trim | from_json) + (_container_json | trim | from_json) + (_extra_json | trim | from_json) }}"
-  vars:
-    # SSH connections from all definition files
-    _pve_json: >-
-      {% set result = [] %}
-      {% for entry in pve_definitions | dict2items | selectattr('value.guacamole', 'defined') | list %}
-      {% if entry.value.guacamole.protocol | default('ssh') == 'ssh' %}
-      {% set _ = result.append({
-        'name': entry.value.guacamole.name,
-        'group': entry.value.guacamole.group,
-        'protocol': 'ssh',
-        'hostname': entry.value.node_ip,
-        'user_groups': entry.value.guacamole.user_groups | default([]),
-      }) %}
-      {% endif %}
-      {% endfor %}
-      {{ result | to_json }}
-    _vm_json: >-
-      {% set result = [] %}
-      {% for entry in vm_definitions | dict2items
-          | selectattr('value.guacamole', 'defined')
-          | rejectattr('value.vm_vlan_tag', 'defined') | list %}
-      {% if entry.value.guacamole.protocol | default('ssh') == 'ssh' %}
-      {% set _ = result.append({
-        'name': entry.value.guacamole.name,
-        'group': entry.value.guacamole.group,
-        'protocol': 'ssh',
-        'hostname': entry.value.vm_hostname,
-        'user_groups': entry.value.guacamole.user_groups | default([]),
-      }) %}
-      {% endif %}
-      {% endfor %}
-      {{ result | to_json }}
-    _host_json: >-
-      {% set result = [] %}
-      {% for entry in host_definitions | dict2items | selectattr('value.guacamole', 'defined') | list %}
-      {% set guac = entry.value.guacamole %}
-      {% if guac.protocol | default('ssh') == 'ssh' %}
-      {% set inv_creds = (_semaphore_inv_creds | default({}))[entry.key] | default({}) %}
-      {% set conn = {
-        'name': guac.name,
-        'group': guac.group,
-        'protocol': 'ssh',
-        'hostname': entry.value.vm_hostname,
-        'user_groups': guac.user_groups | default([]),
-      } %}
-      {% set u = guac.username | default(inv_creds.username | default('')) %}
-      {% set p = guac.password | default(inv_creds.password | default('')) %}
-      {% if u %}{% set conn = conn | combine({'username': u}) %}{% endif %}
-      {% if p %}{% set conn = conn | combine({'password': p}) %}{% endif %}
-      {% if guac.command is defined %}{% set conn = conn | combine({'command': guac.command}) %}{% endif %}
-      {% set _ = result.append(conn) %}
-      {% endif %}
-      {% endfor %}
-      {{ result | to_json }}
-    _ssh_connections: "{{ (_pve_json | trim | from_json) + (_vm_json | trim | from_json) + (_host_json | trim | from_json) }}"
-    # VNC connections from vm_definitions (resolved via PVE cluster API)
-    _vnc_json: >-
-      {% set result = [] %}
-      {% for entry in _vnc_vms %}
-      {% set vm_data = _cluster_vms.json.data | default([])
-           | selectattr('vmid', 'equalto', entry.value.vm_id | int) | list %}
-      {% set node_name = vm_data[0].node if vm_data | length > 0 else '' %}
-      {% set node_ip = pve_definitions[node_name].node_ip if node_name in pve_definitions else '' %}
-      {% if node_ip %}
-      {% set _ = result.append({
-        'name': entry.value.guacamole.name,
-        'group': entry.value.guacamole.group,
-        'protocol': 'vnc',
-        'hostname': node_ip,
-        'port': (5900 + entry.value.vnc_display | int) | string,
-        'user_groups': entry.value.guacamole.user_groups | default([]),
-      }) %}
-      {% endif %}
-      {% endfor %}
-      {{ result | to_json }}
-    # Container connections from container_definitions (resolved via stack → role → hostname).
-    # Containers with guacamole: + stack: are resolved through stack_roles to find the
-    # host role, then look up vm_hostname from all_definitions.
-    # Same-host optimisation: when the container runs on the Guacamole host, Docker
-    # hairpin NAT prevents reaching mapped ports via the host IP. In that case, use
-    # the Docker container name and internal port (from compose.ports) so traffic
-    # stays on the shared Docker network.
-    _container_json: >-
-      {% set result = [] %}
-      {% for entry in container_definitions | dict2items
-           | selectattr('value.guacamole', 'defined')
-           | selectattr('value.stack', 'defined') | list %}
-      {% set target_stack = entry.value.stack %}
-      {% set host_role = stack_roles | dict2items
-           | selectattr('value', 'contains', target_stack)
-           | map(attribute='key') | first | default('') %}
-      {% if host_role and host_role in all_definitions %}
-      {% set hostname = all_definitions[host_role].vm_hostname | default('') %}
-      {% if hostname %}
-      {% set guac = entry.value.guacamole %}
-      {% set same_host = (hostname == _guac_host) %}
-      {% set container_name = entry.value.compose.container_name | default(entry.key | replace('_', '-')) if same_host else '' %}
-      {% set mapped_port = guac.port | default('') | string %}
-      {% set ns = namespace(internal_port='') %}
-      {% if same_host and mapped_port %}
-      {% for pm in entry.value.compose.ports | default([]) %}
-      {% set parts = pm | string | regex_replace('/.*', '') | split(':') %}
-      {% if parts | length == 2 and parts[0] == mapped_port %}{% set ns.internal_port = parts[1] %}{% endif %}
-      {% endfor %}
-      {% endif %}
-      {% set conn = {
-        'name': guac.name,
-        'group': guac.group,
-        'protocol': guac.protocol | default('ssh'),
-        'hostname': container_name if same_host else hostname,
-      } %}
-      {% if ns.internal_port %}{% set conn = conn | combine({'port': ns.internal_port}) %}
-      {% elif guac.port is defined %}{% set conn = conn | combine({'port': guac.port | string}) %}{% endif %}
-      {% if guac.password is defined %}{% set conn = conn | combine({'password': guac.password}) %}{% endif %}
-      {% if guac.command is defined %}{% set conn = conn | combine({'command': guac.command}) %}{% endif %}
-      {% set conn = conn | combine({'user_groups': guac.user_groups | default([])}) %}
-      {% set _ = result.append(conn) %}
-      {% endif %}
-      {% endif %}
-      {% endfor %}
-      {{ result | to_json }}
-    # Extra connections — host_ref/vm_ref entries are resolved from definitions.
-    # If the referenced key no longer exists, the entry is silently skipped
-    # (definitions are source of truth). Entries with a direct hostname are
-    # passed through as-is.
-    _extra_json: >-
-      {% set result = [] %}
-      {% for item in guacamole_extra_connections %}
-      {% if item.host_ref is defined and item.host_ref not in host_definitions %}
-      {% elif item.vm_ref is defined and item.vm_ref not in vm_definitions %}
-      {% else %}
-      {% set resolved_host = host_definitions[item.host_ref].vm_hostname
-           if item.host_ref is defined else
-           vm_definitions[item.vm_ref].vm_hostname
-           if item.vm_ref is defined else
-           item.hostname %}
-      {% set conn = {
-        'name': item.name,
-        'group': item.group,
-        'protocol': item.protocol | default('ssh'),
-        'hostname': resolved_host,
-      } %}
-      {% if item.port is defined %}{% set conn = conn | combine({'port': item.port | string}) %}{% endif %}
-      {% if item.password is defined %}{% set conn = conn | combine({'password': item.password}) %}{% endif %}
-      {% if item.command is defined %}{% set conn = conn | combine({'command': item.command}) %}{% endif %}
-      {% set conn = conn | combine({'user_groups': item.user_groups | default([])}) %}
-      {% set _ = result.append(conn) %}
-      {% endif %}
-      {% endfor %}
-      {{ result | to_json }}
+    _desired_connections: >-
+      {{ (pve_definitions | guac_ssh_connections(vm_definitions, host_definitions, _semaphore_inv_creds | default({})))
+         + (_vnc_vms | guac_vnc_connections(_cluster_vms.json.data | default([]), pve_definitions))
+         + (container_definitions | guac_container_connections(stack_roles, all_definitions, _guac_host))
+         + (guacamole_extra_connections | guac_extra_connections(host_definitions, vm_definitions)) }}
 
 # Guacamole runs on _guac_host — inside the container, the host's /etc/hosts
 # maps its own FQDN to a loopback address (127.0.1.1), which is unreachable
@@ -256,18 +120,7 @@
 # connection targeting the Guacamole host.
 - name: Rewrite self-referencing hostnames to IP
   ansible.builtin.set_fact:
-    _desired_connections: "{{ _rewritten | trim | from_json }}"
-  vars:
-    _rewritten: >-
-      {% set result = [] %}
-      {% for conn in _desired_connections %}
-      {% if conn.hostname == _guac_host %}
-      {% set _ = result.append(conn | combine({'hostname': _guac_host_ip})) %}
-      {% else %}
-      {% set _ = result.append(conn) %}
-      {% endif %}
-      {% endfor %}
-      {{ result | to_json }}
+    _desired_connections: "{{ _desired_connections | guac_rewrite_self(_guac_host, _guac_host_ip) }}"
   when: _guac_host_ip | default('') | length > 0
 
 - name: Show desired connections
@@ -289,17 +142,7 @@
 
 - name: Parse current groups
   ansible.builtin.set_fact:
-    _current_groups: "{{ _parsed | trim | from_json }}"
-  vars:
-    _parsed: >-
-      {% set result = {} %}
-      {% for line in _current_groups_raw.stdout_lines | default([]) %}
-      {% if '|' in line %}
-      {% set parts = line.split('|') %}
-      {% set _ = result.update({parts[1]: parts[0] | int}) %}
-      {% endif %}
-      {% endfor %}
-      {{ result | to_json }}
+    _current_groups: "{{ _current_groups_raw.stdout_lines | default([]) | guac_group_ids }}"
 
 - name: Collect all required groups
   ansible.builtin.set_fact:
@@ -331,18 +174,7 @@
 
 - name: Update group ID map
   ansible.builtin.set_fact:
-    _group_ids: "{{ _parsed | trim | from_json }}"
-  vars:
-    _parsed: >-
-      {% set result = {} %}
-      {% set source = _refreshed_groups_raw.stdout_lines | default(_current_groups_raw.stdout_lines | default([])) %}
-      {% for line in source %}
-      {% if '|' in line %}
-      {% set parts = line.split('|') %}
-      {% set _ = result.update({parts[1]: parts[0] | int}) %}
-      {% endif %}
-      {% endfor %}
-      {{ result | to_json }}
+    _group_ids: "{{ _refreshed_groups_raw.stdout_lines | default(_current_groups_raw.stdout_lines | default([])) | guac_group_ids }}"
 
 # ═══════════════════════════════════════════════════════════════
 # Step 4 — Get current connections from Guacamole DB
@@ -362,21 +194,7 @@
 
 - name: Parse current connections
   ansible.builtin.set_fact:
-    _current_connections: "{{ _parsed | trim | from_json }}"
-  vars:
-    _parsed: >-
-      {% set result = {} %}
-      {% for line in _current_connections_raw.stdout_lines | default([]) %}
-      {% if '|' in line %}
-      {% set parts = line.split('|') %}
-      {% set _ = result.update({parts[1]: {
-        'id': parts[0] | int,
-        'protocol': parts[2],
-        'group': parts[3],
-      }}) %}
-      {% endif %}
-      {% endfor %}
-      {{ result | to_json }}
+    _current_connections: "{{ _current_connections_raw.stdout_lines | default([]) | guac_current_connections }}"
 
 # ═══════════════════════════════════════════════════════════════
 # Step 5 — Converge connections (create or update)
@@ -611,18 +429,7 @@
 # Derive: for each connection group, which user groups have connections in it.
 - name: Build connection group to user group mapping
   ansible.builtin.set_fact:
-    _group_user_groups: "{{ _parsed | trim | from_json }}"
-  vars:
-    _parsed: >-
-      {% set result = {} %}
-      {% for conn in _desired_connections %}
-      {% set groups = ((conn.user_groups | default([])) + (guacamole_admin_groups | default([]))) | unique | list %}
-      {% if groups | length > 0 %}
-      {% set existing = result.get(conn.group, []) %}
-      {% set _ = result.update({conn.group: (existing + groups) | unique}) %}
-      {% endif %}
-      {% endfor %}
-      {{ result | to_json }}
+    _group_user_groups: "{{ _desired_connections | guac_group_user_groups(guacamole_admin_groups | default([])) }}"
 
 - name: Grant connection group READ for folder visibility
   ansible.builtin.shell: |

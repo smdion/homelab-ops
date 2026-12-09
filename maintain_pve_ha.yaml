@@ -78,39 +78,15 @@
           run_once: true
 
         # Plan: create (not in cluster), set (differs), ok, delete (in cluster but not defined; acted on only with ha_prune).
+        # Values compare as strings; filter_plugins/pve.py ha_resource_plan.
         - name: Compute the HA resource plan
           ansible.builtin.set_fact:
-            _ha_plan_raw: >-
-              {%- set out = [] -%}
-              {%- set wanted_sids = [] -%}
-              {%- for r in ha_resources -%}
-                {%- set sid = 'vm:' ~ r.vmid -%}
-                {%- set _ = wanted_sids.append(sid) -%}
-                {%- set want = {'state': r.state | default('started')} -%}
-                {%- for k in ['max_relocate', 'max_restart', 'failback', 'auto-rebalance'] -%}
-                  {%- if r[k] is defined -%}{%- set _ = want.update({k: r[k]}) -%}{%- endif -%}
-                {%- endfor -%}
-                {%- set cur = _ha_cur_res.get(sid) -%}
-                {%- if cur is none -%}
-                  {%- set _ = out.append({'sid': sid, 'name': r.name | default(''), 'action': 'create', 'changes': want}) -%}
-                {%- else -%}
-                  {%- set diff = {} -%}
-                  {%- for k, v in want.items() -%}
-                    {%- if (cur.get(k) | string) != (v | string) -%}{%- set _ = diff.update({k: v}) -%}{%- endif -%}
-                  {%- endfor -%}
-                  {%- set _ = out.append({'sid': sid, 'name': r.name | default(''), 'action': ('set' if diff else 'ok'), 'changes': diff}) -%}
-                {%- endif -%}
-              {%- endfor -%}
-              {%- for sid in _ha_cur_res.keys() | sort -%}
-                {%- if sid not in wanted_sids -%}{%- set _ = out.append({'sid': sid, 'name': '', 'action': 'delete', 'changes': {}}) -%}{%- endif -%}
-              {%- endfor -%}
-              {{ out | to_json }}
+            _ha_plan: "{{ ha_resources | ha_resource_plan(_ha_cur_res) }}"
           run_once: true
 
         # datacenter.cfg property strings are replaced whole, so merge the wanted keys over the current ones.
         - name: Compute the ha/crs option plan
           ansible.builtin.set_fact:
-            _ha_plan: "{{ _ha_plan_raw if _ha_plan_raw is not string else _ha_plan_raw | from_json }}"
             _ha_opt_new: "{{ (_ha_current.options.ha | default({})) | combine(ha_options) }}"
             _ha_crs_new: "{{ (_ha_current.options.crs | default({})) | combine(ha_crs) }}"
           run_once: true

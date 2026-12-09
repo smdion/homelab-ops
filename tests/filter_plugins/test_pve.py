@@ -1,0 +1,442 @@
+"""filter_plugins/pve.py: equivalence with the original Jinja (maintain_vm_hardware.yaml, maintain_pve_ha.yaml)
+and direct unit tests.
+
+Each equivalence case renders three things on the same inputs and asserts they are equal:
+  the ORIGINAL program (original_jinja.py, verbatim), the playbook's CURRENT call site (read from the YAML),
+  and a direct call of the filter.
+Input shapes follow the Proxmox API responses and the definitions files (anonymised).
+"""
+
+import copy
+
+import original_jinja as orig
+import pve
+import pytest
+from conftest import as_data, call_site, render
+
+HW_KEYS = ['cores', 'sockets', 'memory', 'cpu']
+DISK_FLAGS = {'discard': 'on', 'ssd': '1'}
+APIS = {'cluster': {'base': 'https://cluster:8006/api2/json', 'auth': 'token-a'},
+        'sentinel': {'base': 'https://sentinel:8006/api2/json', 'auth': 'token-b'}}
+
+VM_DEFINITIONS = {
+    'core': {'vm_id': 400, 'vm_cores': 4, 'vm_memory_mb': 8192, 'vm_cpu_type': 'host', 'vm_protection': True},
+    'apps': {'vm_id': 401, 'vm_cores': 6, 'vm_sockets': 2, 'vm_memory_mb': '16384'},
+    'sandbox': {'vm_id': 900, 'vm_cores': 2, 'vm_memory_mb': 4096, 'pve_target_node': 'sentinel',
+                'vm_protection': 'no'},
+    'runner': {'vm_id': 410, 'vm_cores': 8, 'vm_memory_mb': 8192, 'pve_target_node': 'cluster'},
+    'elsewhere': {'vm_id': 420, 'vm_cores': 1, 'vm_memory_mb': 1024, 'pve_target_node': 'unknown-node'},
+    'desktop': {'vm_id': 500, 'vm_cores': 2, 'vm_memory_mb': 2048},       # not in the cluster
+    'template': {'vm_id': 9000},                                          # no vm_cores: not managed
+    'notes': 'a non-mapping entry',
+}
+HOST_DEFINITIONS = {
+    'pdm': {'vm_hostname': 'pdm.lan', 'vm_hardware': {'vmid': 602, 'cores': 2, 'sockets': 2, 'memory_mb': 4096,
+                                                       'cpu_type': 'x86-64-v2-AES'}},
+    'pbs': {'vm_hostname': 'pbs.lan', 'vm_hardware': {'vmid': 603, 'cores': 2, 'memory_mb': 2048}},
+    'nas': {'vm_hostname': 'nas.lan'},
+    'odd': None,
+}
+CLUSTER_RESULTS = [
+    {'item': 'cluster', 'json': {'data': [
+        {'vmid': 400, 'name': 'core', 'node': 'pve1', 'status': 'running'},
+        {'vmid': 401, 'name': 'apps', 'node': 'pve2', 'status': 'running'},
+        {'vmid': 410, 'name': 'runner', 'node': 'pve1', 'status': 'stopped'},
+        {'vmid': 420, 'node': 'pve3', 'status': 'running'},                  # no name: falls back to the key
+        {'vmid': 602, 'name': 'pdm', 'node': 'pve2', 'status': 'running'},
+        {'vmid': '603', 'name': 'pbs', 'node': 'pve3', 'status': 'running'},  # vmid as a string
+        {'vmid': 777, 'name': 'unmanaged', 'node': 'pve1', 'status': 'running'},
+    ]}},
+    {'item': 'sentinel', 'json': {'data': [
+        {'vmid': 900, 'name': 'sandbox', 'node': 'sentinel', 'status': 'stopped'},
+    ]}},
+]
+
+
+def _targets(names=()):
+    return pve.vm_hardware_targets(VM_DEFINITIONS, HOST_DEFINITIONS, APIS, list(names), CLUSTER_RESULTS)
+
+
+def _cfg(vmid, data):
+    return {'item': {'vmid': vmid, 'what': 'config'}, 'json': {'data': data}}
+
+
+def _pend(vmid, data):
+    return {'item': {'vmid': vmid, 'what': 'pending'}, 'json': {'data': data}}
+
+
+READS = [
+    _cfg(400, {'cores': 4, 'sockets': 1, 'memory': '8192', 'cpu': 'cputype=host,flags=+aes', 'protection': 1,
+               'scsi0': 'ceph:vm-400-disk-0,discard=on,size=32G,ssd=1', 'ide2': 'none,media=cdrom',
+               'net0': 'virtio=BC:24:11:00:00:01,bridge=vmbr0'}),
+    _pend(400, [{'key': 'cores', 'value': 4}, {'key': 'scsi0', 'value': 'ceph:vm-400-disk-0,discard=on,size=32G,ssd=1'}]),
+    _cfg(401, {'cores': 4, 'sockets': 2, 'memory': 16384,
+               'scsi0': 'ceph:vm-401-disk-0,size=64G', 'scsi1': 'ceph:vm-401-disk-1,discard=on,size=100G',
+               'virtio0': 'local:vm-401-disk-2,ssd=0,iothread=1,discard=on', 'sata0': 'none,media=cdrom'}),
+    _pend(401, [{'key': 'cores', 'value': 4, 'pending': 6},
+                {'key': 'scsi0', 'value': 'ceph:vm-401-disk-0,size=64G',
+                 'pending': 'ceph:vm-401-disk-0,size=64G,discard=on,ssd=1'},
+                {'key': 'memory', 'value': 16384}, {'key': 'boot', 'value': 'order=scsi0', 'pending': 'order=net0'}]),
+    _cfg(410, {'cores': '8', 'memory': 8192, 'cpu': 'kvm64', 'protection': 0}),
+    _pend(410, []),
+    _cfg(420, {'cores': 1, 'memory': 1024, 'cpu': 'x86-64-v2-AES', 'scsi0': 'ceph:vm-420-disk-0,ssd=1,discard=on'}),
+    _pend(420, [{'key': 'delete', 'value': 'ide2'}]),
+    _cfg(602, {'cores': 2, 'sockets': 2, 'memory': 4096, 'cpu': 'host', 'protection': '1'}),
+    _pend(602, [{'key': 'sockets', 'value': 2, 'pending': 1}]),
+    _cfg('603', {}),
+    _pend('603', []),
+    _cfg(900, {'sata0': 'local-zfs:vm-900-disk-0,size=40G', 'efidisk0': 'local-zfs:vm-900-disk-1,size=1M'}),
+    _pend(900, []),
+]
+
+
+# ── vm_hardware_targets ─────────────────────────────────────────────────────────
+
+TARGET_NAME_CASES = [[], ['apps', 'pdm'], ['sandbox'], ['desktop'], ['nothing-matches']]
+
+
+@pytest.mark.parametrize('names', TARGET_NAME_CASES)
+def test_vm_hardware_targets_matches_original(names):
+    variables = {'vm_definitions': VM_DEFINITIONS, 'host_definitions': HOST_DEFINITIONS, '_hw_apis': APIS,
+                 '_hw_names': names, '_hw_cluster': {'results': CLUSTER_RESULTS}}
+    want = as_data(render(orig.HW_TARGETS, variables))
+    assert as_data(render(call_site('maintain_vm_hardware.yaml', '_hw_targets', 'vm_hardware_targets'),
+                          variables)) == want
+    assert as_data(_targets(names)) == want
+
+
+def test_vm_hardware_targets_empty_definitions():
+    variables = {'vm_definitions': {}, 'host_definitions': {}, '_hw_apis': APIS, '_hw_names': [],
+                 '_hw_cluster': {'results': []}}
+    assert as_data(render(orig.HW_TARGETS, variables)) == []
+    assert pve.vm_hardware_targets({}, {}, APIS, [], []) == []
+
+
+def test_vm_hardware_targets_unit():
+    by_name = {t['name']: t for t in _targets()}
+    assert sorted(by_name) == ['apps', 'core', 'elsewhere', 'pbs', 'pdm', 'runner', 'sandbox']
+    assert by_name['core']['want'] == {'cores': 4, 'sockets': 1, 'memory': 8192, 'cpu': 'host', 'protection': 1}
+    assert by_name['apps']['want'] == {'cores': 6, 'sockets': 2, 'memory': 16384}
+    assert by_name['sandbox']['api'] == 'sentinel' and by_name['sandbox']['want']['protection'] == 0
+    assert by_name['elsewhere']['api'] == 'cluster' and by_name['elsewhere']['vmname'] == 'elsewhere'
+    assert by_name['pbs']['vmid'] == '603' and 'cpu' not in by_name['pbs']['want']
+
+
+def test_vm_hardware_targets_missing_memory_fails_only_when_matched():
+    defs = {'broken': {'vm_id': 400, 'vm_cores': 2}}
+    assert pve.vm_hardware_targets(defs, {}, APIS, ['other'], CLUSTER_RESULTS) == []
+    with pytest.raises(ValueError):
+        pve.vm_hardware_targets(defs, {}, APIS, [], CLUSTER_RESULTS)
+
+
+# ── vm_hardware_plan / vm_disk_flag_report ─────────────────────────────────────
+
+FLAG_CASES = [DISK_FLAGS, {'discard': 'on', 'ssd': 1}, {'discard': 'on'}]
+
+
+def _plan_vars(flags):
+    return {'_hw_targets': _targets(), '_hw_reads': {'results': READS}, '_hw_hw_keys': HW_KEYS,
+            '_hw_disk_re': pve.DISK_RE, 'pve_disk_flags': flags}
+
+
+@pytest.mark.parametrize('flags', FLAG_CASES)
+def test_vm_hardware_plan_matches_original(flags):
+    variables = _plan_vars(flags)
+    want = as_data(render(orig.HW_PLAN, variables))
+    assert as_data(render(call_site('maintain_vm_hardware.yaml', '_hw_plan', 'vm_hardware_plan'), variables)) == want
+    assert as_data(pve.vm_hardware_plan(_targets(), READS, HW_KEYS, pve.DISK_RE, flags)) == want
+
+
+@pytest.mark.parametrize('flags', FLAG_CASES)
+def test_vm_disk_flag_report_matches_original(flags):
+    variables = _plan_vars(flags)
+    want = as_data(render(orig.HW_DISKS, variables))
+    assert as_data(render(call_site('maintain_vm_hardware.yaml', '_hw_disks', 'vm_disk_flag_report'),
+                          variables)) == want
+    assert as_data(pve.vm_disk_flag_report(_targets(), READS, flags)) == want
+
+
+def test_vm_hardware_plan_empty():
+    variables = {'_hw_targets': [], '_hw_reads': {'results': []}, '_hw_hw_keys': HW_KEYS, '_hw_disk_re': pve.DISK_RE,
+                 'pve_disk_flags': DISK_FLAGS}
+    assert as_data(render(orig.HW_PLAN, variables)) == []
+    assert as_data(render(orig.HW_DISKS, variables)) == []
+    assert pve.vm_hardware_plan([], [], HW_KEYS, pve.DISK_RE, DISK_FLAGS) == []
+    assert pve.vm_disk_flag_report([], [], DISK_FLAGS) == []
+
+
+def test_vm_hardware_plan_unit():
+    plan = {p['name']: p for p in pve.vm_hardware_plan(_targets(), READS, HW_KEYS, pve.DISK_RE, DISK_FLAGS)}
+    assert plan['core']['diff'] == {} and plan['core']['cur']['cpu'] == 'host'
+    apps = plan['apps']
+    # scsi0's queued pending value already has the flags; scsi1 lacks ssd; virtio0 has ssd=0 and keeps iothread
+    assert apps['diff'] == {'cores': 6, 'scsi1': 'ceph:vm-401-disk-1,size=100G,discard=on,ssd=1',
+                            'virtio0': 'local:vm-401-disk-2,iothread=1,discard=on,ssd=1'}
+    assert apps['hw_diff'] == apps['diff']
+    assert apps['pending'] == ['cores', 'scsi0']
+    # protection applies at once, so it is drift but not hw_diff
+    assert plan['sandbox']['cur'] == {'cores': 1, 'sockets': 1, 'memory': 0, 'cpu': 'kvm64', 'protection': 0}
+    assert plan['pdm']['diff'] == {'cpu': 'x86-64-v2-AES'} and plan['pdm']['pending'] == ['sockets']
+    assert plan['runner']['diff'] == {}
+
+
+def test_vm_disk_flag_report_unit():
+    rows = pve.vm_disk_flag_report(_targets(['apps']), READS, DISK_FLAGS)
+    assert rows == [
+        {'vmid': 401, 'name': 'apps', 'disk': 'scsi0', 'volume': 'ceph:vm-401-disk-0', 'missing': ['discard=on', 'ssd=1']},
+        {'vmid': 401, 'name': 'apps', 'disk': 'scsi1', 'volume': 'ceph:vm-401-disk-1', 'missing': ['ssd=1']},
+        {'vmid': 401, 'name': 'apps', 'disk': 'virtio0', 'volume': 'local:vm-401-disk-2', 'missing': ['ssd=1']},
+    ]
+
+
+# ── vm_hardware_left ────────────────────────────────────────────────────────────
+
+INVENTORY_ALL = ['core.lan', 'apps.lan', 'apps-old.lan', 'pdm', 'sandbox.lan', 'runner2.lan']
+
+
+def _plan():
+    return pve.vm_hardware_plan(_targets(), READS, HW_KEYS, pve.DISK_RE, DISK_FLAGS)
+
+
+LEFT_CASES = [
+    (False, False, []),
+    (True, False, []),
+    (True, True, ['apps']),
+    (False, True, ['apps']),          # restart without apply restarts nothing
+    (True, True, ['apps', 'pdm', 'sandbox']),
+    ('yes', 'no', []),                # the call site applies | bool
+]
+
+
+@pytest.mark.parametrize('apply,restart,restarted', LEFT_CASES)
+def test_vm_hardware_left_matches_original(apply, restart, restarted):
+    plan = _plan()
+    restart_list = [p for p in plan if p['name'] in restarted]
+    variables = {'_hw_plan': plan, 'hw_apply': apply, 'hw_restart': restart, '_hw_restart_list': restart_list,
+                 'groups': {'all': INVENTORY_ALL}, '_hw_disk_re': pve.DISK_RE, 'pve_disk_flags': DISK_FLAGS}
+    want = as_data(render(orig.HW_LEFT, variables))
+    assert as_data(render(call_site('maintain_vm_hardware.yaml', '_hw_left', 'vm_hardware_left'), variables)) == want
+    bool_apply, bool_restart = apply in (True, 'yes'), restart in (True, 'yes')
+    assert as_data(pve.vm_hardware_left(plan, bool_apply, bool_restart, restart_list, INVENTORY_ALL, pve.DISK_RE,
+                                        DISK_FLAGS)) == want
+
+
+def test_vm_hardware_left_unit():
+    left = {p['name']: p for p in pve.vm_hardware_left(_plan(), False, False, [], INVENTORY_ALL, pve.DISK_RE,
+                                                        DISK_FLAGS)}
+    assert left['apps']['host'] == 'apps.lan'          # not apps-old.lan
+    assert left['pdm']['host'] == 'pdm'
+    assert left['runner']['host'] == 'runner'          # runner2.lan is another host: falls back to the name
+    assert left['apps']['left'] == ['cores', 'scsi1', 'virtio0', 'scsi0']
+    assert left['apps']['lines'] == [
+        'cores: 4 -> 6 (written, applies at the next restart)',
+        'scsi1: needs discard=on, ssd=1',
+        'virtio0: needs discard=on, ssd=1',
+        'scsi0: needs discard=on, ssd=1 (written, applies at the next restart)',
+    ]
+    assert left['core']['left'] == [] and left['core']['lines'] == []
+    # a queued pending change of a wanted key reads live -> wanted even when they already agree
+    assert left['pdm']['lines'] == ['cpu: host -> x86-64-v2-AES',
+                                    'sockets: 2 -> 2 (written, applies at the next restart)']
+    restarted = pve.vm_hardware_left(_plan(), True, True, [{'vmid': 401}], INVENTORY_ALL, pve.DISK_RE, DISK_FLAGS)
+    assert [p['left'] for p in restarted if p['name'] == 'apps'] == [[]]
+
+
+# ── lxc_config_plan / lxc_config_left ──────────────────────────────────────────
+
+APPLY_KEYS = ['cores', 'memory', 'swap', 'onboot', 'hostname', 'nameserver']
+NET_KEYS = ['name', 'bridge', 'firewall', 'hwaddr', 'ip', 'gw']
+RULE_KEYS = ['type', 'action', 'iface', 'source', 'proto', 'dport']
+
+CT = {
+    'name': 'bgw_syslog', 'node': 'sentinel', 'vmid': 950, 'host': 'bgw-syslog.lan',
+    'base': 'https://sentinel:8006/api2/json', 'auth': 'token-b',
+    'spec': {'vmid': 950, 'cores': 1, 'memory': 512, 'swap': 0, 'onboot': 1, 'hostname': 'bgw-syslog',
+             'nameserver': '10.0.0.1', 'rootfs': 'local-zfs:8', 'features': 'nesting=1',
+             'net0': 'name=eth0,bridge=vmbr0,firewall=1,hwaddr=BC:24:11:00:00:01,ip=10.0.0.5/24,gw=10.0.0.1,type=veth'},
+    'fw': {'enable': 1, 'policy_in': 'DROP', 'policy_out': 'ACCEPT', 'rules': [
+        {'type': 'in', 'action': 'ACCEPT', 'source': '10.0.0.0/24', 'proto': 'udp', 'dport': '514'},
+        {'type': 'in', 'action': 'ACCEPT', 'iface': 'net0', 'proto': 'tcp', 'dport': 22, 'comment': 'ssh'},
+    ]},
+    'backup': {'schedule': 'sun 01:00', 'storage': 'pbs'},
+}
+CT_PLAIN = {'name': 'plain', 'node': 'pve1', 'vmid': 951, 'host': 'plain', 'base': 'https://cluster:8006/api2/json',
+            'auth': 'token-a', 'spec': {'vmid': 951, 'cores': 2, 'onboot': True}, 'fw': {}, 'backup': {}}
+
+LIVE_CFG = {'cores': 1, 'memory': 512, 'swap': 0, 'onboot': 1, 'hostname': 'bgw-syslog', 'nameserver': '10.0.0.1',
+            'rootfs': 'local-zfs:subvol-950-disk-0,size=8G', 'features': 'nesting=1',
+            'net0': 'name=eth0,bridge=vmbr0,firewall=1,hwaddr=bc:24:11:00:00:01,ip=10.0.0.5/24,gw=10.0.0.1,type=veth'}
+LIVE_JOBS = [{'id': 'backup-a1', 'vmid': '949,950', 'schedule': 'sun 01:00', 'storage': 'pbs', 'enabled': 1},
+             {'id': 'backup-b2', 'vmid': '9500', 'schedule': 'daily', 'storage': 'local'}]
+LIVE_FW = {'ct': {'enable': 1, 'policy_in': 'DROP', 'policy_out': 'ACCEPT'},
+           'rules': [{'pos': 1, 'type': 'in', 'action': 'ACCEPT', 'iface': 'net0', 'proto': 'tcp', 'dport': '22',
+                      'enable': 1},
+                     {'pos': 0, 'type': 'in', 'action': 'ACCEPT', 'source': '10.0.0.0/24', 'proto': 'udp',
+                      'dport': '514', 'enable': 1}],
+           'dc': {'enable': 1}, 'node': {'enable': 0}}
+FW_PATHS = [{'key': 'ct', 'path': '/nodes/NODE/lxc/VMID/firewall/options'},
+            {'key': 'rules', 'path': '/nodes/NODE/lxc/VMID/firewall/rules'},
+            {'key': 'dc', 'path': '/cluster/firewall/options'},
+            {'key': 'node', 'path': '/nodes/NODE/firewall/options'}]
+
+
+def _lxc_inputs(cfg=None, jobs=None, fw=None, ct=None, plain_cfg=None):
+    ct = ct or CT
+    targets = [ct, CT_PLAIN]
+    cfg_results = [{'item': ct, 'json': {'data': LIVE_CFG if cfg is None else cfg}},
+                   {'item': CT_PLAIN, 'json': {'data': plain_cfg if plain_cfg is not None else {'cores': 2}}}]
+    job_results = [{'item': ct, 'json': {'data': LIVE_JOBS if jobs is None else jobs}},
+                   {'item': CT_PLAIN, 'failed': True, 'msg': 'HTTP 403'}]
+    fw = LIVE_FW if fw is None else fw
+    fw_results = []
+    for p in FW_PATHS:
+        res = {'item': [ct, p]}
+        if p['key'] in fw:
+            res['json'] = {'data': fw[p['key']]}
+        fw_results.append(res)
+    return targets, cfg_results, job_results, fw_results
+
+
+def _changed(base, **kw):
+    out = copy.deepcopy(base)
+    out.update(kw)
+    return out
+
+
+LXC_CASES = {
+    'in-sync': {},
+    'spec-drift': {'cfg': _changed(LIVE_CFG, cores=2, memory='1024', hostname='old', features='',
+                                   rootfs='local-zfs:subvol-950-disk-0,size=4G',
+                                   net0='name=eth1,bridge=vmbr1,hwaddr=BC:24:11:00:00:02,ip=dhcp,type=veth')},
+    'spec-unset': {'cfg': {'rootfs': 'local-zfs:subvol-950-disk-0'}},
+    'no-backup-job': {'jobs': [{'id': 'other', 'vmid': '9501', 'schedule': 'sun 01:00', 'storage': 'pbs',
+                                'enabled': 1}, {'id': 'all', 'all': 1, 'schedule': 'sat', 'storage': 'pbs'}]},
+    'backup-job-wrong': {'jobs': [{'id': 'a', 'vmid': '950', 'schedule': 'daily', 'storage': 'pbs', 'enabled': 1},
+                                  {'id': 'b', 'vmid': '1,950', 'schedule': 'sun 01:00', 'storage': 'pbs'}]},
+    'backup-job-disabled': {'jobs': [{'id': 'a', 'vmid': 950, 'schedule': 'sun 01:00', 'storage': 'pbs',
+                                      'enabled': 0}]},
+    'jobs-empty': {'jobs': []},
+    'fw-drift': {'fw': {'ct': {'policy_in': 'ACCEPT'}, 'rules': [], 'dc': {'enable': 0}, 'node': {'enable': 1}}},
+    'fw-node-on': {'fw': {'ct': LIVE_FW['ct'], 'rules': LIVE_FW['rules'], 'dc': {'enable': 1}, 'node': {}}},
+    'fw-unreadable': {'fw': {}},
+    'fw-rule-disabled': {'fw': _changed(LIVE_FW, rules=[_changed(r, enable=0) for r in LIVE_FW['rules']])},
+    'fw-off-in-spec': {'ct': _changed(CT, fw=_changed(CT['fw'], enable=0, rules=[])),
+                       'fw': {'ct': {'enable': 0, 'policy_in': 'drop', 'policy_out': 'accept'}, 'rules': [],
+                              'dc': {}, 'node': {'enable': 1}}},
+    'plain-drift': {'plain_cfg': {'cores': 4, 'onboot': 1}},
+}
+
+
+@pytest.mark.parametrize('case', sorted(LXC_CASES))
+@pytest.mark.parametrize('apply', [False, True])
+def test_lxc_config_plan_and_left_match_original(case, apply):
+    targets, cfg_results, job_results, fw_results = _lxc_inputs(**LXC_CASES[case])
+    variables = {'_lxc_targets': targets, '_lxc_cfg': {'results': cfg_results}, '_lxc_jobs': {'results': job_results},
+                 '_lxc_fw': {'results': fw_results}, '_lxc_apply_keys': APPLY_KEYS, '_lxc_net_keys': NET_KEYS,
+                 '_lxc_fw_rule_keys': RULE_KEYS, 'hw_apply': apply}
+    want = as_data(render(orig.LXC_PLAN, variables))
+    assert as_data(render(call_site('maintain_vm_hardware.yaml', '_lxc_plan', 'lxc_config_plan'), variables)) == want
+    plan = pve.lxc_config_plan(targets, cfg_results, job_results, fw_results, APPLY_KEYS, NET_KEYS, RULE_KEYS)
+    assert as_data(plan) == want
+
+    variables['_lxc_plan'] = want
+    want_left = as_data(render(orig.LXC_LEFT, variables))
+    assert as_data(render(call_site('maintain_vm_hardware.yaml', '_lxc_left', 'lxc_config_left'),
+                          variables)) == want_left
+    assert as_data(pve.lxc_config_left(plan, apply)) == want_left
+
+
+def test_lxc_config_plan_unit():
+    targets, cfg_results, job_results, fw_results = _lxc_inputs(**LXC_CASES['spec-drift'])
+    plan = pve.lxc_config_plan(targets, cfg_results, job_results, fw_results, APPLY_KEYS, NET_KEYS, RULE_KEYS)
+    assert plan[0]['drift'] == [
+        'cores: 2 -> 1', 'memory: 1024 -> 512', 'hostname: old -> bgw-syslog', 'rootfs: local-zfs 4G -> local-zfs 8G',
+        'features: (unset) -> nesting=1',
+        'net0.name: eth1 -> eth0', 'net0.bridge: vmbr1 -> vmbr0', 'net0.firewall: (unset) -> 1',
+        'net0.hwaddr: BC:24:11:00:00:02 -> BC:24:11:00:00:01', 'net0.ip: dhcp -> 10.0.0.5/24',
+        'net0.gw: (unset) -> 10.0.0.1',
+    ]
+    assert plan[0]['fix'] == {'cores': '1', 'memory': '512', 'hostname': 'bgw-syslog'}
+    assert plan[1] == {'name': 'plain', 'host': 'plain', 'node': 'pve1', 'vmid': 951,
+                       'base': 'https://cluster:8006/api2/json', 'auth': 'token-a',
+                       'drift': ['onboot: (unset) -> True'], 'fix': {'onboot': 'True'}}
+    left = pve.lxc_config_left(plan, True)
+    assert left[0]['left'] == [d for d in plan[0]['drift'] if not d.startswith(('cores:', 'memory:', 'hostname:'))]
+    assert pve.lxc_config_left(plan, False)[0]['left'] == plan[0]['drift']
+
+
+def test_lxc_config_plan_empty():
+    assert pve.lxc_config_plan([], [], [], [], APPLY_KEYS, NET_KEYS, RULE_KEYS) == []
+    assert pve.lxc_config_left([], True) == []
+
+
+# ── ha_resource_plan ────────────────────────────────────────────────────────────
+
+HA_RESOURCES = [
+    {'vmid': 602, 'name': 'pdm', 'state': 'started'},
+    {'vmid': 400, 'name': 'core'},
+    {'vmid': 401, 'name': 'apps', 'state': 'started', 'max_restart': 2, 'failback': True},
+    {'vmid': 700, 'state': 'stopped', 'max_relocate': 1, 'auto-rebalance': 0},
+]
+HA_CURRENT = {
+    'vm:602': {'sid': 'vm:602', 'state': 'started', 'max_restart': 1},
+    'vm:400': {'sid': 'vm:400', 'state': 'stopped'},
+    'vm:401': {'sid': 'vm:401', 'state': 'started', 'max_restart': '2', 'failback': 'True'},
+    'vm:999': {'sid': 'vm:999', 'state': 'started'},
+    'CT:120': {'sid': 'CT:120', 'state': 'started'},
+    'ct:110': {'sid': 'ct:110', 'state': 'started'},
+}
+
+
+@pytest.mark.parametrize('resources,current', [
+    (HA_RESOURCES, HA_CURRENT), ([], HA_CURRENT), (HA_RESOURCES, {}), ([], {}),
+])
+def test_ha_resource_plan_matches_original(resources, current):
+    variables = {'ha_resources': resources, '_ha_cur_res': current}
+    want = as_data(render(orig.HA_PLAN, variables))
+    assert as_data(render(call_site('maintain_pve_ha.yaml', '_ha_plan', 'ha_resource_plan'), variables)) == want
+    assert as_data(pve.ha_resource_plan(resources, current)) == want
+
+
+def test_ha_resource_plan_real_definitions(repo_vars):
+    current = {'vm:%s' % r['vmid']: {'sid': 'vm:%s' % r['vmid'], 'state': 'started'} for r in repo_vars['ha_resources']}
+    variables = {'ha_resources': repo_vars['ha_resources'], '_ha_cur_res': current}
+    want = as_data(render(orig.HA_PLAN, variables))
+    assert as_data(pve.ha_resource_plan(repo_vars['ha_resources'], current)) == want
+    assert {p['action'] for p in want} == {'ok'}
+
+
+def test_ha_resource_plan_unit():
+    plan = pve.ha_resource_plan(HA_RESOURCES, HA_CURRENT)
+    assert [(p['sid'], p['action']) for p in plan] == [
+        ('vm:602', 'ok'), ('vm:400', 'set'), ('vm:401', 'ok'), ('vm:700', 'create'),
+        ('ct:110', 'delete'), ('CT:120', 'delete'), ('vm:999', 'delete')]
+    assert plan[1]['changes'] == {'state': 'started'}
+    assert plan[3]['changes'] == {'state': 'stopped', 'max_relocate': 1, 'auto-rebalance': 0}
+
+
+# ── helpers ─────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize('value,want', [
+    (True, True), (False, False), ('yes', True), ('No', False), ('on', True), ('1', True), (1, True), (0, False),
+    ('true', True), ('TRUE', True), ('maybe', False), (None, False), (1.0, True), ([], False),
+])
+def test_to_bool_matches_ansible(value, want):
+    assert pve._to_bool(value) is want
+    if not isinstance(value, list):
+        assert render('{{ v | bool }}', {'v': value}) is want
+
+
+@pytest.mark.parametrize('value', ['8', 8, '8.7', 8.7, '', None, 'x', True])
+def test_to_int_matches_jinja(value):
+    assert pve._to_int(value) == render('{{ v | int }}', {'v': value})
+
+
+@pytest.mark.parametrize('items', [['scsi0', 'SCSI0', 'cores', 'scsi0'], ['a', 'A', 'b'], [1, 2, 1], []])
+def test_unique_matches_jinja(items):
+    assert pve._unique(items) == render('{{ x | unique }}', {'x': items})
+
+
+def test_sort_key_matches_jinja():
+    keys = ['vm:200', 'CT:120', 'ct:110', 'Vm:100']
+    assert sorted(keys, key=pve._jinja_sort_key) == render('{{ x | sort }}', {'x': keys})

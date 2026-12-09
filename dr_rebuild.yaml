@@ -186,35 +186,14 @@
         label: "{{ item }}"
       when: (_db_postgres_all_names + _db_mariadb_all_names + _db_secondary_postgres_all_names) | length > 0
 
+    # _db_archive_map: database name -> newest dump path, only the names with a dump (filter_plugins/backup.py)
     - name: Build DB archive map and name lists
       ansible.builtin.set_fact:
-        _db_archive_map: >-
-          {{ dict(_db_dump_results.results | default([])
-                  | selectattr('stdout', 'defined')
-                  | selectattr('stdout', 'ne', '')
-                  | map(attribute='item') | list
-                  | zip(_db_dump_results.results | default([])
-                        | selectattr('stdout', 'defined')
-                        | selectattr('stdout', 'ne', '')
-                        | map(attribute='stdout') | list)) }}
-        _db_postgres_names: >-
-          {{ _db_dump_results.results | default([])
-             | selectattr('stdout', 'defined')
-             | selectattr('stdout', 'ne', '')
-             | map(attribute='item') | list
-             | intersect(_db_postgres_all_names) }}
-        _db_mariadb_names: >-
-          {{ _db_dump_results.results | default([])
-             | selectattr('stdout', 'defined')
-             | selectattr('stdout', 'ne', '')
-             | map(attribute='item') | list
-             | intersect(_db_mariadb_all_names) }}
+        _db_archive_map: "{{ _db_dump_results.results | default([]) | db_archive_map }}"
+        _db_postgres_names: "{{ _db_dump_results.results | default([]) | db_archive_map | list | intersect(_db_postgres_all_names) }}"
+        _db_mariadb_names: "{{ _db_dump_results.results | default([]) | db_archive_map | list | intersect(_db_mariadb_all_names) }}"
         _db_secondary_postgres_names: >-
-          {{ _db_dump_results.results | default([])
-             | selectattr('stdout', 'defined')
-             | selectattr('stdout', 'ne', '')
-             | map(attribute='item') | list
-             | intersect(_db_secondary_postgres_all_names) }}
+          {{ _db_dump_results.results | default([]) | db_archive_map | list | intersect(_db_secondary_postgres_all_names) }}
 
     - name: Report DB backup discovery
       ansible.builtin.debug:

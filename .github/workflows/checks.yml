@@ -6,11 +6,13 @@
 # Tools are pinned in .github/requirements-ci.txt; ansible-core matches the version production runs
 # (the Semaphore container), so syntax-check and lint see what a real template run would.
 #
-#   1. ruff on the Python helpers in scripts/ and files/ (ruff.toml: correctness rules only)
-#   2. shellcheck on the shell scripts in scripts/ and files/
-#   3. every scripts/check_*.py (definitions, monitoring hooks, Semaphore registry, VM identity rules)
-#   4. ansible-playbook --syntax-check on every top-level playbook
-#   5. ansible-lint (production profile, .ansible-lint); findings that predate this job are baselined in
+#   1. ruff on the Python helpers in scripts/ and files/, filter_plugins/ and tests/ (ruff.toml: correctness rules only)
+#   2. pytest tests/: the filter plugins, each checked against the inline Jinja it replaced (rendered with this
+#      ansible-core) and with direct unit tests
+#   3. shellcheck on the shell scripts in scripts/ and files/
+#   4. every scripts/check_*.py (definitions, monitoring hooks, Semaphore registry, VM identity rules)
+#   5. ansible-playbook --syntax-check on every top-level playbook
+#   6. ansible-lint (production profile, .ansible-lint); findings that predate this job are baselined in
 #      .ansible-lint-ignore, so new code must lint clean
 #
 # tasks/ files are only reached through dynamic include_tasks, which --syntax-check does not parse (remediation #2);
@@ -58,6 +60,9 @@ jobs:
 
       - name: ruff (Python helpers)
         run: ruff check --output-format=github
+
+      - name: pytest (filter plugins vs the Jinja they replaced)
+        run: python -m pytest tests/ -q -p no:cacheprovider
 
       - name: shellcheck (shell scripts)
         run: |

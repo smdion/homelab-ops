@@ -128,35 +128,7 @@
         # kept. Each candidate is looked up on one endpoint only: its standalone pve_target_node, else the cluster.
         - name: Select target VMs
           ansible.builtin.set_fact:
-            _hw_targets: >-
-              {%- set cands = [] -%}
-              {%- for name, d in vm_definitions.items() if d is mapping and d.vm_id is defined and d.vm_cores is defined -%}
-                {%- set api = d.pve_target_node if (d.pve_target_node | default('')) in _hw_apis and d.pve_target_node != 'cluster' else 'cluster' -%}
-                {%- set _ = cands.append({'name': name, 'api': api, 'vmid': d.vm_id, 'cores': d.vm_cores, 'sockets': d.vm_sockets | default(1), 'memory': d.vm_memory_mb, 'cpu': d.vm_cpu_type | default(''),
-                      'protection': ('' if d.vm_protection is not defined else (1 if d.vm_protection | bool else 0))}) -%}
-              {%- endfor -%}
-              {%- for name, d in host_definitions.items() if d is mapping and d.vm_hardware is defined -%}
-                {%- set _ = cands.append({'name': name, 'api': 'cluster', 'vmid': d.vm_hardware.vmid, 'cores': d.vm_hardware.cores, 'sockets': d.vm_hardware.sockets | default(1),
-                      'memory': d.vm_hardware.memory_mb, 'cpu': d.vm_hardware.cpu_type | default('')}) -%}
-              {%- endfor -%}
-              {%- set out = [] -%}
-              {%- for c in cands if _hw_names | length == 0 or c.name in _hw_names -%}
-                {%- set res = (_hw_cluster.results | selectattr('item', 'equalto', c.api) | first).json.data -%}
-                {%- for r in res if (r.vmid | string) == (c.vmid | string) -%}
-                  {%- set want = {'cores': c.cores | int, 'sockets': c.sockets | int, 'memory': c.memory | int} -%}
-                  {#- CPU type is only managed when the definition sets it -#}
-                  {%- if c.cpu | string | length > 0 -%}{%- set _ = want.update({'cpu': c.cpu | string}) -%}{%- endif -%}
-                  {#- Protection flag is only managed when the definition sets vm_protection; it applies at once (no restart) -#}
-                  {%- if c.protection | default('') | string | length > 0 -%}{%- set _ = want.update({'protection': c.protection | int}) -%}{%- endif -%}
-                  {%- set _ = out.append({'name': c.name, 'vmname': r.name | default(c.name), 'api': c.api, 'vmid': r.vmid, 'node': r.node,
-                                          'status': r.status, 'want': want}) -%}
-                {%- endfor -%}
-              {%- endfor -%}
-              {{ out | to_json }}
-
-        - name: Normalise the target list
-          ansible.builtin.set_fact:
-            _hw_targets: "{{ _hw_targets if _hw_targets is not string else _hw_targets | from_json }}"
+            _hw_targets: "{{ vm_definitions | vm_hardware_targets(host_definitions, _hw_apis, _hw_names, _hw_cluster.results) }}"
 
         - name: Build the config/pending read list
           ansible.builtin.set_fact:
@@ -183,50 +155,11 @@
             label: "{{ item.vmid }} {{ item.what }}"
           no_log: "{{ _no_log }}"
 
+        # filter_plugins/pve.py: wanted vs live cores/sockets/memory/cpu type/protection, plus every non-cdrom drive
+        # missing a pve_disk_flags flag (its drive string rewritten, checked against a queued pending value first)
         - name: Compute drift and pending state
           ansible.builtin.set_fact:
-            _hw_plan: >-
-              {%- set out = [] -%}
-              {%- for t in _hw_targets -%}
-                {%- set cfg = (_hw_reads.results | selectattr('item.vmid', 'equalto', t.vmid) | selectattr('item.what', 'equalto', 'config') | first).json.data -%}
-                {%- set pend = (_hw_reads.results | selectattr('item.vmid', 'equalto', t.vmid) | selectattr('item.what', 'equalto', 'pending') | first).json.data -%}
-                {#- cpu option is `[cputype=]<type>[,flags=...]`; compare the type only; absent = Proxmox default kvm64 -#}
-                {%- set cpu_type = (cfg.cpu | default('kvm64') | string).split(',')[0] | regex_replace('^cputype=', '') -%}
-                {%- set cur = {'cores': cfg.cores | default(1) | int, 'sockets': cfg.sockets | default(1) | int, 'memory': cfg.memory | default(0) | int, 'cpu': cpu_type,
-                               'protection': cfg.protection | default(0) | int} -%}
-                {%- set diff = {} -%}
-                {%- for k, v in t.want.items() -%}
-                  {%- if cur[k] != v -%}{%- set _ = diff.update({k: v}) -%}{%- endif -%}
-                {%- endfor -%}
-                {%- set pending_keys = [] -%}
-                {%- for it in pend if (it.key in _hw_hw_keys or it.key is match(_hw_disk_re)) and it.pending is defined -%}{%- set _ = pending_keys.append(it.key) -%}{%- endfor -%}
-                {#- Disk flags (pve_disk_flags): a disk missing one is drift; the whole drive string is rewritten with the
-                    flags added and its other options kept. Compared with the pending value when one is queued, so a
-                    second run doesn't write it again. -#}
-                {%- for k, v in cfg.items() if k is match(_hw_disk_re) and 'media=cdrom' not in (v | string) -%}
-                  {%- set p = pend | selectattr('key', 'equalto', k) | selectattr('pending', 'defined') | map(attribute='pending') | first | default(v) -%}
-                  {%- set parts = (p | string).split(',') -%}
-                  {%- set opts = {} -%}
-                  {%- for kv in parts[1:] if '=' in kv -%}{%- set _ = opts.update({kv.split('=')[0]: kv.split('=')[1]}) -%}{%- endfor -%}
-                  {%- set missing = [] -%}
-                  {%- for fk, fv in pve_disk_flags.items() if (opts.get(fk) | string) != (fv | string) -%}{%- set _ = missing.append(fk) -%}{%- endfor -%}
-                  {%- if missing -%}
-                    {%- set keep = parts[1:] | reject('match', '^(' ~ (pve_disk_flags.keys() | join('|')) ~ ')=') | list -%}
-                    {%- set flags = [] -%}
-                    {%- for fk, fv in pve_disk_flags.items() -%}{%- set _ = flags.append(fk ~ '=' ~ fv) -%}{%- endfor -%}
-                    {%- set _ = diff.update({k: ([parts[0]] + keep + flags) | join(',')}) -%}
-                  {%- endif -%}
-                {%- endfor -%}
-                {#- hw_diff = the part of diff that only takes effect after a restart (protection applies at once) -#}
-                {%- set hw_diff = {} -%}
-                {%- for k, v in diff.items() if k in _hw_hw_keys or k is match(_hw_disk_re) -%}{%- set _ = hw_diff.update({k: v}) -%}{%- endfor -%}
-                {%- set _ = out.append(t | combine({'cur': cur, 'diff': diff, 'hw_diff': hw_diff, 'pending': pending_keys})) -%}
-              {%- endfor -%}
-              {{ out | to_json }}
-
-        - name: Normalise the plan
-          ansible.builtin.set_fact:
-            _hw_plan: "{{ _hw_plan if _hw_plan is not string else _hw_plan | from_json }}"
+            _hw_plan: "{{ _hw_targets | vm_hardware_plan(_hw_reads.results, _hw_hw_keys, _hw_disk_re, pve_disk_flags) }}"
 
         - name: List the running VMs that need a restart to pick up a hardware change
           ansible.builtin.set_fact:
@@ -248,23 +181,7 @@
         # ── Disk flags (thin-provisioning reclaim) — detail report; the write is part of the drift plan above ──
         - name: Compute disk flag drift
           ansible.builtin.set_fact:
-            _hw_disks: >-
-              {%- set out = [] -%}
-              {%- for t in _hw_targets -%}
-                {%- set cfg = (_hw_reads.results | selectattr('item.vmid', 'equalto', t.vmid) | selectattr('item.what', 'equalto', 'config') | first).json.data -%}
-                {%- for k, v in cfg.items() if k is match('^(scsi|virtio|sata|ide)[0-9]+$') and 'media=cdrom' not in (v | string) -%}
-                  {%- set opts = {} -%}
-                  {%- for kv in (v | string).split(',')[1:] if '=' in kv -%}{%- set _ = opts.update({kv.split('=')[0]: kv.split('=')[1]}) -%}{%- endfor -%}
-                  {%- set missing = [] -%}
-                  {%- for fk, fv in pve_disk_flags.items() if (opts.get(fk) | string) != (fv | string) -%}{%- set _ = missing.append(fk ~ '=' ~ fv) -%}{%- endfor -%}
-                  {%- set _ = out.append({'vmid': t.vmid, 'name': t.name, 'disk': k, 'volume': (v | string).split(',')[0], 'missing': missing}) -%}
-                {%- endfor -%}
-              {%- endfor -%}
-              {{ out | to_json }}
-
-        - name: Normalise the disk list
-          ansible.builtin.set_fact:
-            _hw_disks: "{{ _hw_disks if _hw_disks is not string else _hw_disks | from_json }}"
+            _hw_disks: "{{ _hw_targets | vm_disk_flag_report(_hw_reads.results, pve_disk_flags) }}"
 
         - name: Get provisioned/used size of each disk image (best effort)
           ansible.builtin.uri:
@@ -351,38 +268,8 @@
         - name: Work out the VM drift left after this run
           ansible.builtin.set_fact:
             _hw_left: >-
-              {%- set restarted = _hw_restart_list | map(attribute='vmid') | list if (hw_apply | bool) and (hw_restart | bool) else [] -%}
-              {%- set out = [] -%}
-              {%- for p in _hw_plan -%}
-                {%- if p.vmid in restarted -%}
-                  {%- set left = [] -%}
-                {%- elif hw_apply | bool -%}
-                  {%- set left = (p.hw_diff.keys() | list) + p.pending -%}
-                {%- else -%}
-                  {%- set left = (p.diff.keys() | list) + p.pending -%}
-                {%- endif -%}
-                {%- set host = groups['all'] | select('match', '^' ~ p.vmname ~ '([.]|$)') | first | default(p.vmname) -%}
-                {#- One readable line per item: a disk names the flags it lacks, a setting shows live -> wanted -#}
-                {%- set flags = [] -%}
-                {%- for fk, fv in pve_disk_flags.items() -%}{%- set _ = flags.append(fk ~ '=' ~ fv) -%}{%- endfor -%}
-                {%- set lines = [] -%}
-                {%- for k in left | unique -%}
-                  {%- set later = ' (written, applies at the next restart)' if (hw_apply | bool) or k in p.pending else '' -%}
-                  {%- if k is match(_hw_disk_re) -%}
-                    {%- set _ = lines.append(k ~ ': needs ' ~ flags | join(', ') ~ later) -%}
-                  {%- elif k in p.want -%}
-                    {%- set _ = lines.append(k ~ ': ' ~ p.cur[k] ~ ' -> ' ~ p.want[k] ~ later) -%}
-                  {%- else -%}
-                    {%- set _ = lines.append(k ~ ': change waits for a restart') -%}
-                  {%- endif -%}
-                {%- endfor -%}
-                {%- set _ = out.append(p | combine({'left': left | unique | list, 'lines': lines, 'host': host})) -%}
-              {%- endfor -%}
-              {{ out | to_json }}
-
-        - name: Normalise the remaining VM drift
-          ansible.builtin.set_fact:
-            _hw_left: "{{ _hw_left if _hw_left is not string else _hw_left | from_json }}"
+              {{ _hw_plan | vm_hardware_left(hw_apply | bool, hw_restart | bool, _hw_restart_list, groups['all'],
+                                             _hw_disk_re, pve_disk_flags) }}
 
         # Coverage rule: the warning is recorded (maintenance row, Needs Attention), not only sent to Discord.
         # One alert per drifting VM, authored by the VM's host (as the LXC play does): Needs Attention matches a
@@ -565,92 +452,12 @@
 
         # rootfs: spec "<storage>:<GB>" (pct create form) vs live "<storage>:vm-<id>-disk-0,size=<N>G".
         # netN: compared key by key (name, bridge, hwaddr case-insensitive, ip, gw); type=veth and other extras ignored.
+        # Backup job and firewall (options, rules, datacenter/node switches): filter_plugins/pve.py lxc_config_plan.
         - name: Compute drift
           ansible.builtin.set_fact:
             _lxc_plan: >-
-              {%- set out = [] -%}
-              {%- for t in _lxc_targets -%}
-                {%- set cfg = (_lxc_cfg.results | selectattr('item.name', 'equalto', t.name) | first).json.data -%}
-                {%- set jobs = (_lxc_jobs.results | selectattr('item.name', 'equalto', t.name) | first).json.data | default([]) -%}
-                {%- set drift = [] -%}
-                {%- set fix = {} -%}
-                {%- for k, want in t.spec.items() if k != 'vmid' -%}
-                  {%- set have = cfg[k] | default('') | string -%}
-                  {%- if k == 'rootfs' -%}
-                    {%- set ws = (want | string).split(':')[0] -%}
-                    {%- set wsize = (want | string).split(':')[1] | default('') | regex_replace('[^0-9]', '') -%}
-                    {%- set hs = have.split(':')[0] -%}
-                    {%- set hsize = have | regex_search('size=([0-9]+)G', '\\1') | default([''], true) | first -%}
-                    {%- if ws != hs or wsize != hsize -%}
-                      {%- set _ = drift.append('rootfs: ' ~ hs ~ ' ' ~ (hsize or '?') ~ 'G -> ' ~ ws ~ ' ' ~ wsize ~ 'G') -%}
-                    {%- endif -%}
-                  {%- elif k is match('^net[0-9]+$') -%}
-                    {%- set wd = {} -%}{%- set hd = {} -%}
-                    {%- for kv in (want | string).split(',') if '=' in kv -%}{%- set _ = wd.update({kv.split('=')[0]: kv.split('=', 1)[1]}) -%}{%- endfor -%}
-                    {%- for kv in have.split(',') if '=' in kv -%}{%- set _ = hd.update({kv.split('=')[0]: kv.split('=', 1)[1]}) -%}{%- endfor -%}
-                    {%- for nk in _lxc_net_keys if (wd[nk] | default('') | lower) != (hd[nk] | default('') | lower) -%}
-                      {%- set _ = drift.append(k ~ '.' ~ nk ~ ': ' ~ (hd[nk] | default('(unset)')) ~ ' -> ' ~ (wd[nk] | default('(unset)'))) -%}
-                    {%- endfor -%}
-                  {%- elif have != (want | string) -%}
-                    {%- set _ = drift.append(k ~ ': ' ~ (have or '(unset)') ~ ' -> ' ~ want) -%}
-                    {%- if k in _lxc_apply_keys -%}{%- set _ = fix.update({k: want | string}) -%}{%- endif -%}
-                  {%- endif -%}
-                {%- endfor -%}
-                {#- Backup job: one vzdump job on the node whose vmid list holds the CT, with the defined schedule + storage -#}
-                {%- if t.backup -%}
-                  {%- set covering = jobs | selectattr('vmid', 'defined') | selectattr('vmid', 'search', '(^|,)' ~ t.vmid ~ '(,|$)') | list -%}
-                  {%- if covering | length == 0 -%}
-                    {%- set _ = drift.append('backup: no vzdump job covers CT ' ~ t.vmid ~ ' (want ' ~ t.backup.schedule ~ ' to ' ~ t.backup.storage ~ '; run the build)') -%}
-                  {%- elif covering | selectattr('schedule', 'equalto', t.backup.schedule) | selectattr('storage', 'equalto', t.backup.storage)
-                           | selectattr('enabled', 'defined') | selectattr('enabled', 'equalto', 1) | list | length == 0 -%}
-                    {%- set _ = drift.append('backup: job ' ~ (covering | map(attribute='id') | join(',')) ~ ' is '
-                          ~ (covering | map(attribute='schedule') | join(',')) ~ ' to ' ~ (covering | map(attribute='storage') | join(','))
-                          ~ ', enabled ' ~ (covering | map(attribute='enabled', default='?') | join(',')) ~ ' (want ' ~ t.backup.schedule ~ ' to ' ~ t.backup.storage ~ ', enabled)') -%}
-                  {%- endif -%}
-                {%- endif -%}
-                {#- Firewall: the CT's options and rules as the spec says, the datacenter switch on (else nothing is
-                    enforced) and the node firewall off (the build keeps it off so Sentinel itself is not filtered) -#}
-                {%- if t.fw -%}
-                  {%- set fwr = _lxc_fw.results | selectattr('item.0.name', 'equalto', t.name) | list -%}
-                  {%- set fct = (fwr | selectattr('item.1.key', 'equalto', 'ct') | first).json.data | default({}) -%}
-                  {%- set frules = (fwr | selectattr('item.1.key', 'equalto', 'rules') | first).json.data | default([]) -%}
-                  {%- set fdc = (fwr | selectattr('item.1.key', 'equalto', 'dc') | first).json.data | default({}) -%}
-                  {%- set fnode = (fwr | selectattr('item.1.key', 'equalto', 'node') | first).json.data | default({}) -%}
-                  {%- for ok in ['enable', 'policy_in', 'policy_out'] -%}
-                    {%- set hv = fct[ok] | default('0' if ok == 'enable' else '(unset)') | string -%}
-                    {%- if hv | lower != (t.fw[ok] | string | lower) -%}
-                      {%- set _ = drift.append('firewall.' ~ ok ~ ': ' ~ hv ~ ' -> ' ~ t.fw[ok]) -%}
-                    {%- endif -%}
-                  {%- endfor -%}
-                  {%- if (t.fw.enable | int) == 1 and (fdc.enable | default(0) | int) != 1 -%}
-                    {%- set _ = drift.append('firewall: the datacenter firewall on ' ~ t.node ~ ' is off, so the CT rules are not enforced') -%}
-                  {%- endif -%}
-                  {%- if (fnode.enable | default(1) | int) != 0 and (fdc.enable | default(0) | int) == 1 -%}
-                    {%- set _ = drift.append('firewall: the node firewall on ' ~ t.node ~ ' is on (the build keeps it off; it filters Sentinel itself)') -%}
-                  {%- endif -%}
-                  {%- set want_rules = [] -%}
-                  {%- for r in t.fw.rules -%}
-                    {%- set _ = want_rules.append(_lxc_fw_rule_keys | map('extract', r) | map('default', '') | map('string') | map('lower') | join(' ')) -%}
-                  {%- endfor -%}
-                  {%- set have_rules = [] -%}
-                  {%- for r in frules | sort(attribute='pos') -%}
-                    {%- set line = [] -%}
-                    {%- for rk in _lxc_fw_rule_keys -%}{%- set _ = line.append(r[rk] | default('') | string | lower) -%}{%- endfor -%}
-                    {%- set _ = have_rules.append(line | join(' ') ~ ('' if (r.enable | default(1) | int) == 1 else ' (disabled)')) -%}
-                  {%- endfor -%}
-                  {%- if want_rules != have_rules -%}
-                    {%- set _ = drift.append('firewall.rules: live [' ~ (have_rules | join(' | ') or 'none') ~ '] -> want [' ~ (want_rules | join(' | ')) ~ ']') -%}
-                  {%- endif -%}
-                {%- endif -%}
-                {%- set _ = out.append({'name': t.name, 'host': t.host, 'node': t.node, 'vmid': t.vmid, 'base': t.base, 'auth': t.auth,
-                      'drift': drift, 'fix': fix}) -%}
-              {%- endfor -%}
-              {{ out | to_json }}
-          no_log: "{{ _no_log }}"
-
-        - name: Normalise the plan
-          ansible.builtin.set_fact:
-            _lxc_plan: "{{ _lxc_plan if _lxc_plan is not string else _lxc_plan | from_json }}"
+              {{ _lxc_targets | lxc_config_plan(_lxc_cfg.results, _lxc_jobs.results, _lxc_fw.results,
+                                                _lxc_apply_keys, _lxc_net_keys, _lxc_fw_rule_keys) }}
           no_log: "{{ _no_log }}"
 
         - name: Report
@@ -690,18 +497,7 @@
         # What is still different after this run (written keys are no longer drift)
         - name: Work out the drift left after this run
           ansible.builtin.set_fact:
-            _lxc_left: >-
-              {%- set out = [] -%}
-              {%- for p in _lxc_plan -%}
-                {%- set written = p.fix.keys() | list if (hw_apply | bool) else [] -%}
-                {%- set _ = out.append(p | combine({'left': p.drift | reject('match', '^(' ~ (written | join('|') or '-') ~ '):') | list})) -%}
-              {%- endfor -%}
-              {{ out | to_json }}
-          no_log: "{{ _no_log }}"
-
-        - name: Normalise the remaining drift
-          ansible.builtin.set_fact:
-            _lxc_left: "{{ _lxc_left if _lxc_left is not string else _lxc_left | from_json }}"
+            _lxc_left: "{{ _lxc_plan | lxc_config_left(hw_apply | bool) }}"
           no_log: "{{ _no_log }}"
 
         # Coverage rule: the warning is recorded (maintenance row, Needs Attention), not only sent to Discord
