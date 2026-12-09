@@ -53,16 +53,16 @@
         vm_name: "{{ vm_name | default(role) }}"
 
     - name: Run shared test pre-flight assertions
-      include_tasks: tasks/vm/pre_test_assertions.yaml
+      ansible.builtin.include_tasks: tasks/vm/pre_test_assertions.yaml
       vars:
         _require_role: true
 
     - name: Auto-detect free vm_index for test-vm pool
-      include_tasks: tasks/vm/resolve_test_vm_index.yaml
+      ansible.builtin.include_tasks: tasks/vm/resolve_test_vm_index.yaml
       when: vm_name == 'test-vm'
 
     - name: Run standard pre-flight assertions
-      include_tasks: tasks/common/pre_task_assertions.yaml
+      ansible.builtin.include_tasks: tasks/common/pre_task_assertions.yaml
       vars:
         pre_playbook: "dr_rebuild.yaml"
         pre_hostname: "{{ controller_fqdn }}"
@@ -79,7 +79,7 @@
         _stacks: "{{ stack_roles[role] }}"
 
     - name: Resolve PVE API endpoint for target node
-      include_tasks: tasks/pve/resolve_pve_api.yaml
+      ansible.builtin.include_tasks: tasks/pve/resolve_pve_api.yaml
       vars:
         _pve_target_node: "{{ _vm.pve_target_node | default('') }}"
 
@@ -237,7 +237,7 @@
     # ===== RESOLVE OR PROVISION VM =====
     - block:
         - name: Resolve or provision VM
-          include_tasks: tasks/vm/resolve_or_provision_vm.yaml
+          ansible.builtin.include_tasks: tasks/vm/resolve_or_provision_vm.yaml
           vars:
             _provision_target_group: dr_target
 
@@ -255,7 +255,7 @@
 
       always:
         - name: Send notification (failure only; success deferred to Play 3)
-          include_tasks: tasks/common/notify.yaml
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
           vars:
             discord_name: "{{ maintenance_name }}"
             discord_operation: "DR Provision"
@@ -272,7 +272,7 @@
           when: build_failed
 
         - name: Log build to MariaDB
-          include_tasks: tasks/common/log_mariadb.yaml
+          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
           vars:
             log_table: maintenance
             log_application: "{{ maintenance_name }}"
@@ -296,7 +296,7 @@
             build_failed | bool and
             (_vm.vm_id | int) >= (vm_test_slot_base | int) and
             (_vm.vm_id | int) <= ((vm_test_slot_base + vm_test_slot_count - 1) | int)
-          ignore_errors: true  # best-effort — VM may already be stopped; slot cleanup is primary goal
+          ignore_errors: true  # noqa: ignore-errors rescue cleanup may run before the node facts exist; best-effort — VM may already be stopped; slot cleanup is primary goal
           no_log: "{{ _no_log }}"
 
         - name: Fail play if build failed
@@ -318,7 +318,7 @@
 
   tasks:
     - name: Resolve Semaphore task URL for notifications
-      include_tasks: tasks/common/resolve_semaphore_task.yaml
+      ansible.builtin.include_tasks: tasks/common/resolve_semaphore_task.yaml
 
     - name: Wait for system boot to complete
       ansible.builtin.wait_for_connection:
@@ -329,7 +329,7 @@
       ansible.builtin.setup:
 
     - name: Resolve scope (role injection for unmapped hosts)
-      include_tasks: tasks/common/resolve_scope.yaml
+      ansible.builtin.include_tasks: tasks/common/resolve_scope.yaml
 
     - name: Inject VRRP priority for unmapped hosts (test VMs)
       ansible.builtin.set_fact:
@@ -352,7 +352,7 @@
 
     - block:
         - name: Bootstrap Ubuntu with security hardening
-          include_tasks: tasks/vm/bootstrap_vm.yaml
+          ansible.builtin.include_tasks: tasks/vm/bootstrap_vm.yaml
           vars:
             _vm: "{{ hostvars['localhost']._vm }}"
             _install_docker: "{{ hostvars['localhost']._vm.install_docker | default(true) | bool }}"
@@ -382,7 +382,7 @@
 
       always:
         - name: Send notification (failure only; success deferred to Play 3)
-          include_tasks: tasks/common/notify.yaml
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
           vars:
             discord_name: "{{ maintenance_name }}"
             discord_operation: "DR Bootstrap"
@@ -399,7 +399,7 @@
           when: bootstrap_failed
 
         - name: Log bootstrap to MariaDB
-          include_tasks: tasks/common/log_mariadb.yaml
+          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
           vars:
             log_table: maintenance
             log_application: "{{ maintenance_name }}"
@@ -424,7 +424,7 @@
             bootstrap_failed | bool and
             (hostvars['localhost']._vm.vm_id | int) >= (vm_test_slot_base | int) and
             (hostvars['localhost']._vm.vm_id | int) <= ((vm_test_slot_base + vm_test_slot_count - 1) | int)
-          ignore_errors: true  # best-effort — VM may already be stopped; slot cleanup is primary goal
+          ignore_errors: true  # noqa: ignore-errors rescue cleanup may run before the node facts exist; best-effort — VM may already be stopped; slot cleanup is primary goal
           no_log: "{{ _no_log }}"
 
         - name: Fail play if bootstrap failed
@@ -450,22 +450,22 @@
 
   tasks:
     - name: Resolve Semaphore task URL for notifications
-      include_tasks: tasks/common/resolve_semaphore_task.yaml
+      ansible.builtin.include_tasks: tasks/common/resolve_semaphore_task.yaml
 
     - name: Assert sufficient disk space on /tmp (staging)
-      include_tasks: tasks/common/assert_disk_space.yaml
+      ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml
       vars:
         assert_disk_path: /tmp
         assert_disk_min_gb: 2
 
     - name: Assert sufficient disk space on /opt (appdata)
-      include_tasks: tasks/common/assert_disk_space.yaml
+      ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml
       vars:
         assert_disk_path: /opt
         assert_disk_min_gb: 5
 
     - name: Resolve scope (role injection for unmapped hosts)
-      include_tasks: tasks/common/resolve_scope.yaml
+      ansible.builtin.include_tasks: tasks/common/resolve_scope.yaml
 
     - name: Inject VRRP priority for unmapped hosts (test VMs)
       ansible.builtin.set_fact:
@@ -487,7 +487,7 @@
 
     - block:
         - name: Run restore-deploy-verify pipeline
-          include_tasks: tasks/restore/restore_and_deploy.yaml
+          ansible.builtin.include_tasks: tasks/restore/restore_and_deploy.yaml
 
       rescue:
         - name: Set restore failed flag
@@ -502,7 +502,7 @@
             state: absent
 
         - name: Send notification (final result)
-          include_tasks: tasks/common/notify.yaml
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
           vars:
             discord_name: "{{ maintenance_name }}"
             discord_operation: "DR Restore"
@@ -522,7 +522,7 @@
                 value: "{{ _restore_test_detail }}"
 
         - name: Log restore to maintenance table
-          include_tasks: tasks/common/log_mariadb.yaml
+          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
           vars:
             log_table: maintenance
             log_application: "{{ maintenance_name }}"
@@ -532,7 +532,7 @@
             log_status: "{{ 'failed' if _restore_test_failed else 'success' }}"
 
         - name: Log restore to restores table
-          include_tasks: tasks/restore/log_restore.yaml
+          ansible.builtin.include_tasks: tasks/restore/log_restore.yaml
           vars:
             log_hostname: "{{ controller_fqdn }}"
             restore_application: "{{ maintenance_name }}"
@@ -559,7 +559,7 @@
             _restore_test_failed | bool and
             (hostvars['localhost']._vm.vm_id | int) >= (vm_test_slot_base | int) and
             (hostvars['localhost']._vm.vm_id | int) <= ((vm_test_slot_base + vm_test_slot_count - 1) | int)
-          ignore_errors: true  # best-effort — VM may already be stopped; slot cleanup is primary goal
+          ignore_errors: true  # noqa: ignore-errors rescue cleanup may run before the node facts exist; best-effort — VM may already be stopped; slot cleanup is primary goal
           no_log: "{{ _no_log }}"
 
         - name: Fail play if restore failed

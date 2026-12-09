@@ -156,10 +156,10 @@
       no_log: true
 
     - name: Clean old successful Semaphore task runs
-      include_tasks: tasks/common/clean_semaphore_tasks.yaml
+      ansible.builtin.include_tasks: tasks/common/clean_semaphore_tasks.yaml
 
     - name: Run standard pre-flight assertions
-      include_tasks: tasks/common/pre_task_assertions.yaml
+      ansible.builtin.include_tasks: tasks/common/pre_task_assertions.yaml
       vars:
         pre_assert_config_file: true
         pre_playbook: "download_videos.yaml"
@@ -243,8 +243,8 @@
             mosquitto_pub -h 127.0.0.1 -u {{ vault_docker_mqtt_user }}
             -P "{{ vault_docker_mqtt_password }}"
             -t {{ metube_mqtt_topic }}/state -r
-            -m {{ 'ON' if (_running | bool) else 'OFF' }}
-            {% if not (_running | bool) %}
+            -m {{ 'ON' if _running else 'OFF' }}
+            {% if not _running %}
             ; mosquitto_pub -h 127.0.0.1 -u {{ vault_docker_mqtt_user }}
             -P "{{ vault_docker_mqtt_password }}"
             -t {{ metube_mqtt_topic }}/info -r
@@ -283,7 +283,7 @@
       when: _ytdlp_running.stdout is search('down')
 
     - name: Alert — metube is down outside any maintenance window
-      include_tasks: tasks/common/notify.yaml
+      ansible.builtin.include_tasks: tasks/common/notify.yaml
       when:
         - _metube_unexpected_down | default(false) | bool
         - not (_down_alerted.stat.exists | default(false))
@@ -328,7 +328,7 @@
     # (PR_SET_PDEATHSIG).
     # Touching the state file restarts the stall clock so a trigger landing while
     # yt-dlp extracts the next item does not kill it again.
-    - name: Kill the stalled download (no progress in {{ ytdlp_stall_minutes }} min)
+    - name: Kill the stalled download — minutes without progress {{ ytdlp_stall_minutes }}
       become: true
       ansible.builtin.command:
         argv:
@@ -351,7 +351,7 @@
       when: _ytdlp_running.stdout is search('stalled')
 
     - name: Alert — download stalled and was killed
-      include_tasks: tasks/common/notify.yaml
+      ansible.builtin.include_tasks: tasks/common/notify.yaml
       when: _ytdlp_running.stdout is search('stalled')
       vars:
         discord_name: "MeTube"
@@ -432,7 +432,7 @@
       when: _manifest_raw.stdout | default('') | length > 0
 
     - name: Send per-video notification
-      include_tasks: tasks/common/notify.yaml
+      ansible.builtin.include_tasks: tasks/common/notify.yaml
       loop: "{{ downloaded_videos }}"
       loop_control:
         loop_var: _video
@@ -549,7 +549,7 @@
       check_mode: false
 
     - name: Send alert on failure
-      include_tasks: tasks/common/notify.yaml
+      ansible.builtin.include_tasks: tasks/common/notify.yaml
       # rc 0 = success, 1 = download error handled by -i, 2 = no actionable URLs;
       # only rc > 2 is a genuine yt-dlp failure worth alerting on.
       when: _ytdlp_status.stdout | default('0') | trim | int > 2

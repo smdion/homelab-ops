@@ -69,7 +69,7 @@
   tasks:
     # === APT repos: disable enterprise, add no-subscription, remove nag ===
     - name: Enforce no-subscription APT repos
-      include_tasks: tasks/pve/pve_repos.yaml
+      ansible.builtin.include_tasks: tasks/pve/pve_repos.yaml
 
     # === Full upgrade ===
     - name: Update apt cache and run full upgrade
@@ -101,13 +101,13 @@
         append: true
 
     - name: Deploy SSH public key for ansible user
-      ansible.builtin.authorized_key:
+      ansible.posix.authorized_key:
         user: ansible
         key: "{{ vault_ansible_user_ssh_pubkey }}"
         state: present
 
     - name: Harden SSH and configure passwordless sudo
-      include_tasks: tasks/host/ssh_hardening.yaml
+      ansible.builtin.include_tasks: tasks/host/ssh_hardening.yaml
       vars:
         _ssh_user: ansible
         _ssh_service_name: sshd
@@ -149,12 +149,12 @@
         _pve_target_node: "{{ pve_host.split('.')[0] }}"
 
     - name: Resolve PVE API credentials
-      include_tasks: tasks/pve/resolve_pve_api.yaml
+      ansible.builtin.include_tasks: tasks/pve/resolve_pve_api.yaml
 
   tasks:
     # === Cloud-init template ===
     - name: Create cloud-init template on target node
-      include_tasks: tasks/vm/create_cloud_template.yaml
+      ansible.builtin.include_tasks: tasks/vm/create_cloud_template.yaml
 
     # === PBS storage ===
     - name: Add PVE host to in-memory inventory for PBS config
@@ -216,7 +216,9 @@
         msg: "Cluster join not requested (pass -e cluster_join=yes to join). Standalone setup complete."
       when: (cluster_join | default('no')) != 'yes'
 
-    - block:
+    - name: Join the cluster
+      when: (cluster_join | default('no')) == 'yes'
+      block:
         - name: Assert cluster join prerequisites
           ansible.builtin.assert:
             that:
@@ -361,7 +363,6 @@
             msg: >-
               MANUAL STEP: Add this node to vault_pve_vrrp_priorities in vars/secrets.yaml
               with an appropriate priority value (lower than current MASTER).
-      when: (cluster_join | default('no')) == 'yes'
 
   handlers:
     - name: Restart keepalived
@@ -382,7 +383,7 @@
         _pve_target_node: "{{ pve_host.split('.')[0] }}"
 
     - name: Resolve PVE API credentials
-      include_tasks: tasks/pve/resolve_pve_api.yaml
+      ansible.builtin.include_tasks: tasks/pve/resolve_pve_api.yaml
 
   tasks:
     - name: Query PVE API — verify token works

@@ -65,13 +65,13 @@
           Valid names: {{ vm_definitions.keys() | list | join(', ') }}
 
     - name: Pre-resolve PVE API for test-vm slot detection
-      include_tasks: tasks/pve/resolve_pve_api.yaml
+      ansible.builtin.include_tasks: tasks/pve/resolve_pve_api.yaml
       vars:
         _pve_target_node: "{{ vm_definitions[vm_name].pve_target_node | default('') }}"
       when: vm_name == 'test-vm' and (vm_state | default('present')) == 'present'
 
     - name: Auto-select test-vm slot (test-vm uses the 199–208 VMID pool; skipped for absent/snapshot/revert)
-      include_tasks: tasks/vm/resolve_test_vm_index.yaml
+      ansible.builtin.include_tasks: tasks/vm/resolve_test_vm_index.yaml
       when: vm_name == 'test-vm' and (vm_state | default('present')) == 'present'
 
     - name: Resolve VM definition
@@ -80,7 +80,7 @@
         _vm_state: "{{ vm_state | default('present') }}"
 
     - name: Resolve PVE API endpoint for target node
-      include_tasks: tasks/pve/resolve_pve_api.yaml
+      ansible.builtin.include_tasks: tasks/pve/resolve_pve_api.yaml
       vars:
         _pve_target_node: "{{ _vm.pve_target_node | default('') }}"
 
@@ -100,7 +100,7 @@
       when: _vm_state in ['snapshot', 'revert']
 
     - name: Run standard pre-flight assertions
-      include_tasks: tasks/common/pre_task_assertions.yaml
+      ansible.builtin.include_tasks: tasks/common/pre_task_assertions.yaml
       vars:
         pre_playbook: "build_ubuntu.yaml"
         pre_hostname: "{{ controller_fqdn }}"
@@ -132,7 +132,7 @@
       when: _vm_state != 'present'
 
     - name: Resolve PVE target node
-      include_tasks: tasks/pve/resolve_pve_node.yaml
+      ansible.builtin.include_tasks: tasks/pve/resolve_pve_node.yaml
 
     - name: Set actual VM node fact
       ansible.builtin.set_fact:
@@ -147,7 +147,7 @@
         # CREATE PATH — vm_state == 'present' (default)
         # ═════════════════════════════════════════════════════════
         - name: Provision VM on Proxmox
-          include_tasks: tasks/vm/provision_vm.yaml
+          ansible.builtin.include_tasks: tasks/vm/provision_vm.yaml
           vars:
             pve_storage: "{{ _vm.pve_storage | default(pve_storage) }}"
           when: _vm_state == 'present'
@@ -156,7 +156,7 @@
         # DESTROY PATH — vm_state == 'absent'
         # ═════════════════════════════════════════════════════════
         - name: Destroy VM
-          include_tasks: tasks/vm/destroy_vm.yaml
+          ansible.builtin.include_tasks: tasks/vm/destroy_vm.yaml
           vars:
             _destroy_vmid: "{{ _vm.vm_id }}"
             _destroy_node: "{{ _vm_actual_node }}"
@@ -195,7 +195,7 @@
             state: stopped
             force: true
           no_log: "{{ _no_log }}"
-          ignore_errors: true  # best-effort — VM may already be stopped before revert
+          failed_when: false  # best-effort — VM may already be stopped before revert
           when: _vm_state == 'revert'
 
         - name: Revert VM to snapshot
@@ -243,7 +243,7 @@
 
       always:
         - name: Send notification (failure only; success deferred to Play 2)
-          include_tasks: tasks/common/notify.yaml
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
           vars:
             discord_name: "{{ maintenance_name }}"
             discord_operation: "Provision"
@@ -263,7 +263,7 @@
           when: build_failed
 
         - name: Log build to MariaDB
-          include_tasks: tasks/common/log_mariadb.yaml
+          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
           vars:
             log_table: maintenance
             log_application: "{{ maintenance_name }}"
@@ -287,7 +287,7 @@
             build_failed | bool and _vm_state == 'present' and
             (_vm.vm_id | int) >= (vm_test_slot_base | int) and
             (_vm.vm_id | int) <= ((vm_test_slot_base + vm_test_slot_count - 1) | int)
-          ignore_errors: true  # best-effort — VM may already be stopped; slot cleanup is primary goal
+          ignore_errors: true  # noqa: ignore-errors rescue cleanup may run before the node facts exist; best-effort — VM may already be stopped; slot cleanup is primary goal
           no_log: "{{ _no_log }}"
 
         - name: Fail play if build failed
@@ -310,7 +310,7 @@
 
   tasks:
     - name: Resolve Semaphore task URL for notifications
-      include_tasks: tasks/common/resolve_semaphore_task.yaml
+      ansible.builtin.include_tasks: tasks/common/resolve_semaphore_task.yaml
 
     - name: Initialize bootstrap state
       ansible.builtin.set_fact:
@@ -328,14 +328,14 @@
 
     - block:
         - name: Bootstrap Ubuntu with security hardening
-          include_tasks: tasks/vm/bootstrap_vm.yaml
+          ansible.builtin.include_tasks: tasks/vm/bootstrap_vm.yaml
           vars:
             _vm: "{{ hostvars['localhost']._vm }}"
             _install_docker: "{{ hostvars['localhost']._vm.install_docker | default(true) | bool }}"
 
         - name: Record bootstrap detail (what this run changed on the VM)
           vars:
-            _changes: "{{ ((lookup('ansible.builtin.file', _change_log_path) | from_json)[inventory_hostname] | default([]))[_change_log_start | int:] }}"
+            _changes: "{{ ((lookup('ansible.builtin.file', _change_log_path) | from_json)[inventory_hostname] | default([]))[(_change_log_start | int) :] }}"
             _run_kind: "{{ 'First build' if _bootstrap_first | default(false) | bool else 'Re-run' }}"
             _nl: "\n"   # a real newline (YAML double quotes); Discord shows one change per line
           ansible.builtin.set_fact:
@@ -375,7 +375,7 @@
 
       always:
         - name: Send notification (combined build + bootstrap result)
-          include_tasks: tasks/common/notify.yaml
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
           vars:
             discord_name: "{{ maintenance_name }}"
             discord_operation: "Bootstrap"
@@ -400,7 +400,7 @@
                 value: "{{ _bootstrap_detail }}"
 
         - name: Log bootstrap to MariaDB
-          include_tasks: tasks/common/log_mariadb.yaml
+          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
           vars:
             log_table: maintenance
             log_application: "{{ maintenance_name }}"
@@ -425,7 +425,7 @@
             bootstrap_failed | bool and
             (hostvars['localhost']._vm.vm_id | int) >= (vm_test_slot_base | int) and
             (hostvars['localhost']._vm.vm_id | int) <= ((vm_test_slot_base + vm_test_slot_count - 1) | int)
-          ignore_errors: true  # best-effort — VM may already be stopped; slot cleanup is primary goal
+          ignore_errors: true  # noqa: ignore-errors rescue cleanup may run before the node facts exist; best-effort — VM may already be stopped; slot cleanup is primary goal
           no_log: "{{ _no_log }}"
 
         - name: Fail play if bootstrap failed
@@ -457,7 +457,7 @@
       when: role is defined and (vm_state | default('present')) == 'present'
       block:
         - name: Run shared test pre-flight assertions
-          include_tasks: tasks/vm/pre_test_assertions.yaml
+          ansible.builtin.include_tasks: tasks/vm/pre_test_assertions.yaml
           vars:
             _require_source_or_role: true
 
@@ -725,7 +725,7 @@
             (_restore_prep_failed | default(false)) | bool and
             (_vm.vm_id | int) >= (vm_test_slot_base | int) and
             (_vm.vm_id | int) < ((vm_test_slot_base + vm_test_slot_count) | int)
-          ignore_errors: true  # best-effort — VM may already be stopped; slot cleanup is primary goal
+          ignore_errors: true  # noqa: ignore-errors rescue cleanup may run before the node facts exist; best-effort — VM may already be stopped; slot cleanup is primary goal
           no_log: "{{ _no_log }}"
 
         - name: Fail play if restore prep failed
@@ -751,26 +751,26 @@
 
   tasks:
     - name: Resolve Semaphore task URL for notifications
-      include_tasks: tasks/common/resolve_semaphore_task.yaml
+      ansible.builtin.include_tasks: tasks/common/resolve_semaphore_task.yaml
 
     - name: Skip restore (role not set)
       ansible.builtin.meta: end_host
       when: role is not defined or (vm_state | default('present')) != 'present'
 
     - name: Assert sufficient disk space on /tmp (staging)
-      include_tasks: tasks/common/assert_disk_space.yaml
+      ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml
       vars:
         assert_disk_path: /tmp
         assert_disk_min_gb: 2
 
     - name: Assert sufficient disk space on /opt (appdata)
-      include_tasks: tasks/common/assert_disk_space.yaml
+      ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml
       vars:
         assert_disk_path: /opt
         assert_disk_min_gb: 5
 
     - name: Resolve Docker stack scope via role injection
-      include_tasks: tasks/common/resolve_scope.yaml
+      ansible.builtin.include_tasks: tasks/common/resolve_scope.yaml
 
     - name: Inject VRRP priority for unmapped hosts (test VMs)
       ansible.builtin.set_fact:
@@ -792,7 +792,7 @@
 
     - block:
         - name: Run restore-deploy-verify pipeline
-          include_tasks: tasks/restore/restore_and_deploy.yaml
+          ansible.builtin.include_tasks: tasks/restore/restore_and_deploy.yaml
           vars:
             _test_mode: true
 
@@ -809,7 +809,7 @@
             state: absent
 
         - name: Send restore test notification
-          include_tasks: tasks/common/notify.yaml
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
           vars:
             discord_name: "{{ maintenance_name }}"
             discord_operation: "Restore Test"
@@ -832,7 +832,7 @@
                 value: "{{ _restore_test_detail }}"
 
         - name: Log restore test to restores table
-          include_tasks: tasks/restore/log_restore.yaml
+          ansible.builtin.include_tasks: tasks/restore/log_restore.yaml
           vars:
             log_hostname: "{{ controller_fqdn }}"
             restore_application: "{{ maintenance_name }}"
@@ -857,6 +857,7 @@
       when: role is not defined or (vm_state | default('present')) != 'present'
 
     - name: Revert test VM to pre-test snapshot
+      when: role is defined and (vm_state | default('present')) == 'present'
       block:
         - name: Stop test VM for snapshot revert
           community.proxmox.proxmox_kvm:
@@ -870,7 +871,7 @@
             state: stopped
             force: true
           no_log: "{{ _no_log }}"
-          ignore_errors: true  # best-effort — VM may already be stopped before snapshot revert
+          failed_when: false  # best-effort — VM may already be stopped before snapshot revert
 
         - name: Revert to pre-test snapshot
           ansible.builtin.uri:
@@ -893,7 +894,6 @@
               Authorization: "{{ _pve.auth }}"
             validate_certs: false
           no_log: "{{ _no_log }}"
-      when: role is defined and (vm_state | default('present')) == 'present'
 
     - name: Fail if restore test failed
       ansible.builtin.fail:
@@ -933,7 +933,7 @@
         (hostvars[_vm.vm_hostname | default('')].bootstrap_failed | default(false) | bool)
 
     - name: Destroy ephemeral test VM
-      include_tasks: tasks/vm/destroy_vm.yaml
+      ansible.builtin.include_tasks: tasks/vm/destroy_vm.yaml
       vars:
         _destroy_vmid: "{{ _vm.vm_id }}"
         _destroy_node: "{{ _vm_actual_node | default(_vm_resolved_node) }}"

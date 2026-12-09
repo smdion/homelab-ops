@@ -32,7 +32,7 @@
         backup_name: "Synology"
 
     - name: Run standard pre-flight assertions
-      include_tasks: tasks/common/pre_task_assertions.yaml
+      ansible.builtin.include_tasks: tasks/common/pre_task_assertions.yaml
       vars:
         pre_assert_config_file: true
         pre_playbook: "backup_offline.yaml"
@@ -143,7 +143,7 @@
             _mount_point: "{{ _mount_point_raw.stdout | trim }}"
 
         # === Rsync each share as subfolder ===
-        - name: Rsync share to Synology
+        - name: Rsync share to Synology  # noqa: command-instead-of-module local rsync into the NFS mount; synchronize is for host-to-host
           become: true
           ansible.builtin.shell: |
             rsync -a --stats {% for e in backup_definitions.exclude | default([]) if e.startswith(item ~ '/') %}--exclude='/{{ e[(item | length) + 1:] }}/' {% endfor %}{{ backup_definitions.src_base_path }}{{ item }}/ "{{ _mount_point }}/{{ item }}/" --delete-after 2>&1
@@ -189,7 +189,7 @@
         - name: Best-effort unmount on failure
           become: true
           ansible.builtin.shell: /usr/local/sbin/rc.unassigned umount {{ _nfs_path }}
-          ignore_errors: true  # best-effort — cleanup after failure; share may not be mounted
+          failed_when: false  # best-effort — cleanup after failure; share may not be mounted
           when: _mount_result is defined and _mount_result is not failed
 
       always:
@@ -237,7 +237,7 @@
           when: synology_skip_shutdown | default(false) | bool
 
         - name: Send notification for each sync result
-          include_tasks: tasks/common/notify.yaml
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
           loop: "{{ _sync_results }}"
           loop_control:
             loop_var: _sync_result
@@ -261,7 +261,7 @@
                 inline: true
 
         - name: Send notification for pre-sync failure
-          include_tasks: tasks/common/notify.yaml
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
           when: sync_failed and _sync_results | length == 0
           vars:
             discord_name: "{{ backup_name }}"
@@ -272,7 +272,7 @@
             discord_url: "{{ backup_url }}"
 
         - name: Log sync results to MariaDB
-          include_tasks: tasks/common/log_mariadb.yaml
+          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
           loop: "{{ _sync_results }}"
           loop_control:
             loop_var: _sync_result
@@ -292,7 +292,7 @@
             log_backup_level: "offline"
 
         - name: Log pre-sync failure to MariaDB
-          include_tasks: tasks/common/log_mariadb.yaml
+          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
           when: sync_failed and _sync_results | length == 0
           vars:
             log_table: backups

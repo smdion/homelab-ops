@@ -44,7 +44,7 @@
         fail_msg: "Safety gate not set. Usage: -e confirm=yes"
 
     - name: Run standard pre-flight assertions
-      include_tasks: tasks/common/pre_task_assertions.yaml
+      ansible.builtin.include_tasks: tasks/common/pre_task_assertions.yaml
       vars:
         pre_playbook: "bootstrap_amp.yaml"
         pre_hostname: "{{ controller_fqdn }}"
@@ -55,7 +55,7 @@
         _vm_state: "{{ vm_state | default('present') }}"
 
     - name: Resolve PVE API endpoint
-      include_tasks: tasks/pve/resolve_pve_api.yaml
+      ansible.builtin.include_tasks: tasks/pve/resolve_pve_api.yaml
       vars:
         _pve_target_node: "{{ _vm.pve_target_node | default('') }}"
 
@@ -79,7 +79,7 @@
       when: _vm_state == 'absent'
 
     - name: Resolve PVE target node
-      include_tasks: tasks/pve/resolve_pve_node.yaml
+      ansible.builtin.include_tasks: tasks/pve/resolve_pve_node.yaml
 
     - name: Set actual VM node fact
       ansible.builtin.set_fact:
@@ -96,7 +96,7 @@
         # CREATE PATH — vm_state == 'present' (default)
         # ═════════════════════════════════════════════════════════
         - name: Provision VM on Proxmox
-          include_tasks: tasks/vm/provision_vm.yaml
+          ansible.builtin.include_tasks: tasks/vm/provision_vm.yaml
           when: _vm_state == 'present'
 
         # ═════════════════════════════════════════════════════════
@@ -108,7 +108,7 @@
           when: _vm_state == 'absent' and not (_vm_exists | default(false) | bool)
 
         - name: Destroy AMP VM
-          include_tasks: tasks/vm/destroy_vm.yaml
+          ansible.builtin.include_tasks: tasks/vm/destroy_vm.yaml
           vars:
             _destroy_vmid: "{{ _vm.vm_id }}"
             _destroy_node: "{{ _vm_actual_node }}"
@@ -131,7 +131,7 @@
 
       always:
         - name: Send notification on failure
-          include_tasks: tasks/common/notify.yaml
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
           vars:
             discord_name: "{{ maintenance_name }}"
             discord_operation: "Provision"
@@ -148,7 +148,7 @@
           when: build_failed
 
         - name: Log build to MariaDB
-          include_tasks: tasks/common/log_mariadb.yaml
+          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
           vars:
             log_table: maintenance
             log_application: "{{ maintenance_name }}"
@@ -184,7 +184,7 @@
       when: vm_state | default('present') == 'absent'
 
     - name: Resolve Semaphore task URL for notifications
-      include_tasks: tasks/common/resolve_semaphore_task.yaml
+      ansible.builtin.include_tasks: tasks/common/resolve_semaphore_task.yaml
 
     - name: Gather facts
       ansible.builtin.setup:
@@ -198,7 +198,7 @@
 
     - block:
         - name: Bootstrap Ubuntu with security hardening
-          include_tasks: tasks/vm/bootstrap_vm.yaml
+          ansible.builtin.include_tasks: tasks/vm/bootstrap_vm.yaml
           vars:
             _vm: "{{ hostvars['localhost']._vm }}"
             _install_docker: false
@@ -215,7 +215,7 @@
 
       always:
         - name: Send notification
-          include_tasks: tasks/common/notify.yaml
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
           vars:
             discord_name: "{{ maintenance_name }}"
             discord_operation: "Bootstrap"
@@ -231,7 +231,7 @@
                 value: "{{ _bootstrap_detail }}"
 
         - name: Log bootstrap to MariaDB
-          include_tasks: tasks/common/log_mariadb.yaml
+          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
           vars:
             log_table: maintenance
             log_application: "{{ maintenance_name }}"
@@ -269,7 +269,7 @@
         gather_subset: ['!all', 'date_time']
 
     - name: Run standard pre-flight assertions
-      include_tasks: tasks/common/pre_task_assertions.yaml
+      ansible.builtin.include_tasks: tasks/common/pre_task_assertions.yaml
       vars:
         pre_playbook: "bootstrap_amp.yaml"
         pre_hostname: "{{ inventory_hostname }}"
@@ -316,7 +316,7 @@
           ansible.builtin.service:
             name: ampinstmgr
             state: stopped
-          ignore_errors: true  # best-effort — service may not exist yet during initial bootstrap
+          failed_when: false  # best-effort — service may not exist yet during initial bootstrap
 
         - name: Remove installer-created .ampdata (will restore from backup)
           ansible.builtin.file:
@@ -335,7 +335,7 @@
 
       always:
         - name: Send notification on install failure
-          include_tasks: tasks/common/notify.yaml
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
           vars:
             discord_name: "{{ maintenance_name }}"
             discord_operation: "Install"
@@ -349,7 +349,7 @@
           when: _bootstrap_failed
 
         - name: Log install to MariaDB
-          include_tasks: tasks/common/log_mariadb.yaml
+          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
           vars:
             log_table: maintenance
             log_application: "{{ maintenance_name }}"
@@ -460,7 +460,7 @@
       when: vm_state | default('present') == 'absent'
 
     - name: Resolve Semaphore task URL for notifications
-      include_tasks: tasks/common/resolve_semaphore_task.yaml
+      ansible.builtin.include_tasks: tasks/common/resolve_semaphore_task.yaml
 
     - name: Gather facts
       ansible.builtin.setup:
@@ -491,7 +491,7 @@
             mode: "0644"
 
         - name: Restore AMP instance {{ _amp_instance }}
-          include_tasks: tasks/restore/bootstrap_amp_restore_instance.yaml
+          ansible.builtin.include_tasks: tasks/restore/bootstrap_amp_restore_instance.yaml
           loop: "{{ _restore_instances }}"
           loop_control:
             loop_var: _amp_instance
@@ -507,7 +507,7 @@
             enabled: true
 
         - name: Wait for ampinstmgr service to be active
-          ansible.builtin.command: systemctl is-active ampinstmgr
+          ansible.builtin.command: systemctl is-active ampinstmgr  # noqa: command-instead-of-module read-only probe; the systemd module cannot poll is-active
           register: _ampinstmgr_active
           until: _ampinstmgr_active.rc == 0
           retries: 12
@@ -538,7 +538,7 @@
           when: _amp_restore_results | length > 0
 
         - name: Send notification
-          include_tasks: tasks/common/notify.yaml
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
           vars:
             discord_name: "{{ maintenance_name }}"
             discord_operation: "Restore"
@@ -551,7 +551,7 @@
                  [{'name': 'Detail', 'value': _restore_detail}] }}
 
         - name: Log per-instance restore to MariaDB
-          include_tasks: tasks/restore/log_restore.yaml
+          ansible.builtin.include_tasks: tasks/restore/log_restore.yaml
           loop: "{{ _amp_restore_results }}"
           loop_control:
             loop_var: _amp_result
@@ -633,7 +633,7 @@
       args:
         executable: /bin/bash
       changed_when: false
-      ignore_errors: true  # best-effort — stale tmux sessions may not exist
+      failed_when: false  # best-effort — stale tmux sessions may not exist
 
     - name: Start all AMP instances
       ansible.builtin.shell: sudo su -l {{ amp_user }} -c 'ampinstmgr startall'

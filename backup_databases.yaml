@@ -40,13 +40,13 @@
 
   pre_tasks:
     - name: Assert sufficient disk space on remote backup dir
-      include_tasks: tasks/common/assert_disk_space.yaml
+      ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml
       vars:
         assert_disk_path: "{{ backup_tmp_dir }}"
         assert_disk_min_gb: "{{ backup_assert_disk_min_gb | default(2) }}"
 
     - name: Assert sufficient disk space on controller
-      include_tasks: tasks/common/assert_disk_space.yaml
+      ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml
       vars:
         assert_disk_path: "{{ backup_base_dir }}/{{ backup_stack | default(inventory_hostname) }}"
         assert_disk_min_gb: "{{ controller_assert_disk_min_gb | default(2) }}"
@@ -54,7 +54,7 @@
         assert_disk_become: false
 
     - name: Run standard pre-flight assertions
-      include_tasks: tasks/common/pre_task_assertions.yaml
+      ansible.builtin.include_tasks: tasks/common/pre_task_assertions.yaml
       vars:
         pre_assert_config_file: true
         pre_playbook: "backup_databases.yaml"
@@ -67,6 +67,7 @@
     - name: Create run-scoped temp directory
       become: true
       ansible.builtin.file:
+        mode: "0755"
         state: directory
         path: "{{ backup_tmp_dir }}"
 
@@ -77,14 +78,14 @@
 
     - block:
         - name: Back up each database
-          include_tasks: tasks/backup/backup_single_db.yaml
+          ansible.builtin.include_tasks: tasks/backup/backup_single_db.yaml
           loop: "{{ db_names }}"
           loop_control:
             loop_var: _current_db
           when: not ansible_check_mode
 
         - name: Dump MariaDB grants
-          include_tasks: tasks/db/db_dump_grants.yaml
+          ansible.builtin.include_tasks: tasks/db/db_dump_grants.yaml
           vars:
             _db_container: "{{ db_container_name }}"
             _db_username: "{{ db_username }}"
@@ -119,7 +120,7 @@
           when: combined_results | length > 0
 
         - name: Send combined DB backup notification
-          include_tasks: tasks/common/notify.yaml
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
           vars:
             discord_name: "{{ backup_name }}"
             discord_operation: "Backup"
@@ -136,7 +137,7 @@
           when: combined_results | length > 0
 
         - name: Send notification for unhandled block error
-          include_tasks: tasks/common/notify.yaml
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
           when: backup_db_failed and combined_results | length == 0
           vars:
             discord_name: "{{ backup_name }}"
@@ -147,7 +148,7 @@
             discord_url: "{{ backup_url }}"
 
         - name: Log DB backup results to MariaDB
-          include_tasks: tasks/common/log_mariadb.yaml
+          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
           loop: "{{ combined_results }}"
           loop_control:
             loop_var: _db_result

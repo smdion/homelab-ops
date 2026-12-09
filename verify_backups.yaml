@@ -51,13 +51,13 @@
 
   pre_tasks:
     - name: Assert sufficient disk space on target
-      include_tasks: tasks/common/assert_disk_space.yaml
+      ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml
       vars:
         assert_disk_path: "{{ backup_tmp_dir | default('/tmp') }}"
         assert_disk_min_gb: "{{ backup_assert_disk_min_gb | default(2) }}"
 
     - name: Assert sufficient disk space on controller
-      include_tasks: tasks/common/assert_disk_space.yaml
+      ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml
       vars:
         assert_disk_path: "{{ backup_base_dir }}"
         assert_disk_min_gb: "{{ controller_assert_disk_min_gb | default(2) }}"
@@ -65,10 +65,10 @@
         assert_disk_become: false
 
     - name: Resolve scope (role injection + stack/role filtering)
-      include_tasks: tasks/common/resolve_scope.yaml
+      ansible.builtin.include_tasks: tasks/common/resolve_scope.yaml
 
     - name: Run standard pre-flight assertions
-      include_tasks: tasks/common/pre_task_assertions.yaml
+      ansible.builtin.include_tasks: tasks/common/pre_task_assertions.yaml
       vars:
         pre_assert_config_file: true
         pre_playbook: "verify_backups.yaml"
@@ -106,6 +106,7 @@
 
         - name: Copy backup files to target host
           ansible.builtin.copy:
+            mode: "0644"
             src: "{{ _db_backup_files.results[_idx].stdout }}"
             dest: "{{ backup_tmp_dir }}/verify_{{ item }}.{{ backup_ext | default('sql') }}"
           loop: "{{ db_names }}"
@@ -115,7 +116,7 @@
           when: _is_db_verify | bool
 
         - name: Create temp verification databases and restore
-          include_tasks: tasks/db/db_restore.yaml
+          ansible.builtin.include_tasks: tasks/db/db_restore.yaml
           loop: "{{ db_names }}"
           vars:
             _db_name: "{{ item }}"
@@ -131,7 +132,7 @@
             - not ansible_check_mode
 
         - name: Count tables in temp databases
-          include_tasks: tasks/db/db_count.yaml
+          ansible.builtin.include_tasks: tasks/db/db_count.yaml
           loop: "{{ db_names }}"
           vars:
             _db_name: "_restore_test_{{ item }}"
@@ -145,7 +146,7 @@
             - not ansible_check_mode
 
         - name: Drop temp verification databases
-          include_tasks: tasks/db/db_drop_temp.yaml
+          ansible.builtin.include_tasks: tasks/db/db_drop_temp.yaml
           loop: "{{ db_names }}"
           vars:
             _db_name: "_restore_test_{{ item }}"
@@ -227,6 +228,7 @@
 
         - name: Create per-stack staging directories
           ansible.builtin.file:
+            mode: "0755"
             state: directory
             path: "{{ backup_base_dir }}/tmp/verify_staging_{{ inventory_hostname }}_{{ item.item }}"
           loop: "{{ _valid_stack_archives }}"
@@ -360,6 +362,7 @@
 
         - name: Create per-instance AMP staging directories
           ansible.builtin.file:
+            mode: "0755"
             state: directory
             path: "{{ backup_base_dir }}/tmp/verify_staging_{{ inventory_hostname }}_{{ item.item }}"
           loop: "{{ _valid_amp_archives }}"
@@ -467,6 +470,7 @@
 
         - name: Create staging directory on controller
           ansible.builtin.file:
+            mode: "0755"
             state: directory
             path: "{{ backup_base_dir }}/tmp/verify_staging_{{ inventory_hostname }}"
           delegate_to: localhost
@@ -577,7 +581,7 @@
             verify_failed: true
 
         - name: Drop any leftover temp databases (cleanup on failure)
-          include_tasks: tasks/db/db_drop_temp.yaml
+          ansible.builtin.include_tasks: tasks/db/db_drop_temp.yaml
           loop: "{{ db_names | default([]) }}"
           vars:
             _db_name: "_restore_test_{{ item }}"
@@ -586,14 +590,14 @@
             _db_password: "{{ vault_db_password | default('') }}"
             _db_is_postgres: "{{ is_postgres | default(false) }}"
             _db_is_mariadb: "{{ is_mariadb | default(false) }}"
-          ignore_errors: true  # best-effort — test restore cleanup tracked separately
+          ignore_errors: true  # noqa: ignore-errors failed_when does not apply to include_tasks; best-effort — test restore cleanup tracked separately
           when: _is_db_verify | bool
 
         - name: Clean up per-stack staging directories on failure
           ansible.builtin.shell: rm -rf "{{ backup_base_dir }}/tmp/verify_staging_{{ inventory_hostname }}_"*
           delegate_to: localhost
           become: false
-          ignore_errors: true  # best-effort — staging cleanup in rescue; primary error already captured
+          failed_when: false  # best-effort — staging cleanup in rescue; primary error already captured
           when:
             - inventory_hostname in groups["docker_stacks"] | default([])
             - not (_is_db_verify | bool)
@@ -602,7 +606,7 @@
           ansible.builtin.shell: rm -rf "{{ backup_base_dir }}/tmp/verify_staging_{{ inventory_hostname }}_"*
           delegate_to: localhost
           become: false
-          ignore_errors: true  # best-effort — staging cleanup in rescue; primary error already captured
+          failed_when: false  # best-effort — staging cleanup in rescue; primary error already captured
           when:
             - inventory_hostname in groups["amp"] | default([])
             - not (_is_db_verify | bool)
@@ -613,7 +617,7 @@
             state: absent
           delegate_to: localhost
           become: false
-          ignore_errors: true  # best-effort — staging cleanup in rescue; primary error already captured
+          failed_when: false  # best-effort — staging cleanup in rescue; primary error already captured
           when:
             - src_raw_files is defined
             - not (_is_db_verify | bool)
@@ -631,7 +635,7 @@
           when: combined_results | length > 0
 
         - name: Send combined verification notification
-          include_tasks: tasks/common/notify.yaml
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
           vars:
             discord_name: "{{ backup_name }}"
             discord_operation: "Verification"
@@ -642,7 +646,7 @@
           when: combined_results | length > 0
 
         - name: Send notification for unhandled block error
-          include_tasks: tasks/common/notify.yaml
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
           when: verify_failed and combined_results | length == 0
           vars:
             discord_name: "{{ backup_name }}"
@@ -653,7 +657,7 @@
             discord_url: "{{ backup_url }}"
 
         - name: Log verification results to restores table
-          include_tasks: tasks/restore/log_restore.yaml
+          ansible.builtin.include_tasks: tasks/restore/log_restore.yaml
           loop: "{{ combined_results }}"
           loop_control:
             loop_var: _verify_result
@@ -668,7 +672,7 @@
             restore_detail: "{{ _verify_result.table_count }} {{ 'tables' if _is_db_verify | bool else 'files' }} verified"
 
         - name: Log unhandled failure to restores table
-          include_tasks: tasks/restore/log_restore.yaml
+          ansible.builtin.include_tasks: tasks/restore/log_restore.yaml
           when: verify_failed and combined_results | length == 0
           vars:
             log_hostname: "{{ inventory_hostname }}"

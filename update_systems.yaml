@@ -77,16 +77,16 @@
       {{ inventory_hostname in groups['ubuntu'] | default([]) or inventory_hostname in groups['ledgr_runners'] | default([])
          or inventory_hostname in groups['debian'] | default([]) }}
     _os_version_commands:
-      pikvm:          "pacman -Q | grep 'kvmd ' | cut -c 6-"
-      ubuntu:         "uname -r | sed 's/-generic//'"
+      pikvm: "pacman -Q | grep 'kvmd ' | cut -c 6-"
+      ubuntu: "uname -r | sed 's/-generic//'"
       ledgr_runners: "uname -r | sed 's/-generic//'"
       debian: "cat /etc/debian_version"   # an LXC guest runs the node's kernel, so the Debian release is its version
-      pve:            "pveversion | awk -F'/' '{print $2}'"
+      pve: "pveversion | awk -F'/' '{print $2}'"
       pve_standalone: "pveversion | awk -F'/' '{print $2}'"
-      pbs:            "dpkg-query -W -f='${Version}' proxmox-backup-server"
-      pdm:            "dpkg-query -W -f='${Version}' proxmox-datacenter-manager 2>/dev/null || echo unknown"
+      pbs: "dpkg-query -W -f='${Version}' proxmox-backup-server"
+      pdm: "dpkg-query -W -f='${Version}' proxmox-datacenter-manager 2>/dev/null || echo unknown"
     _sw_version_commands:
-      amp:    "ampinstmgr -version | sed -n 's/.*\\(v[0-9]\\+\\.[0-9]\\+\\.[0-9]\\+\\).*/\\1/p'"
+      amp: "ampinstmgr -version | sed -n 's/.*\\(v[0-9]\\+\\.[0-9]\\+\\.[0-9]\\+\\).*/\\1/p'"
   hosts: "{{ hosts_variable }}:!parked"
 
   pre_tasks:
@@ -114,20 +114,20 @@
         gather_subset: ['!all', 'date_time', 'hardware']
 
     - name: Put device in RW mode
-      raw: rw
+      ansible.builtin.raw: rw
       when:
         - _version_scope == 'os'
         - inventory_hostname in groups["pikvm"]
         - not ansible_check_mode
 
     - name: Assert sufficient disk space for update
-      include_tasks: tasks/common/assert_disk_space.yaml
+      ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml
       vars:
         assert_disk_path: /
         assert_disk_min_gb: "{{ backup_assert_disk_min_gb | default(2) }}"
 
     - name: Run standard pre-flight assertions
-      include_tasks: tasks/common/pre_task_assertions.yaml
+      ansible.builtin.include_tasks: tasks/common/pre_task_assertions.yaml
       vars:
         pre_assert_config_file: true
         pre_playbook: "update_systems.yaml"
@@ -418,7 +418,7 @@
               (inventory_hostname in groups["pikvm"] and _pikvm_update_result.rc | default(0) == 100)
 
         - name: Alert that a reboot is pending (auto-reboot disabled for this host)
-          include_tasks: tasks/common/notify.yaml
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
           when:
             - _version_scope == 'os'
             - not (_auto_reboot | bool)
@@ -1070,7 +1070,7 @@
           when: _version_scope == 'docker'
 
         - name: Send notification
-          include_tasks: tasks/common/notify.yaml
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
           when: (not _is_docker_update | bool) and (not _is_plugin_update | bool) and (update_failed or current_version != previous_version)
           vars:
             discord_name: "{{ update_name }}"
@@ -1084,7 +1084,7 @@
                 inline: true
 
         - name: Log update to MariaDB
-          include_tasks: tasks/common/log_mariadb.yaml
+          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
           when: (not _is_docker_update | bool) and (not _is_plugin_update | bool) and not ansible_check_mode
           vars:
             log_table: updates
@@ -1095,7 +1095,7 @@
             log_updated: "{{ not update_failed and current_version != previous_version }}"
 
         - name: Return PiKVM to RO mode
-          raw: ro
+          ansible.builtin.raw: ro
           register: _ro_result
           failed_when: false  # reboot below handles the case where mount is busy
           when:
@@ -1114,7 +1114,7 @@
             - not ansible_check_mode
 
         - name: Send Docker update notification
-          include_tasks: tasks/common/notify.yaml
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
           when:
             - _is_docker_update | bool
             - update_failed or (docker_update_results | selectattr('updated') | list | length > 0)
@@ -1125,20 +1125,20 @@
             _failed_names: "{{ docker_update_results | selectattr('pull_failed', 'defined') | selectattr('pull_failed') | map(attribute='name') | join(', ') }}"
             discord_name: "{{ update_name }}"
             discord_operation: "Update"
-            discord_status: "{{ 'failed' if update_failed else 'partial' if _pull_failed | bool else 'successful' }}"
-            discord_detail: "{{ 'images may be stale' if _pull_failed | bool and not update_failed else '' }}"
-            discord_color: "{{ discord_color_failure if update_failed or (_pull_failed | bool) else discord_color_success }}"
+            discord_status: "{{ 'failed' if update_failed else 'partial' if _pull_failed else 'successful' }}"
+            discord_detail: "{{ 'images may be stale' if _pull_failed and not update_failed else '' }}"
+            discord_color: "{{ discord_color_failure if update_failed or (_pull_failed) else discord_color_success }}"
             discord_url: "{{ backup_url }}"
             _discord_fields_updated:
-              - name: "{{ '❌ ' if update_failed else ('⚠️ ' if _pull_failed | bool else '✅ ') }}Updated"
+              - name: "{{ '❌ ' if update_failed else ('⚠️ ' if _pull_failed else '✅ ') }}Updated"
                 value: "{{ _updated_names if _updated_names | length > 0 else 'None' }}"
             _discord_fields_pf:
               - name: "⚠️ Pull failed"
                 value: "{{ _failed_names }}"
-            discord_fields: "{{ _discord_fields_updated + (_discord_fields_pf if _pull_failed | bool else []) }}"
+            discord_fields: "{{ _discord_fields_updated + (_discord_fields_pf if _pull_failed else []) }}"
 
         - name: Log container versions to MariaDB
-          include_tasks: tasks/common/log_mariadb.yaml
+          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
           loop: "{{ docker_update_results | rejectattr('pull_failed') | list }}"
           when:
             - _is_docker_update | bool
@@ -1152,7 +1152,7 @@
             log_updated: "{{ item.updated | bool }}"
 
         - name: Log Docker update failure
-          include_tasks: tasks/common/log_mariadb.yaml
+          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
           when:
             - _is_docker_update | bool
             - update_failed
@@ -1164,7 +1164,7 @@
             log_status: "failed"
 
         - name: Send plugin update notification
-          include_tasks: tasks/common/notify.yaml
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
           when:
             - _is_plugin_update | bool
             - update_failed or (plugin_update_results | selectattr('updated') | list | length > 0)
@@ -1179,7 +1179,7 @@
                 value: "{{ plugin_update_results | selectattr('updated') | map(attribute='name') | join(', ') | default('None', true) }}"
 
         - name: Log plugin versions to MariaDB
-          include_tasks: tasks/common/log_mariadb.yaml
+          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
           loop: "{{ plugin_update_results | list }}"
           when:
             - _is_plugin_update | bool
@@ -1193,7 +1193,7 @@
             log_updated: "{{ item.updated | bool }}"
 
         - name: Log plugin update failure
-          include_tasks: tasks/common/log_mariadb.yaml
+          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
           when:
             - _is_plugin_update | bool
             - update_failed

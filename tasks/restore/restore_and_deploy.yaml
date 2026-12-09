@@ -1,5 +1,5 @@
 ---
-# Shared restore-deploy-verify pipeline for test_restore and dr_rebuild.
+# Shared restore-deploy-verify pipeline for build_ubuntu.yaml (role restore test) and dr_rebuild.yaml.
 # Extracts appdata, patches SWAG, deploys stacks, restores DBs, and runs health checks.
 #
 # Called inside a block: in the caller's play — caller retains rescue:/always: for
@@ -18,7 +18,7 @@
 #   hostvars['localhost']._vm                    — VM definition dict
 #
 # Optional vars (pass via vars: on include_tasks):
-#   _test_mode — true for test_restore (adjusts deploy/health), false/absent for dr_rebuild
+#   _test_mode — true for the build_ubuntu role restore test (adjusts deploy/health), false/absent for dr_rebuild
 
 # ===== EXTRACT APPDATA FROM BACKUP =====
 - name: Ensure backup_tmp_dir exists
@@ -34,7 +34,7 @@
   when: restore_app | default('') | length > 0
 
 - name: Restore appdata from production backup
-  include_tasks: tasks/restore/restore_appdata.yaml
+  ansible.builtin.include_tasks: tasks/restore/restore_appdata.yaml
   loop: "{{ hostvars['localhost']._archive_files }}"
   loop_control:
     loop_var: _current_archive
@@ -47,13 +47,13 @@
 # DB containers must be running and populated before app stacks start,
 # otherwise apps (authentik, seerr, etc.) connect to empty databases.
 - name: Deploy databases stack first
-  include_tasks: tasks/docker/deploy_single_stack.yaml
+  ansible.builtin.include_tasks: tasks/docker/deploy_single_stack.yaml
   vars:
     _current_stack: databases
   when: "'databases' in hostvars['localhost']._stacks"
 
 - name: Reset DB passwords to match vault (restored data may differ)
-  include_tasks: tasks/db/reset_db_auth.yaml
+  ansible.builtin.include_tasks: tasks/db/reset_db_auth.yaml
   vars:
     _db_mariadb_password: "{{ vault_db_password }}"
     _db_postgres_password: "{{ vault_docker_postgres_password }}"
@@ -108,7 +108,7 @@
   when: hostvars['localhost']._db_archive_map | default({}) | length > 0
 
 - name: Copy production DB backup
-  ansible.builtin.synchronize:
+  ansible.posix.synchronize:
     src: "{{ item.value }}"
     dest: "/tmp/db_restore_staging/{{ item.value | basename }}"
     compress: false
@@ -137,7 +137,7 @@
     - _db_rsync_result is failed
 
 - name: Restore postgres database — {{ _db_item }}
-  include_tasks: tasks/db/db_restore.yaml
+  ansible.builtin.include_tasks: tasks/db/db_restore.yaml
   loop: "{{ hostvars['localhost']._db_postgres_names | default([]) }}"
   loop_control:
     loop_var: _db_item
@@ -152,7 +152,7 @@
   when: hostvars['localhost']._db_postgres_names | default([]) | length > 0
 
 - name: Restore mariadb database — {{ _db_item }}
-  include_tasks: tasks/db/db_restore.yaml
+  ansible.builtin.include_tasks: tasks/db/db_restore.yaml
   loop: "{{ hostvars['localhost']._db_mariadb_names | default([]) }}"
   loop_control:
     loop_var: _db_item
@@ -167,7 +167,7 @@
   when: hostvars['localhost']._db_mariadb_names | default([]) | length > 0
 
 - name: Restore secondary postgres database — {{ _db_item }}
-  include_tasks: tasks/db/db_restore.yaml
+  ansible.builtin.include_tasks: tasks/db/db_restore.yaml
   loop: "{{ hostvars['localhost']._db_secondary_postgres_names | default([]) }}"
   loop_control:
     loop_var: _db_item
@@ -190,18 +190,18 @@
 
 # ===== DEPLOY REMAINING STACKS =====
 - name: "Deploy stack — {{ _current_stack }}"
-  include_tasks: tasks/docker/deploy_single_stack.yaml
+  ansible.builtin.include_tasks: tasks/docker/deploy_single_stack.yaml
   loop: "{{ hostvars['localhost']._stacks | reject('equalto', 'databases') | list }}"
   loop_control:
     loop_var: _current_stack
 
 # ===== HEALTH CHECK =====
 - name: Verify container health
-  include_tasks: tasks/docker/verify_docker_health.yaml
+  ansible.builtin.include_tasks: tasks/docker/verify_docker_health.yaml
 
 # ===== NETWORK VERIFICATION =====
 - name: Verify Docker network connectivity
-  include_tasks: tasks/docker/verify_docker_network.yaml
+  ansible.builtin.include_tasks: tasks/docker/verify_docker_network.yaml
   vars:
     _db_service_names: >-
       {{ [hostvars['localhost']._db_postgres_container | default(''),
@@ -219,13 +219,13 @@
 
 # ===== NETWORK ISOLATION VERIFICATION =====
 - name: Verify test VLAN isolation from production
-  include_tasks: tasks/vm/verify_network_isolation.yaml
+  ansible.builtin.include_tasks: tasks/vm/verify_network_isolation.yaml
   vars:
     _vm: "{{ hostvars['localhost']._vm }}"
 
 # ===== VIP VERIFICATION =====
 - name: Verify VIP is active
-  include_tasks: tasks/docker/verify_vip.yaml
+  ansible.builtin.include_tasks: tasks/docker/verify_vip.yaml
 
 - name: Record success detail
   ansible.builtin.set_fact:
