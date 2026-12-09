@@ -77,6 +77,22 @@ notification, and MariaDB logging patterns as backup playbooks. Additional conve
 - **Logging:** Verify operations log with `operation: verify`, restore operations log with
   `operation: restore` to the `restores` table via `tasks/restore/log_restore.yaml`.
 
+## One-off Playbooks
+
+A one-off is a playbook run by hand for a single event (create the test VLAN, renumber a VM, clear the test-slot
+VMs after a restore test), never as part of a routine. Today: `setup_test_network.yaml`, `reip_vmid.yaml`,
+`cleanup_test_vms.yaml`. Mark one with:
+
+- `# Schedule: none` (CHECK 28 and the docs' schedule page read this exact line), and
+- a `# One-off: <when to run it>` line placed **after** the one-line summary. Template descriptions and the docs use the
+  first header line that is not `Category:`/`Schedule`, so a marker above the summary would replace it.
+- In `vars/configs/semaphore_templates.yaml`, a one-line comment above its template entry.
+
+One-offs stay in the repo root, like every other playbook. A playbook in a subfolder gets a different `playbook_dir`,
+so its relative `tasks/`, `vars/`, `files/` and `templates/` paths and every `{{ playbook_dir }}` use would break, and CI's
+syntax-check, `scripts/check_semaphore_templates.py`, `scripts/extract_extra_vars.py` (template descriptions) and the docs
+generator only look at root `*.yaml` files. A subfolder would leave it unchecked and undocumented.
+
 ## Public Repository — Security
 
 This is a **public GitHub repository** and the production source that Semaphore pulls from.
