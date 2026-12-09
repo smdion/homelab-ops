@@ -1,0 +1,661 @@
+"""Backup / restore / verify / rollback logic, run with ansible-playbook against localhost.
+
+Each test runs the real task file (or the real task, read out of its playbook) in a throw-away play. Nothing touches a
+real host, database or the vault:
+  - `docker` is a stub (tests/backup_stubs/docker.py, copied into a bin/ dir put first on PATH). It plays pg_dump,
+    mysqldump, psql, pg_isready, mysqladmin, `docker cp` and the in-container `sh -c` of the grants dump, logs every
+    call, and keeps "container" files under a scratch dir.
+  - `tar` is a wrapper that redirects the extract root (-C <dir>) of an extraction into a scratch "filesystem root",
+    so the tests see where an archive would have landed without writing outside tmp_path.
+  - `become` is switched off with -e ansible_become=false (connection variables override the task keyword).
+"""
+
+import gzip
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+STUBS = Path(__file__).resolve().parent / 'backup_stubs'
+GZ_DETECT = yaml.safe_load((ROOT / 'group_vars' / 'all' / '00_main.yaml').read_text())['_gz_detect']
+
+
+def _tool(name):
+    local = Path(sys.executable).parent / name
+    return str(local) if local.exists() else shutil.which(name)
+
+
+PLAYBOOK_BIN = _tool('ansible-playbook')
+pytestmark = pytest.mark.skipif(not PLAYBOOK_BIN or not shutil.which('rsync'),
+                                reason='ansible-playbook or rsync not installed')
+
+
+class Env:
+    """A scratch working dir: the repo's tasks/vars/filter_plugins linked in, stubs on PATH, a fake root."""
+
+    def __init__(self, tmp_path):
+        self.dir = tmp_path / 'play'
+        self.dir.mkdir()
+        for name in ('tasks', 'vars', 'filter_plugins'):
+            (self.dir / name).symlink_to(ROOT / name)
+        self.bin = tmp_path / 'bin'
+        self.bin.mkdir()
+        for stub, name in (('docker.py', 'docker'), ('mysql.py', 'mysql'), ('tar.sh', 'tar')):
+            target = self.bin / name
+            text = (STUBS / stub).read_text()
+            if stub.endswith('.py'):
+                text = '#!%s\n%s' % (sys.executable, text)
+            target.write_text(text)
+            target.chmod(0o755)
+        self.root = tmp_path / 'fsroot'          # where `tar -x -C /...` lands
+        self.root.mkdir()
+        self.ctr = tmp_path / 'container'        # the stub container's filesystem
+        self.ctr.mkdir()
+        self.docker_log = tmp_path / 'docker.log'
+        self.tar_log = tmp_path / 'tar.log'
+        self.inventory = tmp_path / 'inventory.ini'
+        self.inventory.write_text(
+            '[docker_stacks]\nlocalhost ansible_connection=local ansible_python_interpreter=%s\n' % sys.executable)
+        self.env = dict(os.environ,
+                        PATH='%s:%s' % (self.bin, os.environ.get('PATH', '')),
+                        REAL_TAR=shutil.which('tar'), FAKE_ROOT=str(self.root), FAKE_CTR=str(self.ctr),
+                        DOCKER_LOG=str(self.docker_log), TAR_LOG=str(self.tar_log),
+                        ANSIBLE_LOCALHOST_WARNING='false', ANSIBLE_INVENTORY_UNPARSED_WARNING='false',
+                        ANSIBLE_NOCOLOR='1', ANSIBLE_RETRY_FILES_ENABLED='false', ANSIBLE_FORCE_COLOR='0',
+                        ANSIBLE_FILTER_PLUGINS=str(ROOT / 'filter_plugins'))
+        self.env.pop('ANSIBLE_CONFIG', None)
+
+    def run(self, tasks, play_vars=None, extra=None, env=None, gather=False, vars_files=None):
+        play = {'name': 'test', 'hosts': 'localhost', 'gather_facts': gather,
+                'vars': dict({'_gz_detect': GZ_DETECT, '_no_log': False, 'rsync_timeout': 30}, **(play_vars or {})),
+                'tasks': tasks}
+        if gather:
+            play['gather_subset'] = ['!all', 'date_time']
+        if vars_files:
+            play['vars_files'] = vars_files
+        path = self.dir / 'play.yaml'
+        path.write_text(yaml.safe_dump([play], sort_keys=False))
+        extra_vars = dict({'ansible_become': False}, **(extra or {}))
+        proc = subprocess.run([PLAYBOOK_BIN, '-i', str(self.inventory), str(path), '-e', json.dumps(extra_vars)],
+                              cwd=self.dir, env=dict(self.env, **(env or {})), capture_output=True, text=True,
+                              timeout=300, check=False)
+        return proc.returncode, proc.stdout + proc.stderr
+
+    def docker_calls(self):
+        if not self.docker_log.exists():
+            return []
+        return [json.loads(line) for line in self.docker_log.read_text().splitlines()]
+
+
+@pytest.fixture
+def env(tmp_path):
+    return Env(tmp_path)
+
+
+def make_tar(path, entries):
+    """A gzip tar whose members are exactly `entries` (relative paths of small files), as tar -C <root> would write."""
+    with tarfile.open(path, 'w:gz') as tar:
+        for name in entries:
+            data = ('content of %s\n' % name).encode()
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            info.mtime = int(time.time())
+            tar.addfile(info, io.BytesIO(data))
+    return path
+
+
+def playbook_task(playbook, name):
+    """The task called `name` in `playbook` (searched through blocks), as a dict ready to drop into a test play."""
+    def walk(tasks):
+        for t in tasks or []:
+            if t.get('name') == name:
+                yield t
+            for key in ('block', 'rescue', 'always'):
+                yield from walk(t.get(key))
+    for play in yaml.safe_load((ROOT / playbook).read_text()):
+        for section in ('pre_tasks', 'tasks', 'post_tasks'):
+            found = list(walk(play.get(section)))
+            if found:
+                return dict(found[0])
+    raise AssertionError('task %r not found in %s' % (name, playbook))
+
+
+def _json_msg(out, prefix):
+    """The JSON after `prefix` in a debug task's msg (the default callback prints `"msg": "<prefix>{...}"`)."""
+    for line in out.splitlines():
+        if '"msg": "%s' % prefix in line:
+            return json.loads(json.loads(line.split('"msg": ', 1)[1])[len(prefix):])
+    raise AssertionError('no %s message in output:\n%s' % (prefix, out))
+
+
+def include(path, **task_vars):
+    task = {'name': 'include %s' % path, 'ansible.builtin.include_tasks': path}
+    if task_vars:
+        task['vars'] = task_vars
+    return task
+
+
+def debug(msg):
+    return {'ansible.builtin.debug': {'msg': msg}}
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Finding 1: the extract root of tasks/restore/restore_appdata.yaml
+# ---------------------------------------------------------------------------------------------------------------------
+
+LAYOUTS = {
+    # name: (archive entries, explicit root passed by the caller or None, expected landing dir or None = must fail)
+    'monolithic docker_run': (['mnt/user/appdata/sonarr/config.xml'], '/', 'mnt/user/appdata/sonarr/config.xml'),
+    'monolithic unraid_os': (['boot/config/ident.cfg'], '/', 'boot/config/ident.cfg'),
+    'monolithic proxmox': (['etc/pve/storage.cfg'], '/', 'etc/pve/storage.cfg'),
+    'monolithic pikvm': (['etc/kvmd/override.yaml', 'opt/cmd/run.sh'], '/', 'etc/kvmd/override.yaml'),
+    'monolithic unifi_network': (['data/unifi/backup.unf'], '/', 'data/unifi/backup.unf'),
+    'per-stack, detected (opt)': (['opt/stacks/auth/docker-compose.yaml'], None, 'opt/stacks/auth/docker-compose.yaml'),
+    'per-stack, detected (mnt label path)': (['mnt/appdata/auth/x.db', 'opt/stacks/auth/c.yaml'], None,
+                                             'mnt/appdata/auth/x.db'),
+    'monolithic, detected (no root passed)': (['mnt/user/appdata/sonarr/config.xml'], None,
+                                              'mnt/user/appdata/sonarr/config.xml'),
+    'legacy per-stack (-C /opt, appdata dir)': (['authentik_worker/media/a.png'], None,
+                                                'opt/authentik_worker/media/a.png'),
+    'legacy per-stack (-C /opt, stacks dir)': (['stacks/auth/docker-compose.yaml'], None,
+                                               'opt/stacks/auth/docker-compose.yaml'),
+    'unknown layout': (['something/else.txt'], None, None),
+}
+
+
+@pytest.mark.parametrize('case', sorted(LAYOUTS))
+def test_restore_appdata_extract_root(env, tmp_path, case):
+    entries, root, expected = LAYOUTS[case]
+    archive = make_tar(tmp_path / 'backup.tar.gz', entries)
+    staging = tmp_path / 'staging'
+    staging.mkdir()
+    task_vars = {'_restore_archive_path': str(archive), 'backup_tmp_dir': str(staging),
+                 '_restore_app_name': 'auth'}
+    if root:
+        task_vars['_restore_extract_root'] = root
+    rc, out = env.run([include('tasks/restore/restore_appdata.yaml', **task_vars)],
+                      vars_files=['vars/definitions/app_definitions.yaml'])
+    landed = sorted(str(p.relative_to(env.root)) for p in env.root.rglob('*') if p.is_file())
+    if expected is None:
+        assert rc != 0, out
+        assert 'Unrecognised archive layout' in out, out
+        assert landed == []
+        return
+    assert rc == 0, out
+    assert expected in landed, (landed, out)
+    assert not any(p.startswith('opt/mnt') or p.startswith('opt/boot') or p.startswith('opt/etc')
+                   or p.startswith('opt/data') or p.startswith('opt/opt') for p in landed), landed
+
+
+def test_restore_appdata_override_root(env, tmp_path):
+    archive = make_tar(tmp_path / 'backup.tar.gz', ['something/else.txt'])
+    staging = tmp_path / 'staging'
+    staging.mkdir()
+    rc, out = env.run([include('tasks/restore/restore_appdata.yaml', _restore_archive_path=str(archive),
+                               backup_tmp_dir=str(staging))],
+                      extra={'restore_extract_root': '/srv'})
+    assert rc == 0, out
+    assert (env.root / 'srv' / 'something' / 'else.txt').exists()
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Finding 2: tasks/db/db_dump.yaml and db_dump_grants.yaml fail on a failed dump; verify fails on zero tables
+# ---------------------------------------------------------------------------------------------------------------------
+
+def _dump(env, tmp_path, mode, engine='postgres', previous=None):
+    dest = tmp_path / 'out' / 'backup_app_2026-12-09.sql.gz'
+    dest.parent.mkdir(exist_ok=True)
+    if previous is not None:
+        dest.write_bytes(previous)
+    rc, out = env.run([include('tasks/db/db_dump.yaml', _db_name='app', _db_container='postgres',
+                               _db_username='postgres', _db_password='pw', _db_dest_file=str(dest),
+                               _db_is_postgres=engine == 'postgres', _db_is_mariadb=engine == 'mariadb')],
+                      env={'DUMP_MODE': mode})
+    return rc, out, dest
+
+
+@pytest.mark.parametrize('engine', ['postgres', 'mariadb'])
+def test_db_dump_good(env, tmp_path, engine):
+    rc, out, dest = _dump(env, tmp_path, 'ok', engine)
+    assert rc == 0, out
+    with gzip.open(dest) as f:
+        assert b'dump complete' in f.read()
+    assert not Path(str(dest) + '.partial').exists()
+
+
+@pytest.mark.parametrize('mode', ['fail', 'partial', 'empty', 'tiny'])
+@pytest.mark.parametrize('engine', ['postgres', 'mariadb'])
+def test_db_dump_failure_fails_task_and_keeps_previous_file(env, tmp_path, mode, engine):
+    previous = gzip.compress(b'-- previous good dump\n' * 20)
+    rc, out, dest = _dump(env, tmp_path, mode, engine, previous=previous)
+    assert rc != 0, out
+    assert "Dump database 'app' failed" in out, out
+    assert dest.read_bytes() == previous                     # the last good dump is untouched
+    assert not Path(str(dest) + '.partial').exists()
+
+
+def _grants(env, tmp_path, extra_env=None):
+    dest = tmp_path / 'grants.sql.gz'
+    rc, out = env.run([include('tasks/db/db_dump_grants.yaml', _db_container='mariadb', _db_username='root',
+                               _db_password='pw', _db_dest_file=str(dest))],
+                      env=dict({'DUMP_MODE': 'ok'}, **(extra_env or {})))
+    return rc, out, dest
+
+
+def test_db_dump_grants_good(env, tmp_path):
+    rc, out, dest = _grants(env, tmp_path)
+    assert rc == 0, out
+    text = gzip.open(dest).read().decode()
+    assert "GRANT ALL PRIVILEGES ON `semaphore`.* TO `semaphore`@`%`;" in text, text
+    assert "GRANT USAGE ON *.* TO `ledgr`@`%`;" in text, text
+
+
+@pytest.mark.parametrize('failure', [{'MYSQL_LIST_FAIL': '1'}, {'MYSQL_GRANT_FAIL': 'ledgr'},
+                                     {'DOCKER_EXEC_FAIL': 'mariadb'}])
+def test_db_dump_grants_failure_fails_task(env, tmp_path, failure):
+    rc, out, dest = _grants(env, tmp_path, failure)
+    assert rc != 0, out
+    assert not dest.exists()
+    assert not Path(str(dest) + '.partial').exists()
+
+
+def test_verify_db_zero_tables_is_a_failure(env):
+    task = playbook_task('verify_backups.yaml', 'Collect database verification results')
+    rc, out = env.run([task, debug('RESULT={{ combined_results | to_json }}')], play_vars={
+        'combined_results': [], '_is_db_verify': True, 'db_names': ['full', 'empty'],
+        '_db_backup_files': {'results': [{'stdout': '/backup/databases/backup_full_2026-12-09.sql.gz'},
+                                         {'stdout': '/backup/databases/backup_empty_2026-12-09.sql.gz'}]},
+        '_db_count_results': {'_restore_test_full': '12', '_restore_test_empty': '0'}})
+    assert rc == 0, out
+    result = _json_msg(out, 'RESULT=')
+    assert {r['db_name']: r['status'] for r in result} == {'full': 'success', 'empty': 'failed'}
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Finding 3: tasks/db/db_restore.yaml stops on the first SQL error and cleans up its plaintext temp copies
+# ---------------------------------------------------------------------------------------------------------------------
+
+def _restore(env, tmp_path, extra_env=None, engine='postgres'):
+    src = tmp_path / 'restore_app.sql.gz'
+    src.write_bytes(gzip.compress(b'CREATE TABLE t (id int);\n' * 10))
+    rc, out = env.run([include('tasks/db/db_restore.yaml', _db_name='app', _db_container='postgres',
+                               _db_username='postgres', _db_password='pw', _db_source_file=str(src),
+                               _db_is_postgres=engine == 'postgres', _db_is_mariadb=engine == 'mariadb')],
+                      env=extra_env)
+    return rc, out
+
+
+def _restore_copies(env):
+    return [c for c in env.docker_calls() if c['argv'][0] == 'cp']
+
+
+@pytest.mark.parametrize('engine', ['postgres', 'mariadb'])
+def test_db_restore_good_cleans_up(env, tmp_path, engine):
+    rc, out = _restore(env, tmp_path, engine=engine)
+    assert rc == 0, out
+    copies = _restore_copies(env)
+    assert len(copies) == 1
+    assert copies[0]['src_mode'] == '600'                  # written under umask 077
+    assert not Path(copies[0]['argv'][1]).exists()          # host temp copy removed
+    assert list(env.ctr.rglob('*.sql')) == []               # container temp copy removed
+    if engine == 'postgres':
+        psql = [c for c in env.docker_calls() if '-f' in c['argv']]
+        assert psql and 'ON_ERROR_STOP=1' in psql[0]['argv'] and '--single-transaction' in psql[0]['argv']
+
+
+@pytest.mark.parametrize('engine', ['postgres', 'mariadb'])
+def test_db_restore_sql_error_fails_and_cleans_up(env, tmp_path, engine):
+    rc, out = _restore(env, tmp_path, {'RESTORE_FAIL': '1'}, engine=engine)
+    assert rc != 0, out
+    assert "Restore database 'app' failed" in out, out
+    assert 'relation \\"missing\\" does not exist' in out, out   # the SQL error is shown, not swallowed by tail
+    copies = _restore_copies(env)
+    assert not Path(copies[0]['argv'][1]).exists()
+    assert list(env.ctr.rglob('*.sql')) == []
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Finding 4: the pre-restore safety dump is kept and named per restore
+# ---------------------------------------------------------------------------------------------------------------------
+
+def test_restore_app_safety_dump_is_not_in_the_staging_dir():
+    task = playbook_task('restore_app.yaml', 'Create pre-restore safety backup')
+    cleanup = playbook_task('restore_app.yaml', 'Cleanup staging dir')
+    assert task['vars']['_safety_dest_dir'] != cleanup['ansible.builtin.file']['path']
+    assert task['vars']['_safety_dest_dir'] == '{{ backup_tmp_dir }}'
+
+
+def test_safety_dump_names_differ_within_a_day(env, tmp_path):
+    dest = tmp_path / 'safety'
+    dest.mkdir()
+    task = include('tasks/restore/pre_restore_safety_dump.yaml', _safety_db_list=['app'],
+                   _safety_container='postgres', _safety_username='postgres', _safety_password='pw',
+                   _safety_dest_dir=str(dest), _safety_ext='sql.gz', _safety_is_postgres=True,
+                   _safety_is_mariadb=False)
+    pause = {'ansible.builtin.pause': {'seconds': 1}}
+    rc, out = env.run([task, pause, task], env={'DUMP_MODE': 'ok'})
+    assert rc == 0, out
+    files = sorted(p.name for p in dest.iterdir())
+    assert len(files) == 2, files
+    assert all(f.startswith('pre_restore_app_') and f.endswith('.sql.gz') for f in files), files
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Findings 5 and 6: combined DB backup (tasks/backup/backup_combined_db_group.yaml)
+# ---------------------------------------------------------------------------------------------------------------------
+
+APPS = {
+    'semaphore': {'stack': 'infra', 'db_stack': 'databases', 'db_config': 'db_primary_mariadb',
+                  'db_names': ['semaphore']},
+    'authentik': {'stack': 'auth', 'db_stack': 'databases', 'db_config': 'db_primary_postgres',
+                  'db_names': ['authentik']},
+    'mealie': {'stack': 'apps', 'db_stack': 'databases', 'db_config': 'db_primary_postgres', 'db_names': ['mealie']},
+    'immich': {'stack': 'media', 'db_stack': 'databases', 'db_config': 'db_secondary_postgres',
+               'db_names': ['immich']},
+}
+
+
+def _combined(env, tmp_path, extra_env=None):
+    base = tmp_path / 'backup'
+    (base / 'databases').mkdir(parents=True)
+    tasks = [
+        {'ansible.builtin.set_fact': {'_db_combined_results': [], '_combined_db_failed': False}},
+        {'name': 'groups', 'ansible.builtin.include_tasks': 'tasks/backup/backup_combined_db_group.yaml',
+         'loop': ['db_primary_mariadb', 'db_primary_postgres', 'db_secondary_postgres'],
+         'loop_control': {'loop_var': '_db_config_file'}},
+        debug('RESULT={{ {"rows": _db_combined_results, "failed": _combined_db_failed} | to_json }}'),
+        debug('LEAK={{ {"is_mariadb": is_mariadb | default("unset"), '
+              '"backup_name": backup_name | default("unset")} | to_json }}'),
+    ]
+    rc, out = env.run(tasks, gather=True, play_vars={'backup_base_dir': str(base)},
+                      extra={'app_definitions': APPS, 'vault_db_host_primary': 'localhost',
+                             'vault_db_host_secondary': 'localhost', 'vault_db_password': 'pw',
+                             'vault_domain_ext': 'placeholder', '_db_ready_retries': 1, '_db_ready_delay': 0},
+                      env=dict({'DUMP_MODE': 'ok'}, **(extra_env or {})))
+    if rc != 0:
+        return rc, out, None, None, base
+    return rc, out, _json_msg(out, 'RESULT='), _json_msg(out, 'LEAK='), base
+
+
+def test_combined_grants_only_from_mariadb(env, tmp_path):
+    rc, out, result, leak, base = _combined(env, tmp_path)
+    assert rc == 0, out
+    grants_calls = [c for c in env.docker_calls() if c['argv'][0] == 'exec' and 'sh' in c['argv']
+                    and any('SHOW GRANTS' in a for a in c['argv'])]
+    assert [c['container'] for c in grants_calls] == ['mariadb'], grants_calls
+    grants = list((base / 'databases').glob('grants_*.sql.gz'))
+    assert len(grants) == 1
+    assert b'GRANT' in gzip.open(grants[0]).read()              # not overwritten with an empty file
+    assert leak == {'is_mariadb': 'unset', 'backup_name': 'unset'}, leak   # nothing leaks into play scope
+    assert result['failed'] is False
+    assert sorted(r['db_name'] for r in result['rows']) == ['authentik', 'immich', 'mealie', 'semaphore']
+    assert all(r['backup_subtype'] == 'Database' for r in result['rows'])
+
+
+def test_combined_group_failure_is_recorded_and_others_run(env, tmp_path):
+    rc, out, result, leak, base = _combined(env, tmp_path, {'READY_FAIL': 'postgres'})
+    assert rc == 0, out                     # the group rescues itself; backup_hosts.yaml fails the play at the end
+    assert result['failed'] is True
+    rows = {r['db_name']: r['backup_rc'] for r in result['rows']}
+    assert rows == {'semaphore': 0, 'authentik': 1, 'mealie': 1, 'immich': 0}, rows
+    assert list((base / 'databases').glob('backup_immich_*.sql.gz'))   # the group after the failed one still ran
+
+
+def test_combined_single_dump_failure_sets_flag(env, tmp_path):
+    rc, out, result, leak, base = _combined(env, tmp_path, {'DUMP_FAIL_DB': 'mealie'})
+    assert rc == 0, out
+    assert result['failed'] is True
+    assert {r['db_name']: r['backup_rc'] for r in result['rows']}['mealie'] == 1
+
+
+def test_backup_hosts_final_fail_includes_combined_flag():
+    task = playbook_task('backup_hosts.yaml', 'Fail play if backup failed')
+    assert '_combined_db_failed' in task['when']
+    notify = playbook_task('backup_hosts.yaml', 'Send combined DB backup notification')
+    assert '_combined_db_failed' in notify['vars']['discord_status']
+
+
+def test_backup_databases_fails_when_a_dump_failed():
+    task = playbook_task('backup_databases.yaml', 'Set failed flag if any database dump failed')
+    assert "selectattr('backup_rc', 'ne', 0)" in task['ansible.builtin.set_fact']['backup_db_failed']
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Finding 7: rollback restores the newest backup OLDER than the update snapshot
+# ---------------------------------------------------------------------------------------------------------------------
+
+def _utc(ts):
+    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(ts))
+
+
+def _rollback_stack(env, tmp_path, ages_days, snapshot_age_days):
+    base = tmp_path / 'backup'
+    (base / 'auth').mkdir(parents=True)
+    now = time.time()
+    for i, age in enumerate(ages_days):
+        path = make_tar(base / 'auth' / ('backup_auth_appdata_%d.tar.gz' % i), ['opt/stacks/auth/v%d' % i])
+        os.utime(path, (now - age * 86400, now - age * 86400))
+    staging = tmp_path / 'staging'
+    staging.mkdir()
+    tasks = [include('tasks/restore/rollback_restore_stack.yaml', _rollback_stack='auth'),
+             debug('USED={{ _rollback_backups_used | to_json }}')]
+    return env.run(tasks, play_vars={'backup_base_dir': str(base), 'backup_tmp_dir': str(staging)},
+                   extra={'rollback_snapshot': {'timestamp': _utc(now - snapshot_age_days * 86400),
+                                                'containers': {}},
+                          '_snapshot_ts_map': {'auth': _utc(now - snapshot_age_days * 86400)}},
+                   vars_files=['vars/definitions/app_definitions.yaml'])
+
+
+def test_rollback_stack_picks_newest_backup_before_snapshot(env, tmp_path):
+    # backups 5 days, 2 days and 1 hour old; the update (snapshot) ran 1 day ago
+    rc, out = _rollback_stack(env, tmp_path, [5, 2, 1 / 24], 1)
+    assert rc == 0, out
+    restored = sorted(str(p.relative_to(env.root)) for p in env.root.rglob('*') if p.is_file())
+    assert restored == ['opt/stacks/auth/v1'], restored     # the 2-day-old one, not the newer post-update one
+    assert 'backup_auth_appdata_1.tar.gz (2.0 days old, 1.0 days before the update)' in out, out
+
+
+def test_rollback_stack_fails_without_an_older_backup(env, tmp_path):
+    rc, out = _rollback_stack(env, tmp_path, [0.5, 0.1], 1)
+    assert rc != 0, out
+    assert 'older than its rollback snapshot' in out, out
+    assert not any(p.is_file() for p in env.root.rglob('*'))
+
+
+def test_rollback_dbs_pick_dump_before_snapshot(env, tmp_path):
+    base = tmp_path / 'backup'
+    (base / 'databases').mkdir(parents=True)
+    now = time.time()
+    for name, age in (('backup_authentik_2026-12-01.sql.gz', 8), ('backup_authentik_2026-12-07.sql.gz', 2),
+                      ('backup_authentik_2026-12-09.sql.gz', 0.1)):
+        p = base / 'databases' / name
+        p.write_bytes(gzip.compress(('-- %s\n' % name).encode() * 20))
+        os.utime(p, (now - age * 86400, now - age * 86400))
+    staging = tmp_path / 'staging'
+    staging.mkdir()
+    dep = {'key': 'authentik', 'value': APPS['authentik']}
+    tasks = [include('tasks/restore/rollback_restore_dbs.yaml', _db_dep=dep),
+             debug('USED={{ _rollback_backups_used | to_json }}')]
+    rc, out = env.run(tasks, gather=True, play_vars={'backup_base_dir': str(base), 'backup_tmp_dir': str(staging)},
+                      extra={'rollback_snapshot': {'timestamp': _utc(now - 86400), 'containers': {}},
+                             '_snapshot_ts_map': {'auth': _utc(now - 86400)}, 'vault_db_password': 'pw',
+                             'vault_db_host_primary': 'localhost', 'vault_domain_ext': 'placeholder',
+                             'skip_pre_backup': True},
+                      env={'DUMP_MODE': 'ok'})
+    assert rc == 0, out
+    restored = [c for c in env.docker_calls() if c['argv'][0] == 'cp']
+    assert len(restored) == 1 and 'backup_authentik_2026-12-07.sql.gz' in restored[0]['content_head'], restored
+    assert 'backup_authentik_2026-12-07.sql.gz (2.0 days old, 1.0 days before the update)' in out, out
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Finding 8: offline retention (backup_offline.yaml) — keep newest N, no mirrored deletes, source guard
+# ---------------------------------------------------------------------------------------------------------------------
+
+RETENTION_TASKS = ['Find all backup files (ranks each backup by age)',
+                   'Find all files older than {{ synology_cleanup_age }}',
+                   'Select old files to delete, keeping the newest copies of each backup — keep '
+                   '{{ synology_keep_newest | default(4) }}',
+                   'Remove old files except the newest copies — older than {{ synology_cleanup_age }}']
+
+
+def test_offline_retention_keeps_newest_per_backup(env, tmp_path):
+    """A scratch Backup share with mixed ages: the real find + filter + delete tasks of backup_offline.yaml."""
+    share = tmp_path / 'Backup'
+    now = time.time()
+    weekly = list(range(0, 70, 7))                      # 0, 7, ..., 63 days old
+    layout = {
+        # (dir, name prefix, suffix, ages in days)
+        'stack, 10 weekly copies': ('auth', 'backup_auth_appdata_', '.tar.gz', weekly),
+        # docker_run and unraid_os archives share one host dir: separate groups
+        'host appdata': ('redemption', 'backup_redemption_appdata_', '.tar.gz', weekly[:6]),
+        'host config': ('redemption', 'backup_redemption_config_', '.tar.gz', weekly[:6]),
+        # every DB dump sits in /backup/databases: one group per database
+        'db authentik': ('databases', 'backup_authentik_', '.sql.gz', weekly[:6]),
+        'db mealie': ('databases', 'backup_mealie_', '.sql.gz', weekly[:6]),
+        # a job that stopped: every copy is past the age limit
+        'stopped job': ('oldapp', 'backup_oldapp_appdata_', '.tar.gz', [100 + a for a in weekly[:6]]),
+    }
+    for d, prefix, suffix, ages in layout.values():
+        (share / d).mkdir(parents=True, exist_ok=True)
+        for age in ages:
+            mtime = now - age * 86400 - 3600
+            p = share / d / (prefix + time.strftime('%Y-%m-%d', time.gmtime(mtime)) + suffix)
+            p.write_text('x')
+            os.utime(p, (mtime, mtime))
+    tasks = [playbook_task('backup_offline.yaml', n) for n in RETENTION_TASKS]
+    rc, out = env.run(tasks, play_vars={'synology_backup_path': str(share), 'synology_cleanup_age': '31d',
+                                        'synology_keep_newest': 4})
+    assert rc == 0, out
+
+    def left(prefix):
+        return sorted(p.name for p in share.rglob(prefix + '*'))
+    # active backups: everything newer than 31 days stays (0..28 days: 5 copies), older copies go
+    assert len(left('backup_auth_appdata_')) == 5
+    assert len(left('backup_redemption_appdata_')) == 5 and len(left('backup_redemption_config_')) == 5
+    assert len(left('backup_authentik_')) == 5 and len(left('backup_mealie_')) == 5
+    # the stopped job: all 6 copies are 100+ days old; the newest 4 are kept instead of losing all of them
+    kept = left('backup_oldapp_appdata_')
+    assert len(kept) == 4
+    newest4 = sorted(time.strftime('%Y-%m-%d', time.gmtime(now - (100 + a) * 86400 - 3600)) for a in weekly[:4])
+    assert [n[len('backup_oldapp_appdata_'):-len('.tar.gz')] for n in kept] == newest4
+
+
+def _rsync(env, tmp_path, src_files, dest_files):
+    src_base = tmp_path / 'user'
+    mount = tmp_path / 'mnt'
+    (src_base / 'Data').mkdir(parents=True)
+    (mount / 'Data').mkdir(parents=True)
+    for f in src_files:
+        (src_base / 'Data' / f).write_text('new ' + f)
+    for f in dest_files:
+        (mount / 'Data' / f).write_text('old ' + f)
+    task = playbook_task('backup_offline.yaml', 'Rsync share to Synology')
+    task.pop('loop', None)
+    task['loop'] = ['Data']
+    tasks = [task, debug('RCS={{ _rsync_results.results | map(attribute="rc") | list }}')]
+    rc, out = env.run(tasks, gather=True,
+                      play_vars={'_mount_point': str(mount), 'synology_sync_min_ratio': 0.5,
+                                 'backup_definitions': {'src_base_path': str(src_base) + '/', 'shares': ['Data'],
+                                                        'exclude': []}})
+    return rc, out, src_base, mount
+
+
+def test_offline_sync_moves_deletions_aside(env, tmp_path):
+    rc, out, src, mount = _rsync(env, tmp_path, ['a', 'b', 'c'], ['a', 'b', 'c', 'gone'])
+    assert rc == 0, out
+    assert 'RCS=[0]' in out, out
+    assert sorted(p.name for p in (mount / 'Data').iterdir()) == ['a', 'b', 'c']
+    kept = list((mount / 'deleted').rglob('gone'))
+    assert len(kept) == 1 and kept[0].parent.name == 'Data', kept      # deleted/<date>/Data/gone
+    assert kept[0].read_text() == 'old gone'
+
+
+@pytest.mark.parametrize('src,dest', [([], ['a', 'b']), (['a'], ['a', 'b', 'c', 'd', 'e'])])
+def test_offline_sync_guard_refuses_empty_or_shrunken_source(env, tmp_path, src, dest):
+    rc, out, src_base, mount = _rsync(env, tmp_path, src, dest)
+    assert 'RCS=[3]' in out, out
+    assert 'GUARD:' in out, out
+    assert sorted(p.name for p in (mount / 'Data').iterdir()) == sorted(dest)    # offline copy untouched
+    assert not (mount / 'deleted').exists()
+
+
+def test_offline_deleted_area_pruned_by_age(env, tmp_path):
+    mount = tmp_path / 'mnt'
+    for name in ('2020-01-01', '2099-01-01'):
+        (mount / 'deleted' / name / 'Data').mkdir(parents=True)
+    task = playbook_task('backup_offline.yaml',
+                         'Prune the offline deleted/ area — days kept {{ synology_deleted_retention_days | default(90) }}')
+    rc, out = env.run([task], play_vars={'_mount_point': str(mount), 'synology_deleted_retention_days': 90})
+    assert rc == 0, out
+    assert sorted(p.name for p in (mount / 'deleted').iterdir()) == ['2099-01-01']
+
+
+def test_offline_shutdown_check_does_not_skip_always():
+    task = playbook_task('backup_offline.yaml', 'Verify Synology has shut down')
+    assert task['failed_when'] is False
+    assert playbook_task('backup_offline.yaml', 'Fail play if the Synology did not shut down')
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Medium: verify picks by subtype, fails stale archives, and the per-stack extract failed_when sees tar's rc
+# ---------------------------------------------------------------------------------------------------------------------
+
+def test_verify_stack_extract_failure_is_detected(env, tmp_path):
+    bad = tmp_path / 'backup_auth_appdata_2026-12-09.tar.gz'
+    good = make_tar(tmp_path / 'good.tar.gz', ['opt/stacks/auth/f%d' % i for i in range(50)])
+    bad.write_bytes(good.read_bytes()[:len(good.read_bytes()) // 2])     # truncated: tar exits 2
+    task = playbook_task('verify_backups.yaml', 'Extract per-stack archives to staging')
+    staging = tmp_path / 'tmp' / 'verify_staging_localhost_auth'
+    staging.mkdir(parents=True)
+    rc, out = env.run([task], play_vars={'backup_base_dir': str(tmp_path), '_is_db_verify': False,
+                                         '_valid_stack_archives': [{'item': 'auth', 'stdout': str(bad), 'rc': 0}]},
+                      env={'TAR_PASSTHROUGH': '1'})
+    assert rc != 0, out
+
+
+def test_verify_marks_stale_archives(env, tmp_path):
+    now = time.time()
+    fresh = tmp_path / 'backup_auth_appdata_2026-12-08.tar.gz'
+    old = tmp_path / 'backup_apps_appdata_2026-11-20.tar.gz'
+    for p, age in ((fresh, 1), (old, 19)):
+        p.write_text('x')
+        os.utime(p, (now - age * 86400, now - age * 86400))
+    names = ['Collect verified backup paths for the age check',
+             'Find backups older than the age limit — days {{ verify_max_age_days | default(8) }}',
+             'Mark stale backups as failed', 'Apply age check to verification results']
+    tasks = [playbook_task('verify_backups.yaml', n) for n in names]
+    tasks.append(debug('RESULT={{ combined_results | to_json }}'))
+    rows = [{'db_name': 'auth', 'source_file': fresh.name, 'table_count': '3', 'status': 'success'},
+            {'db_name': 'apps', 'source_file': old.name, 'table_count': '5', 'status': 'success'}]
+    rc, out = env.run(tasks, play_vars={
+        'combined_results': rows,
+        '_valid_stack_archives': [{'item': 'auth', 'stdout': str(fresh)}, {'item': 'apps', 'stdout': str(old)}]})
+    assert rc == 0, out
+    result = _json_msg(out, 'RESULT=')
+    assert {r['db_name']: r['status'] for r in result} == {'auth': 'success', 'apps': 'failed'}
+    assert [r.get('stale', False) for r in result] == [False, True]
+
+
+@pytest.mark.parametrize('playbook,task', [
+    ('verify_backups.yaml', 'Find latest config backup on controller'),
+])
+def test_monolithic_selection_globs_by_subtype(playbook, task):
+    cmd = playbook_task(playbook, task)['ansible.builtin.shell']
+    assert '_{{ backup_subtype | lower }}_*' in cmd, cmd
+
+
+@pytest.mark.parametrize('path', ['tasks/restore/restore_monolithic.yaml', 'tasks/restore/restore_selective_app.yaml'])
+def test_monolithic_restore_globs_by_subtype(path):
+    text = (ROOT / path).read_text()
+    assert '_{{ backup_subtype | lower }}_*{{ restore_date' in text
+    assert '_restore_extract_root: "/"' in text
