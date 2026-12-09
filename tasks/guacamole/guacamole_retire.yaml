@@ -23,42 +23,21 @@
 - name: Plan the Guacamole cleanup
   when: _gr_step == 'plan'
   block:
+    # filter_plugins/guacamole.py guac_retire_plan (the rules are in this file's header)
     - name: Work out the guest's connections and user groups
       ansible.builtin.set_fact:
         _gr_plan: >-
-          {%- set own = _gr_def.guacamole | default({}) -%}
-          {%- set conns = [] -%}
-          {%- set mine = [] -%}
-          {%- if own.name is defined -%}
-            {%- set _ = conns.append({'name': own.name, 'group': own.group | default(''), 'source': 'definition'}) -%}
-            {%- set _ = mine.extend(own.user_groups | default([])) -%}
-          {%- endif -%}
-          {%- set extras = [] -%}
-          {%- set used = [] -%}
-          {%- for c in guacamole_extra_connections | default([]) -%}
-            {%- if (c.host_ref | default('')) == _gr_key or (c.vm_ref | default('')) == _gr_key -%}
-              {%- set _ = extras.append(c.name) -%}
-              {%- set _ = conns.append({'name': c.name, 'group': c.group | default(''), 'source': 'guacamole.yaml extra entry'}) -%}
-              {%- set _ = mine.extend(c.user_groups | default([])) -%}
-            {%- else -%}
-              {%- set _ = used.extend(c.user_groups | default([])) -%}
-            {%- endif -%}
-          {%- endfor -%}
-          {%- for src in [pve_definitions | default({}), vm_definitions | default({}), host_definitions | default({}), container_definitions | default({})] -%}
-            {%- for k, d in src.items() if k != _gr_key and d is mapping and d.guacamole is defined -%}
-              {%- set _ = used.extend(d.guacamole.user_groups | default([])) -%}
-            {%- endfor -%}
-          {%- endfor -%}
-          {%- set mine = mine | unique | list -%}
-          {%- set remove = mine | difference(used) | difference(guacamole_admin_groups | default([])) -%}
-          {{ {'conns': conns, 'extras': extras, 'remove': remove, 'keep': mine | difference(remove)} | to_json }}
+          {{ _gr_def | guac_retire_plan(_gr_key, guacamole_extra_connections | default([]),
+                                        [pve_definitions | default({}), vm_definitions | default({}),
+                                         host_definitions | default({}), container_definitions | default({})],
+                                        guacamole_admin_groups | default([])) }}
 
     - name: Unpack the plan
       ansible.builtin.set_fact:
-        _gr_conns: "{{ (_gr_plan | from_json).conns if _gr_plan is string else _gr_plan.conns }}"
-        _gr_extra_entries: "{{ (_gr_plan | from_json).extras if _gr_plan is string else _gr_plan.extras }}"
-        _gr_groups_remove: "{{ (_gr_plan | from_json).remove if _gr_plan is string else _gr_plan.remove }}"
-        _gr_groups_keep: "{{ (_gr_plan | from_json).keep if _gr_plan is string else _gr_plan.keep }}"
+        _gr_conns: "{{ _gr_plan.conns }}"
+        _gr_extra_entries: "{{ _gr_plan.extras }}"
+        _gr_groups_remove: "{{ _gr_plan.remove }}"
+        _gr_groups_keep: "{{ _gr_plan.keep }}"
 
     - name: Assert Guacamole names are safe to put in SQL
       ansible.builtin.assert:
