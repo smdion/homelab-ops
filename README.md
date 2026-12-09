@@ -202,9 +202,10 @@ SMBIOS UUID (`hardware/system-uuid.txt`). Full steps: `unraid-system/RESTORE.txt
 |---|---|
 | `vars/secrets.yaml.example` | All vault keys with descriptions |
 | `vars/example.yaml` | All vars file keys with descriptions |
-| `vars/configs/health.yaml` | Health check thresholds (all tunable) |
+| `vars/configs/health.yaml` | Health check thresholds (all tunable, also per group/host in `group_vars/<group>.yaml` or inventory vars) |
+| `vars/configs/health_groups.yaml` | `health_check_groups`, the SSH groups the health run covers: the only file the plays with a templated `hosts:` list in `vars_files` |
 | `vars/configs/pve_platform.yaml` | Proxmox platform settings (API, template, pools, disk flags) |
-| `group_vars/all/` | Loaded for every play: `00_main.yaml` plus symlinks to the secrets, every `vars/definitions` file, `pve_platform`, `health` and `beszel` (numbered so a later file wins) |
+| `group_vars/all/` | Loaded for every play: `00_main.yaml` plus symlinks to the secrets, every `vars/definitions` file, `pve_platform`, `health`, `beszel` and `health_groups` (numbered so a later file wins) |
 | `inventory.example.yaml` | Expected inventory group structure |
 
 ## Documentation
