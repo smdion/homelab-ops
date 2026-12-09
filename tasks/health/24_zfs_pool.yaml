@@ -1,9 +1,17 @@
 ---
 # CHECK 24 — ZFS pool health. Play 2 (each SSH host in health_check_groups, minus parked) of maintain_health.yaml, which
 # includes this file and sets the run order.
-# Checks: zpool health of every pool.
+# Checks: zpool health of every pool, judged per pool, plus `zpool status -x` for errors on ONLINE pools.
 # Reads:  nothing beyond the host
-# Sets:   _zfs_status, _zfs_detail; the zfs_pool row in host_health_issues (value check_error if the check itself fails)
+# Sets:   _zfs_lines, _zfs_state, _zfs_bad, _zfs_degraded, _zfs_errors, _zfs_count; the zfs_pool row in
+#         host_health_issues (value check_error if the check itself fails)
+#
+# The probe is POSIX sh (/bin/sh is dash on Debian, Ubuntu and PVE; the old `<<<` and $'\t' failed there and the row
+# read ok). Output: `pool|<name>|<health>` per pool, `xerr|<name>` per pool `zpool status -x` reports, then `end`;
+# anything else (or a non-zero exit) is check_error, never ok. Per pool: any health other than ONLINE / DEGRADED
+# (FAULTED, UNAVAIL, SUSPENDED, OFFLINE, REMOVED) is critical and beats DEGRADED (warning); an ONLINE pool that
+# `zpool status -x` lists (read/write/checksum or data errors) is a warning.
+# tests/test_health_probes.py runs this file against a stub zpool under dash and bash.
 
 # ── CHECK 24: ZFS pool health ────────────────────────────────────────────────
 - name: Check ZFS pool health
@@ -12,48 +20,75 @@
       become: true
       ansible.builtin.shell: |
         if ! command -v zpool >/dev/null 2>&1; then echo "no_zpool"; exit 0; fi
-        pools=$(zpool list -H -o name,health 2>/dev/null)
-        if [ -z "$pools" ]; then echo "no_pools"; exit 0; fi
-        degraded=""
-        while IFS=$'\t' read -r name health; do
-          if [ "$health" != "ONLINE" ]; then
-            degraded="${degraded}${name}:${health} "
-          fi
-        done <<< "$pools"
-        if [ -n "$degraded" ]; then
-          echo "unhealthy|${degraded}"
-        else
-          count=$(echo "$pools" | wc -l | tr -d ' ')
-          echo "ok|${count}"
-        fi
+        pools=$(zpool list -H -o name,health) || exit 1
+        tab=$(printf '\t')
+        found=$(printf '%s\n' "$pools" | grep -c "$tab")
+        if [ "$found" -eq 0 ]; then echo "no_pools"; exit 0; fi
+        printf '%s\n' "$pools" | while IFS="$tab" read -r name health; do
+          [ -n "$name" ] && echo "pool|${name}|${health}"
+        done
+        xstatus=$(zpool status -x) || exit 1
+        printf '%s\n' "$xstatus" | awk '$1 == "pool:" {print "xerr|" $2}'
+        echo "end"
       register: _zfs_pool_raw
       changed_when: false
       failed_when: false  # observational — ZFS pool health probe; failure recorded in host_health_issues
       check_mode: false
 
-    - name: Parse ZFS pool result
+    - name: Parse ZFS pool output
       ansible.builtin.set_fact:
-        _zfs_status: "{{ _zfs_pool_raw.stdout.split('|')[0] | default('unknown') }}"
-        _zfs_detail: "{{ _zfs_pool_raw.stdout.split('|')[1] | default('') | trim }}"
+        _zfs_lines: "{{ _zfs_pool_raw.stdout_lines | default([]) | map('trim') | select | list }}"
+
+    - name: Parse ZFS pool result
+      vars:
+        _zfs_pools: "{{ _zfs_lines | select('match', 'pool[|][^|]+[|][A-Z]+$') | map('split', '|') | list }}"
+        _zfs_xerr: "{{ _zfs_lines | select('match', 'xerr[|]') | map('replace', 'xerr|', '', 1) | list }}"
+      ansible.builtin.set_fact:
+        _zfs_state: >-
+          {{
+            _zfs_lines | first
+            if (_zfs_pool_raw.rc | default(1) == 0 and _zfs_lines | length == 1 and _zfs_lines | first in ['no_zpool', 'no_pools'])
+            else ('done' if (_zfs_pool_raw.rc | default(1) == 0 and (_zfs_lines | last | default('')) == 'end'
+                             and _zfs_pools | length > 0)
+            else 'check_error')
+          }}
+        _zfs_count: "{{ _zfs_pools | length }}"
+        _zfs_bad: >-
+          {{ _zfs_pools | rejectattr('2', 'in', ['ONLINE', 'DEGRADED']) | map('join', ':') | map('replace', 'pool:', '', 1) | list }}
+        _zfs_degraded: >-
+          {{ _zfs_pools | selectattr('2', 'equalto', 'DEGRADED') | map('join', ':') | map('replace', 'pool:', '', 1) | list }}
+        _zfs_errors: >-
+          {{ _zfs_pools | selectattr('2', 'equalto', 'ONLINE') | map(attribute='1') | select('in', _zfs_xerr)
+             | map('regex_replace', '$', ':ONLINE(errors)') | list }}
 
     - name: Record ZFS pool result
+      vars:
+        _zfs_detail: "{{ (_zfs_bad + _zfs_degraded + _zfs_errors) | join(' ') }}"
       ansible.builtin.set_fact:
         host_health_issues: >-
           {{
             host_health_issues + [{
               'check_name': 'zfs_pool',
               'status': (
-                'ok' if _zfs_status in ['ok', 'no_zpool', 'no_pools']
-                else ('warning' if 'DEGRADED' in _zfs_detail
-                else 'critical')
+                'ok' if _zfs_state in ['no_zpool', 'no_pools']
+                else ('critical' if (_zfs_state != 'done' or _zfs_bad | length > 0)
+                else ('warning' if (_zfs_degraded | length > 0 or _zfs_errors | length > 0)
+                else 'ok'))
               ),
               'value': (
-                'not installed' if _zfs_status == 'no_zpool'
-                else ('no pools' if _zfs_status == 'no_pools'
-                else (_zfs_detail + ' pool(s) healthy' if _zfs_status == 'ok'
-                else _zfs_detail | trim))
+                'not installed' if _zfs_state == 'no_zpool'
+                else ('no pools' if _zfs_state == 'no_pools'
+                else ('check_error' if _zfs_state != 'done'
+                else (_zfs_detail if _zfs_detail | length > 0
+                else _zfs_count ~ ' pool(s) healthy')))
               ),
-              'detail': '' if _zfs_status in ['ok', 'no_zpool', 'no_pools'] else _zfs_detail | trim
+              'detail': (
+                ('zfs probe exit ' ~ (_zfs_pool_raw.rc | default('none')) ~ ': '
+                 ~ ((_zfs_pool_raw.stderr | default('') | trim) or (_zfs_pool_raw.stdout | default('') | trim) or 'no output'))
+                | truncate(200, true)
+                if _zfs_state == 'check_error'
+                else _zfs_detail
+              )
             }]
           }}
 

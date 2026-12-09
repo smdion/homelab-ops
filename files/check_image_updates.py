@@ -14,6 +14,7 @@
 #
 # Output: a single JSON object on stdout:
 #   {"results": [{"container","repo","current","latest","newer","error"}, ...]}
+#   plus a top-level "error" when docker ps itself failed (results is then empty).
 # The fragile version parsing lives here (testable in isolation), NOT in Jinja.
 #
 # Usage:
@@ -141,18 +142,25 @@ def check_container(container, image, args):
 
 
 def running_containers():
-    proc = subprocess.run(
-        ["docker", "ps", "--format", "{{.Names}}\t{{.Image}}"],
-        capture_output=True, text=True, timeout=30,
-    )
+    """Return ([(name, image), ...], error). error is None when docker ps worked, else its last error line
+    (e.g. a socket permission error when not run as root on unRAID), so a failure is not mistaken for no
+    containers."""
+    try:
+        proc = subprocess.run(
+            ["docker", "ps", "--format", "{{.Names}}\t{{.Image}}"],
+            capture_output=True, text=True, timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return [], f"docker ps: {e}"[:200]
     if proc.returncode != 0:
-        return []
+        err = (proc.stderr or proc.stdout or "").strip().splitlines()
+        return [], (f"docker ps exit {proc.returncode}: " + (err[-1] if err else ""))[:200]
     out = []
     for line in proc.stdout.splitlines():
         if "\t" in line:
             name, image = line.split("\t", 1)
             out.append((name.strip(), image.strip()))
-    return out
+    return out, None
 
 
 def main():
@@ -166,10 +174,11 @@ def main():
     args = ap.parse_args()
     excludes = [e.strip() for e in args.exclude.split(",") if e.strip()]
 
+    error = None
     if args.image:
         pairs = [(args.container, args.image)]
     else:
-        pairs = running_containers()
+        pairs, error = running_containers()
 
     results = []
     for name, image in pairs:
@@ -178,7 +187,10 @@ def main():
         r = check_container(name, image, args)
         if r is not None:
             results.append(r)
-    print(json.dumps({"results": results}))
+    output = {"results": results}
+    if error:
+        output["error"] = error
+    print(json.dumps(output))
 
 
 if __name__ == "__main__":

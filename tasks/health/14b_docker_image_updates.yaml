@@ -26,7 +26,10 @@
         mode: "0755"
       check_mode: false
 
+    # The docker socket needs root on unRAID (the ansible user is not in a docker group there, like CHECK 14).
+    # Without it `docker ps` failed and the helper reported no containers, so unRAID never got an update alert.
     - name: Run image-update check
+      become: true
       ansible.builtin.command:
         argv:
           - python3
@@ -43,6 +46,11 @@
     - name: Parse image-update results
       ansible.builtin.set_fact:
         host_image_updates: "{{ (_image_check_raw.stdout | from_json).results | default([]) }}"
+
+    - name: Show an image-update check that could not list containers
+      ansible.builtin.debug:
+        msg: "Image-update check could not list containers: {{ (_image_check_raw.stdout | from_json).error }}"
+      when: (_image_check_raw.stdout | from_json).error | default('') | length > 0
 
   rescue:
     - name: Record image-update check error (non-fatal)
