@@ -93,22 +93,11 @@
       vars:
         _pve_target_node: ""
 
-    # One API per endpoint: 'cluster' (shared VIP) plus every standalone node, keyed by node name.
-    - name: Set API base and auth header per endpoint
+    # One API per endpoint: 'cluster' (shared VIP) plus every standalone node, keyed by node name
+    # (_pve_apis from tasks/resolve_pve_api.yaml).
+    - name: Use the shared endpoint map
       ansible.builtin.set_fact:
-        _hw_apis: >-
-          {%- set out = {'cluster': {'base': 'https://' ~ _pve.api_host ~ ':' ~ pve_api_port ~ '/api2/json',
-                                     'auth': 'PVEAPIToken=' ~ _pve.api_user ~ '!' ~ _pve.api_token_id ~ '=' ~ _pve.api_token_secret}} -%}
-          {%- for n, d in pve_definitions.items() if d is mapping and d.standalone | default(false) | bool -%}
-            {%- set _ = out.update({n: {'base': 'https://' ~ d.api_host ~ ':' ~ pve_api_port ~ '/api2/json',
-                                        'auth': 'PVEAPIToken=' ~ d.api_user ~ '!' ~ d.api_token_id ~ '=' ~ d.api_token_secret}}) -%}
-          {%- endfor -%}
-          {{ out | to_json }}
-      no_log: "{{ _no_log }}"
-
-    - name: Normalise the endpoint map
-      ansible.builtin.set_fact:
-        _hw_apis: "{{ _hw_apis if _hw_apis is not string else _hw_apis | from_json }}"
+        _hw_apis: "{{ _pve_apis }}"
       no_log: "{{ _no_log }}"
 
   tasks:
@@ -448,32 +437,12 @@
             maintenance_failed: true
 
       always:
-        - name: Send alert on failure
-          include_tasks: tasks/notify.yaml
-          when: maintenance_failed
+        - name: Finish (alert on failure, log, fail on failure)
+          ansible.builtin.include_tasks: tasks/maintenance_finish.yaml
           vars:
-            discord_name: "{{ maintenance_name }}"
-            discord_operation: "Maintenance"
-            discord_status: "failed"
-            discord_detail: "check Semaphore logs"
-            discord_color: "{{ discord_color_failure }}"
-            discord_url: "{{ maintenance_url }}"
-
-        - name: Log maintenance to MariaDB
-          include_tasks: tasks/log_mariadb.yaml
-          when: hw_apply | bool
-          vars:
-            log_table: maintenance
-            log_application: "{{ maintenance_name }}"
-            log_hostname: "{{ controller_fqdn }}"
-            log_type: "{{ maintenance_type }}"
-            log_subtype: "{{ maintenance_subtype }}"
-            log_status: "{{ 'failed' if maintenance_failed else 'success' }}"
-
-        - name: Fail play if maintenance failed
-          ansible.builtin.fail:
-            msg: "VM hardware maintenance failed — see notification for details"
-          when: maintenance_failed
+            finish_host: "{{ controller_fqdn }}"
+            finish_log: "{{ hw_apply | bool }}"
+            finish_what: "VM hardware maintenance"
 
 # ═══════════════════════════════════════════════════════════════════
 # LXC guests — live `pct config` (+ backup job) vs the spec in their vars/configs file. Report only unless hw_apply.
@@ -530,6 +499,11 @@
             file: "{{ playbook_dir }}/vars/configs/{{ item }}.yaml"
           loop: "{{ _lxc_defs | map(attribute='value.lxc.config') | unique | list }}"
 
+        - name: Resolve the PVE API endpoints
+          ansible.builtin.include_tasks: tasks/resolve_pve_api.yaml
+          vars:
+            _pve_target_node: ""
+
         - name: Resolve each CT (spec, node API, inventory name)
           ansible.builtin.set_fact:
             _lxc_targets: >-
@@ -544,9 +518,8 @@
                       'fw': lookup('vars', l.firewall_var) if l.firewall_var is defined else {},
                       'backup': (e.value.backup | default({})).pbs | default({}),
                       'host': groups['all'] | select('match', '^' ~ short ~ '([.]|$)') | first | default(e.value.vm_hostname | default(e.key)),
-                      'base': 'https://' ~ (n.api_host if sa else vault_pve_api_host) ~ ':' ~ pve_api_port ~ '/api2/json',
-                      'auth': 'PVEAPIToken=' ~ ((n.api_user ~ '!' ~ n.api_token_id ~ '=' ~ n.api_token_secret) if sa
-                              else (vault_pve_api_user ~ '!' ~ vault_pve_api_token_id ~ '=' ~ vault_pve_api_token_secret))}) -%}
+                      'base': _pve_apis[l.node if sa else 'cluster'].base,
+                      'auth': _pve_apis[l.node if sa else 'cluster'].auth}) -%}
               {%- endfor -%}
               {{ out | to_json }}
           no_log: "{{ _no_log }}"

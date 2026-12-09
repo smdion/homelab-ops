@@ -125,31 +125,10 @@
         - name: Flush handlers (restart keepalived if config changed)
           meta: flush_handlers
 
-        - name: Send alert on failure
-          include_tasks: tasks/notify.yaml
-          when: maintenance_failed
+        - name: Finish (alert on failure, log, fail on failure)
+          ansible.builtin.include_tasks: tasks/maintenance_finish.yaml
           vars:
-            discord_name: "{{ maintenance_name }}"
-            discord_operation: "Maintenance"
-            discord_status: "failed"
-            discord_detail: "check Semaphore logs"
-            discord_color: "{{ discord_color_failure }}"
-            discord_url: "{{ maintenance_url }}"
-
-        - name: Log maintenance to MariaDB
-          include_tasks: tasks/log_mariadb.yaml
-          vars:
-            log_table: maintenance
-            log_application: "{{ maintenance_name }}"
-            log_hostname: "{{ inventory_hostname }}"
-            log_type: "{{ maintenance_type }}"
-            log_subtype: "{{ maintenance_subtype }}"
-            log_status: "{{ 'failed' if maintenance_failed else 'success' }}"
-
-        - name: Fail play if maintenance failed
-          ansible.builtin.fail:
-            msg: "PVE maintenance failed — see notification for details"
-          when: maintenance_failed
+            finish_what: "PVE maintenance"
 
   handlers:
     - name: Restart keepalived
@@ -228,10 +207,10 @@
     # does not capture per-iteration results in .results[] the way uri does.
     - name: Get snapshots for each QEMU VM
       ansible.builtin.uri:
-        url: "https://{{ vault_pve_api_host }}:{{ pve_api_port }}/api2/json/nodes/{{ item.node }}/qemu/{{ item.vmid }}/snapshot"
+        url: "{{ pve_api_base }}/nodes/{{ item.node }}/qemu/{{ item.vmid }}/snapshot"
         method: GET
         headers:
-          Authorization: "PVEAPIToken={{ vault_pve_api_user }}!{{ vault_pve_api_token_id }}={{ vault_pve_api_token_secret }}"
+          Authorization: "{{ pve_api_auth }}"
         validate_certs: false
       register: _snapshot_results
       loop: "{{ _cluster_vms.json.data | selectattr('type', 'equalto', 'qemu') | list }}"
@@ -445,10 +424,10 @@
 
         - name: Get config for each QEMU VM
           ansible.builtin.uri:
-            url: "https://{{ vault_pve_api_host }}:{{ pve_api_port }}/api2/json/nodes/{{ item.node }}/qemu/{{ item.vmid }}/config"
+            url: "{{ pve_api_base }}/nodes/{{ item.node }}/qemu/{{ item.vmid }}/config"
             method: GET
             headers:
-              Authorization: "PVEAPIToken={{ vault_pve_api_user }}!{{ vault_pve_api_token_id }}={{ vault_pve_api_token_secret }}"
+              Authorization: "{{ pve_api_auth }}"
             validate_certs: false
           register: _vm_configs
           loop: "{{ _qemu_vms }}"
@@ -501,10 +480,10 @@
 
         - name: Create production pool
           ansible.builtin.uri:
-            url: "https://{{ vault_pve_api_host }}:{{ pve_api_port }}/api2/json/pools"
+            url: "{{ pve_api_base }}/pools"
             method: POST
             headers:
-              Authorization: "PVEAPIToken={{ vault_pve_api_user }}!{{ vault_pve_api_token_id }}={{ vault_pve_api_token_secret }}"
+              Authorization: "{{ pve_api_auth }}"
             body_format: form-urlencoded
             body:
               poolid: "{{ pve_pool_production }}"
@@ -515,10 +494,10 @@
 
         - name: Create hosted pool
           ansible.builtin.uri:
-            url: "https://{{ vault_pve_api_host }}:{{ pve_api_port }}/api2/json/pools"
+            url: "{{ pve_api_base }}/pools"
             method: POST
             headers:
-              Authorization: "PVEAPIToken={{ vault_pve_api_user }}!{{ vault_pve_api_token_id }}={{ vault_pve_api_token_secret }}"
+              Authorization: "{{ pve_api_auth }}"
             body_format: form-urlencoded
             body:
               poolid: "{{ pve_pool_hosted }}"
@@ -529,10 +508,10 @@
 
         - name: Create public_hosted pool
           ansible.builtin.uri:
-            url: "https://{{ vault_pve_api_host }}:{{ pve_api_port }}/api2/json/pools"
+            url: "{{ pve_api_base }}/pools"
             method: POST
             headers:
-              Authorization: "PVEAPIToken={{ vault_pve_api_user }}!{{ vault_pve_api_token_id }}={{ vault_pve_api_token_secret }}"
+              Authorization: "{{ pve_api_auth }}"
             body_format: form-urlencoded
             body:
               poolid: "{{ pve_pool_public_hosted }}"
@@ -543,10 +522,10 @@
 
         - name: Create test pool
           ansible.builtin.uri:
-            url: "https://{{ vault_pve_api_host }}:{{ pve_api_port }}/api2/json/pools"
+            url: "{{ pve_api_base }}/pools"
             method: POST
             headers:
-              Authorization: "PVEAPIToken={{ vault_pve_api_user }}!{{ vault_pve_api_token_id }}={{ vault_pve_api_token_secret }}"
+              Authorization: "{{ pve_api_auth }}"
             body_format: form-urlencoded
             body:
               poolid: "{{ pve_pool_test }}"
@@ -578,20 +557,20 @@
 
         - name: Get current public_hosted pool members
           ansible.builtin.uri:
-            url: "https://{{ vault_pve_api_host }}:{{ pve_api_port }}/api2/json/pools/{{ pve_pool_public_hosted }}"
+            url: "{{ pve_api_base }}/pools/{{ pve_pool_public_hosted }}"
             method: GET
             headers:
-              Authorization: "PVEAPIToken={{ vault_pve_api_user }}!{{ vault_pve_api_token_id }}={{ vault_pve_api_token_secret }}"
+              Authorization: "{{ pve_api_auth }}"
             validate_certs: false
           register: _public_hosted_pool
           no_log: "{{ _no_log }}"
 
         - name: Get current test pool members
           ansible.builtin.uri:
-            url: "https://{{ vault_pve_api_host }}:{{ pve_api_port }}/api2/json/pools/{{ pve_pool_test }}"
+            url: "{{ pve_api_base }}/pools/{{ pve_pool_test }}"
             method: GET
             headers:
-              Authorization: "PVEAPIToken={{ vault_pve_api_user }}!{{ vault_pve_api_token_id }}={{ vault_pve_api_token_secret }}"
+              Authorization: "{{ pve_api_auth }}"
             validate_certs: false
           register: _test_pool
           no_log: "{{ _no_log }}"
@@ -627,10 +606,10 @@
 
         - name: Add new production VMs to production pool
           ansible.builtin.uri:
-            url: "https://{{ vault_pve_api_host }}:{{ pve_api_port }}/api2/json/pools/{{ pve_pool_production }}"
+            url: "{{ pve_api_base }}/pools/{{ pve_pool_production }}"
             method: PUT
             headers:
-              Authorization: "PVEAPIToken={{ vault_pve_api_user }}!{{ vault_pve_api_token_id }}={{ vault_pve_api_token_secret }}"
+              Authorization: "{{ pve_api_auth }}"
             body_format: form-urlencoded
             body:
               vms: "{{ _production_new_vmids | join(',') }}"
@@ -641,10 +620,10 @@
 
         - name: Add new hosted VMs to hosted pool
           ansible.builtin.uri:
-            url: "https://{{ vault_pve_api_host }}:{{ pve_api_port }}/api2/json/pools/{{ pve_pool_hosted }}"
+            url: "{{ pve_api_base }}/pools/{{ pve_pool_hosted }}"
             method: PUT
             headers:
-              Authorization: "PVEAPIToken={{ vault_pve_api_user }}!{{ vault_pve_api_token_id }}={{ vault_pve_api_token_secret }}"
+              Authorization: "{{ pve_api_auth }}"
             body_format: form-urlencoded
             body:
               vms: "{{ _hosted_new_vmids | join(',') }}"
@@ -655,10 +634,10 @@
 
         - name: Add new public_hosted VMs to public_hosted pool
           ansible.builtin.uri:
-            url: "https://{{ vault_pve_api_host }}:{{ pve_api_port }}/api2/json/pools/{{ pve_pool_public_hosted }}"
+            url: "{{ pve_api_base }}/pools/{{ pve_pool_public_hosted }}"
             method: PUT
             headers:
-              Authorization: "PVEAPIToken={{ vault_pve_api_user }}!{{ vault_pve_api_token_id }}={{ vault_pve_api_token_secret }}"
+              Authorization: "{{ pve_api_auth }}"
             body_format: form-urlencoded
             body:
               vms: "{{ _public_hosted_new_vmids | join(',') }}"
@@ -669,10 +648,10 @@
 
         - name: Add new test VMs to test pool
           ansible.builtin.uri:
-            url: "https://{{ vault_pve_api_host }}:{{ pve_api_port }}/api2/json/pools/{{ pve_pool_test }}"
+            url: "{{ pve_api_base }}/pools/{{ pve_pool_test }}"
             method: PUT
             headers:
-              Authorization: "PVEAPIToken={{ vault_pve_api_user }}!{{ vault_pve_api_token_id }}={{ vault_pve_api_token_secret }}"
+              Authorization: "{{ pve_api_auth }}"
             body_format: form-urlencoded
             body:
               vms: "{{ _test_new_vmids | join(',') }}"
@@ -695,32 +674,12 @@
             maintenance_failed: true
 
       always:
-        - name: Send alert on failure
-          include_tasks: tasks/notify.yaml
-          when: maintenance_failed
+        - name: Finish (alert on failure, log, fail on failure)
+          ansible.builtin.include_tasks: tasks/maintenance_finish.yaml
           vars:
-            discord_name: "{{ maintenance_name }}"
-            discord_operation: "Pool Sync"
-            discord_status: "failed"
-            discord_detail: "check Semaphore logs"
-            discord_color: "{{ discord_color_failure }}"
-            discord_url: "{{ maintenance_url }}"
-            discord_author: "{{ controller_fqdn }}"
-
-        - name: Log pool sync to MariaDB
-          include_tasks: tasks/log_mariadb.yaml
-          vars:
-            log_table: maintenance
-            log_application: "{{ maintenance_name }}"
-            log_hostname: "{{ controller_fqdn }}"
-            log_type: "{{ maintenance_type }}"
-            log_subtype: "{{ maintenance_subtype }}"
-            log_status: "{{ 'failed' if maintenance_failed else 'success' }}"
-
-        - name: Fail play if pool sync failed
-          ansible.builtin.fail:
-            msg: "PVE pool sync failed — see notification for details"
-          when: maintenance_failed
+            finish_host: "{{ controller_fqdn }}"
+            finish_operation: "Pool Sync"
+            finish_what: "PVE pool sync"
 
 # ═══════════════════════════════════════════════════════════════════
 # Play 6 — Check for unused (detached) VM disks
@@ -766,10 +725,10 @@
     # does not capture per-iteration results in .results[] the way uri does.
     - name: Get config for each QEMU VM
       ansible.builtin.uri:
-        url: "https://{{ vault_pve_api_host }}:{{ pve_api_port }}/api2/json/nodes/{{ item.node }}/qemu/{{ item.vmid }}/config"
+        url: "{{ pve_api_base }}/nodes/{{ item.node }}/qemu/{{ item.vmid }}/config"
         method: GET
         headers:
-          Authorization: "PVEAPIToken={{ vault_pve_api_user }}!{{ vault_pve_api_token_id }}={{ vault_pve_api_token_secret }}"
+          Authorization: "{{ pve_api_auth }}"
         validate_certs: false
       register: _vm_configs
       loop: >-
@@ -874,10 +833,10 @@
     # does not capture per-iteration results in .results[] the way uri does.
     - name: Get config for each QEMU VM
       ansible.builtin.uri:
-        url: "https://{{ vault_pve_api_host }}:{{ pve_api_port }}/api2/json/nodes/{{ item.node }}/qemu/{{ item.vmid }}/config"
+        url: "{{ pve_api_base }}/nodes/{{ item.node }}/qemu/{{ item.vmid }}/config"
         method: GET
         headers:
-          Authorization: "PVEAPIToken={{ vault_pve_api_user }}!{{ vault_pve_api_token_id }}={{ vault_pve_api_token_secret }}"
+          Authorization: "{{ pve_api_auth }}"
         validate_certs: false
       register: _vm_configs
       loop: >-
@@ -904,10 +863,10 @@
 
     - name: Fetch 1-month RRD averages for production VMs
       ansible.builtin.uri:
-        url: "https://{{ vault_pve_api_host }}:{{ pve_api_port }}/api2/json/nodes/{{ item.node }}/qemu/{{ item.vmid }}/rrddata?timeframe=month&cf=AVERAGE"
+        url: "{{ pve_api_base }}/nodes/{{ item.node }}/qemu/{{ item.vmid }}/rrddata?timeframe=month&cf=AVERAGE"
         method: GET
         headers:
-          Authorization: "PVEAPIToken={{ vault_pve_api_user }}!{{ vault_pve_api_token_id }}={{ vault_pve_api_token_secret }}"
+          Authorization: "{{ pve_api_auth }}"
         validate_certs: false
       register: _rrd_results
       loop: "{{ _production_qemu_vms }}"
