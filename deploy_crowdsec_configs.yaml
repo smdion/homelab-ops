@@ -9,6 +9,8 @@
 # override), custom scenarios, and the swag crowdsec-nginx-bouncer.conf.
 # Removes stale config left over from old topology (dead VictoriaMetrics
 # notifier, unused MariaDB alt-configs).
+# Every file it writes or removes is saved first; nginx reloads and CrowdSec / the firewall bouncer restart only
+# after crowdsec -t, nginx -t and the bouncer's -t pass, and any failure restores the saved files and fails the run.
 #
 # Env-driven CrowdSec/bouncer knobs (USE_WAL, MODE, UPDATE_FREQUENCY, keys) live in
 # container_definitions.yaml — apply those by redeploying the auth stack.
@@ -58,6 +60,20 @@
     # SWAG's persisted nginx.conf — we manage two http-level access_log lines in it:
     # ensure the dedicated CrowdSec file log exists, and remove the /dev/stdout console log.
     _swag_nginx_conf: "/opt/swag/nginx/nginx.conf"
+    _swag_crowdsec_log: "/opt/swag/log/nginx/crowdsec.log"   # SWAG's /config/log/nginx/crowdsec.log
+    # Previous config, saved before every deploy and restored when it fails (tasks/docker/config_backup.yaml)
+    crowdsec_config_backup_root: /var/backups/homelab-config/crowdsec
+    # Every path on the auth-stack host this play writes or removes (the templates, scenarios, stale files below)
+    _cs_backup_paths: >-
+      {{ (['acquis.yaml', 'profiles.yaml', 'notifications/discord.yaml', 'parsers/s02-enrich/mywhitelists.yaml',
+           'config.yaml.local', 'scenarios/http-wp-files.yaml', 'scenarios/http-wp-message.yaml']
+          + _cs_stale_files) | map('regex_replace', '^', _cs_dir ~ '/') | list
+         + [_swag_bouncer_conf, _swag_nginx_conf] }}
+    _cs_stale_files:
+      - notifications/http.yaml   # dead VictoriaMetrics notifier (VM decommissioned)
+      - dev.yaml                  # unused alt-config (nonexistent MariaDB backend)
+      - user.yaml                 # unused alt-config (nonexistent MariaDB backend)
+      - scenarios/http-wordpress-message.yaml  # old duplicate of files/crowdsec/scenarios/http-wp-files.yaml (same name smdion/http-wp-files)
     maintenance_name: "CrowdSec"
     maintenance_type: "Local"
     maintenance_subtype: "Deploy"
@@ -76,6 +92,48 @@
         _deploy_detail: ""
 
     - block:
+        # Stage -> validate -> keep a backup -> restore on failure (tasks/docker/config_backup.yaml): every file this
+        # play writes or removes is saved first, on both hosts; nothing is reloaded or restarted until crowdsec -t,
+        # nginx -t and the firewall bouncer's -t pass, and any failure restores the saved files.
+        - name: Back up the live CrowdSec and SWAG config before writing
+          ansible.builtin.include_tasks:
+            file: tasks/docker/config_backup.yaml
+            apply:
+              delegate_to: "{{ _cs_host }}"
+              become: true
+          vars:
+            ansible_connection: ssh
+            ansible_user: "{{ vm_user }}"
+            _cfg_backup_action: save
+            _cfg_backup_root: "{{ crowdsec_config_backup_root }}/auth"
+            _cfg_backup_paths: "{{ _cs_backup_paths }}"
+          when:
+            - not (dry_run | default(false) | bool)
+            - not ansible_check_mode
+
+        - name: Back up the live firewall-bouncer config before writing (vps)
+          ansible.builtin.include_tasks:
+            file: tasks/docker/config_backup.yaml
+            apply:
+              delegate_to: "{{ _vps_host }}"
+              become: true
+          vars:
+            ansible_connection: ssh
+            ansible_user: "{{ vm_user }}"
+            _cfg_backup_action: save
+            _cfg_backup_root: "{{ crowdsec_config_backup_root }}/vps"
+            _cfg_backup_paths: ["{{ _fw_bouncer_conf }}"]
+          when:
+            - not (dry_run | default(false) | bool)
+            - not ansible_check_mode
+
+        - name: Note that the backups exist (the rescue may restore them)
+          ansible.builtin.set_fact:
+            _cs_backup_saved: true
+          when:
+            - not (dry_run | default(false) | bool)
+            - not ansible_check_mode
+
         # Delegated file tasks run on the auth-stack VM over SSH. As in
         # deploy_swag_configs.yaml, ansible_connection: ssh must be set explicitly
         # because the play uses connection: local.
@@ -180,20 +238,6 @@
             ansible_connection: ssh
             ansible_user: "{{ vm_user }}"
 
-        - name: Restart firewall-bouncer service (config changed)
-          ansible.builtin.systemd:
-            name: crowdsec-firewall-bouncer
-            state: restarted
-          delegate_to: "{{ _vps_host }}"
-          become: true
-          vars:
-            ansible_connection: ssh
-            ansible_user: "{{ vm_user }}"
-          when:
-            - not (dry_run | default(false) | bool)
-            - not ansible_check_mode
-            - _fw_bouncer is changed
-
         # SWAG feeds CrowdSec via file acquisition of a dedicated combined-format log.
         # Anchored on the always-present default access.log line, so it self-heals even if
         # SWAG resets nginx.conf to its sample. Idempotent.
@@ -216,7 +260,7 @@
         # source would otherwise reference a not-yet-created log. nginx appends on reload.
         - name: Ensure crowdsec.log exists (owner 911, idempotent)
           ansible.builtin.file:
-            path: "/opt/swag/log/nginx/crowdsec.log"
+            path: "{{ _swag_crowdsec_log }}"
             state: touch
             owner: "911"
             group: "911"
@@ -249,11 +293,7 @@
           ansible.builtin.file:
             path: "{{ _cs_dir }}/{{ item }}"
             state: absent
-          loop:
-            - notifications/http.yaml   # dead VictoriaMetrics notifier (VM decommissioned)
-            - dev.yaml                  # unused alt-config (nonexistent MariaDB backend)
-            - user.yaml                 # unused alt-config (nonexistent MariaDB backend)
-            - scenarios/http-wordpress-message.yaml  # old duplicate of files/crowdsec/scenarios/http-wp-files.yaml (same name smdion/http-wp-files)
+          loop: "{{ _cs_stale_files }}"
           register: _cs_removed
           delegate_to: "{{ _cs_host }}"
           become: true
@@ -274,6 +314,7 @@
               {{ (_swag_cslog is defined and _swag_cslog is changed)
                  or (_swag_stdout is defined and _swag_stdout is changed) }}
 
+        # Validate everything that changed before anything reloads or restarts.
         - name: Validate CrowdSec configuration
           ansible.builtin.command:
             cmd: docker exec crowdsec crowdsec -t
@@ -290,13 +331,12 @@
             - not ansible_check_mode
             - _cs_changed | bool
 
-        # Reload nginx for bouncer.conf AND/OR the access_log changes. Must run BEFORE the
-        # crowdsec restart so crowdsec.log exists (nginx opens it on reload) and the bouncer
-        # is already stream+bypass — cushioning the restart with fail-open.
-        - name: Reload SWAG nginx (bouncer conf + access_log changes)
+        - name: Validate SWAG nginx configuration (bouncer conf + access_log changes)
           ansible.builtin.command:
-            cmd: docker exec swag nginx -s reload
-          changed_when: true
+            cmd: docker exec swag nginx -t
+          register: _cs_nginx_test
+          changed_when: false
+          failed_when: _cs_nginx_test.rc != 0
           delegate_to: "{{ _cs_host }}"
           become: true
           vars:
@@ -307,9 +347,47 @@
             - not ansible_check_mode
             - (_bouncer_changed | bool) or (_swag_nginx_changed | bool)
 
+        # The package unit runs the same test as ExecStartPre; running it first means a bad config never stops the
+        # running bouncer.
+        - name: Validate firewall-bouncer configuration (vps)
+          ansible.builtin.command:
+            cmd: "crowdsec-firewall-bouncer -c {{ _fw_bouncer_conf }} -t"
+          register: _fw_bouncer_test
+          changed_when: false
+          failed_when: _fw_bouncer_test.rc != 0
+          delegate_to: "{{ _vps_host }}"
+          become: true
+          vars:
+            ansible_connection: ssh
+            ansible_user: "{{ vm_user }}"
+          when:
+            - not (dry_run | default(false) | bool)
+            - not ansible_check_mode
+            - _fw_bouncer_changed | bool
+
+        # Reload nginx for bouncer.conf AND/OR the access_log changes. Must run BEFORE the
+        # crowdsec restart so crowdsec.log exists (nginx opens it on reload) and the bouncer
+        # is already stream+bypass — cushioning the restart with fail-open.
+        - name: Reload SWAG nginx (bouncer conf + access_log changes)
+          ansible.builtin.command:
+            cmd: docker exec swag nginx -s reload
+          register: _cs_nginx_reload
+          changed_when: true
+          delegate_to: "{{ _cs_host }}"
+          become: true
+          vars:
+            ansible_connection: ssh
+            ansible_user: "{{ vm_user }}"
+          when:
+            - not (dry_run | default(false) | bool)
+            - not ansible_check_mode
+            - (_bouncer_changed | bool) or (_swag_nginx_changed | bool)
+            - _cs_nginx_test is succeeded
+
         - name: Restart CrowdSec to apply acquisition/config changes
           ansible.builtin.command:
             cmd: docker restart crowdsec
+          register: _cs_restart
           changed_when: true
           delegate_to: "{{ _cs_host }}"
           become: true
@@ -321,6 +399,22 @@
             - not ansible_check_mode
             - _cs_changed | bool
             - _cs_test is succeeded
+
+        - name: Restart firewall-bouncer service (config changed)
+          ansible.builtin.systemd:
+            name: crowdsec-firewall-bouncer
+            state: restarted
+          register: _fw_bouncer_restart
+          delegate_to: "{{ _vps_host }}"
+          become: true
+          vars:
+            ansible_connection: ssh
+            ansible_user: "{{ vm_user }}"
+          when:
+            - not (dry_run | default(false) | bool)
+            - not ansible_check_mode
+            - _fw_bouncer_changed | bool
+            - _fw_bouncer_test is succeeded
 
         - name: Record deploy detail
           ansible.builtin.set_fact:
@@ -338,6 +432,101 @@
           ansible.builtin.set_fact:
             deploy_failed: true
             _deploy_detail: "{{ _deploy_detail }} | Error: {{ ansible_failed_result.msg | default('unknown') }}"
+
+        - name: Restore the previous CrowdSec and SWAG config
+          ansible.builtin.include_tasks:
+            file: tasks/docker/config_backup.yaml
+            apply:
+              delegate_to: "{{ _cs_host }}"
+              become: true
+          vars:
+            ansible_connection: ssh
+            ansible_user: "{{ vm_user }}"
+            _cfg_backup_action: restore
+            _cfg_backup_root: "{{ crowdsec_config_backup_root }}/auth"
+            _cfg_backup_paths: "{{ _cs_backup_paths }}"
+          when: _cs_backup_saved | default(false) | bool
+
+        - name: Restore the previous firewall-bouncer config (vps)
+          ansible.builtin.include_tasks:
+            file: tasks/docker/config_backup.yaml
+            apply:
+              delegate_to: "{{ _vps_host }}"
+              become: true
+          vars:
+            ansible_connection: ssh
+            ansible_user: "{{ vm_user }}"
+            _cfg_backup_action: restore
+            _cfg_backup_root: "{{ crowdsec_config_backup_root }}/vps"
+            _cfg_backup_paths: ["{{ _fw_bouncer_conf }}"]
+          when: _cs_backup_saved | default(false) | bool
+
+        - name: Re-validate the restored config (crowdsec -t, nginx -t)
+          ansible.builtin.shell: |
+            docker exec crowdsec crowdsec -t >/dev/null 2>&1 && echo "crowdsec_ok" || echo "crowdsec_FAILS"
+            docker exec swag nginx -t >/dev/null 2>&1 && echo "nginx_ok" || echo "nginx_FAILS"
+          register: _cs_retest
+          changed_when: false
+          failed_when: false  # reported in the detail; the deploy has already failed
+          delegate_to: "{{ _cs_host }}"
+          become: true
+          vars:
+            ansible_connection: ssh
+            ansible_user: "{{ vm_user }}"
+          when: _cs_backup_saved | default(false) | bool
+
+        # A reload or restart that already ran used the new files: run it again so the services match the restored
+        # files (only when those validate).
+        - name: Reload SWAG nginx with the restored config
+          ansible.builtin.command:
+            cmd: docker exec swag nginx -s reload
+          changed_when: true
+          failed_when: false  # best effort; reported by the re-validation above
+          delegate_to: "{{ _cs_host }}"
+          become: true
+          vars:
+            ansible_connection: ssh
+            ansible_user: "{{ vm_user }}"
+          when:
+            - _cs_backup_saved | default(false) | bool
+            - _cs_nginx_reload is defined and _cs_nginx_reload is not skipped
+            - "'nginx_ok' in (_cs_retest.stdout | default(''))"
+
+        - name: Restart CrowdSec with the restored config
+          ansible.builtin.command:
+            cmd: docker restart crowdsec
+          changed_when: true
+          failed_when: false  # best effort; reported by the re-validation above
+          delegate_to: "{{ _cs_host }}"
+          become: true
+          vars:
+            ansible_connection: ssh
+            ansible_user: "{{ vm_user }}"
+          when:
+            - _cs_backup_saved | default(false) | bool
+            - _cs_restart is defined and _cs_restart is not skipped
+            - "'crowdsec_ok' in (_cs_retest.stdout | default(''))"
+
+        - name: Restart firewall-bouncer with the restored config (vps)
+          ansible.builtin.systemd:
+            name: crowdsec-firewall-bouncer
+            state: restarted
+          failed_when: false  # best effort; the unit re-tests its config before it starts
+          delegate_to: "{{ _vps_host }}"
+          become: true
+          vars:
+            ansible_connection: ssh
+            ansible_user: "{{ vm_user }}"
+          when:
+            - _cs_backup_saved | default(false) | bool
+            - _fw_bouncer_restart is defined and _fw_bouncer_restart is not skipped
+
+        - name: Record the restore in the deploy detail
+          ansible.builtin.set_fact:
+            _deploy_detail: >-
+              {{ _deploy_detail }} | previous config restored
+              ({{ (_cs_retest.stdout | default('re-validation did not run')).split() | join(', ') }})
+          when: _cs_backup_saved | default(false) | bool
 
       always:
         - name: Send notification
