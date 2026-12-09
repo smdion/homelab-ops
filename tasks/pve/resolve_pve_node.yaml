@@ -45,11 +45,15 @@
           Auto-placement failed: no online PVE nodes found.
           Node statuses: {{ _pve_nodes.json.data | map(attribute='node') | zip(_pve_nodes.json.data | map(attribute='status')) | map('join', '=') | join(', ') }}.
 
+    # Built as JSON text, then parsed: ansible-core 2.19+ no longer turns a list-looking string into a list on its own,
+    # so without from_json the sort below failed ("str has no attribute score") for every auto-placed build.
     - name: Score candidate nodes by available resources
       ansible.builtin.set_fact:
-        _node_scores: >-
+        _node_scores: "{{ _node_scores_json | from_json }}"
+      vars:
+        _node_scores_json: >-
           [{% for n in _candidate_nodes %}
-          {"node": "{{ n.node }}",
+          {"node": {{ n.node | to_json }},
            "score": {{ ((n.maxmem | float - n.mem | float) * 0.7 +
                         ((1.0 - n.cpu | float) * n.maxcpu | float * 1073741824.0) * 0.3) | float }}}
           {{ ',' if not loop.last else '' }}

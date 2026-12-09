@@ -45,10 +45,14 @@ case "$1" in
 esac
 exit 2
 ''',
+    # Real findmnt prints a tree (nested mounts prefixed with "`-") unless -l is given; FINDMNT_TREE models that.
     'findmnt': r'''#!/bin/sh
-printf '%b' "$FINDMNT_OUT"
+case " $* " in *" -l "*) printf '%b' "$FINDMNT_OUT"; exit 0 ;; esac
+if [ -n "$FINDMNT_TREE" ]; then printf '%b' "$FINDMNT_TREE"; else printf '%b' "$FINDMNT_OUT"; fi
 ''',
     'btrfs': r'''#!/bin/sh
+for a in "$@"; do last="$a"; done
+case "$last" in /*) ;; *) echo "ERROR: cannot access '$last': No such file or directory" >&2; exit 1 ;; esac
 [ -n "$BTRFS_ERR" ] && echo "$BTRFS_ERR" >&2
 printf '%b' "$BTRFS_STATS"
 exit "${BTRFS_RC:-0}"
@@ -109,6 +113,10 @@ ZFS = [
 STATS_OK = '[/dev/sda].write_io_errs    0\\n[/dev/sda].read_io_errs     0\\n'
 BTRFS = [
     ('healthy', {'FINDMNT_OUT': '/\\n/data\\n', 'BTRFS_STATS': STATS_OK}, (), ('ok', '2 filesystem(s) healthy', '')),
+    # unRAID: /var/lib/docker with /var/lib/docker/btrfs nested under it; tree output must not reach btrfs
+    ('nested_mounts', {'FINDMNT_OUT': '/var/lib/docker\\n/var/lib/docker/btrfs\\n',
+                       'FINDMNT_TREE': '/var/lib/docker\\n`-/var/lib/docker/btrfs\\n', 'BTRFS_STATS': STATS_OK},
+     (), ('ok', '2 filesystem(s) healthy', '')),
     ('errors', {'FINDMNT_OUT': '/data\\n', 'BTRFS_STATS': '[/dev/sda].write_io_errs    5\\n[/dev/sda].read_io_errs 0\\n'},
      (), ('critical', 'device errors detected', '/data: 1 error counters;')),
     ('stats_fail', {'FINDMNT_OUT': '/\\n/data\\n', 'BTRFS_RC': '1', 'BTRFS_ERR': 'ERROR: cannot check /data'}, (),
