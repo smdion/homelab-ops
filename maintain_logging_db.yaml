@@ -14,7 +14,11 @@
 #
 # Optional extra vars:
 #   retention=yes  — prune past the retention window instead of purging failures
-#   purge_all=yes  — truncate ALL tables (reset after major arch changes)
+#   purge_all=yes  — truncate ALL tables (reset after major arch changes): the sql/init.sql tables and the ones
+#                    templates/attention/attention.sql.j2 creates (alert_log, estate_hosts, attention_holds).
+#                    Nothing owner-set is lost: estate_hosts and attention_holds are replaced from the inventory and
+#                    attention_holds (vars/configs/health.yaml) at the start of every health run, and image_updates
+#                    is rebuilt by the next one (which alerts each pending image update once more: its dedup is reset).
 #   confirm=yes    — safety gate, required when purge_all=yes
 
 - name: Purge stale failures from ansible_logging
@@ -80,6 +84,12 @@
             - "TRUNCATE TABLE health_check_state"
             - "TRUNCATE TABLE docker_sizes"
             - "TRUNCATE TABLE playbook_runs"
+            - "TRUNCATE TABLE unifi_devices"
+            - "TRUNCATE TABLE image_updates"
+            # Created by templates/attention/attention.sql.j2 (the health run), not sql/init.sql
+            - "TRUNCATE TABLE alert_log"
+            - "TRUNCATE TABLE estate_hosts"
+            - "TRUNCATE TABLE attention_holds"
           loop_control:
             label: "{{ item.split('TABLE ')[1] }}"
           no_log: "{{ _no_log }}"
