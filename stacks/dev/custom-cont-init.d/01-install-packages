@@ -1,28 +1,57 @@
 #!/usr/bin/with-contenv bash
 # Install development tools for Claude Code / Ansible workflow.
 # Runs at container startup via LSIO custom-cont-init.d.
-# Cached via hash marker — subsequent restarts skip if script unchanged.
+# Cached via hash marker — subsequent restarts skip if script and Node pin unchanged.
 
 set -e
 
-MARKER="/config/.packages-installed"
-SCRIPT_HASH=$(md5sum "$0" | cut -d' ' -f1)
+# Node version = Ledgr's .nvmrc (owner decision Q-NODE-PIN, 2026-12-08). It comes from the container env
+# (NODE_VERSION <- CODESERVER_NODE_VERSION <- ledgr_node_version in vars/definitions/vm_definitions.yaml, the one
+# place it is set; the Ledgr test runners read the same variable). Never hard-code it here.
+if [ -z "${NODE_VERSION:-}" ]; then
+  echo "[custom-init] NODE_VERSION is not set (code_server env CODESERVER_NODE_VERSION); refusing to guess a Node version" >&2
+  exit 1
+fi
+# pnpm likewise = Ledgr's package.json packageManager (PNPM_VERSION <- CODESERVER_PNPM_VERSION <- ledgr_pnpm_version).
+if [ -z "${PNPM_VERSION:-}" ]; then
+  echo "[custom-init] PNPM_VERSION is not set (code_server env CODESERVER_PNPM_VERSION); refusing to guess a pnpm version" >&2
+  exit 1
+fi
 
-# Check hash AND verify packages exist (apt lives on overlay, marker on persistent storage)
-if [ -f "$MARKER" ] && [ "$(cat "$MARKER")" = "$SCRIPT_HASH" ] && command -v python3 >/dev/null 2>&1 && command -v g++ >/dev/null 2>&1 && command -v pg_dump >/dev/null 2>&1; then
+MARKER="/config/.packages-installed"
+# The pins are part of the marker: a bump changes only the env, not this script.
+SCRIPT_HASH="$(md5sum "$0" | cut -d' ' -f1)-node-${NODE_VERSION}-pnpm-${PNPM_VERSION}"
+
+# Check hash AND verify packages exist (apt and /usr/local live on the overlay, the marker on persistent storage)
+if [ -f "$MARKER" ] && [ "$(cat "$MARKER")" = "$SCRIPT_HASH" ] && command -v python3 >/dev/null 2>&1 && command -v g++ >/dev/null 2>&1 && command -v pg_dump >/dev/null 2>&1 \
+   && [ "$(/usr/local/bin/node -v 2>/dev/null)" = "v${NODE_VERSION}" ] \
+   && [ "$(/usr/local/bin/pnpm --version 2>/dev/null)" = "${PNPM_VERSION}" ]; then
   echo "[custom-init] Packages already installed, skipping"
   exit 0
 fi
 
 echo "[custom-init] Installing development packages..."
 
-apt-get update -qq
+# Node.js: the pinned release from nodejs.org, checked against its SHASUMS256 (same source and check as the
+# runners' tasks/bootstrap_vm.yaml), unpacked into /usr/local the way the official node image does it, so npm's
+# global prefix is /usr/local and `npm install -g` (pnpm here, Claude Code in 02-install-claude-code) lands in
+# /usr/local/bin. Install BEFORE the apt packages. NodeSource (Node 20, used here until 2026-12-08) is removed if
+# a not-yet-recreated container still has it.
+if dpkg -s nodejs >/dev/null 2>&1; then
+  apt-get purge -y nodejs
+fi
+rm -f /etc/apt/sources.list.d/nodesource.list /etc/apt/sources.list.d/nodesource.sources
+NODE_DIST="node-v${NODE_VERSION}-linux-x64"
+NODE_TMP=$(mktemp -d)
+curl -fsSL -o "${NODE_TMP}/${NODE_DIST}.tar.xz" "https://nodejs.org/dist/v${NODE_VERSION}/${NODE_DIST}.tar.xz"
+curl -fsSL -o "${NODE_TMP}/SHASUMS256.txt" "https://nodejs.org/dist/v${NODE_VERSION}/SHASUMS256.txt"
+(cd "$NODE_TMP" && grep " ${NODE_DIST}.tar.xz\$" SHASUMS256.txt | sha256sum -c -)
+tar -xJf "${NODE_TMP}/${NODE_DIST}.tar.xz" -C /usr/local --strip-components=1 --no-same-owner \
+  --exclude CHANGELOG.md --exclude LICENSE --exclude README.md
+rm -rf "$NODE_TMP"
+echo "[custom-init] Node $(/usr/local/bin/node -v) installed"
 
-# Node.js 20 LTS via NodeSource — install BEFORE other packages so its
-# nodejs package is authoritative and apt won't pull Ubuntu's conflicting npm.
-NODE_MAJOR=20
-curl -fsSL "https://deb.nodesource.com/setup_${NODE_MAJOR}.x" | bash -
-apt-get install -y --no-install-recommends nodejs
+apt-get update -qq
 
 apt-get install -y --no-install-recommends \
   ansible-core \
@@ -76,8 +105,8 @@ wget -qO /usr/local/bin/yq \
   "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_${ARCH}"
 chmod +x /usr/local/bin/yq
 
-# pnpm — fast, strict package manager for Node.js projects
-npm install -g pnpm
+# pnpm — the pinned version (as the runners: npm into /usr/local; Node 25+ no longer bundles corepack)
+npm install -g "pnpm@${PNPM_VERSION}"
 
 # Clean up apt cache
 apt-get clean
