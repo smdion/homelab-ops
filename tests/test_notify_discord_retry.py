@@ -89,8 +89,10 @@ class _Server:
         self.httpd.server_close()
 
 
-def run_notify(tmp_path, statuses, notify_file=NOTIFY):
-    """Run notify_file once against a server answering `statuses`; return (rc, output, posts)."""
+def run_notify(tmp_path, statuses, notify_file=NOTIFY, notify_vars=None):
+    """Run notify_file once against a server answering `statuses`; return (rc, output, posts).
+
+    notify_vars are added to (and override) the alert's own vars on the include."""
     source = _discord_module_source()
     playbook_bin = _tool('ansible-playbook')
     if not source or not playbook_bin:
@@ -120,17 +122,20 @@ def run_notify(tmp_path, statuses, notify_file=NOTIFY):
                 'discord_thumbnail_default': 'http://127.0.0.1/thumb.png',
             },
             'tasks': [
-                {'name': 'Send the alert', 'ansible.builtin.include_tasks': str(notify_file), 'vars': {
+                {'name': 'Send the alert', 'ansible.builtin.include_tasks': str(notify_file), 'vars': dict({
                     'discord_name': 'Test', 'discord_operation': 'Retry', 'discord_status': 'failed',
-                    'discord_color': 15158332, 'discord_timestamp': '2026-01-01T00:00:00Z'}},
+                    'discord_color': 15158332, 'discord_timestamp': '2026-01-01T00:00:00Z'}, **(notify_vars or {}))},
                 {'name': 'Play continued', 'ansible.builtin.debug': {
                     'msg': 'PLAY_CONTINUED attempts={{ _discord_result.attempts | default(1) }}'
-                           ' http_code={{ _discord_result.http_code | default("none") }}'}},
+                           ' http_code={{ _discord_result.http_code | default("none") }}'
+                           ' delivered={{ _notify_delivered | default("unset") }}'}},
             ],
         }]))
         env = dict(os.environ,
                    ANSIBLE_COLLECTIONS_PATH=os.pathsep.join(
                        [str(shadow), str(source.parents[5])]),
+                   # The repo's filter_plugins/ (discord_embed_limits), found next to the playbook in a real run.
+                   ANSIBLE_FILTER_PLUGINS=str(ROOT / 'filter_plugins'),
                    ANSIBLE_LOCALHOST_WARNING='false', ANSIBLE_INVENTORY_UNPARSED_WARNING='false',
                    ANSIBLE_NOCOLOR='1', ANSIBLE_RETRY_FILES_ENABLED='false')
         env.pop('ANSIBLE_CONFIG', None)
@@ -186,3 +191,98 @@ def test_connection_error_is_retried(tmp_path):
     assert rc == 0, out
     assert len(posts) == 2, out
     assert 'PLAY_CONTINUED attempts=2 http_code=204' in out, out
+
+
+# --- Discord size limits and _notify_delivered -------------------------------------------------------------------
+
+def _u16(text):
+    """Length as Discord's limits count it (UTF-16 code units, never less than characters)."""
+    return len(str(text).encode('utf-16-le')) // 2
+
+
+def discord_limit_violations(embed):
+    """Every Discord embed limit the posted embed breaks (any one = HTTP 400 from Discord)."""
+    bad = []
+    if _u16(embed.get('title', '')) > 256:
+        bad.append('title > 256')
+    if _u16(embed.get('description', '')) > 4096:
+        bad.append('description > 4096')
+    if _u16((embed.get('footer') or {}).get('text', '')) > 2048:
+        bad.append('footer > 2048')
+    if _u16((embed.get('author') or {}).get('name', '')) > 256:
+        bad.append('author > 256')
+    fields = embed.get('fields') or []
+    if len(fields) > 25:
+        bad.append('%d fields > 25' % len(fields))
+    total = sum(_u16(x) for x in (embed.get('title', ''), embed.get('description', ''),
+                                  (embed.get('footer') or {}).get('text', ''),
+                                  (embed.get('author') or {}).get('name', '')))
+    for i, f in enumerate(fields):
+        name, value = str(f.get('name', '')), str(f.get('value', ''))
+        total += _u16(name) + _u16(value)
+        if not name.strip() or _u16(name) > 256:
+            bad.append('field %d name empty or > 256' % i)
+        if not value.strip() or _u16(value) > 1024:
+            bad.append('field %d value empty or > 1024' % i)
+    if total > 6000:
+        bad.append('total %d > 6000' % total)
+    return bad
+
+
+def test_success_sets_delivered(tmp_path):
+    rc, out, posts = run_notify(tmp_path, [204])
+    assert rc == 0, out
+    assert 'http_code=204 delivered=True' in out, out
+
+
+def test_bad_request_is_final_and_not_delivered(tmp_path):
+    """A 400 (what Discord answers an embed over its limits) is not retried and leaves _notify_delivered false."""
+    rc, out, posts = run_notify(tmp_path, [400, 204])
+    assert rc == 0, out
+    assert len(posts) == 1, out
+    assert 'PLAY_CONTINUED attempts=1 http_code=400 delivered=False' in out, out
+    assert 'failed=0' in out, out
+
+
+def test_oversized_and_empty_fields_are_clamped_and_delivered(tmp_path):
+    """A finding list of 300 host lines (> 1024), an empty value, an over-long name and value, 30 fields and a
+    300-char title. Every limit holds in what is posted, the list ends in "… +N more", the empty value becomes
+    "—", fields over the 6000 total are replaced by a count, and the Task Log link is kept."""
+    lines = ['host%03d.lan · app: 1.2.%d → 1.2.%d' % (i, i, i + 1) for i in range(300)]
+    fields = ([{'name': 'Update available', 'value': '\n'.join(lines)},
+               {'name': 'Empty', 'value': ''},
+               {'name': 'N' * 300, 'value': 'x' * 2000, 'inline': True}]
+              + [{'name': 'Field %d' % i, 'value': 'v' * 900} for i in range(27)])
+    rc, out, posts = run_notify(tmp_path, [204], notify_vars={
+        'discord_status': 'warning', 'discord_detail': 'd' * 500, 'discord_title': 'unused',
+        'discord_operation': 'R' * 300, 'discord_fields': fields,
+        '_semaphore_task_url': 'http://127.0.0.1/project/1/tasks/42'})
+    assert rc == 0, out
+    assert len(posts) == 1, out
+    assert 'http_code=204 delivered=True' in out, out
+    embed = posts[0]['embeds'][0]
+    assert discord_limit_violations(embed) == [], embed
+    got = embed['fields']
+    first = got[0]['value']
+    assert first.startswith(lines[0] + '\n'), first[:200]
+    kept = first.split('\n')[:-1]
+    assert kept == lines[:len(kept)], 'whole lines are kept, in order'
+    assert first.split('\n')[-1] == '… +%d more' % (300 - len(kept)), first[-50:]
+    assert got[1] == {'name': 'Empty', 'value': '—'}, got[1]
+    assert got[2]['inline'] is True and got[2]['name'].endswith('more chars'), got[2]
+    assert got[2]['value'].endswith('more chars') and 1000 < len(got[2]['value']) <= 1024, got[2]
+    assert len(got) < 25, 'the 6000 total, not the 25-field cap, decides here'
+    assert got[-1]['name'] == '🔗 Task Log' and '/tasks/42' in got[-1]['value'], got[-1]
+    assert got[-2]['name'] == '…' and got[-2]['value'].endswith('more fields not shown'), got[-2]
+    assert embed['title'].startswith('Test RRR') and embed['description'].startswith('Warning — ddd'), embed['title']
+
+
+def test_small_alert_is_posted_unchanged(tmp_path):
+    """An alert within every limit is posted exactly as before (no marker field, nothing cut)."""
+    fields = [{'name': 'Checks', 'value': 'a\nb', 'inline': True}, {'name': 'Host', 'value': 'core'}]
+    rc, out, posts = run_notify(tmp_path, [204], notify_vars={'discord_fields': fields, 'discord_detail': 'x'})
+    assert rc == 0, out
+    embed = posts[0]['embeds'][0]
+    assert embed['fields'] == fields, embed['fields']
+    assert embed['description'] == 'Failed — x'
+    assert embed['title'] == 'Test Retry'

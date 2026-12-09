@@ -2,7 +2,7 @@
 # Aggregate and alert on Docker image updates. Play 3 (localhost) of maintain_health.yaml, which includes this file and
 # sets the run order.
 # Checks: Aggregates Play 2's image-update findings, alerts once per new version, upserts the image_updates table.
-# Reads:  ssh_hosts, hostvars[*].host_image_updates / host_reachable
+# Reads:  ssh_hosts, hostvars[*].host_image_updates / host_reachable, _notify_delivered (from tasks/common/notify.yaml)
 # Sets:   _image_updates, _image_alerts, _prior_notify_map, _image_alert_lines
 
 # ── IMAGE UPDATE ALERTS — pinned containers with a newer release upstream ───
@@ -70,6 +70,11 @@
       loop_control:
         label: "{{ item.container }}"
 
+    # Reset first, so a delivery result left by an earlier alert of this play can never mark these as notified.
+    - name: Reset the image-update alert delivery flag
+      ansible.builtin.set_fact:
+        _notify_delivered: false
+
     - name: Send alert for newly-available image updates
       ansible.builtin.include_tasks: tasks/common/notify.yaml
       when: _image_alerts | length > 0
@@ -121,7 +126,9 @@
       no_log: "{{ _no_log }}"
 
     # Record last_notified_version only for the rows we just alerted, so the next
-    # run stays quiet until an even-newer version appears.
+    # run stays quiet until an even-newer version appears. Only when the alert was
+    # delivered (_notify_delivered, set by notify.yaml): a rejected or lost post
+    # leaves the rows unmarked, so the next run alerts them again.
     - name: Mark alerted image updates as notified
       vars:
         ansible_python_interpreter: "{{ ansible_playbook_python }}"
@@ -139,7 +146,9 @@
       loop: "{{ _image_alerts }}"
       loop_control:
         label: "{{ item.hostname }}/{{ item.container }}"
-      when: not ansible_check_mode
+      when:
+        - not ansible_check_mode
+        - _notify_delivered | default(false) | bool
       no_log: "{{ _no_log }}"
 
   rescue:
