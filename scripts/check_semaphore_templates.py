@@ -19,6 +19,31 @@ VIEWS = {"Backups", "Updates", "Maintenance", "Downloads", "Verify", "Restore", 
 EXEMPT = {}
 
 
+def unscheduled_not_exempt(templates):
+    """Offline twin of maintain_health CHECK 28 (tasks/health/28_schedule_coverage.yaml): a template with no
+    `schedule:` must be exempt in its playbook, by the whole-playbook marker (`# Schedule: none`) or by a
+    `# Schedule-exempt: <text>` line whose text appears in the template name. Otherwise the health run alerts."""
+    import re
+
+    with open(os.path.join(ROOT, "vars", "configs", "health.yaml")) as f:
+        cfg = yaml.safe_load(f)
+    marker, pattern = cfg["schedule_exempt_marker"], cfg["schedule_exempt_pattern"]
+    problems = []
+    for t in templates:
+        if t.get("schedule"):
+            continue
+        path = os.path.join(ROOT, t["playbook"])
+        if not os.path.exists(path):
+            continue  # reported above
+        with open(path) as f:
+            content = f.read()
+        exempt = [p.strip() for p in re.findall(re.escape(pattern) + r"\s*(.+)", content)]
+        if marker not in content and not any(p in t["name"] for p in exempt):
+            problems.append(f"{t['name']}: no schedule and {t['playbook']} does not exempt it "
+                            f"(add '{marker}' or '{pattern} <part of the template name>'; health CHECK 28 alerts)")
+    return problems
+
+
 def main():
     with open(os.path.join(ROOT, "vars", "configs", "semaphore_templates.yaml")) as f:
         reg = yaml.safe_load(f)
@@ -42,6 +67,7 @@ def main():
             head = f.read(600)
         if "# Category:" in head and pb not in covered and pb not in EXEMPT:
             problems.append(f"{pb}: no template in the registry (add one, or exempt it with a reason in this script)")
+    problems += unscheduled_not_exempt(templates)
     if problems:
         print("Semaphore template registry problems:")
         for p in problems:
