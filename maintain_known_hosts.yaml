@@ -59,9 +59,15 @@
     - block:
         - name: Build list of SSH hosts excluding self
           ansible.builtin.set_fact:
+            # An on_demand host that is powered off (no facts, it ended itself above) is not a target either: it has
+            # no SSH to scan. It is caught up the next time it is found running.
             _known_hosts_targets: >-
+              {%- set off = [] -%}
+              {%- for h in groups['on_demand'] | default([]) if hostvars[h].ansible_user_id is not defined -%}
+                {%- set _ = off.append(h) -%}
+              {%- endfor -%}
               {{ (health_check_groups | map('extract', groups) | map('default', []) | flatten | unique)
-                 | difference([inventory_hostname] + groups['parked'] | default([])) }}
+                 | difference([inventory_hostname] + groups['parked'] | default([]) + off) }}
 
         - name: Ensure ~/.ssh directory exists with correct ownership
           become: true
@@ -81,16 +87,36 @@
             modification_time: preserve
             access_time: preserve
 
-        # throttle: 1 = one host scans at a time. One scan opens ~9 connections to its target (3 names x 3 key types).
-        # With every host scanning at once, sshd's MaxStartups (10:30:100) dropped connections on the targets
-        # (2026-12-06: 21 drops on ledgr-test, 26 on core), which left partial key sets that were reported as synced.
-        - name: Scan SSH host keys for each target (short, FQDN, IP)
+        # One connection at a time per target: the address is scanned once per key type, in turn, and the keys are
+        # written under all three names (short, FQDN, IP; the keys are the same). A single ssh-keyscan of 3 names
+        # opened about 15 connections at once (3 names x every key type it tries, sk-* included), past sshd's
+        # MaxStartups (10:30:100): every target came back partial (2026-12-09, 0/19 synced), and the controller's
+        # own SSH to a target being scanned from redemption was dropped too. throttle: 1 = one host scans at a time.
+        # Per key type: a "# host:22 SSH-2.0..." banner line without a key = the target does not offer that type;
+        # no banner after 2 tries = the connection failed, printed as "#DROPPED <type>".
+        - name: Scan SSH host keys for each target (one key type at a time)
           throttle: 1
-          ansible.builtin.command: >-
-            ssh-keyscan -T {{ health_keyscan_timeout }}
-            {{ item | regex_replace('\\..*', '') }}
-            {{ item }}
-            {{ hostvars[item]['ansible_host'] | default(item) }}
+          ansible.builtin.shell: |
+            addr={{ hostvars[item]['ansible_host'] | default(item) | quote }}
+            for t in rsa ecdsa ed25519; do
+              out=""
+              for try in 1 2; do
+                # the banner comes on stderr; keep only banner lines and key lines (they start with the address)
+                out=$(ssh-keyscan -T {{ health_keyscan_timeout }} -t "$t" "$addr" 2>&1 | grep -E "^# |^${addr} " || true)
+                if printf '%s\n' "$out" | grep -q '^# '; then break; fi
+                sleep 2
+              done
+              if printf '%s\n' "$out" | grep -q '^# '; then
+                printf '%s\n' "$out"
+                answered=1
+              else
+                echo "#DROPPED $t"
+                # never answered at all: unreachable, so do not spend the retries on the other types
+                [ -z "${answered:-}" ] && break
+              fi
+            done
+          args:
+            executable: /bin/bash
           loop: "{{ _known_hosts_targets }}"
           loop_control:
             label: "{{ item }}"
@@ -99,49 +125,54 @@
           failed_when: false
           check_mode: false
 
+        - name: Build known_hosts lines for every name of each target
+          ansible.builtin.set_fact:
+            _known_hosts_lines: >-
+              {%- set out = [] -%}
+              {%- for r in _keyscan_results.results if r.stdout_lines is defined -%}
+                {%- set names = [r.item | regex_replace('\\..*', ''), r.item,
+                                 (hostvars[r.item] | default({})).ansible_host | default(r.item)] | unique | list -%}
+                {%- for l in r.stdout_lines if l and not l.startswith('#') and (l.split() | length) >= 3 -%}
+                  {%- for n in names -%}
+                    {%- set _ = out.append(n ~ ' ' ~ l.split()[1] ~ ' ' ~ l.split()[2]) -%}
+                  {%- endfor -%}
+                {%- endfor -%}
+              {%- endfor -%}
+              {{ out }}
+
         - name: Add scanned host keys to known_hosts
           ansible.builtin.known_hosts:
             name: "{{ _key_line.split()[0] }}"
             key: "{{ _key_line }}"
             state: present
-          loop: >-
-            {{ _keyscan_results.results
-               | selectattr('stdout', 'defined')
-               | selectattr('stdout')
-               | map(attribute='stdout_lines')
-               | flatten | select
-               | reject('match', '^#')
-               | list }}
+          loop: "{{ _known_hosts_lines }}"
           loop_control:
             loop_var: _key_line
-            label: "{{ _key_line.split()[0] }}"
-          when:
-            - not ansible_check_mode
-            - _key_line | length > 0
+            label: "{{ _key_line.split()[0] }} {{ _key_line.split()[1] }}"
+          when: not ansible_check_mode
 
+        # No key at all: the target did not answer (off, or on another network, e.g. VPS and LAN).
         - name: Identify hosts that failed ssh-keyscan
           ansible.builtin.set_fact:
             _keyscan_failures: >-
-              {{ _keyscan_results.results
-                 | selectattr('stdout', 'defined')
-                 | selectattr('stdout', 'equalto', '')
-                 | map(attribute='item') | list }}
+              {%- set out = [] -%}
+              {%- for r in _keyscan_results.results if r.stdout_lines is defined -%}
+                {%- if r.stdout_lines | reject('match', '^#') | select | list | length == 0 -%}
+                  {%- set _ = out.append(r.item) -%}
+                {%- endif -%}
+              {%- endfor -%}
+              {{ out }}
 
-        # A target answered, but not every name (short, FQDN, IP) returned every key type the target offers: some
-        # connections were dropped or timed out, so its known_hosts entries here are incomplete.
+        # Some keys, but a key type never got a banner after 2 tries: those connections failed, so this host has
+        # only part of the target's keys.
         - name: Identify hosts with a partial key scan
           ansible.builtin.set_fact:
             _keyscan_partial: >-
               {%- set out = [] -%}
-              {%- for r in _keyscan_results.results if r.stdout | default('') | length > 0 -%}
-                {%- set names = [r.item | regex_replace('\\..*', ''), r.item, (hostvars[r.item] | default({})).ansible_host | default(r.item)] | unique | list -%}
-                {%- set pairs = [] -%}
-                {%- for l in r.stdout_lines if l and not l.startswith('#') and (l.split() | length) >= 3 and l.split()[0] in names -%}
-                  {%- set _ = pairs.append(l.split()[0] ~ ' ' ~ l.split()[1]) -%}
-                {%- endfor -%}
-                {%- set types = pairs | map('split', ' ') | map('last') | unique | list -%}
-                {%- if (pairs | unique | length) < (names | length) * (types | length) -%}
-                  {%- set _ = out.append(r.item ~ ' (' ~ (pairs | unique | length) ~ '/' ~ ((names | length) * (types | length)) ~ ' keys)') -%}
+              {%- for r in _keyscan_results.results if r.stdout_lines is defined and r.item not in _keyscan_failures -%}
+                {%- set dropped = r.stdout_lines | select('match', '^#DROPPED ') | map('replace', '#DROPPED ', '') | list -%}
+                {%- if dropped | length > 0 -%}
+                  {%- set _ = out.append(r.item ~ ' (no ' ~ dropped | join('/') ~ ')') -%}
                 {%- endif -%}
               {%- endfor -%}
               {{ out }}
