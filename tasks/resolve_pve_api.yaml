@@ -58,7 +58,12 @@
 - name: Build the map of every PVE API endpoint
   ansible.builtin.set_fact:
     _pve_apis: >-
-      {%- set out = {'cluster': {'base': pve_api_base, 'auth': pve_api_auth}} -%}
+      {#- pve_api_base / pve_api_auth come from vars/configs/proxmox.yaml. Callers that load that file under a name
+          (maintain_health, tasks/parked_hosts.yaml: its backup_*/update_* keys must not leak) pass only
+          vault_pve_api_host + pve_api_port, so build the cluster entry from those when the shared vars are absent. -#}
+      {%- set out = {'cluster': {
+            'base': pve_api_base | default('https://' ~ vault_pve_api_host ~ ':' ~ pve_api_port ~ '/api2/json'),
+            'auth': pve_api_auth | default('PVEAPIToken=' ~ vault_pve_api_user ~ '!' ~ vault_pve_api_token_id ~ '=' ~ vault_pve_api_token_secret)}} -%}
       {%- for n, d in (pve_definitions | default({})).items() if d is mapping and d.standalone | default(false) | bool -%}
         {%- set _ = out.update({n: {'base': 'https://' ~ d.api_host ~ ':' ~ pve_api_port ~ '/api2/json',
                                     'auth': 'PVEAPIToken=' ~ d.api_user ~ '!' ~ d.api_token_id ~ '=' ~ d.api_token_secret}}) -%}
