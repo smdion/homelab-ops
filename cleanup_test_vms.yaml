@@ -42,9 +42,15 @@
       register: _cluster_vms
       no_log: "{{ _no_log }}"
 
+    # QEMU VMs only: /cluster/resources?type=vm lists CTs too, and a CT in the pool range is not a test VM
     - name: Find test VMs in slot pool
       ansible.builtin.set_fact:
         _test_vms: >-
+          {{ _pool_guests | selectattr('type', 'equalto', 'qemu') | list }}
+        _pool_other: >-
+          {{ _pool_guests | rejectattr('type', 'equalto', 'qemu') | list }}
+      vars:
+        _pool_guests: >-
           {{ _cluster_vms.json.data
              | selectattr('vmid', 'ge', _pool_start | int)
              | selectattr('vmid', 'lt', _pool_end | int)
@@ -54,14 +60,18 @@
       ansible.builtin.debug:
         msg: >-
           Found {{ _test_vms | length }} test VM(s):
-          {{ _test_vms | map(attribute='name') | list | join(', ') | default('none') }}
+          {{ _test_vms | map(attribute='name') | list | join(', ') or 'none' }}{{
+             ('; left alone (not QEMU VMs): ' ~ (_pool_other | map(attribute='vmid') | map('string') | join(', ')))
+             if _pool_other | length > 0 else '' }}
 
     - name: Destroy test VM
       ansible.builtin.include_tasks: tasks/vm/destroy_vm.yaml
       vars:
         _destroy_vmid: "{{ item.vmid }}"
         _destroy_node: "{{ item.node }}"
-        _destroy_name: "{{ item.name }}"
+        _destroy_name: "{{ item.name | default('(unnamed)') }}"
+        # The name read above: the destroy refuses a guest that changed under it (VMID reused since the read)
+        _destroy_expect_name: "{{ item.name | default('') }}"
       loop: "{{ _test_vms }}"
       loop_control:
         label: "{{ item.name }} (VMID {{ item.vmid }})"

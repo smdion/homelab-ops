@@ -1,0 +1,70 @@
+---
+# Auto-advance a test-pool VM to the next free slot when its VMID is running.
+# Applies to any VM in the test pool (vm_test_slot_base to slot_base+count-1); named VMs outside that range are not
+# auto-advanced. Every per-slot field moves with the index, as the test-vm definition (vars/definitions/vm_definitions.yaml)
+# derives it from vm_index: vm_id, vm_name, vm_hostname, vm_ip and vm_mac (last octet = the index, '%02d'). A MAC
+# left at the old slot's value would give the new VM the running VM's UniFi identity.
+#
+# Expects:
+#   _vm          — the VM definition dict
+#   _cluster_vms — registered /cluster/resources?type=vm read (json.data)
+#   vm_test_slot_base, vm_test_slot_count (vars/configs/pve_platform.yaml); vault_test_vm_ip_prefix/_offset
+# Sets (only when it advances):
+#   _vm, vm_index, _vm_already_exists
+
+- name: Auto-advance slot if selected VMID is running
+  when: >-
+    (_cluster_vms.json.data | selectattr('vmid', 'equalto', _vm.vm_id | int) | list | length > 0) and
+    (_vm.vm_id | int) >= (vm_test_slot_base | int) and
+    (_vm.vm_id | int) <= ((vm_test_slot_base + vm_test_slot_count - 1) | int) and
+    (_cluster_vms.json.data | selectattr('vmid', 'equalto', _vm.vm_id | int)
+     | selectattr('status', 'equalto', 'running') | list | length > 0)
+  block:
+    - name: Assert a free slot exists
+      ansible.builtin.assert:
+        that: >-
+          (range(vm_test_slot_base | int, (vm_test_slot_base + vm_test_slot_count) | int) | list)
+          | difference(
+              _cluster_vms.json.data
+              | selectattr('status', 'equalto', 'running')
+              | map(attribute='vmid') | map('int') | list
+            ) | length > 0
+        fail_msg: >-
+          VMID {{ _vm.vm_id }} ({{ _vm.vm_name }}) is running and all slots
+          (VMIDs {{ vm_test_slot_base }}–{{ vm_test_slot_base + vm_test_slot_count - 1 }})
+          are also running. Stop a slot first, or pass vm_index= explicitly.
+
+    - name: Resolve next free VMID
+      ansible.builtin.set_fact:
+        _next_free_vmid: >-
+          {{ ((range(vm_test_slot_base | int, (vm_test_slot_base + vm_test_slot_count) | int) | list)
+              | difference(
+                  _cluster_vms.json.data
+                  | selectattr('status', 'equalto', 'running')
+                  | map(attribute='vmid') | map('int') | list
+                ) | map('int') | sort | first) | int }}
+
+    - name: Compute new slot index
+      ansible.builtin.set_fact:
+        _new_vm_index: "{{ (_next_free_vmid | int) - (vm_test_slot_base | int) }}"
+
+    - name: Update _vm to next free slot
+      ansible.builtin.set_fact:
+        vm_index: "{{ _new_vm_index }}"
+        _vm: >-
+          {{ _vm | combine({
+            'vm_id': _next_free_vmid | int,
+            'vm_name': (_vm.vm_name | regex_replace('[0-9]+$', '')) ~ _new_vm_index,
+            'vm_hostname': (_vm.vm_name | regex_replace('[0-9]+$', '')) ~ _new_vm_index ~ (_vm.vm_hostname | regex_replace('^[^.]+', '')),
+            'vm_ip': vault_test_vm_ip_prefix ~ (((vault_test_vm_ip_offset | int) + (_new_vm_index | int)) | string)
+          }) | combine({
+            'vm_mac': _vm.vm_mac | default('') | regex_replace('[0-9A-Fa-f]{2}$', '%02d' | format(_new_vm_index | int))
+          } if _vm.vm_mac is defined else {}) }}
+        _vm_already_exists: >-
+          {{ _cluster_vms.json.data | selectattr('vmid', 'equalto', _next_free_vmid | int) | list | length > 0 }}
+
+    - name: Show auto-advanced slot
+      ansible.builtin.debug:
+        msg: >-
+          Auto-advanced to vm_index={{ _new_vm_index }}
+          (VMID {{ _vm.vm_id }}, IP {{ _vm.vm_ip }}, MAC {{ _vm.vm_mac | default('auto') }}) — previous slot was running.
