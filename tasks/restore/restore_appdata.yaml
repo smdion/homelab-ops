@@ -7,8 +7,21 @@
 # Optional:
 #   _restore_extract_path  — relative path within archive (selective extract)
 #   _restore_app_name      — app name (for detail fact)
+#   _restore_extract_root  — directory to extract into. Callers that know the layout pass it:
+#                            monolithic and selective restores pass "/" (their archives are always built
+#                            with tar -C / plus the source paths, e.g. mnt/user/appdata/..., boot/..., etc/...).
+#                            Per-stack callers leave it unset and the root is detected (see below).
+#   restore_extract_root   — extra-var override of the detected root (e.g. -e restore_extract_root=/opt)
 # Sets:
 #   _restore_detail fact for caller's logging
+#
+# Root detection (per-stack callers only). The top directory of the first archive entry decides:
+#   - a root-level directory (restore_root_dirs: opt, mnt, boot, etc, data, ...) -> "/"
+#     (current archives: tar -C / with the source paths, leading slash stripped)
+#   - a known stack / app / appdata name or "stacks" -> "/opt"
+#     (legacy per-stack archives built with tar -C /opt, entries like authentik_worker/...)
+#   - anything else fails the restore: extracting into a guessed root would report success
+#     while the live data stays untouched.
 
 - name: Copy restore archive to target host
   when: not ansible_check_mode
@@ -28,20 +41,50 @@
         dest: "{{ backup_tmp_dir }}/restore.tar.gz"
         mode: "0644"
 
-- name: Detect archive root (opt/ prefix or legacy flat layout)
+- name: Detect archive root (root-level paths or legacy /opt-relative layout)
   ansible.builtin.shell: |
     {{ _gz_detect }}
     first=$(tar -I "$_gz" -tf {{ backup_tmp_dir }}/restore.tar.gz | head -1)
-    case "$first" in opt/*) echo "/" ;; *) echo "/opt" ;; esac
+    top=${first#./}
+    top=${top%%/*}
+    case " {{ restore_root_dirs | default(_restore_default_root_dirs) | join(' ') }} " in
+      *" $top "*) echo "/"; exit 0 ;;
+    esac
+    case " {{ _restore_legacy_names | join(' ') }} " in
+      *" $top "*) echo "/opt"; exit 0 ;;
+    esac
+    echo "Unrecognised archive layout: first entry is [$first]. Expected a root-level path (tar -C /) or a legacy /opt-relative stack directory. Pass -e restore_extract_root=<dir> to override." >&2
+    exit 1
+  vars:
+    _restore_default_root_dirs: [opt, mnt, boot, etc, data, var, srv, home, root, usr, media]
+    _restore_legacy_names: >-
+      {{ ([stacks_base_path | default('/opt/stacks') | basename, _restore_app_name | default('')]
+          + (app_definitions | default({}) | list)
+          + (app_definitions | default({}) | dict2items | map(attribute='value')
+             | selectattr('stack', 'defined') | map(attribute='stack') | list)
+          + (app_definitions | default({}) | dict2items | map(attribute='value')
+             | selectattr('appdata_dir', 'defined') | map(attribute='appdata_dir') | list))
+         | select | unique | list }}
   become: true
-  register: _archive_extract_root
+  register: _archive_extract_root_detected
   changed_when: false
+  when:
+    - _restore_extract_root | default('') | length == 0
+    - restore_extract_root | default('') | length == 0
+    - not ansible_check_mode
+
+- name: Set archive extract root
+  ansible.builtin.set_fact:
+    _archive_extract_root: >-
+      {{ restore_extract_root | default('', true)
+         or _restore_extract_root | default('', true)
+         or _archive_extract_root_detected.stdout }}
   when: not ansible_check_mode
 
 - name: Extract path from archive (selective) — {{ _restore_extract_path | default('') }}
   ansible.builtin.shell: |
     {{ _gz_detect }}
-    tar -I "$_gz" -xf {{ backup_tmp_dir }}/restore.tar.gz -C {{ _archive_extract_root.stdout }} "{{ _restore_extract_path }}"
+    tar -I "$_gz" -xf {{ backup_tmp_dir }}/restore.tar.gz -C {{ _archive_extract_root }} "{{ _restore_extract_path }}"
   become: true
   when:
     - _restore_extract_path | default('') | length > 0
@@ -50,7 +93,7 @@
 - name: Extract full appdata archive
   ansible.builtin.shell: |
     {{ _gz_detect }}
-    tar -I "$_gz" -xf {{ backup_tmp_dir }}/restore.tar.gz -C {{ _archive_extract_root.stdout }}
+    tar -I "$_gz" -xf {{ backup_tmp_dir }}/restore.tar.gz -C {{ _archive_extract_root }}
   become: true
   when:
     - _restore_extract_path | default('') | length == 0
