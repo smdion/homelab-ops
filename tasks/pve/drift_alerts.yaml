@@ -1,0 +1,169 @@
+---
+# Drift alerts, ALERT ON CHANGE. Shared by both plays of maintain_vm_hardware.yaml (VMs and LXC guests), included
+# after the drift left after the run is known and BEFORE that run writes its maintenance rows.
+#
+# Same approach as maintain_health (tasks/health/setup_state.yaml, report_host_alerts.yaml, report_recoveries.yaml):
+# the previous run's state comes from the logging DB, Discord gets only what is new or changed, and one message
+# lists what recovered. State, per guest (hostname = its inventory host):
+#   was open   the latest `maintenance` row of the job (application = _da_name, subtype = _da_operation) is warning/partial
+#   its drift  the `fields` of the latest alert_log row for it, i.e. the "⚠️ Drift: <lines> | Fix: ..." text
+#              tasks/common/notify.yaml recorded for its alert
+# Decision (filter_plugins/pve.py drift_alert_plan):
+#   alert      drifting, and new or its drift lines changed            -> Discord + alert_log (tasks/common/notify.yaml)
+#   record     drifting exactly as last run                            -> alert_log only, no Discord
+#   recovered  nothing differs now, open last run                      -> one "successful" message per run
+# No state (first run, or the lookup failed): everything that drifts alerts, as before.
+# -e vm_hw_alert=always sends every drifting guest again.
+#
+# Needs Attention: its maintenance source matches a warning row to an alert_log row of the same hostname + name +
+# operation within 12 h of the row (templates/attention/attention.sql.j2). An unchanged guest therefore still gets
+# an alert_log row this run (the `record` case, same detail and fields, detail suffixed "unchanged, not re-sent"),
+# so the attention item keeps its findings while Discord stays quiet.
+#
+# Vars (pass on the include):
+#   _da_items      the drift left after the run: [{name, host, vmid, <lines>}], <lines> = readable drift lines
+#                  ([] = matches the definition)
+#   _da_lines_key  the item key that holds those lines (default `lines`; the LXC play passes `left`)
+#   _da_name       maintenance application + Discord name ("VM Hardware", "LXC Config")
+#   _da_operation  maintenance subtype + Discord operation ("Drift")
+#   _da_kind       "VM" or "CT", for the recovery list
+#   _da_detail     Discord detail; may use _drift_item (the guest)
+#   _da_fix        text of the "Fix" field; may use _drift_item
+# Reads (play scope): vm_hw_alert (change | always), controller_fqdn, discord_color_*, vault_logging_db_*
+# Sets:   _da_plan (each item plus alert_text, the "⚠️ Drift" field text, and action)
+
+- name: Load the previous run's drift state
+  block:
+    - name: Query the latest drift row and its last alert per guest
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      ansible.mysql.mysql_query:
+        login_host: "{{ vault_logging_db_host }}"
+        login_port: "{{ vault_logging_db_port }}"
+        login_user: "{{ vault_logging_db_user }}"
+        login_password: "{{ vault_logging_db_password }}"
+        login_db: "{{ vault_logging_db_name }}"
+        query: >-
+          SELECT m.hostname, m.status,
+                 (SELECT al.fields FROM alert_log al
+                  WHERE al.hostname = m.hostname AND al.name = m.application AND al.operation = m.subtype
+                  ORDER BY al.id DESC LIMIT 1) AS fields
+          FROM maintenance m
+          JOIN (SELECT hostname, MAX(timestamp) AS ts FROM maintenance
+                WHERE application = %s AND subtype = %s GROUP BY hostname) lm
+            ON lm.hostname = m.hostname AND lm.ts = m.timestamp
+          WHERE m.application = %s AND m.subtype = %s
+        positional_args:
+          - "{{ _da_name }}"
+          - "{{ _da_operation }}"
+          - "{{ _da_name }}"
+          - "{{ _da_operation }}"
+      register: _da_prev_raw
+      no_log: "{{ _no_log }}"
+      changed_when: false
+      check_mode: false
+
+    - name: Keep the previous state
+      ansible.builtin.set_fact:
+        _da_prev: "{{ _da_prev_raw.query_result[0] }}"
+  rescue:
+    - name: No previous state to compare with (everything that drifts alerts this run)
+      ansible.builtin.set_fact:
+        _da_prev: []
+
+# The drift text is the "⚠️ Drift" field below, so it compares with what notify.yaml recorded. Built exactly as the
+# field was before alert-on-change (lines joined by a real newline: inside {% %} Jinja turns '\n' into one), so the
+# alert_log rows of earlier runs already match and the first run after the change re-sends nothing unchanged.
+- name: Decide what to alert
+  ansible.builtin.set_fact:
+    _da_plan: >-
+      {%- set out = [] -%}
+      {%- for i in _da_items -%}
+      {%- set lines = i[_da_lines_key | default('lines')] -%}
+      {%- set _ = out.append(i | combine({'alert_text': (lines | join('\n') | truncate(1000)) if lines else ''})) -%}
+      {%- endfor -%}
+      {{ out | drift_alert_plan(_da_prev, '⚠️ Drift: ', vm_hw_alert | default('change') == 'always') }}
+  no_log: "{{ _no_log }}"
+
+- name: Report the alert decisions
+  ansible.builtin.debug:
+    msg: >-
+      {{ _da_name }} alerts ({{ vm_hw_alert | default('change') }}):
+      send {{ _da_plan | selectattr('action', 'equalto', 'alert') | map(attribute='name') | list }},
+      unchanged (recorded, not re-sent) {{ _da_plan | selectattr('action', 'equalto', 'record') | map(attribute='name') | list }},
+      recovered {{ _da_plan | selectattr('action', 'equalto', 'recovered') | map(attribute='name') | list }}
+
+# One alert per drifting guest, authored by its host: Needs Attention matches a maintenance row to its alert on
+# hostname + name + operation, so a combined alert would leave every row without its detail.
+- name: Alert and record drift
+  vars:
+    _da_fields:
+      - name: "⚠️ Drift"
+        value: "{{ _drift_item.alert_text }}"
+      - name: "Fix"
+        value: "{{ _da_fix }}"
+  block:
+    - name: Alert on new or changed drift
+      ansible.builtin.include_tasks: tasks/common/notify.yaml
+      loop: "{{ _da_plan | selectattr('action', 'equalto', 'alert') | list }}"
+      loop_control:
+        loop_var: _drift_item
+        label: "{{ _drift_item.name }}"
+      vars:
+        discord_name: "{{ _da_name }}"
+        discord_operation: "{{ _da_operation }}"
+        discord_status: "warning"
+        discord_detail: "{{ _da_detail }}"
+        discord_color: "{{ discord_color_warning }}"
+        discord_author: "{{ _drift_item.host }}"
+        discord_fields: "{{ _da_fields }}"
+
+    # The alert_log row notify.yaml writes, without the Discord send (same columns and field format)
+    - name: Record unchanged drift for Needs Attention (no Discord)
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      ansible.mysql.mysql_query:
+        login_host: "{{ vault_logging_db_host }}"
+        login_port: "{{ vault_logging_db_port }}"
+        login_user: "{{ vault_logging_db_user }}"
+        login_password: "{{ vault_logging_db_password }}"
+        login_db: "{{ vault_logging_db_name }}"
+        query: >-
+          INSERT INTO alert_log (timestamp, hostname, name, operation, status, detail, fields, task_id)
+          VALUES (UTC_TIMESTAMP(), %s, %s, %s, %s, %s, %s, NULLIF(%s, ''))
+        positional_args:
+          - "{{ _drift_item.host }}"
+          - "{{ _da_name }}"
+          - "{{ _da_operation }}"
+          - "warning"
+          - "{{ (_da_detail ~ ' (unchanged, not re-sent)') | truncate(2000, true) }}"
+          - >-
+            {{ _da_fields | map(attribute='name', default='') | zip(_da_fields | map(attribute='value', default=''))
+               | map('join', ': ') | join(' | ') | truncate(16000, true) }}
+          - "{{ _semaphore_task_url | default('') | regex_search('tasks/(\\d+)', '\\1') | default([''], true) | first }}"
+      loop: "{{ _da_plan | selectattr('action', 'equalto', 'record') | list }}"
+      loop_control:
+        loop_var: _drift_item
+        label: "{{ _drift_item.name }}"
+      changed_when: false
+      failed_when: false  # notification-guard — like notify.yaml, the alert log must never fail the run
+      when:
+        - not ansible_check_mode
+        - vault_logging_db_host is defined
+      no_log: "{{ _no_log }}"
+
+- name: Report what recovered
+  ansible.builtin.include_tasks: tasks/common/notify.yaml
+  when: _da_recovered | length > 0
+  vars:
+    _da_recovered: "{{ _da_plan | selectattr('action', 'equalto', 'recovered') | list }}"
+    discord_name: "{{ _da_name }}"
+    discord_operation: "{{ _da_operation }}"
+    discord_status: "successful"
+    discord_detail: "{{ _da_recovered | length }} {{ _da_kind }}(s) match their definition again"
+    discord_color: "{{ discord_color_success }}"
+    discord_author: "{{ controller_fqdn }}"
+    discord_fields:
+      # Double-quoted so YAML turns \n into a newline (Ansible keeps a '\n' inside {{ }} as the two characters)
+      - name: "✅ Resolved"
+        value: "{{ _da_recovered | map(attribute='host') | zip(_da_recovered | map(attribute='vmid')) | map('join', ' · ' ~ _da_kind ~ ' ') | join('\n') | truncate(1000) }}"

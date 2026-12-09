@@ -1,7 +1,7 @@
-"""Proxmox VE filters: VM hardware drift, LXC config drift and the HA resource plan.
+"""Proxmox VE filters: VM hardware drift, LXC config drift, drift alert-on-change and the HA resource plan.
 
-Each filter replaces an inline Jinja program that used to live in a playbook (named
-in its docstring) and returns exactly what that program returned after its
+Each filter except drift_alert_plan (new logic, unit-tested only) replaces an inline Jinja program that used to
+live in a playbook (named in its docstring) and returns exactly what that program returned after its
 ``to_json`` / ``from_json`` round trip. tests/filter_plugins/ renders the original
 Jinja next to each filter on the same inputs and asserts equal results.
 
@@ -373,6 +373,41 @@ def lxc_config_left(plan, apply):
     return out
 
 
+# ── maintain_vm_hardware.yaml: alert on change (tasks/pve/drift_alerts.yaml) ────
+
+
+def drift_alert_plan(current, previous, prefix, always=False):
+    """Which drift to send to Discord, which to record only, and what recovered (task "Decide what to alert").
+
+    current  -- this run's items: dicts with host and alert_text (the Discord drift text; '' when nothing differs)
+    previous -- the last run's state per host: [{hostname, status, fields}] = the latest maintenance row of the job
+                and the fields of the latest alert_log row for it (the text notify.yaml recorded for its alert)
+    prefix   -- what notify.yaml puts before the drift text in alert_log.fields ("<field name>: ")
+    always   -- send every drifting item, changed or not (-e vm_hw_alert=always)
+
+    Returns each current item plus action:
+      alert      drifting, and new (last run was not warning/partial, or no state) or its drift text changed
+      record     drifting exactly as last run: not re-sent, but recorded in alert_log so Needs Attention keeps the detail
+      recovered  nothing differs now, the last run was warning/partial
+      ok         nothing differs now or then
+    The recorded fields start with prefix + alert_text, followed by " | <next field>" or nothing.
+    """
+    prev = {r.get('hostname'): r for r in previous or [] if isinstance(r, Mapping)}
+    out = []
+    for c in current:
+        p = prev.get(c['host']) or {}
+        was_open = str(p.get('status') or '') in ('warning', 'partial')
+        if c['alert_text']:
+            key = prefix + c['alert_text']
+            fields = str(p.get('fields') or '')
+            same = was_open and (fields == key or fields.startswith(key + ' | '))
+            action = 'record' if same and not _to_bool(always) else 'alert'
+        else:
+            action = 'recovered' if was_open else 'ok'
+        out.append(dict(c, action=action))
+    return out
+
+
 # ── maintain_pve_ha.yaml ────────────────────────────────────────────────────────
 
 _HA_KEYS = ('max_relocate', 'max_restart', 'failback', 'auto-rebalance')
@@ -420,5 +455,6 @@ class FilterModule(object):
             'vm_hardware_left': vm_hardware_left,
             'lxc_config_plan': lxc_config_plan,
             'lxc_config_left': lxc_config_left,
+            'drift_alert_plan': drift_alert_plan,
             'ha_resource_plan': ha_resource_plan,
         }

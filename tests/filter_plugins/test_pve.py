@@ -12,7 +12,8 @@ import copy
 import original_jinja as orig
 import pve
 import pytest
-from conftest import as_data, call_site, render
+import yaml
+from conftest import ROOT, as_data, call_site, render
 
 HW_KEYS = ['cores', 'sockets', 'memory', 'cpu']
 DISK_FLAGS = {'discard': 'on', 'ssd': '1'}
@@ -368,6 +369,180 @@ def test_lxc_config_plan_unit():
 def test_lxc_config_plan_empty():
     assert pve.lxc_config_plan([], [], [], [], APPLY_KEYS, NET_KEYS, RULE_KEYS) == []
     assert pve.lxc_config_left([], True) == []
+
+
+# ── drift_alert_plan (alert on change, tasks/pve/drift_alerts.yaml) ────────────
+
+PREFIX = '⚠️ Drift: '
+
+
+def _cur(host, text):
+    return {'name': host.split('.')[0], 'host': host, 'alert_text': text}
+
+
+def _prev(host, status, fields):
+    return {'hostname': host, 'status': status, 'fields': fields}
+
+
+@pytest.mark.parametrize('current,previous,always,want', [
+    # first run / lookup failed: no state, everything that drifts alerts
+    ([_cur('a.lan', 'cores: 2 -> 4'), _cur('b.lan', '')], [], False, ['alert', 'ok']),
+    ([_cur('a.lan', 'cores: 2 -> 4')], None, False, ['alert']),
+    # new: the last run was success (an old alert with the same text does not count)
+    ([_cur('a.lan', 'cores: 2 -> 4')], [_prev('a.lan', 'success', PREFIX + 'cores: 2 -> 4 | Fix: x')], False,
+     ['alert']),
+    # unchanged: recorded only
+    ([_cur('a.lan', 'cores: 2 -> 4')], [_prev('a.lan', 'warning', PREFIX + 'cores: 2 -> 4 | Fix: x')], False,
+     ['record']),
+    ([_cur('a.lan', 'cores: 2 -> 4')], [_prev('a.lan', 'partial', PREFIX + 'cores: 2 -> 4')], False, ['record']),
+    # the Fix text (running vs stopped) is not part of the comparison
+    ([_cur('a.lan', 'cores: 2 -> 4')], [_prev('a.lan', 'warning', PREFIX + 'cores: 2 -> 4 | Fix: other')], False,
+     ['record']),
+    # changed: a line added, removed or different
+    ([_cur('a.lan', 'cores: 2 -> 4\nscsi0: needs discard=on')],
+     [_prev('a.lan', 'warning', PREFIX + 'cores: 2 -> 4 | Fix: x')], False, ['alert']),
+    ([_cur('a.lan', 'cores: 2 -> 4')],
+     [_prev('a.lan', 'warning', PREFIX + 'cores: 2 -> 4\nscsi0: needs discard=on | Fix: x')], False, ['alert']),
+    ([_cur('a.lan', 'cores: 2 -> 6')], [_prev('a.lan', 'warning', PREFIX + 'cores: 2 -> 4 | Fix: x')], False,
+     ['alert']),
+    # warning row but its alert_log row is gone (pruned) or never written
+    ([_cur('a.lan', 'cores: 2 -> 4')], [_prev('a.lan', 'warning', None)], False, ['alert']),
+    # recovered / ok
+    ([_cur('a.lan', '')], [_prev('a.lan', 'warning', PREFIX + 'x | Fix: y')], False, ['recovered']),
+    ([_cur('a.lan', '')], [_prev('a.lan', 'success', None)], False, ['ok']),
+    # another host's state is not used
+    ([_cur('a.lan', 'cores: 2 -> 4')], [_prev('b.lan', 'warning', PREFIX + 'cores: 2 -> 4')], False, ['alert']),
+    # always: unchanged drift is sent again; recovery and ok are unaffected
+    ([_cur('a.lan', 'cores: 2 -> 4'), _cur('b.lan', '')],
+     [_prev('a.lan', 'warning', PREFIX + 'cores: 2 -> 4 | Fix: x'), _prev('b.lan', 'warning', PREFIX + 'z')], True,
+     ['alert', 'recovered']),
+])
+def test_drift_alert_plan_unit(current, previous, always, want):
+    plan = pve.drift_alert_plan(current, previous, PREFIX, always)
+    assert [p['action'] for p in plan] == want
+    assert [{k: v for k, v in p.items() if k != 'action'} for p in plan] == current
+
+
+def _yaml_tasks(path):
+    out = []
+
+    def walk(tasks):
+        for t in tasks:
+            out.append(t)
+            walk(t.get('block', []))
+            walk(t.get('rescue', []))
+    walk(yaml.safe_load((ROOT / path).read_text()))
+    return {t['name']: t for t in out if 'name' in t}
+
+
+def _notify_stored_fields(fields):
+    """alert_log.fields as tasks/common/notify.yaml writes it for these discord_fields."""
+    task = _yaml_tasks('tasks/common/notify.yaml')['Record the alert in the logging DB']
+    return render(task['ansible.mysql.mysql_query']['positional_args'][5], {'discord_fields': fields},
+                  {'_alert_fields': task['vars']['_alert_fields']})
+
+
+def _da_fields(item):
+    """The discord_fields tasks/pve/drift_alerts.yaml sends for one plan item."""
+    block = _yaml_tasks('tasks/pve/drift_alerts.yaml')['Alert and record drift']
+    return [{'name': f['name'], 'value': render(f['value'], {'_drift_item': item, '_da_fix': 'maintain ... FIX'})}
+            for f in block['vars']['_da_fields']]
+
+
+def _da_run(items, previous, mode='change', lines_key=None):
+    variables = {'_da_items': items, '_da_prev': previous, 'vm_hw_alert': mode}
+    if lines_key:
+        variables['_da_lines_key'] = lines_key
+    plan = as_data(render(call_site('tasks/pve/drift_alerts.yaml', '_da_plan', 'drift_alert_plan'), variables))
+    return {p['name']: p for p in plan}
+
+
+def _da_state(plan):
+    """The state the next run reads: the maintenance status and the fields notify.yaml / the record task stored."""
+    out = []
+    for p in plan.values():
+        stored = _notify_stored_fields(_da_fields(p)) if p['action'] in ('alert', 'record') else None
+        out.append(_prev(p['host'], 'warning' if p['alert_text'] else 'success', stored))
+    return out
+
+
+def test_drift_alerts_round_trip_vm():
+    """Runs of the real call site against the state the previous run left (alert_log text as notify.yaml writes it)."""
+    left = pve.vm_hardware_left(_plan(), False, False, [], INVENTORY_ALL, pve.DISK_RE, DISK_FLAGS)
+    drifting = sorted(p['name'] for p in left if p['left'])
+
+    run1 = _da_run(left, [])                                    # first run: no state
+    assert sorted(n for n, p in run1.items() if p['action'] == 'alert') == drifting
+    assert {p['action'] for n, p in run1.items() if n not in drifting} == {'ok'}
+    assert run1['apps']['alert_text'] == '\n'.join(run1['apps']['lines'])   # a real newline, as notify sent it
+
+    run2 = _da_run(left, _da_state(run1))                       # unchanged: nothing is sent
+    assert sorted(n for n, p in run2.items() if p['action'] == 'record') == drifting
+    assert not [p for p in run2.values() if p['action'] == 'alert']
+    assert sorted(n for n, p in _da_run(left, _da_state(run2), 'always').items()
+                  if p['action'] == 'alert') == drifting      # -e vm_hw_alert=always
+
+    assert drifting == ['apps', 'pbs', 'pdm', 'sandbox']
+    changed = copy.deepcopy(left)                               # apps loses a line, pdm changes one, pbs is fixed
+    for p in changed:
+        if p['name'] == 'apps':
+            p['lines'] = p['lines'][1:]
+        if p['name'] == 'pdm':
+            p['lines'] = ['cpu: host -> x86-64-v2-AES', 'sockets: 2 -> 1']
+        if p['name'] == 'pbs':
+            p['lines'], p['left'] = [], []
+    run3 = _da_run(changed, _da_state(run2))
+    assert {n: p['action'] for n, p in run3.items() if n in drifting} == {
+        'apps': 'alert', 'pdm': 'alert', 'pbs': 'recovered', 'sandbox': 'record'}
+    assert {p['action'] for n, p in run3.items() if n not in drifting} == {'ok'}
+    run4 = _da_run(changed, _da_state(run3))                    # pbs stays fixed: no second recovery
+    assert run4['pbs']['action'] == 'ok' and run4['apps']['action'] == 'record'
+
+
+def test_drift_alerts_round_trip_lxc():
+    targets, cfg, jobs, fw = _lxc_inputs(**LXC_CASES['spec-drift'])
+    left = pve.lxc_config_left(pve.lxc_config_plan(targets, cfg, jobs, fw, APPLY_KEYS, NET_KEYS, RULE_KEYS), False)
+    run1 = _da_run(left, [], lines_key='left')
+    assert run1['bgw_syslog']['action'] == 'alert' and run1['bgw_syslog']['drift'] == left[0]['drift']
+    run2 = _da_run(left, _da_state(run1), lines_key='left')
+    assert run2['bgw_syslog']['action'] == 'record'
+    fixed = [dict(p, left=[]) for p in left]
+    assert _da_run(fixed, _da_state(run2), lines_key='left')['bgw_syslog']['action'] == 'recovered'
+
+
+def test_drift_alerts_text_matches_the_alerts_sent_before():
+    """alert_log rows written before alert-on-change hold the same drift text: no repeat on the first run after it."""
+    left = pve.vm_hardware_left(_plan(), False, False, [], INVENTORY_ALL, pve.DISK_RE, DISK_FLAGS)
+    plan = _da_run(left, [])
+    # The old "⚠️ Drift" field value, double-quoted in YAML (so \n was a real newline)
+    old = "{{ _hw_item.lines | join('\n') | truncate(1000) }}"
+    for p in left:
+        if p['left']:
+            assert plan[p['name']]['alert_text'] == render(old, {'_hw_item': p})
+    long_item = dict(left[0], name='long', host='long.lan', lines=['x' * 60] * 40, left=['cores'])
+    assert _da_run([long_item], [])['long']['alert_text'] == render(old, {'_hw_item': long_item})
+
+
+def test_drift_alerts_recovery_message():
+    task = _yaml_tasks('tasks/pve/drift_alerts.yaml')['Report what recovered']
+    plan = [dict(_cur('pbs.lan', ''), vmid=603, action='recovered'), dict(_cur('a.lan', 'x'), vmid=1, action='record'),
+            dict(_cur('ct.lan', ''), vmid='950', action='recovered')]
+    tpl = {'_da_recovered': task['vars']['_da_recovered']}
+    variables = {'_da_plan': plan, '_da_kind': 'VM'}
+    assert render(task['vars']['discord_detail'], variables, tpl) == '2 VM(s) match their definition again'
+    assert render(task['vars']['discord_fields'][0]['value'], variables, tpl) == 'pbs.lan · VM 603\nct.lan · VM 950'
+    assert render('{{ ' + task['when'] + ' }}', {'_da_plan': [plan[1]]}, tpl) is False
+
+
+def test_drift_alerts_record_matches_notify():
+    """The record-only row stores the same fields text as notify.yaml, so the next run compares like with like."""
+    left = pve.vm_hardware_left(_plan(), False, False, [], INVENTORY_ALL, pve.DISK_RE, DISK_FLAGS)
+    item = _da_run(left, [])['apps']
+    fields = _da_fields(item)
+    task = _yaml_tasks('tasks/pve/drift_alerts.yaml')['Record unchanged drift for Needs Attention (no Discord)']
+    stored = render(task['ansible.mysql.mysql_query']['positional_args'][5], {'_da_fields': fields})
+    assert stored == _notify_stored_fields(fields)
+    assert stored.startswith(PREFIX + item['alert_text'] + ' | Fix: ')
 
 
 # ── ha_resource_plan ────────────────────────────────────────────────────────────
