@@ -2,7 +2,7 @@
 # CHECK 32 — Beszel monitoring drift. Play 1 (localhost) of maintain_health.yaml, which includes this file and sets the
 # run order.
 # Checks: Beszel hub against the definitions (report only, via tasks/monitoring/beszel_sync.yaml).
-# Reads:  _beszel_res (set by beszel_sync.yaml), _prev_open_v
+# Reads:  _beszel_res (set by beszel_sync.yaml), _prev_health
 # Sets:   _bz_findings; the beszel_monitoring row in play1_health_results; maintenance_failed on a check error
 
 # ── CHECK 32: Beszel monitoring drift ─────────────────────────────────────────
@@ -36,25 +36,6 @@
           {%- for o in r.health.outdated -%}{%- set _ = out.append('Old agent: ' ~ o.name ~ ' ' ~ o.version ~ ' (hub ' ~ o.hub ~ ')') -%}{%- endfor -%}
           {{ out | to_json }}
 
-    - name: Send alert for Beszel monitoring drift
-      ansible.builtin.include_tasks: tasks/common/notify.yaml
-      when:
-        - (_bz_findings | from_json) | length > 0
-        - (controller_fqdn ~ '|beszel_monitoring|' ~ ((_bz_findings | from_json) | length | string) ~ ' finding(s)') not in (_prev_open_v | default([]))
-      vars:
-        discord_name: "Monitoring"
-        discord_operation: "Beszel Drift"
-        discord_status: "warning"
-        discord_detail: "{{ (_bz_findings | from_json) | length }} finding(s) — the hub differs from the definitions"
-        discord_color: "{{ discord_color_warning }}"
-        discord_author: "{{ controller_fqdn }}"
-        discord_fields:
-          - name: "Findings"
-            value: "{{ (_bz_findings | from_json) | join('\n') }}"
-        discord_footer:
-          text: "Health Check"
-        discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
-
     - name: Record Beszel drift result
       ansible.builtin.set_fact:
         play1_health_results: >-
@@ -64,6 +45,30 @@
             'value': ((_bz_findings | from_json) | length | string ~ ' finding(s)') if (_bz_findings | from_json) | length > 0 else 'in sync',
             'detail': (_bz_findings | from_json) | join('; ')
           }] }}
+
+    # Alert on change by item (filter_plugins/health.py): each host or system a finding names is an item, so a
+    # second host missing from the hub re-alerts even when the number of finding lines stays the same
+    - name: Send alert for Beszel monitoring drift
+      ansible.builtin.include_tasks: tasks/common/notify.yaml
+      when:
+        - (_bz_findings | from_json) | length > 0
+        - _hc.action == 'alert'
+      vars:
+        _hc: "{{ [play1_health_results | last] | health_alert_plan(_prev_health | default([]), controller_fqdn) | first }}"
+        discord_name: "Monitoring"
+        discord_operation: "Beszel Drift"
+        discord_status: "warning"
+        discord_detail: >-
+          {{ (_bz_findings | from_json) | length }} finding(s) — the hub differs from the definitions{{
+             (' — new: ' ~ _hc.new_items | join(', ')) | truncate(500, true) if _hc.new_items else '' }}
+        discord_color: "{{ discord_color_warning }}"
+        discord_author: "{{ controller_fqdn }}"
+        discord_fields:
+          - name: "Findings"
+            value: "{{ (_bz_findings | from_json) | join('\n') }}"
+        discord_footer:
+          text: "Health Check"
+        discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
 
   rescue:
     - name: Set maintenance failed (Beszel drift check error)

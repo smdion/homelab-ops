@@ -2,7 +2,7 @@
 # CHECK 8 — Appliance reachability. Play 1 (localhost) of maintain_health.yaml, which includes this file and sets the
 # run order.
 # Checks: TCP connect to the appliances without SSH (PiKVM, UniFi consoles).
-# Reads:  appliance_check_hosts, appliance_check_port, _prev_open_v
+# Reads:  appliance_check_hosts, appliance_check_port, _prev_health
 # Sets:   _unreachable_appliances; the appliance_reachable row in play1_health_results; maintenance_failed on a check
 #         error
 
@@ -32,25 +32,6 @@
              | map(attribute='item')
              | list }}
 
-    - name: Send alert for unreachable appliances
-      ansible.builtin.include_tasks: tasks/common/notify.yaml
-      when:
-        - _unreachable_appliances | length > 0
-        - (controller_fqdn ~ '|appliance_reachable|' ~ (_unreachable_appliances | length | string) ~ ' unreachable') not in (_prev_open_v | default([]))
-      vars:
-        discord_name: "Semaphore"
-        discord_operation: "Appliance Check"
-        discord_status: "failed"
-        discord_detail: "{{ _unreachable_appliances | length }} appliance(s) did not respond"
-        discord_color: "{{ discord_color_failure }}"
-        discord_author: "{{ controller_fqdn }}"
-        discord_fields:
-          - name: "Unreachable"
-            value: "{{ _unreachable_appliances | join(', ') }}"
-        discord_footer:
-          text: "Health Check"
-        discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
-
     - name: Record appliance reachability result
       ansible.builtin.set_fact:
         play1_health_results: >-
@@ -60,6 +41,29 @@
             'value': (_unreachable_appliances | length | string + ' unreachable') if _unreachable_appliances | length > 0 else 'all reachable',
             'detail': _unreachable_appliances | join(', ') if _unreachable_appliances | length > 0 else ''
           }] }}
+
+    # Alert on change by appliance (filter_plugins/health.py): A recovering while B goes down still alerts for B
+    - name: Send alert for unreachable appliances
+      ansible.builtin.include_tasks: tasks/common/notify.yaml
+      when:
+        - _unreachable_appliances | length > 0
+        - _hc.action == 'alert'
+      vars:
+        _hc: "{{ [play1_health_results | last] | health_alert_plan(_prev_health | default([]), controller_fqdn) | first }}"
+        discord_name: "Semaphore"
+        discord_operation: "Appliance Check"
+        discord_status: "failed"
+        discord_detail: >-
+          {{ _unreachable_appliances | length }} appliance(s) did not respond{{
+             (' — new: ' ~ _hc.new_items | join(', ')) | truncate(500, true) if _hc.new_items else '' }}
+        discord_color: "{{ discord_color_failure }}"
+        discord_author: "{{ controller_fqdn }}"
+        discord_fields:
+          - name: "Unreachable"
+            value: "{{ _unreachable_appliances | join(', ') }}"
+        discord_footer:
+          text: "Health Check"
+        discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
 
   rescue:
     - name: Set maintenance failed (appliance check error)

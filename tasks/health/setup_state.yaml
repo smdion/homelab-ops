@@ -4,14 +4,17 @@
 # Checks: Run setup: the previous run's open issues (alert on change), the hosts Beszel monitors, the parked hosts and
 #         the time of the last health run.
 # Reads:  logging DB (health_checks, health_check_state), vm_definitions, host_definitions, health_check_groups
-# Sets:   _prev_open, _prev_open_v, _beszel_hosts, _parked_hosts (tasks/pve/parked_hosts.yaml, also fills the `parked`
-#         group that Play 2 excludes), last_check
+# Sets:   _prev_open, _prev_health, _beszel_hosts, _parked_hosts (tasks/pve/parked_hosts.yaml, also fills the
+#         `parked` group that Play 2 excludes), last_check
 
 # ── ALERT ON CHANGE — the previous run's open issues ──────────────────────────
 # Discord alerts only what is NEW or WORSE than the last run; ongoing problems stay on Needs Attention (v_attention),
-# and one "recovered" message lists what was open last run and is ok now. Keys:
-#   _prev_open    "<hostname>|<check_name>|<status>"           per-host checks (values like 85.2% drift every run)
-#   _prev_open_v  "<hostname>|<check_name>|<value>"            Play 1 summary checks: a changed count re-alerts
+# and one "recovered" message lists what was open last run and is ok now. State:
+#   _prev_health  the previous run's non-ok rows [{hostname, check_name, check_status, check_value, check_detail}]:
+#                 filter_plugins/health.py health_alert_plan compares the ITEMS a check's detail names (hosts,
+#                 containers, disks, templates, findings), so a new item alerts even under the same count or
+#                 status; a check without items (numeric drift: disk %, memory, load) compares its status
+#   _prev_open    "<hostname>|<check_name>|<status>": recoveries, unreachable hosts and parked hosts
 # Empty when the lookup fails or there is no previous run: then everything alerts, as before.
 - name: Load the previous run's open issues
   block:
@@ -25,7 +28,7 @@
         login_password: "{{ vault_logging_db_password }}"
         login_db: "{{ vault_logging_db_name }}"
         query: >-
-          SELECT hostname, check_name, check_status, check_value FROM health_checks
+          SELECT hostname, check_name, check_status, check_value, check_detail FROM health_checks
           WHERE check_status <> 'ok'
             AND timestamp >= (SELECT MAX(timestamp) FROM health_checks) - INTERVAL 10 MINUTE
       register: _prev_open_raw
@@ -40,16 +43,12 @@
              | zip(_prev_open_raw.query_result[0] | map(attribute='check_name'),
                    _prev_open_raw.query_result[0] | map(attribute='check_status'))
              | map('join', '|') | list }}
-        _prev_open_v: >-
-          {{ _prev_open_raw.query_result[0] | map(attribute='hostname')
-             | zip(_prev_open_raw.query_result[0] | map(attribute='check_name'),
-                   _prev_open_raw.query_result[0] | map(attribute='check_value') | map('default', '', true))
-             | map('join', '|') | list }}
+        _prev_health: "{{ _prev_open_raw.query_result[0] }}"
   rescue:
     - name: No previous run to compare with (everything alerts this run)
       ansible.builtin.set_fact:
         _prev_open: []
-        _prev_open_v: []
+        _prev_health: []
 
 # Hosts with a Beszel agent: Beszel alerts on their live metrics (health_beszel_owned_checks), so Play 3 does not
 # also send those to Discord (they still reach Needs Attention). Inventory short names.

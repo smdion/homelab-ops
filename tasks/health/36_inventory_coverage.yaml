@@ -2,7 +2,7 @@
 # CHECK 36 — Inventory coverage of the VM definitions. Play 1 (localhost) of maintain_health.yaml, which includes this
 # file and sets the run order.
 # Checks: Every VM definition is where it says in the inventory (tasks/monitoring/inventory_coverage.yaml).
-# Reads:  _inv_findings, _inv_checked (set by inventory_coverage.yaml), _prev_open_v
+# Reads:  _inv_findings, _inv_checked (set by inventory_coverage.yaml), _prev_health
 # Sets:   the inventory_coverage row in play1_health_results; maintenance_failed on a check error
 
 # ── CHECK 36: Inventory coverage of the VM definitions ───────────────────────
@@ -16,25 +16,6 @@
     - name: Compare vm_definitions with the inventory
       ansible.builtin.include_tasks: tasks/monitoring/inventory_coverage.yaml
 
-    - name: Send alert for inventory coverage gaps
-      ansible.builtin.include_tasks: tasks/common/notify.yaml
-      when:
-        - _inv_findings | length > 0
-        - (controller_fqdn ~ '|inventory_coverage|' ~ (_inv_findings | length | string) ~ ' finding(s)') not in (_prev_open_v | default([]))
-      vars:
-        discord_name: "Inventory"
-        discord_operation: "Coverage"
-        discord_status: "warning"
-        discord_detail: "{{ _inv_findings | length }} finding(s) — VMs whose inventory entry differs from vm_definitions"
-        discord_color: "{{ discord_color_warning }}"
-        discord_author: "{{ controller_fqdn }}"
-        discord_fields:
-          - name: "Findings"
-            value: "{{ _inv_findings | join('\n') | truncate(1000) }}"
-        discord_footer:
-          text: "Health Check"
-        discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
-
     - name: Record inventory coverage result
       ansible.builtin.set_fact:
         play1_health_results: >-
@@ -44,6 +25,31 @@
             'value': (_inv_findings | length | string ~ ' finding(s)') if _inv_findings | length > 0 else (_inv_checked | string ~ ' VM(s) covered'),
             'detail': _inv_findings | join('; ') | truncate(500)
           }] }}
+
+    # Alert on change by finding (filter_plugins/health.py): one VM fixed while another drifts still alerts. Items
+    # are read from the detail above (cut at 500 characters), so a new finding past the cut is only seen once the
+    # list before it shrinks.
+    - name: Send alert for inventory coverage gaps
+      ansible.builtin.include_tasks: tasks/common/notify.yaml
+      when:
+        - _inv_findings | length > 0
+        - _hc.action == 'alert'
+      vars:
+        _hc: "{{ [play1_health_results | last] | health_alert_plan(_prev_health | default([]), controller_fqdn) | first }}"
+        discord_name: "Inventory"
+        discord_operation: "Coverage"
+        discord_status: "warning"
+        discord_detail: >-
+          {{ _inv_findings | length }} finding(s) — VMs whose inventory entry differs from vm_definitions{{
+             (' — new: ' ~ _hc.new_items | join(', ')) | truncate(500, true) if _hc.new_items else '' }}
+        discord_color: "{{ discord_color_warning }}"
+        discord_author: "{{ controller_fqdn }}"
+        discord_fields:
+          - name: "Findings"
+            value: "{{ _inv_findings | join('\n') | truncate(1000) }}"
+        discord_footer:
+          text: "Health Check"
+        discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
 
   rescue:
     - name: Set maintenance failed (inventory coverage check error)
