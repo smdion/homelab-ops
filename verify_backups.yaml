@@ -106,6 +106,7 @@
 
         - name: Copy backup files to target host
           ansible.builtin.copy:
+            mode: "0644"
             src: "{{ _db_backup_files.results[_idx].stdout }}"
             dest: "{{ backup_tmp_dir }}/verify_{{ item }}.{{ backup_ext | default('sql') }}"
           loop: "{{ db_names }}"
@@ -227,6 +228,7 @@
 
         - name: Create per-stack staging directories
           ansible.builtin.file:
+            mode: "0755"
             state: directory
             path: "{{ backup_base_dir }}/tmp/verify_staging_{{ inventory_hostname }}_{{ item.item }}"
           loop: "{{ _valid_stack_archives }}"
@@ -360,6 +362,7 @@
 
         - name: Create per-instance AMP staging directories
           ansible.builtin.file:
+            mode: "0755"
             state: directory
             path: "{{ backup_base_dir }}/tmp/verify_staging_{{ inventory_hostname }}_{{ item.item }}"
           loop: "{{ _valid_amp_archives }}"
@@ -467,6 +470,7 @@
 
         - name: Create staging directory on controller
           ansible.builtin.file:
+            mode: "0755"
             state: directory
             path: "{{ backup_base_dir }}/tmp/verify_staging_{{ inventory_hostname }}"
           delegate_to: localhost
@@ -586,14 +590,14 @@
             _db_password: "{{ vault_db_password | default('') }}"
             _db_is_postgres: "{{ is_postgres | default(false) }}"
             _db_is_mariadb: "{{ is_mariadb | default(false) }}"
-          ignore_errors: true  # best-effort — test restore cleanup tracked separately
+          ignore_errors: true  # noqa: ignore-errors failed_when does not apply to include_tasks; best-effort — test restore cleanup tracked separately
           when: _is_db_verify | bool
 
         - name: Clean up per-stack staging directories on failure
           ansible.builtin.shell: rm -rf "{{ backup_base_dir }}/tmp/verify_staging_{{ inventory_hostname }}_"*
           delegate_to: localhost
           become: false
-          ignore_errors: true  # best-effort — staging cleanup in rescue; primary error already captured
+          failed_when: false  # best-effort — staging cleanup in rescue; primary error already captured
           when:
             - inventory_hostname in groups["docker_stacks"] | default([])
             - not (_is_db_verify | bool)
@@ -602,7 +606,7 @@
           ansible.builtin.shell: rm -rf "{{ backup_base_dir }}/tmp/verify_staging_{{ inventory_hostname }}_"*
           delegate_to: localhost
           become: false
-          ignore_errors: true  # best-effort — staging cleanup in rescue; primary error already captured
+          failed_when: false  # best-effort — staging cleanup in rescue; primary error already captured
           when:
             - inventory_hostname in groups["amp"] | default([])
             - not (_is_db_verify | bool)
@@ -613,7 +617,7 @@
             state: absent
           delegate_to: localhost
           become: false
-          ignore_errors: true  # best-effort — staging cleanup in rescue; primary error already captured
+          failed_when: false  # best-effort — staging cleanup in rescue; primary error already captured
           when:
             - src_raw_files is defined
             - not (_is_db_verify | bool)
