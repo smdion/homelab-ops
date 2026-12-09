@@ -3,13 +3,21 @@
 # vars/secrets.yaml and inventory.yaml are vault-encrypted, so the job swaps in the committed examples
 # (vars/secrets.yaml.example, inventory.example.yaml) inside the runner before parsing anything.
 #
-#   1. every scripts/check_*.py (definitions, monitoring hooks, Semaphore registry, VM identity rules)
-#   2. ansible-playbook --syntax-check on every top-level playbook
-#   3. ansible-lint (production profile, .ansible-lint); findings that predate this job are baselined in
+# Tools are pinned in .github/requirements-ci.txt; ansible-core matches the version production runs
+# (the Semaphore container), so syntax-check and lint see what a real template run would.
+#
+#   1. ruff on the Python helpers in scripts/ and files/ (ruff.toml: correctness rules only)
+#   2. shellcheck on the shell scripts in scripts/ and files/
+#   3. every scripts/check_*.py (definitions, monitoring hooks, Semaphore registry, VM identity rules)
+#   4. ansible-playbook --syntax-check on every top-level playbook
+#   5. ansible-lint (production profile, .ansible-lint); findings that predate this job are baselined in
 #      .ansible-lint-ignore, so new code must lint clean
 #
 # tasks/ files are only reached through dynamic include_tasks, which --syntax-check does not parse (remediation #2);
 # ansible-lint does lint them as task files.
+#
+# Actions are pinned to full commit SHAs (Dependabot keeps them and the pip pins current, .github/dependabot.yml).
+# A newer push to the same PR cancels the run in progress; pushes to main always run to completion.
 name: checks
 
 on:
@@ -20,22 +28,41 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   checks:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            .github/requirements-ci.txt
+            requirements.txt
 
       - name: Install tools
         run: |
           python -m pip install --upgrade pip
-          pip install "ansible-lint==26.11.1" pyyaml -r requirements.txt
+          pip install -r .github/requirements-ci.txt -r requirements.txt
+          ansible --version
           ansible-galaxy collection install -r requirements.yml
+
+      - name: ruff (Python helpers)
+        run: ruff check --output-format=github
+
+      - name: shellcheck (shell scripts)
+        run: |
+          shellcheck --version
+          git ls-files -z 'scripts/*.sh' 'files/*.sh' | xargs -0 shellcheck
 
       - name: Use the committed examples instead of the encrypted vault files
         run: |
