@@ -9,12 +9,21 @@
 #   _safety_container     — Docker container name
 #   _safety_username      — DB username
 #   _safety_password      — DB password (default: '')
-#   _safety_dest_dir      — directory for safety dump files
+#   _safety_dest_dir      — directory for safety dump files. Must be persistent (callers pass the host
+#                           backup_tmp_dir), never a staging dir the caller deletes afterwards.
 #   _safety_ext           — file extension (e.g., sql.gz)
 #   _safety_is_postgres   — bool
 #   _safety_is_mariadb    — bool
 # Optional:
 #   _safety_delegate_host — delegate to a different host (cross-host restores)
+#
+# File name: pre_restore_<db>_<YYYY-MM-DD_HHMMSS>.<ext>. The time is part of the name so a second restore on the same
+# day cannot overwrite the first safety dump (which may be the only copy of the pre-restore data).
+# Sets: _safety_dump_files (list of the dump paths written)
+
+- name: Set safety dump timestamp
+  ansible.builtin.set_fact:
+    _safety_stamp: "{{ now(fmt='%Y-%m-%d_%H%M%S') }}"
 
 - name: Create pre-restore safety backup
   ansible.builtin.include_tasks: tasks/db/db_dump.yaml
@@ -26,7 +35,19 @@
     _db_container: "{{ _safety_container }}"
     _db_username: "{{ _safety_username }}"
     _db_password: "{{ _safety_password | default('') }}"
-    _db_dest_file: "{{ _safety_dest_dir }}/pre_restore_{{ item }}_{{ ansible_facts.date_time.date }}.{{ _safety_ext | default('sql.gz') }}"
+    _db_dest_file: "{{ _safety_dest_dir }}/pre_restore_{{ item }}_{{ _safety_stamp }}.{{ _safety_ext | default('sql.gz') }}"
     _db_is_postgres: "{{ _safety_is_postgres | default(false) }}"
     _db_is_mariadb: "{{ _safety_is_mariadb | default(false) }}"
     _db_delegate_host: "{{ _safety_delegate_host | default(omit) }}"
+
+- name: Record safety dump paths
+  ansible.builtin.set_fact:
+    _safety_dump_files: >-
+      {{ _safety_db_list
+         | map('regex_replace', '^', _safety_dest_dir ~ '/pre_restore_')
+         | map('regex_replace', '$', '_' ~ _safety_stamp ~ '.' ~ (_safety_ext | default('sql.gz')))
+         | list }}
+
+- name: Show where the safety dumps are
+  ansible.builtin.debug:
+    msg: "Pre-restore safety dumps (on {{ _safety_delegate_host | default(inventory_hostname) }}): {{ _safety_dump_files | join(', ') }}"
