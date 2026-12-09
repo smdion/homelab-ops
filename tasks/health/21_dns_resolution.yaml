@@ -1,0 +1,34 @@
+---
+# CHECK 21 — DNS resolution. Play 2 (each SSH host in health_check_groups, minus parked) of maintain_health.yaml, which
+# includes this file and sets the run order.
+# Checks: getent hosts health_dns_hostname.
+# Reads:  health_dns_hostname
+# Sets:   the dns_resolution row in host_health_issues (value check_error if the check itself fails)
+
+# ── CHECK 21: DNS resolution ────────────────────────────────────────────────
+- name: Check DNS resolution
+  block:
+    - name: Test DNS resolution
+      ansible.builtin.shell: "getent hosts {{ health_dns_hostname }} >/dev/null 2>&1 && echo ok || echo fail"
+      register: _dns_raw
+      changed_when: false
+      failed_when: false  # observational — DNS resolution probe; failure recorded in host_health_issues
+      check_mode: false
+
+    - name: Record DNS resolution result
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{
+            host_health_issues + [{
+              'check_name': 'dns_resolution',
+              'status': 'ok' if _dns_raw.stdout | trim == 'ok' else 'critical',
+              'value': 'ok' if _dns_raw.stdout | trim == 'ok' else 'failed',
+              'detail': '' if _dns_raw.stdout | trim == 'ok' else 'cannot resolve ' + health_dns_hostname
+            }]
+          }}
+
+  rescue:
+    - name: Record DNS check error
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{ host_health_issues + [{'check_name': 'dns_resolution', 'status': 'critical', 'value': 'check_error', 'detail': 'dns check task failed'}] }}

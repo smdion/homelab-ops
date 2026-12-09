@@ -1,0 +1,109 @@
+---
+# Load the run state (previous run, Beszel hosts, parked hosts, last check). Play 1 (localhost) of maintain_health.yaml,
+# which includes this file and sets the run order.
+# Checks: Run setup: the previous run's open issues (alert on change), the hosts Beszel monitors, the parked hosts and
+#         the time of the last health run.
+# Reads:  logging DB (health_checks, health_check_state), vm_definitions, host_definitions, health_check_groups
+# Sets:   _prev_open, _prev_open_v, _beszel_hosts, _parked_hosts (tasks/pve/parked_hosts.yaml, also fills the `parked`
+#         group that Play 2 excludes), last_check
+
+# ── ALERT ON CHANGE — the previous run's open issues ──────────────────────────
+# Discord alerts only what is NEW or WORSE than the last run; ongoing problems stay on Needs Attention (v_attention),
+# and one "recovered" message lists what was open last run and is ok now. Keys:
+#   _prev_open    "<hostname>|<check_name>|<status>"           per-host checks (values like 85.2% drift every run)
+#   _prev_open_v  "<hostname>|<check_name>|<value>"            Play 1 summary checks: a changed count re-alerts
+# Empty when the lookup fails or there is no previous run: then everything alerts, as before.
+- name: Load the previous run's open issues
+  block:
+    - name: Query the previous health run's non-ok results
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      ansible.mysql.mysql_query:
+        login_host: "{{ vault_logging_db_host }}"
+        login_port: "{{ vault_logging_db_port }}"
+        login_user: "{{ vault_logging_db_user }}"
+        login_password: "{{ vault_logging_db_password }}"
+        login_db: "{{ vault_logging_db_name }}"
+        query: >-
+          SELECT hostname, check_name, check_status, check_value FROM health_checks
+          WHERE check_status <> 'ok'
+            AND timestamp >= (SELECT MAX(timestamp) FROM health_checks) - INTERVAL 10 MINUTE
+      register: _prev_open_raw
+      no_log: "{{ _no_log }}"
+      changed_when: false
+      check_mode: false
+
+    - name: Index the previous run's open issues
+      ansible.builtin.set_fact:
+        _prev_open: >-
+          {{ _prev_open_raw.query_result[0] | map(attribute='hostname')
+             | zip(_prev_open_raw.query_result[0] | map(attribute='check_name'),
+                   _prev_open_raw.query_result[0] | map(attribute='check_status'))
+             | map('join', '|') | list }}
+        _prev_open_v: >-
+          {{ _prev_open_raw.query_result[0] | map(attribute='hostname')
+             | zip(_prev_open_raw.query_result[0] | map(attribute='check_name'),
+                   _prev_open_raw.query_result[0] | map(attribute='check_value') | map('default', '', true))
+             | map('join', '|') | list }}
+  rescue:
+    - name: No previous run to compare with (everything alerts this run)
+      ansible.builtin.set_fact:
+        _prev_open: []
+        _prev_open_v: []
+
+# Hosts with a Beszel agent: Beszel alerts on their live metrics (health_beszel_owned_checks), so Play 3 does not
+# also send those to Discord (they still reach Needs Attention). Inventory short names.
+- name: Find the hosts Beszel monitors
+  ansible.builtin.set_fact:
+    _beszel_hosts: >-
+      {%- set out = [] -%}
+      {%- for src in [vm_definitions | default({}), host_definitions | default({})] -%}
+      {%- for k, d in src.items() if d is mapping and (d.beszel | default({})).agent | default('none') != 'none' -%}
+      {%- set _ = out.append((d.vm_hostname | default(k, true) | string).split('.')[0]) -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ out | unique | list }}
+
+# ── PARKED HOSTS — off on purpose, skipped by Play 2 ──────────────────────────
+# tasks/pve/parked_hosts.yaml puts each parked host (definition parked: true, or a stopped LXC guest) in the `parked`
+# group: Play 2 targets <health_check_groups>:!parked, so a parked host is never "unreachable". Play 3 records a
+# `parked` row for it: ok when the flag and the CT state agree, warning (Needs Attention) when they don't.
+- name: Find parked hosts
+  block:
+    - name: Find the parked hosts among the SSH hosts
+      ansible.builtin.include_tasks: tasks/pve/parked_hosts.yaml
+      vars:
+        _parked_scope: "{{ query('inventory_hostnames', health_check_groups | join(':')) }}"
+  rescue:
+    - name: Note the parked-host lookup failure (parked hosts then show as unreachable)
+      ansible.builtin.debug:
+        msg: "Parked-host lookup failed — skipping: {{ ansible_failed_result.msg | default('unknown') }}"
+
+- name: Load last check timestamp from DB
+  block:
+    - name: Query last check time
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      ansible.mysql.mysql_query:
+        login_host: "{{ vault_logging_db_host }}"
+        login_port: "{{ vault_logging_db_port }}"
+        login_user: "{{ vault_logging_db_user }}"
+        login_password: "{{ vault_logging_db_password }}"
+        login_db: "{{ vault_logging_db_name }}"
+        # No positional_args, so no %-substitution: single % (with %% the result was the literal format string,
+        # so every errored task in CHECK 1 counted as "new" on every run, and CHECK 31 counted the whole log).
+        query: "SELECT DATE_FORMAT(last_check, '%Y-%m-%dT%H:%i:%sZ') AS last_check FROM health_check_state WHERE id = 1"
+      register: _state_result
+      no_log: "{{ _no_log }}"
+      changed_when: false
+      check_mode: false
+
+    - name: Set last check from DB
+      ansible.builtin.set_fact:
+        last_check: "{{ _state_result.query_result[0][0].last_check }}"
+      when: _state_result.query_result[0] | length > 0
+
+    - name: Set default last check (1 hour ago — no DB row)
+      ansible.builtin.set_fact:
+        last_check: "{{ '%Y-%m-%dT%H:%M:%SZ' | strftime(now(utc=true).timestamp() | int - 3600) }}"
+      when: _state_result.query_result[0] | length == 0

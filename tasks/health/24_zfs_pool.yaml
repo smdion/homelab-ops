@@ -1,0 +1,64 @@
+---
+# CHECK 24 — ZFS pool health. Play 2 (each SSH host in health_check_groups, minus parked) of maintain_health.yaml, which
+# includes this file and sets the run order.
+# Checks: zpool health of every pool.
+# Reads:  nothing beyond the host
+# Sets:   _zfs_status, _zfs_detail; the zfs_pool row in host_health_issues (value check_error if the check itself fails)
+
+# ── CHECK 24: ZFS pool health ────────────────────────────────────────────────
+- name: Check ZFS pool health
+  block:
+    - name: Check ZFS pool health status
+      become: true
+      ansible.builtin.shell: |
+        if ! command -v zpool >/dev/null 2>&1; then echo "no_zpool"; exit 0; fi
+        pools=$(zpool list -H -o name,health 2>/dev/null)
+        if [ -z "$pools" ]; then echo "no_pools"; exit 0; fi
+        degraded=""
+        while IFS=$'\t' read -r name health; do
+          if [ "$health" != "ONLINE" ]; then
+            degraded="${degraded}${name}:${health} "
+          fi
+        done <<< "$pools"
+        if [ -n "$degraded" ]; then
+          echo "unhealthy|${degraded}"
+        else
+          count=$(echo "$pools" | wc -l | tr -d ' ')
+          echo "ok|${count}"
+        fi
+      register: _zfs_pool_raw
+      changed_when: false
+      failed_when: false  # observational — ZFS pool health probe; failure recorded in host_health_issues
+      check_mode: false
+
+    - name: Parse ZFS pool result
+      ansible.builtin.set_fact:
+        _zfs_status: "{{ _zfs_pool_raw.stdout.split('|')[0] | default('unknown') }}"
+        _zfs_detail: "{{ _zfs_pool_raw.stdout.split('|')[1] | default('') | trim }}"
+
+    - name: Record ZFS pool result
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{
+            host_health_issues + [{
+              'check_name': 'zfs_pool',
+              'status': (
+                'ok' if _zfs_status in ['ok', 'no_zpool', 'no_pools']
+                else ('warning' if 'DEGRADED' in _zfs_detail
+                else 'critical')
+              ),
+              'value': (
+                'not installed' if _zfs_status == 'no_zpool'
+                else ('no pools' if _zfs_status == 'no_pools'
+                else (_zfs_detail + ' pool(s) healthy' if _zfs_status == 'ok'
+                else _zfs_detail | trim))
+              ),
+              'detail': '' if _zfs_status in ['ok', 'no_zpool', 'no_pools'] else _zfs_detail | trim
+            }]
+          }}
+
+  rescue:
+    - name: Record ZFS pool check error
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{ host_health_issues + [{'check_name': 'zfs_pool', 'status': 'critical', 'value': 'check_error', 'detail': 'zfs pool check task failed'}] }}

@@ -1,0 +1,83 @@
+---
+# CHECK 18 — PVE APT repository health. Play 2 (each SSH host in health_check_groups, minus parked) of
+# maintain_health.yaml, which includes this file and sets the run order.
+# Checks: Proxmox APT sources: enterprise repos active, no-subscription repo missing, malformed or duplicate sources.
+# Reads:  group_names (pve, pve_standalone)
+# Sets:   the apt_repo_health row in host_health_issues (value check_error if the check itself fails)
+
+# ── CHECK 18: PVE APT repository health (PVE nodes only) ─────────────────
+# Detects enterprise repos still active, missing no-subscription repo,
+# malformed .sources files, and duplicate source entries.
+- name: Check PVE APT repository health
+  when: "'pve' in group_names or 'pve_standalone' in group_names"
+  block:
+    - name: Run APT repo health check
+      become: true
+      ansible.builtin.shell: |
+        issues=""
+
+        # Check for active enterprise repos (.sources with Types: + enterprise, no Enabled: false)
+        for f in /etc/apt/sources.list.d/pve-enterprise.sources /etc/apt/sources.list.d/ceph.sources; do
+          [ -f "$f" ] || continue
+          if grep -q '^Types:' "$f" && grep -q 'enterprise' "$f"; then
+            if ! grep -qP '^Enabled:\s*(false|no|0)' "$f"; then
+              issues="${issues}enterprise repo active: $(basename $f); "
+            fi
+          fi
+        done
+
+        # Check for active enterprise repos (.list format)
+        for f in /etc/apt/sources.list.d/pve-enterprise.list; do
+          [ -f "$f" ] || continue
+          if grep -qP '^deb\s.*enterprise' "$f"; then
+            issues="${issues}enterprise repo active: $(basename $f); "
+          fi
+        done
+
+        # Check for no-subscription PVE repo
+        if ! grep -rlq 'pve-no-subscription' /etc/apt/sources.list.d/ 2>/dev/null; then
+          issues="${issues}no pve-no-subscription repo found; "
+        fi
+
+        # Check for malformed sources (apt-get check is fast and catches parse errors)
+        apt_err=$(apt-get check 2>&1 >/dev/null || true)
+        if echo "$apt_err" | grep -qi 'malformed\|could not be read'; then
+          issues="${issues}malformed sources: $(echo "$apt_err" | head -1); "
+        fi
+
+        # Check for duplicate source warnings
+        dup_count=$(apt-get update --print-uris 2>&1 | grep -c 'configured multiple times' || true)
+        if [ "$dup_count" -gt 0 ]; then
+          issues="${issues}${dup_count} duplicate source warning(s); "
+        fi
+
+        if [ -z "$issues" ]; then
+          echo "OK"
+        else
+          echo "$issues"
+        fi
+      register: _apt_repo_raw
+      changed_when: false
+      failed_when: false  # observational — APT repo health probe; failure recorded in host_health_issues
+      check_mode: false
+
+    - name: Record APT repo health result
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{
+            host_health_issues + [{
+              'check_name': 'apt_repo_health',
+              'status': ('ok' if _apt_repo_raw.stdout | trim == 'OK'
+                else ('critical' if 'enterprise repo active' in _apt_repo_raw.stdout or 'malformed' in _apt_repo_raw.stdout
+                else 'warning')),
+              'value': ('healthy' if _apt_repo_raw.stdout | trim == 'OK' else _apt_repo_raw.stdout | trim | truncate(60)),
+              'detail': ('' if _apt_repo_raw.stdout | trim == 'OK' else _apt_repo_raw.stdout | trim)
+            }]
+          }}
+
+  rescue:
+    - name: Record APT repo check error
+      when: "'pve' in group_names or 'pve_standalone' in group_names"
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{ host_health_issues + [{'check_name': 'apt_repo_health', 'status': 'critical', 'value': 'check_error', 'detail': 'apt repo check task failed'}] }}

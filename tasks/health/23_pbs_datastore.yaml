@@ -1,0 +1,42 @@
+---
+# CHECK 23 — PBS datastore health. Play 2 (each SSH host in health_check_groups, minus parked) of maintain_health.yaml,
+# which includes this file and sets the run order.
+# Checks: PBS has at least one datastore (pbs group only).
+# Reads:  group_names
+# Sets:   _pbs_stores; the pbs_datastore row in host_health_issues (value check_error if the check itself fails)
+
+# ── CHECK 23: PBS datastore health (PBS only) ───────────────────────────────
+- name: Check PBS datastore health
+  when: "'pbs' in group_names"
+  block:
+    - name: List PBS datastores
+      become: true
+      ansible.builtin.shell: >
+        proxmox-backup-manager datastore list --output-format json 2>/dev/null || echo "[]"
+      register: _pbs_raw
+      changed_when: false
+      failed_when: false  # observational — PBS datastore list probe; failure recorded in host_health_issues
+      check_mode: false
+
+    - name: Parse PBS datastore results
+      ansible.builtin.set_fact:
+        _pbs_stores: "{{ _pbs_raw.stdout | from_json }}"
+
+    - name: Record PBS datastore result
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{
+            host_health_issues + [{
+              'check_name': 'pbs_datastore',
+              'status': 'ok' if _pbs_stores | length > 0 else 'warning',
+              'value': _pbs_stores | length | string + ' datastores',
+              'detail': '' if _pbs_stores | length > 0 else 'no datastores found'
+            }]
+          }}
+
+  rescue:
+    - name: Record PBS datastore check error
+      when: "'pbs' in group_names"
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{ host_health_issues + [{'check_name': 'pbs_datastore', 'status': 'critical', 'value': 'check_error', 'detail': 'pbs datastore check task failed'}] }}

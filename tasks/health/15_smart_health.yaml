@@ -1,0 +1,63 @@
+---
+# CHECK 15 — SMART disk health. Play 2 (each SSH host in health_check_groups, minus parked) of maintain_health.yaml,
+# which includes this file and sets the run order.
+# Checks: SMART overall health on every disk smartctl finds.
+# Reads:  groups ubuntu / pve / pbs (smartmontools install)
+# Sets:   the smart_health row in host_health_issues (value check_error if the check itself fails)
+
+# ── CHECK 15: SMART disk health ───────────────────────────────────────────
+- name: Check SMART disk health
+  block:
+    - name: Ensure smartmontools is installed
+      become: true
+      ansible.builtin.apt:
+        name: smartmontools
+        state: present
+      when: >-
+        inventory_hostname in groups['ubuntu'] | default([]) or
+        inventory_hostname in groups['pve'] | default([]) or
+        inventory_hostname in groups['pbs'] | default([])
+      failed_when: false  # observational — smartmontools install; missing package must not block SMART check
+
+    - name: Check SMART health on all checkable disks
+      become: true
+      ansible.builtin.shell: |
+        if ! command -v smartctl >/dev/null 2>&1; then echo "no_smartctl"; exit 0; fi
+        failed=""
+        while IFS= read -r dev; do
+          result=$(smartctl -H "$dev" 2>/dev/null)
+          if echo "$result" | grep -q "FAILED!"; then
+            failed="${failed}$(basename "$dev") "
+          fi
+        done < <(smartctl --scan 2>/dev/null | awk '{print $1}')
+        echo "${failed:-ok}"
+      register: _smart_raw
+      changed_when: false
+      failed_when: false  # observational — SMART disk health probe; failure recorded in host_health_issues
+      check_mode: false
+
+    - name: Record SMART result
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{
+            host_health_issues + [{
+              'check_name': 'smart_health',
+              'status': (
+                'ok' if _smart_raw.stdout | trim in ['ok', 'no_smartctl', '']
+                else 'critical'
+              ),
+              'value': (
+                'all ok' if _smart_raw.stdout | trim == 'ok'
+                else ('not installed' if _smart_raw.stdout | trim == 'no_smartctl'
+                else ('not checked' if _smart_raw.stdout | trim == ''
+                else _smart_raw.stdout | trim | split | length | string + ' disk(s) failing'))
+              ),
+              'detail': '' if _smart_raw.stdout | trim in ['ok', 'no_smartctl', ''] else _smart_raw.stdout | trim
+            }]
+          }}
+
+  rescue:
+    - name: Record SMART check error
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{ host_health_issues + [{'check_name': 'smart_health', 'status': 'critical', 'value': 'check_error', 'detail': 'smart check task failed'}] }}

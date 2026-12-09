@@ -1,0 +1,56 @@
+---
+# Send the per-host Discord alerts. Play 3 (localhost) of maintain_health.yaml, which includes this file and sets the
+# run order.
+# Checks: One Discord alert per reachable host with new or worse issues (Beszel-owned checks left to Beszel).
+# Reads:  ssh_hosts, hostvars[*].host_health_issues / host_reachable, health_beszel_owned_checks, _beszel_hosts,
+#         _prev_open
+# Sets:   nothing (sends alerts only)
+
+# ── PER-HOST DISCORD ALERTS ────────────────────────────────────────────────
+# Alert on change: an issue is sent when it is new or worse than on the last run (same host + check + status was
+# not open then). On hosts with a Beszel agent, the live metrics in health_beszel_owned_checks are Beszel's to
+# alert on, so they are left out here (they still reach Needs Attention via health_checks).
+- name: Send alert for hosts with issues
+  ansible.builtin.include_tasks: tasks/common/notify.yaml
+  loop: "{{ ssh_hosts | unique }}"
+  loop_control:
+    label: "{{ item }}"
+  when:
+    - hostvars[item]['host_reachable'] | default(false)
+    - _new_issues | length > 0
+  vars:
+    _new_issues: >-
+      {%- set owned = (health_beszel_owned_checks | default([]))
+                      if (item | regex_replace('[.].*$', '')) in (_beszel_hosts | default([])) else [] -%}
+      {%- set out = [] -%}
+      {%- for i in hostvars[item]['host_health_issues'] | default([]) | selectattr('status', 'ne', 'ok')
+            if i.check_name not in owned
+            and (item ~ '|' ~ i.check_name ~ '|' ~ i.status) not in (_prev_open | default([])) -%}
+      {%- set _ = out.append(i) -%}
+      {%- endfor -%}
+      {{ out }}
+    discord_name: "System"
+    discord_operation: "Health"
+    discord_status: >-
+      {{ 'failed' if (_new_issues | selectattr('status', 'equalto', 'critical') | list | length > 0) else 'warning' }}
+    discord_color: >-
+      {{ discord_color_failure if (_new_issues | selectattr('status', 'equalto', 'critical') | list | length > 0) else discord_color_warning }}
+    discord_author: "{{ item }}"
+    # Readable fields: "Reboot required", not reboot_required. The value is shown once: the detail alone when it
+    # already contains it ("97.6% used of 12867MB"), else "value — detail". Long text gets a full-width field
+    # instead of a narrow inline column. Built as a list + to_json, so quotes in a detail can't break the JSON.
+    discord_fields: >-
+      {%- set out = [] -%}
+      {%- for issue in _new_issues -%}
+      {%- set v = issue.value | default('', true) | string -%}
+      {%- set d = issue.detail | default('', true) | string -%}
+      {%- set text = d if (d and v in d) else (v ~ ((' — ' ~ d) if d else '')) -%}
+      {%- set _ = out.append({
+            'name': ('❌ ' if issue.status == 'critical' else '⚠️ ') ~ (issue.check_name | replace('_', ' ') | capitalize),
+            'value': text | truncate(1000, true),
+            'inline': text | length <= 40}) -%}
+      {%- endfor -%}
+      {{ out | to_json }}
+    discord_footer:
+      text: "Health Check"
+    discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"

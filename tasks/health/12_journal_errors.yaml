@@ -1,0 +1,40 @@
+---
+# CHECK 12 — Journal errors. Play 2 (each SSH host in health_check_groups, minus parked) of maintain_health.yaml, which
+# includes this file and sets the run order.
+# Checks: Unique journal errors since the last health run.
+# Reads:  hostvars['localhost']['last_check'], health_journal_errors_max
+# Sets:   the journal_errors row in host_health_issues (value check_error if the check itself fails)
+
+# ── CHECK 12: Journal errors ──────────────────────────────────────────────
+- name: Check journal errors
+  block:
+    - name: Count unique journal errors since last check
+      ansible.builtin.shell: >
+        journalctl -p err
+        --since "{{ hostvars['localhost']['last_check'] | replace('T', ' ') | replace('Z', '') }}"
+        --no-pager -q 2>/dev/null | sort -u | wc -l
+      register: _journal_raw
+      changed_when: false
+      failed_when: false  # observational — journal error probe; failure recorded in host_health_issues
+      check_mode: false
+
+    - name: Record journal error result
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{
+            host_health_issues + [{
+              'check_name': 'journal_errors',
+              'status': 'warning' if _journal_raw.stdout | int >= health_journal_errors_max else 'ok',
+              'value': _journal_raw.stdout | string + ' errors',
+              'detail': (
+                _journal_raw.stdout | string + ' journal errors since last check'
+                if _journal_raw.stdout | int >= health_journal_errors_max else ''
+              )
+            }]
+          }}
+
+  rescue:
+    - name: Record journal check error
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{ host_health_issues + [{'check_name': 'journal_errors', 'status': 'critical', 'value': 'check_error', 'detail': 'journal check task failed'}] }}

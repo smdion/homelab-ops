@@ -1,0 +1,67 @@
+---
+# CHECK 25 — BTRFS filesystem health. Play 2 (each SSH host in health_check_groups, minus parked) of
+# maintain_health.yaml, which includes this file and sets the run order.
+# Checks: BTRFS device error counters on every btrfs mount.
+# Reads:  nothing beyond the host
+# Sets:   _btrfs_status, _btrfs_detail; the btrfs_health row in host_health_issues (value check_error if the check
+#         itself fails)
+
+# ── CHECK 25: BTRFS filesystem health ────────────────────────────────────────
+- name: Check BTRFS health
+  block:
+    - name: Check BTRFS device error counters
+      become: true
+      ansible.builtin.shell: |
+        if ! command -v btrfs >/dev/null 2>&1; then echo "no_btrfs"; exit 0; fi
+        mounts=$(findmnt -t btrfs -n -o TARGET 2>/dev/null | sort -u)
+        if [ -z "$mounts" ]; then echo "no_filesystems"; exit 0; fi
+        errors=""
+        count=0
+        while IFS= read -r mnt; do
+          count=$((count + 1))
+          stats=$(btrfs device stats "$mnt" 2>/dev/null) || continue
+          errs=$(echo "$stats" | awk '$NF+0 > 0 {print $0}')
+          if [ -n "$errs" ]; then
+            errors="${errors}${mnt}: $(echo "$errs" | wc -l | tr -d ' ') error counters; "
+          fi
+        done <<< "$mounts"
+        if [ -n "$errors" ]; then
+          echo "errors|${errors}"
+        else
+          echo "ok|${count}"
+        fi
+      register: _btrfs_raw
+      changed_when: false
+      failed_when: false  # observational — BTRFS device error probe; failure recorded in host_health_issues
+      check_mode: false
+
+    - name: Parse BTRFS result
+      ansible.builtin.set_fact:
+        _btrfs_status: "{{ _btrfs_raw.stdout.split('|')[0] | default('unknown') }}"
+        _btrfs_detail: "{{ _btrfs_raw.stdout.split('|')[1] | default('') | trim }}"
+
+    - name: Record BTRFS health result
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{
+            host_health_issues + [{
+              'check_name': 'btrfs_health',
+              'status': (
+                'ok' if _btrfs_status in ['ok', 'no_btrfs', 'no_filesystems']
+                else 'critical'
+              ),
+              'value': (
+                'not installed' if _btrfs_status == 'no_btrfs'
+                else ('no filesystems' if _btrfs_status == 'no_filesystems'
+                else (_btrfs_detail + ' filesystem(s) healthy' if _btrfs_status == 'ok'
+                else 'device errors detected'))
+              ),
+              'detail': '' if _btrfs_status in ['ok', 'no_btrfs', 'no_filesystems'] else _btrfs_detail | trim
+            }]
+          }}
+
+  rescue:
+    - name: Record BTRFS check error
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{ host_health_issues + [{'check_name': 'btrfs_health', 'status': 'critical', 'value': 'check_error', 'detail': 'btrfs health check task failed'}] }}

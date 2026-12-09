@@ -1,0 +1,54 @@
+---
+# CHECK 36 — Inventory coverage of the VM definitions. Play 1 (localhost) of maintain_health.yaml, which includes this
+# file and sets the run order.
+# Checks: Every VM definition is where it says in the inventory (tasks/monitoring/inventory_coverage.yaml).
+# Reads:  _inv_findings, _inv_checked (set by inventory_coverage.yaml), _prev_open_v
+# Sets:   the inventory_coverage row in play1_health_results; maintenance_failed on a check error
+
+# ── CHECK 36: Inventory coverage of the VM definitions ───────────────────────
+# inventory.yaml is vault-encrypted and edited by hand, so a VM can be built and never added: it then gets no OS
+# updates, reboot checks or health checks (the Ledgr runners and iVentoy, found 2026-12-01). Every vm_definitions
+# entry declares inventory_groups or `unmanaged: <reason>`; tasks/monitoring/inventory_coverage.yaml compares that with the
+# live inventory, and also flags an OS-managed inventory host with no definition (e.g. left behind by a retire).
+# Report only. Builds fail on the same check for their own VM (tasks/vm/post_build.yaml).
+- name: Check inventory coverage of the VM definitions
+  block:
+    - name: Compare vm_definitions with the inventory
+      ansible.builtin.include_tasks: tasks/monitoring/inventory_coverage.yaml
+
+    - name: Send alert for inventory coverage gaps
+      ansible.builtin.include_tasks: tasks/common/notify.yaml
+      when:
+        - _inv_findings | length > 0
+        - (controller_fqdn ~ '|inventory_coverage|' ~ (_inv_findings | length | string) ~ ' finding(s)') not in (_prev_open_v | default([]))
+      vars:
+        discord_name: "Inventory"
+        discord_operation: "Coverage"
+        discord_status: "warning"
+        discord_detail: "{{ _inv_findings | length }} finding(s) — VMs whose inventory entry differs from vm_definitions"
+        discord_color: "{{ discord_color_warning }}"
+        discord_author: "{{ controller_fqdn }}"
+        discord_fields:
+          - name: "Findings"
+            value: "{{ _inv_findings | join('\n') | truncate(1000) }}"
+        discord_footer:
+          text: "Health Check"
+        discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+
+    - name: Record inventory coverage result
+      ansible.builtin.set_fact:
+        play1_health_results: >-
+          {{ play1_health_results + [{
+            'check_name': 'inventory_coverage',
+            'status': ('warning' if _inv_findings | length > 0 else 'ok'),
+            'value': (_inv_findings | length | string ~ ' finding(s)') if _inv_findings | length > 0 else (_inv_checked | string ~ ' VM(s) covered'),
+            'detail': _inv_findings | join('; ') | truncate(500)
+          }] }}
+
+  rescue:
+    - name: Set maintenance failed (inventory coverage check error)
+      ansible.builtin.set_fact:
+        maintenance_failed: true
+    - name: Log debug check results
+      ansible.builtin.debug:
+        msg: "CHECK 36 FAILED: inventory coverage check error — skipping"

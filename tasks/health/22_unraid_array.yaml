@@ -1,0 +1,63 @@
+---
+# CHECK 22 — unRAID array health. Play 2 (each SSH host in health_check_groups, minus parked) of maintain_health.yaml,
+# which includes this file and sets the run order.
+# Checks: unRAID array state and disabled or missing disks (unraid group only).
+# Reads:  group_names
+# Sets:   _array_state, _array_disabled; the unraid_array row in host_health_issues (value check_error if the check
+#         itself fails)
+
+# ── CHECK 22: unRAID array health (unRAID only) ─────────────────────────────
+- name: Check unRAID array health
+  when: "'unraid' in group_names"
+  block:
+    - name: Get unRAID array status
+      become: true
+      ansible.builtin.shell: |
+        if ! command -v mdcmd >/dev/null 2>&1; then echo "no_mdcmd"; exit 0; fi
+        state=$(mdcmd status 2>/dev/null | grep '^mdState=' | cut -d= -f2)
+        ini=/var/local/emhttp/disks.ini
+        # Count DISK_DSBL (present but disabled = real problem).
+        dsbl=$(grep -c 'status="DISK_DSBL"' "$ini" 2>/dev/null) || dsbl=0
+        # Count DISK_NP_DSBL with non-empty id (configured disk went missing = real problem).
+        # DISK_NP_DSBL with empty id is just an unassigned slot (e.g. unused parity2).
+        missing=$(awk '/^id=/{id=$0} /^status="DISK_NP_DSBL"/{if(id !~ /^id=""$/) c++} END{print c+0}' "$ini")
+        echo "${state:-unknown}|$(( dsbl + missing ))"
+      register: _unraid_array_raw
+      changed_when: false
+      failed_when: false  # observational — unRAID array health probe; failure recorded in host_health_issues
+      check_mode: false
+
+    - name: Parse unRAID array status
+      ansible.builtin.set_fact:
+        _array_state: "{{ _unraid_array_raw.stdout.split('|')[0] | default('unknown') }}"
+        _array_disabled: "{{ _unraid_array_raw.stdout.split('|')[1] | default('0') }}"
+
+    - name: Record unRAID array result
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{
+            host_health_issues + [{
+              'check_name': 'unraid_array',
+              'status': (
+                'ok' if _array_state == 'STARTED' and _array_disabled | int == 0
+                else ('ok' if _array_state == 'no_mdcmd'
+                else 'critical')
+              ),
+              'value': (
+                'healthy' if _array_state == 'STARTED' and _array_disabled | int == 0
+                else ('not applicable' if _array_state == 'no_mdcmd'
+                else _array_state + ', ' + _array_disabled | string + ' disabled')
+              ),
+              'detail': (
+                '' if (_array_state == 'STARTED' and _array_disabled | int == 0) or _array_state == 'no_mdcmd'
+                else 'state=' + _array_state + ' disabled=' + _array_disabled | string
+              )
+            }]
+          }}
+
+  rescue:
+    - name: Record unRAID array check error
+      when: "'unraid' in group_names"
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{ host_health_issues + [{'check_name': 'unraid_array', 'status': 'critical', 'value': 'check_error', 'detail': 'unraid array check task failed'}] }}

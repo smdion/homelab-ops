@@ -1,0 +1,80 @@
+---
+# CHECK 6 — MariaDB internal health. Play 1 (localhost) of maintain_health.yaml, which includes this file and sets the
+# run order.
+# Checks: Logging DB connection usage and crashed tables.
+# Reads:  health_db_connections_warn_pct
+# Sets:   _db_max, _db_current, _db_pct, _crashed_tables; the mariadb_health row in play1_health_results;
+#         maintenance_failed on a check error
+
+# ── CHECK 6: MariaDB internal health ─────────────────────────────────────────
+- name: Check MariaDB health
+  block:
+    - name: Check MariaDB connection usage
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      ansible.mysql.mysql_query:
+        login_host: "{{ vault_logging_db_host }}"
+        login_port: "{{ vault_logging_db_port }}"
+        login_user: "{{ vault_logging_db_user }}"
+        login_password: "{{ vault_logging_db_password }}"
+        login_db: "{{ vault_logging_db_name }}"
+        query: "SELECT @@max_connections AS max_conn, (SELECT COUNT(*) FROM information_schema.PROCESSLIST) AS current_conn"
+      register: _mariadb_conn_result
+      no_log: "{{ _no_log }}"
+      changed_when: false
+      check_mode: false
+
+    - name: Calculate connection percentage
+      ansible.builtin.set_fact:
+        _db_max: "{{ _mariadb_conn_result.query_result[0][0].max_conn | int }}"
+        _db_current: "{{ _mariadb_conn_result.query_result[0][0].current_conn | int }}"
+
+    - name: Compute connection percent
+      ansible.builtin.set_fact:
+        _db_pct: "{{ ((_db_current | int / _db_max | int) * 100) | round(1) }}"
+
+    - name: Check for crashed tables
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      ansible.mysql.mysql_query:
+        login_host: "{{ vault_logging_db_host }}"
+        login_port: "{{ vault_logging_db_port }}"
+        login_user: "{{ vault_logging_db_user }}"
+        login_password: "{{ vault_logging_db_password }}"
+        login_db: "{{ vault_logging_db_name }}"
+        query: "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = %s AND TABLE_COMMENT LIKE '%%crashed%%'"
+        positional_args:
+          - "{{ vault_logging_db_name }}"
+      register: _crashed_tables_result
+      no_log: "{{ _no_log }}"
+      changed_when: false
+      check_mode: false
+
+    - name: Parse crashed tables
+      ansible.builtin.set_fact:
+        _crashed_tables: "{{ _crashed_tables_result.query_result[0] | map(attribute='TABLE_NAME') | list }}"
+
+    - name: Record MariaDB health result
+      ansible.builtin.set_fact:
+        play1_health_results: >-
+          {{ play1_health_results + [{
+            'check_name': 'mariadb_health',
+            'status': (
+              'critical' if _crashed_tables | length > 0
+              else ('warning' if _db_pct | float >= health_db_connections_warn_pct else 'ok')
+            ),
+            'value': _db_current | string + '/' + _db_max | string + ' connections' + (', ' + _crashed_tables | length | string + ' crashed' if _crashed_tables | length > 0 else ''),
+            'detail': (
+              ('crashed: ' + _crashed_tables | join(', ') if _crashed_tables | length > 0 else '')
+              + (' | ' if _crashed_tables | length > 0 and _db_pct | float >= health_db_connections_warn_pct else '')
+              + (_db_pct | string + '% of max_connections' if _db_pct | float >= health_db_connections_warn_pct else '')
+            )
+          }] }}
+
+  rescue:
+    - name: Set maintenance failed (MariaDB health check error)
+      ansible.builtin.set_fact:
+        maintenance_failed: true
+    - name: Log debug check results
+      ansible.builtin.debug:
+        msg: "CHECK 6 FAILED: MariaDB health check error — skipping"

@@ -1,0 +1,50 @@
+---
+# CHECK 14b — Docker image updates. Play 2 (each SSH host in health_check_groups, minus parked) of maintain_health.yaml,
+# which includes this file and sets the run order.
+# Checks: Newer stable releases for version-pinned containers (files/check_image_updates.py). Kept out of
+#         host_health_issues on purpose.
+# Reads:  health_image_check_enabled, health_image_skopeo_image, health_image_check_exclude
+# Sets:   host_image_updates (read by report_image_updates.yaml in Play 3)
+
+# ── CHECK 14b: Docker image updates (version-pinned containers) ─────────────
+# For running containers pinned to a specific version tag, ask the registry (via
+# skopeo, run as a throwaway container) whether a newer STABLE release exists in
+# the same version family. Rolling tags (latest/nightly/branch) and local images
+# are auto-skipped inside the helper — no hardcoded watchlist. Results are only
+# gathered here; Play 3 aggregates, de-duplicates against the image_updates table,
+# and alerts once per new version. Deliberately kept OUT of host_health_issues so a
+# pending update does not re-fire the generic per-host health alert twice a day.
+- name: Check for Docker image updates
+  when:
+    - health_image_check_enabled | default(true) | bool
+    - inventory_hostname in (groups['docker_stacks'] | default([]) + groups['docker_run'] | default([]))
+  block:
+    - name: Deploy image-update check helper
+      ansible.builtin.copy:
+        src: files/check_image_updates.py
+        dest: /tmp/check_image_updates.py
+        mode: "0755"
+      check_mode: false
+
+    - name: Run image-update check
+      ansible.builtin.command:
+        argv:
+          - python3
+          - /tmp/check_image_updates.py
+          - --skopeo-image
+          - "{{ health_image_skopeo_image | default('quay.io/skopeo/stable') }}"
+          - --exclude
+          - "{{ health_image_check_exclude | default([]) | join(',') }}"
+      register: _image_check_raw
+      changed_when: false
+      failed_when: false  # observational — image-update probe; per-image errors surface in JSON
+      check_mode: false
+
+    - name: Parse image-update results
+      ansible.builtin.set_fact:
+        host_image_updates: "{{ (_image_check_raw.stdout | from_json).results | default([]) }}"
+
+  rescue:
+    - name: Record image-update check error (non-fatal)
+      ansible.builtin.set_fact:
+        host_image_updates: []

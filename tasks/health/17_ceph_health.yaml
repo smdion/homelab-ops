@@ -1,0 +1,70 @@
+---
+# CHECK 17 — Ceph health. Play 2 (each SSH host in health_check_groups, minus parked) of maintain_health.yaml, which
+# includes this file and sets the run order.
+# Checks: ceph health (pve group only).
+# Reads:  group_names
+# Sets:   _ceph_out, _ceph_ok; the ceph_health row in host_health_issues (value check_error if the check itself fails)
+
+# ── CHECK 17: Ceph health (PVE nodes only) ────────────────────────────────
+- name: Check Ceph health
+  when: "'pve' in group_names"
+  block:
+    - name: Get Ceph cluster health
+      become: true
+      ansible.builtin.shell: |
+        if ! command -v ceph >/dev/null 2>&1; then echo "CEPH_NOT_INSTALLED"; exit 0; fi
+        if [ ! -s /etc/ceph/ceph.conf ] && [ ! -s /etc/pve/ceph.conf ]; then echo "CEPH_NOT_CONFIGURED"; exit 0; fi
+        ceph health 2>/dev/null || echo "CEPH_ERROR"
+      register: _ceph_raw
+      changed_when: false
+      failed_when: false  # observational — Ceph cluster health probe; failure recorded in host_health_issues
+      check_mode: false
+      ignore_unreachable: true  # a become/SSH timeout under load must not surface as a false ceph failure
+
+    - name: Normalise Ceph probe output
+      # On unreachable (e.g. privilege-escalation timeout under load) _ceph_raw has no
+      # stdout; fall back to a sentinel so the recording set_fact below never crashes.
+      ansible.builtin.set_fact:
+        _ceph_out: "{{ (_ceph_raw.stdout | default('CEPH_UNREACHABLE')) | trim }}"
+
+    - name: Determine if Ceph probe output counts as healthy
+      # A sticky-muted check (ceph health mute <ID> --sticky) makes `ceph health`
+      # return "HEALTH_OK (muted: ...)", not a bare "HEALTH_OK" -- an exact-match
+      # comparison misses this and misreports critical. startswith covers both.
+      ansible.builtin.set_fact:
+        _ceph_ok: >-
+          {{
+            _ceph_out.startswith('HEALTH_OK')
+            or _ceph_out in ['CEPH_NOT_INSTALLED', 'CEPH_NOT_CONFIGURED']
+          }}
+
+    - name: Record Ceph health result
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{
+            host_health_issues + [{
+              'check_name': 'ceph_health',
+              'status': (
+                'ok' if _ceph_ok
+                else ('warning' if ('HEALTH_WARN' in _ceph_out or _ceph_out == 'CEPH_UNREACHABLE')
+                else 'critical')
+              ),
+              'value': (
+                'not configured' if _ceph_out in ['CEPH_NOT_INSTALLED', 'CEPH_NOT_CONFIGURED']
+                else ('unreachable' if _ceph_out == 'CEPH_UNREACHABLE'
+                else _ceph_out | truncate(60))
+              ),
+              'detail': (
+                '' if _ceph_ok
+                else ('ceph probe unreachable (privilege escalation/SSH timeout)' if _ceph_out == 'CEPH_UNREACHABLE'
+                else _ceph_out)
+              )
+            }]
+          }}
+
+  rescue:
+    - name: Record Ceph check error
+      when: "'pve' in group_names"
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{ host_health_issues + [{'check_name': 'ceph_health', 'status': 'critical', 'value': 'check_error', 'detail': 'ceph check task failed'}] }}

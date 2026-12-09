@@ -1,0 +1,108 @@
+---
+# CHECK 28 — Semaphore schedule coverage. Play 1 (localhost) of maintain_health.yaml, which includes this file and sets
+# the run order.
+# Checks: Every Semaphore template has an active schedule unless its playbook is marked exempt.
+# Reads:  project_id, schedule_exempt_marker, schedule_exempt_pattern, the playbooks' headers, _prev_open_v
+# Sets:   _scheduled_ids, _missing_schedules; the schedule_coverage row in play1_health_results; maintenance_failed on a
+#         check error
+
+# ── CHECK 28: Semaphore schedule coverage ──────────────────────────────────
+# Verifies every Semaphore template has at least one active schedule.
+# Templates whose playbook contains "# Schedule: none" are fully exempt
+# (ad-hoc, manual, one-time, or on-demand playbooks).
+# Templates whose playbook contains "# Schedule-exempt: <pattern>" are
+# exempt only when the template name contains <pattern> (for shared
+# playbooks where only some variants are blocked).
+- name: Check Semaphore schedule coverage
+  block:
+    - name: Get all templates from Semaphore
+      ansible.builtin.uri:
+        url: "{{ semaphore_url }}/api/project/{{ project_id }}/templates"
+        method: GET
+        headers:
+          Authorization: "Bearer {{ vault_semaphore_api_token }}"
+          Accept: "application/json"
+        return_content: true
+        status_code: 200
+      register: _sched_templates
+      no_log: "{{ _no_log }}"
+
+    - name: Get all schedules from Semaphore
+      ansible.builtin.uri:
+        url: "{{ semaphore_url }}/api/project/{{ project_id }}/schedules"
+        method: GET
+        headers:
+          Authorization: "Bearer {{ vault_semaphore_api_token }}"
+          Accept: "application/json"
+        return_content: true
+        status_code: 200
+      register: _sched_schedules
+      no_log: "{{ _no_log }}"
+
+    - name: Build set of template IDs with active schedules
+      ansible.builtin.set_fact:
+        _scheduled_ids: >-
+          {{ (_sched_schedules.content | from_json)
+             | selectattr('active', 'defined')
+             | selectattr('active')
+             | map(attribute='template_id')
+             | map('int') | list | unique }}
+
+    - name: Identify templates missing schedules (excluding exempt playbooks)
+      ansible.builtin.set_fact:
+        _missing_schedules: "{{ _missing_schedules | default([]) + [item] }}"
+      loop: "{{ _sched_templates.content | from_json }}"
+      loop_control:
+        label: "{{ item.name }}"
+      vars:
+        _pb_content: "{{ lookup('file', playbook_dir + '/' + item.playbook, errors='ignore') | default('') }}"
+        _exempt_patterns: "{{ _pb_content | regex_findall(schedule_exempt_pattern ~ '\\s*(.+)') | map('trim') | list }}"
+      when:
+        - (item.id | int) not in _scheduled_ids
+        - schedule_exempt_marker not in _pb_content
+        - _exempt_patterns | select('in', item.name) | list | length == 0
+
+    - name: Initialize missing schedules if all covered
+      ansible.builtin.set_fact:
+        _missing_schedules: "{{ _missing_schedules | default([]) }}"
+
+    - name: Show schedule coverage results
+      ansible.builtin.debug:
+        msg: "Templates: {{ (_sched_templates.content | from_json) | length }} | Scheduled: {{ _scheduled_ids | length }} | Missing: {{ _missing_schedules | length }}"
+
+    - name: Send alert for missing schedules
+      ansible.builtin.include_tasks: tasks/common/notify.yaml
+      when:
+        - _missing_schedules | length > 0
+        - (controller_fqdn ~ '|schedule_coverage|' ~ (_missing_schedules | length | string) ~ ' missing') not in (_prev_open_v | default([]))
+      vars:
+        discord_name: "Semaphore"
+        discord_operation: "Schedule Coverage"
+        discord_status: "warning"
+        discord_detail: "{{ _missing_schedules | length }} template(s) missing active schedule"
+        discord_color: "{{ discord_color_warning }}"
+        discord_author: "{{ controller_fqdn }}"
+        discord_fields:
+          - name: "Missing"
+            value: "{{ _missing_schedules | map(attribute='name') | join(', ') }}"
+        discord_footer:
+          text: "Health Check"
+        discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+
+    - name: Record schedule coverage result
+      ansible.builtin.set_fact:
+        play1_health_results: >-
+          {{ play1_health_results + [{
+            'check_name': 'schedule_coverage',
+            'status': ('warning' if _missing_schedules | length > 0 else 'ok'),
+            'value': (_missing_schedules | length | string + ' missing') if _missing_schedules | length > 0 else 'all covered',
+            'detail': _missing_schedules | map(attribute='name') | join(', ') if _missing_schedules | length > 0 else ''
+          }] }}
+
+  rescue:
+    - name: Set maintenance failed (schedule coverage error)
+      ansible.builtin.set_fact:
+        maintenance_failed: true
+    - name: Log debug check results
+      ansible.builtin.debug:
+        msg: "CHECK 28 FAILED: Schedule coverage check error — skipping"
