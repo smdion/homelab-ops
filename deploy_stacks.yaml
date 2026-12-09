@@ -21,8 +21,9 @@
 #   ansible-playbook deploy_stacks.yaml -e hosts_variable=docker_stacks -e role=core
 #
 # Optional extra vars:
-#   dry_run=true          — render and validate only, skip docker compose up
-#   pull_only=yes         — render, validate, and pull images, but skip docker compose up
+#   dry_run=true          — render and validate into a temp dir and report which services would change; nothing
+#                           live changes (no config swap, network, init-script sync, git clone or compose up)
+#   pull_only=yes         — as dry_run, plus pull the images the new config names (fills the image cache only)
 #   debug_no_log=yes      — show template output in logs (NEVER in production)
 
 - name: Deploy Docker stacks from Git
@@ -38,6 +39,8 @@
     maintenance_type: "Servers"
     maintenance_subtype: "{{ 'Validate Deploy' if (dry_run | default(false) | bool) else ('Pull Images' if (pull_only | default('') == 'yes') else 'Deploy') }}"
     _no_log: "{{ not (debug_no_log | default(false) | bool) and (ansible_verbosity | default(0) | int < 3) }}"
+    # dry_run / pull_only render and validate into a temp dir only (tasks/docker/deploy_single_stack.yaml)
+    _deploy_stage_only: "{{ (dry_run | default(false) | bool) or (pull_only | default('') == 'yes') }}"
 
   pre_tasks:
     - name: Resolve deploy_stack → stack alias
@@ -130,13 +133,15 @@
         name: "{{ docker_network_name }}"
         state: present
       become: true
-      when: host_roles[inventory_hostname] in vm_definitions
+      when:
+        - host_roles[inventory_hostname] in vm_definitions
+        - not (_deploy_stage_only | bool)
 
     - name: Install boot recovery for containers on a shared (service:) network
       ansible.builtin.include_tasks: tasks/docker/docker_netns_recovery.yaml
       when:
         - inventory_hostname in groups["docker_stacks"] | default([])
-        - not (dry_run | default(false) | bool)
+        - not (_deploy_stage_only | bool)
 
     - block:
         - name: Check for port conflicts across stacks
@@ -186,7 +191,10 @@
 
         - name: Record deploy detail
           ansible.builtin.set_fact:
-            _deploy_detail: "Stacks {{ 'validated' if (dry_run | default(false) | bool) else 'deployed' }}: {{ _deploy_stacks | join(', ') }}"
+            _deploy_detail: >-
+              {{ ('Stacks ' ~ ('validated' if (dry_run | default(false) | bool) else 'pulled') ~ ', nothing live changed: '
+                  ~ (_stage_report | default(_deploy_stacks) | join('; ')))
+                 if (_deploy_stage_only | bool) else ('Stacks deployed: ' ~ (_deploy_stacks | join(', '))) }}
 
       rescue:
         - name: Set deploy failed flag
