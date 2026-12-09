@@ -13,6 +13,7 @@ import original_jinja as orig
 import pve
 import pytest
 import yaml
+from ansible.errors import AnsibleUndefinedVariable
 from conftest import ROOT, as_data, call_site, render
 
 HW_KEYS = ['cores', 'sockets', 'memory', 'cpu']
@@ -588,6 +589,160 @@ def test_ha_resource_plan_unit():
         ('ct:110', 'delete'), ('CT:120', 'delete'), ('vm:999', 'delete')]
     assert plan[1]['changes'] == {'state': 'started'}
     assert plan[3]['changes'] == {'state': 'stopped', 'max_relocate': 1, 'auto-rebalance': 0}
+
+
+# ── maintain_pve.yaml: resource pool sync ───────────────────────────────────────
+
+POOL_VARS = {'pve_pool_hosted_vmid_min': 800, 'pve_pool_hosted_vmid_max': 899, 'pve_pool_public_hosted_vlan': 1682,
+             'vault_test_vlan_id': 1683, 'pve_pool_exclude_vmids': [200, '201', 202]}
+
+
+def _cfg(vmid, net0=None, failed=False, **extra):
+    """One registered "Get config for each QEMU VM" loop result."""
+    r = {'failed': failed, 'changed': False, 'item': {'vmid': vmid, 'name': 'vm%s' % vmid, 'node': 'pve1'}}
+    if net0 is not None:
+        r['json'] = {'data': {'net0': net0, 'cores': 2}}
+    r.update(extra)
+    return r
+
+
+VM_CONFIGS = [
+    _cfg(100, 'virtio=BC:24:11:00:00:01,bridge=vmbr0,firewall=1'),
+    _cfg(400, 'virtio=BC:24:11:00:00:02,bridge=vmbr0'),
+    _cfg('401', 'virtio=BC:24:11:00:00:03,bridge=vmbr0'),                     # vmid as a string
+    _cfg(200, 'virtio=BC:24:11:00:00:04,bridge=vmbr0'),                       # excluded
+    _cfg(201, 'virtio=BC:24:11:00:00:05,bridge=vmbr0'),                       # excluded (as '201')
+    _cfg(799, 'virtio=BC:24:11:00:00:06,bridge=vmbr0'),
+    _cfg(800, 'virtio=BC:24:11:00:00:07,bridge=vmbr0'),
+    _cfg(850, 'virtio=BC:24:11:00:00:08,bridge=vmbr0'),
+    _cfg(899, 'virtio=BC:24:11:00:00:09,bridge=vmbr0'),
+    _cfg(900, 'virtio=BC:24:11:00:00:0a,bridge=vmbr0'),
+    _cfg(810, 'virtio=BC:24:11:00:00:0b,bridge=vmbr0,tag=1682'),
+    _cfg(811, 'virtio=BC:24:11:00:00:0c,bridge=vmbr0,tag=1682,firewall=1'),
+    _cfg(812, 'virtio=BC:24:11:00:00:0d,bridge=vmbr0,tag=16820'),             # another tag, not 1682
+    _cfg(910, 'virtio=BC:24:11:00:00:0e,bridge=vmbr0,tag=1683'),
+    _cfg(911, 'tag=1683,virtio=BC:24:11:00:00:0f,bridge=vmbr0'),
+    _cfg(300, 'virtio=BC:24:11:00:00:10,bridge=vmbr0,tag=50'),                # tagged, no pool
+    _cfg(301, 'virtio=BC:24:11:00:00:11,bridge=vmbr0,mtag=5'),                # not a tag option: untagged
+    _cfg(302, failed=True, msg='HTTP Error 500'),                             # config read failed
+    _cfg(303, failed=1, json={'data': {'net0': 'virtio=x,bridge=vmbr0'}}),
+    _cfg(304, failed='yes', json={'data': {'net0': 'virtio=x,bridge=vmbr0'}}),  # 'yes' != true: kept
+    _cfg(305, json={'data': {'cores': 1}}),                                   # no net0
+    _cfg(306, json={'data': {'net0': None}}),                                 # net0 null: untagged
+    _cfg(307, json=None),
+    _cfg(308, json={'data': None}),
+    _cfg(400, 'virtio=BC:24:11:00:00:12,bridge=vmbr0'),                       # same VMID twice
+    _cfg(810, 'virtio=BC:24:11:00:00:13,bridge=vmbr0,tag=1682'),
+]
+
+POOL_CASES = {
+    'typical': VM_CONFIGS,
+    'empty': [],
+    'all-failed': [_cfg(1, failed=True), _cfg(2, failed=True)],
+    'only-tagged': [_cfg(5, 'virtio=x,tag=1683'), _cfg(6, 'virtio=x,tag=1682')],
+}
+
+
+def _pool(*members, raw=True):
+    """A registered GET /pools/<id> result (raw uri register or _pve_api_result: same shape)."""
+    data = {'poolid': 'p', 'comment': ''}
+    if members:
+        data['members'] = list(members)
+    return {'status': 200, 'changed': False, 'failed': False, 'json': {'data': data}}
+
+
+def _m(vmid, kind='qemu'):
+    return {'id': '%s/%s' % (kind, vmid), 'vmid': vmid, 'type': kind, 'node': 'pve1', 'name': 'vm%s' % vmid}
+
+
+POOL_MEMBER_CASES = {
+    'typical': {'_production_pool': _pool(_m(100), _m('400'), _m(401, 'lxc'), _m(555),
+                                          {'id': 'storage/pve1/local', 'type': 'storage', 'storage': 'local'}),
+                '_hosted_pool': _pool(_m(800), _m(850)),
+                '_public_hosted_pool': _pool(),                                # no members key
+                '_test_pool': _pool(_m(910), _m(911), _m(810))},
+    'all-empty': {'_production_pool': _pool(), '_hosted_pool': _pool(), '_public_hosted_pool': _pool(),
+                  '_test_pool': _pool()},
+    'odd-results': {'_production_pool': {'json': {'data': None}}, '_hosted_pool': {'json': {}},
+                    '_public_hosted_pool': {'status': -1, 'failed': False}, '_test_pool': _pool(_m(5))},
+}
+
+_POOL_ORIGINALS = {'production': (orig.POOL_PRODUCTION_VMIDS, orig.POOL_PRODUCTION_NEW_VMIDS),
+                   'hosted': (orig.POOL_HOSTED_VMIDS, orig.POOL_HOSTED_NEW_VMIDS),
+                   'public_hosted': (orig.POOL_PUBLIC_HOSTED_VMIDS, orig.POOL_PUBLIC_HOSTED_NEW_VMIDS),
+                   'test': (orig.POOL_TEST_VMIDS, orig.POOL_TEST_NEW_VMIDS)}
+
+
+def _original_pools(variables):
+    """The nine original expressions, rendered in task order (each task's facts feed the next)."""
+    v = dict(variables)
+    v['_no_tag_vmids'] = render(orig.POOL_NO_TAG_VMIDS, v)
+    v['_public_hosted_vmids'] = render(orig.POOL_PUBLIC_HOSTED_VMIDS, v)
+    v['_test_vmids'] = render(orig.POOL_TEST_VMIDS, v)
+    v['_hosted_vmids'] = render(orig.POOL_HOSTED_VMIDS, v)
+    v['_production_vmids'] = render(orig.POOL_PRODUCTION_VMIDS, v)
+    vmids = {p: v['_%s_vmids' % p] for p in pve.POOLS}
+    new = {p: render(_POOL_ORIGINALS[p][1], v) for p in pve.POOLS}
+    return vmids, new
+
+
+def _same(got, want):
+    """Equal as multisets. production/hosted and every diff went through Ansible's set-based difference, so their
+    order was undefined; the filter returns them sorted."""
+    assert sorted(got) == sorted(want) and got == sorted(got)
+
+
+@pytest.mark.parametrize('members', sorted(POOL_MEMBER_CASES))
+@pytest.mark.parametrize('case', sorted(POOL_CASES))
+def test_pve_pool_vmids_and_new_match_original(case, members):
+    variables = dict(POOL_VARS, _vm_configs={'results': copy.deepcopy(POOL_CASES[case])},
+                     **copy.deepcopy(POOL_MEMBER_CASES[members]))
+    want_vmids, want_new = _original_pools(variables)
+    site = render(call_site('maintain_pve.yaml', '_pool_vmids', 'pve_pool_vmids'), variables)
+    direct = pve.pve_pool_vmids(variables['_vm_configs']['results'], POOL_VARS['pve_pool_exclude_vmids'], 800, 899,
+                                1682, 1683)
+    assert site == direct and set(site) == set(pve.POOLS)
+    for p in pve.POOLS:
+        _same(site[p], want_vmids[p])
+    variables['_pool_vmids'] = site
+    new_site = render(call_site('maintain_pve.yaml', '_pool_new_vmids', 'pve_pool_new_vmids'), variables)
+    assert new_site == pve.pve_pool_new_vmids(site, {p: variables['_%s_pool' % p] for p in pve.POOLS})
+    for p in pve.POOLS:
+        _same(new_site[p], want_new[p])
+
+
+def test_pve_pool_vmids_real_config(repo_vars):
+    """The repo's real pool settings (pve_platform.yaml) with a test VLAN id from secrets.yaml.example."""
+    variables = {k: v for k, v in repo_vars.items() if k.startswith('pve_pool_')}
+    variables.update(vault_test_vlan_id=1683, _vm_configs={'results': copy.deepcopy(VM_CONFIGS)},
+                     **copy.deepcopy(POOL_MEMBER_CASES['typical']))
+    want_vmids, _ = _original_pools(variables)
+    site = render(call_site('maintain_pve.yaml', '_pool_vmids', 'pve_pool_vmids'), variables)
+    for p in pve.POOLS:
+        _same(site[p], want_vmids[p])
+
+
+def test_pve_pool_vmids_unit():
+    got = pve.pve_pool_vmids(VM_CONFIGS, [200, '201', 202], 800, 899, 1682, 1683)
+    assert got == {'production': [100, 301, 304, 306, 400, 401, 799, 900], 'hosted': [800, 850, 899],
+                   'public_hosted': [810, 810, 811], 'test': [910, 911]}
+    assert pve.pve_pool_vmids([], [], 800, 899, 1682, 1683) == {p: [] for p in pve.POOLS}
+
+
+def test_pve_pool_vmids_missing_failed_is_an_error_as_before():
+    bad = [{'item': {'vmid': 1}, 'json': {'data': {'net0': 'virtio=x'}}}]
+    with pytest.raises(AnsibleUndefinedVariable):
+        render(orig.POOL_NO_TAG_VMIDS, dict(POOL_VARS, _vm_configs={'results': bad}))
+    with pytest.raises(KeyError):
+        pve.pve_pool_vmids(bad, [], 800, 899, 1682, 1683)
+
+
+def test_pve_pool_new_vmids_unit():
+    wanted = {'production': [100, 400, 401], 'hosted': [800], 'public_hosted': [810], 'test': []}
+    pools = POOL_MEMBER_CASES['typical']
+    got = pve.pve_pool_new_vmids(wanted, {p: pools['_%s_pool' % p] for p in pve.POOLS})
+    # 401 is in production only as an LXC, so it is still added; '400' (string vmid) counts as a member
+    assert got == {'production': [401], 'hosted': [], 'public_hosted': [810], 'test': []}
 
 
 # ── helpers ─────────────────────────────────────────────────────────────────────

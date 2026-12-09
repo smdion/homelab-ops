@@ -51,7 +51,8 @@ def _discord_module_source():
 
 
 class _Server:
-    """Answers each webhook POST with the next scripted status (the last one repeats) and counts the posts."""
+    """Answers each webhook POST with the next scripted status (the last one repeats; 0 = close the connection
+    without an answer) and counts the posts."""
 
     def __init__(self, statuses):
         self.statuses = list(statuses)
@@ -63,6 +64,9 @@ class _Server:
                 length = int(self.headers.get('Content-Length', 0))
                 server.posts.append(json.loads(self.rfile.read(length) or b'{}'))
                 status = server.statuses[min(len(server.posts), len(server.statuses)) - 1]
+                if status == 0:                 # drop the connection: the module reports http_code -1
+                    self.close_connection = True
+                    return
                 body = b'' if status == 204 else json.dumps(
                     {'message': 'You are being rate limited.', 'retry_after': 0.5, 'global': False}
                     if status == 429 else {'message': 'error'}).encode()
@@ -158,3 +162,27 @@ def test_permanent_failure_retries_then_play_continues(tmp_path):
     assert len(posts) == 4, out  # first try + retries: 3
     assert 'PLAY_CONTINUED' in out and 'http_code=500' in out, out
     assert 'failed=0' in out, out
+
+
+@pytest.mark.parametrize('status', [404, 401])
+def test_permanent_client_error_is_not_retried(tmp_path, status):
+    """A revoked or wrong webhook (404/401/403) fails every retry too: one post, then the play goes on."""
+    rc, out, posts = run_notify(tmp_path, [status, 204])
+    assert rc == 0, out
+    assert len(posts) == 1, out
+    assert 'PLAY_CONTINUED attempts=1 http_code=%d' % status in out, out
+    assert 'failed=0' in out, out
+
+
+def test_server_error_then_success_is_retried(tmp_path):
+    rc, out, posts = run_notify(tmp_path, [502, 204])
+    assert rc == 0, out
+    assert len(posts) == 2, out
+    assert 'PLAY_CONTINUED attempts=2 http_code=204' in out, out
+
+
+def test_connection_error_is_retried(tmp_path):
+    rc, out, posts = run_notify(tmp_path, [0, 204])
+    assert rc == 0, out
+    assert len(posts) == 2, out
+    assert 'PLAY_CONTINUED attempts=2 http_code=204' in out, out

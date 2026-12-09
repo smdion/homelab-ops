@@ -1,4 +1,5 @@
-"""The ORIGINAL inline Jinja programs, copied verbatim from the playbooks at c48e059 (before phase 6).
+"""The ORIGINAL inline Jinja programs, copied verbatim from the playbooks at c48e059 (before phase 6; the
+maintain_pve.yaml pool sync set at the end at 5435b69).
 
 Each string is the YAML value Ansible templated (block scalars already folded), extracted with yaml.safe_load
 so not a character differs. The equivalence tests render these with Ansible's templar and compare them with the
@@ -426,3 +427,70 @@ DB_ARCHIVE_MAP_BUILD_UBUNTU = r"""{{ dict(_db_dump_results.results | default([])
               | selectattr('stdout', 'defined')
               | selectattr('stdout', 'ne', '')
               | map(attribute='stdout') | list)) }}"""
+
+# ── maintain_pve.yaml (Play 5, pool sync), copied verbatim at 5435b69 the same way ──
+
+# maintain_pve.yaml: _no_tag_vmids
+POOL_NO_TAG_VMIDS = r"""{{ _vm_configs.results
+   | rejectattr('failed', 'equalto', true)
+   | selectattr('json.data.net0', 'defined')
+   | rejectattr('json.data.net0', 'search', '(?:^|,)tag=\d+(?:,|$)')
+   | map(attribute='item.vmid') | map('int')
+   | difference(pve_pool_exclude_vmids | default([]) | map('int') | list)
+   | list }}"""
+
+# maintain_pve.yaml: _public_hosted_vmids
+POOL_PUBLIC_HOSTED_VMIDS = r"""{{ _vm_configs.results
+   | rejectattr('failed', 'equalto', true)
+   | selectattr('json.data.net0', 'defined')
+   | selectattr('json.data.net0', 'search', '(?:^|,)tag=' + pve_pool_public_hosted_vlan | string + '(?:,|$)')
+   | map(attribute='item.vmid') | map('int') | list }}"""
+
+# maintain_pve.yaml: _test_vmids
+POOL_TEST_VMIDS = r"""{{ _vm_configs.results
+   | rejectattr('failed', 'equalto', true)
+   | selectattr('json.data.net0', 'defined')
+   | selectattr('json.data.net0', 'search', '(?:^|,)tag=' + vault_test_vlan_id | string + '(?:,|$)')
+   | map(attribute='item.vmid') | map('int') | list }}"""
+
+# maintain_pve.yaml: _hosted_vmids
+POOL_HOSTED_VMIDS = r"""{{ _no_tag_vmids
+   | select('ge', pve_pool_hosted_vmid_min)
+   | select('le', pve_pool_hosted_vmid_max)
+   | list }}"""
+
+# maintain_pve.yaml: _production_vmids
+POOL_PRODUCTION_VMIDS = r"""{{ _no_tag_vmids
+   | reject('ge', pve_pool_hosted_vmid_min)
+   | list
+   + _no_tag_vmids
+   | select('gt', pve_pool_hosted_vmid_max)
+   | list }}"""
+
+# maintain_pve.yaml: _production_new_vmids
+POOL_PRODUCTION_NEW_VMIDS = r"""{{ _production_vmids | difference(
+     _production_pool.json.data.members | default([])
+     | selectattr('type', 'equalto', 'qemu')
+     | map(attribute='vmid') | map('int') | list
+   ) }}"""
+
+# maintain_pve.yaml: _hosted_new_vmids
+POOL_HOSTED_NEW_VMIDS = r"""{{ _hosted_vmids | difference(
+     _hosted_pool.json.data.members | default([])
+     | selectattr('type', 'equalto', 'qemu')
+     | map(attribute='vmid') | map('int') | list
+   ) }}"""
+
+# maintain_pve.yaml: _public_hosted_new_vmids
+POOL_PUBLIC_HOSTED_NEW_VMIDS = r"""{{ _public_hosted_vmids | difference(
+     _public_hosted_pool.json.data.members | default([])
+     | selectattr('type', 'equalto', 'qemu')
+     | map(attribute='vmid') | map('int') | list
+   ) }}"""
+
+# maintain_pve.yaml: _test_new_vmids
+POOL_TEST_NEW_VMIDS = r"""{{ _test_vmids | difference(
+     _test_pool.json.data.members | default([])
+     | selectattr('type', 'equalto', 'qemu')
+     | map(attribute='vmid') | map('int') | list
+   ) }}"""
