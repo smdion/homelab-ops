@@ -1,9 +1,9 @@
 ---
 # Category: Maintain
 # Schedule: none
-# Clean up Semaphore task history and prune ansible_logging retention.
-# Deletes stopped/error tasks from Semaphore DB, prunes old successful download
-# tasks, and prunes old ansible_logging rows.
+# Clean up Semaphore task history.
+# Deletes stopped/error tasks from Semaphore DB and prunes old successful download
+# tasks. ansible_logging retention is maintain_logging_db.yaml (retention=yes), not this playbook.
 # NOT SCHEDULED — run manually only. Automatic cleanup would delete task output
 # needed for debugging before it can be reviewed.
 
@@ -16,7 +16,7 @@
     maintenance_type: "Local"
     maintenance_subtype: "Cleanup"
     maintenance_url: "{{ semaphore_ext_url }}"
-    maintenance_description: "Delete stopped/error tasks + old download tasks from Semaphore DB + prune ansible_logging retention"
+    maintenance_description: "Delete stopped/error tasks + old download tasks from Semaphore DB"
 
   pre_tasks:
     - name: Run standard pre-flight assertions
@@ -67,52 +67,6 @@
             positional_args:
               - "{{ semaphore_project_id }}"
               - "{{ download_task_retention_days }}"
-          no_log: "{{ _no_log }}"
-
-        - name: Prune old download_videos entries from playbook_runs
-          vars:
-            ansible_python_interpreter: "{{ ansible_playbook_python }}"
-          become: false
-          connection: local
-          when: not ansible_check_mode
-          ansible.mysql.mysql_query:
-            login_host: "{{ vault_logging_db_host }}"
-            login_port: "{{ vault_logging_db_port }}"
-            login_user: "{{ vault_logging_db_user }}"
-            login_password: "{{ vault_logging_db_password }}"
-            login_db: "{{ vault_logging_db_name }}"
-            query: >-
-              DELETE FROM playbook_runs
-              WHERE playbook = 'download_videos.yaml'
-              AND timestamp < UTC_TIMESTAMP() - INTERVAL %s DAY
-            positional_args:
-              - "{{ download_task_retention_days }}"
-          no_log: "{{ _no_log }}"
-
-        - name: Prune ansible_logging rows past retention days {{ retention_days }}
-          vars:
-            ansible_python_interpreter: "{{ ansible_playbook_python }}"
-          become: false
-          connection: local
-          when: not ansible_check_mode
-          ansible.mysql.mysql_query:
-            login_host: "{{ vault_logging_db_host }}"
-            login_port: "{{ vault_logging_db_port }}"
-            login_user: "{{ vault_logging_db_user }}"
-            login_password: "{{ vault_logging_db_password }}"
-            login_db: "{{ vault_logging_db_name }}"
-            query: "{{ item }}"
-            positional_args:
-              - "{{ retention_days }}"
-          loop:
-            - "DELETE FROM health_checks WHERE timestamp < UTC_TIMESTAMP() - INTERVAL %s DAY"
-            - "DELETE FROM maintenance WHERE timestamp < UTC_TIMESTAMP() - INTERVAL %s DAY"
-            - "DELETE FROM backups WHERE timestamp < UTC_TIMESTAMP() - INTERVAL %s DAY"
-            - "DELETE FROM restores WHERE timestamp < UTC_TIMESTAMP() - INTERVAL %s DAY"
-            - "DELETE FROM playbook_runs WHERE timestamp < UTC_TIMESTAMP() - INTERVAL %s DAY"
-            - "DELETE FROM alert_log WHERE timestamp < UTC_TIMESTAMP() - INTERVAL %s DAY"
-          loop_control:
-            label: "{{ item.split('FROM ')[1].split(' WHERE')[0] }}"
           no_log: "{{ _no_log }}"
 
       rescue:
