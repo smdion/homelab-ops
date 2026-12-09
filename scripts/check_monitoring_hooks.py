@@ -17,7 +17,7 @@ HOOK = "tasks/monitoring_hook.yaml"
 # tasks/post_build.yaml runs the hook as its first step, so a playbook ending with it is hooked too.
 POST_BUILD = "tasks/post_build.yaml"
 GLOBS = ["build_*.yaml", "deploy_*.yaml"]
-EXTRA = ["bootstrap_amp", "apply_role", "dr_rebuild", "reip_vmid", "retire_vm", "cleanup_test_vms", "purge_ceph",
+EXTRA = ["bootstrap_amp", "apply_role", "dr_rebuild", "reip_vmid", "retire_vm", "cleanup_test_vms",
          "restore_hosts", "restore_app", "restore_databases", "restore_amp"]
 EXEMPT = {
     "deploy_beszel_monitoring": "it IS the Beszel sync (tasks/beszel_sync.yaml); hooking it would run the sync twice",

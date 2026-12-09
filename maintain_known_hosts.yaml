@@ -87,36 +87,15 @@
             modification_time: preserve
             access_time: preserve
 
-        # One connection at a time per target: the address is scanned once per key type, in turn, and the keys are
-        # written under all three names (short, FQDN, IP; the keys are the same). A single ssh-keyscan of 3 names
-        # opened about 15 connections at once (3 names x every key type it tries, sk-* included), past sshd's
-        # MaxStartups (10:30:100): every target came back partial (2026-12-09, 0/19 synced), and the controller's
-        # own SSH to a target being scanned from redemption was dropped too. throttle: 1 = one host scans at a time.
-        # Per key type: a "# host:22 SSH-2.0..." banner line without a key = the target does not offer that type;
-        # no banner after 2 tries = the connection failed, printed as "#DROPPED <type>".
+        # files/ssh_keyscan.sh scans the address one key type at a time (see its header for why and its output); the
+        # keys are then written under all three names (short, FQDN, IP; the keys are the same).
+        # throttle: 1 = one host scans at a time.
         - name: Scan SSH host keys for each target (one key type at a time)
           throttle: 1
-          ansible.builtin.shell: |
-            addr={{ hostvars[item]['ansible_host'] | default(item) | quote }}
-            for t in rsa ecdsa ed25519; do
-              out=""
-              for try in 1 2; do
-                # the banner comes on stderr; keep only banner lines and key lines (they start with the address)
-                out=$(ssh-keyscan -T {{ health_keyscan_timeout }} -t "$t" "$addr" 2>&1 | grep -E "^# |^${addr} " || true)
-                if printf '%s\n' "$out" | grep -q '^# '; then break; fi
-                sleep 2
-              done
-              if printf '%s\n' "$out" | grep -q '^# '; then
-                printf '%s\n' "$out"
-                answered=1
-              else
-                echo "#DROPPED $t"
-                # never answered at all: unreachable, so do not spend the retries on the other types
-                [ -z "${answered:-}" ] && break
-              fi
-            done
-          args:
-            executable: /bin/bash
+          ansible.builtin.script:
+            cmd: >-
+              {{ playbook_dir }}/files/ssh_keyscan.sh {{ hostvars[item]['ansible_host'] | default(item) | quote }}
+              {{ health_keyscan_timeout }}
           loop: "{{ _known_hosts_targets }}"
           loop_control:
             label: "{{ item }}"
