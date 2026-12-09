@@ -4,14 +4,15 @@
 # Checks: SMART overall health on every disk smartctl --scan finds, judged on smartctl's exit-status bitmask.
 # Reads:  groups ubuntu / pve / pbs (smartmontools install)
 # Sets:   _smart_lines, _smart_state, _smart_failing, _smart_unreadable, _smart_prefail, _smart_count; the smart_health row in
-#         host_health_issues (value check_error if the check itself fails or a disk cannot be read)
+#         host_health_issues (value check_error if the check itself fails)
 #
 # The probe is POSIX sh: the shell module runs /bin/sh, which is dash on Debian, Ubuntu and PVE (a bash-only
 # `done < <(...)` used to fail there, and failed_when false turned that into "not checked" / ok on every host but
 # unRAID). Its output is one `dev|<disk>|<state>|<rc>` line per disk and a closing `end|<count>`; anything else
 # (or a non-zero exit) is recorded as check_error, never ok. Per disk (man smartctl, EXIT STATUS):
 #   bit 3 (8) "disk failing", or FAILED! in the output        -> failing    -> critical
-#   bits 0-1 (1, 2) command line error / device open failed   -> unreadable -> check_error (critical)
+#   bits 0-1 (1, 2) command line error / device open failed   -> unreadable -> warning (owner decision 2026-12-09:
+#                                                                listed in the detail, never counted ok, not critical)
 #   bits 4-5 (16, 32) prefail / past-threshold attributes      -> prefail    -> warning
 # Other bits (error-log and self-test-log entries, a failed optional SMART command) leave the disk ok, as before.
 # tests/test_health_probes.py runs this file against stub smartctl binaries under dash and bash.
@@ -120,15 +121,15 @@
               'status': (
                 'ok' if _smart_state == 'no_smartctl'
                 else ('critical' if _smart_state != 'done'
-                else ('critical' if (_smart_failing | length > 0 or _smart_unreadable | length > 0)
-                else ('warning' if _smart_prefail | length > 0
+                else ('critical' if _smart_failing | length > 0
+                else ('warning' if (_smart_unreadable | length > 0 or _smart_prefail | length > 0)
                 else 'ok')))
               ),
               'value': (
                 'not installed' if _smart_state == 'no_smartctl'
                 else ('check_error' if _smart_state != 'done'
                 else (_smart_failing | length | string + ' disk(s) failing' if _smart_failing | length > 0
-                else ('check_error' if _smart_unreadable | length > 0
+                else (_smart_unreadable | length | string + ' disk(s) unreadable' if _smart_unreadable | length > 0
                 else (_smart_prefail | length | string + ' disk(s) prefail' if _smart_prefail | length > 0
                 else ('no disks found' if _smart_count | int == 0
                 else _smart_count ~ ' disk(s) ok')))))

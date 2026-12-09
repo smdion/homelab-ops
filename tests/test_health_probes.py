@@ -70,7 +70,12 @@ SMART = [
      (), ('critical', '1 disk(s) failing', 'failing: sda')),
     ('prefail', {'SMART_SCAN': SCAN2, 'SMART_RC_nvme0': '32'}, (), ('warning', '1 disk(s) prefail', 'prefail: nvme0')),
     ('prefail_now', {'SMART_SCAN': SCAN2, 'SMART_RC_sda': '16'}, (), ('warning', '1 disk(s) prefail', 'prefail: sda')),
-    ('unreadable', {'SMART_SCAN': SCAN2, 'SMART_RC_sda': '2'}, (), ('critical', 'check_error', 'unreadable: sda')),
+    # Owner decision 2026-12-09: a disk smartctl lists but cannot open is a warning, listed in the detail.
+    ('unreadable', {'SMART_SCAN': SCAN2, 'SMART_RC_sda': '2'}, (), ('warning', '1 disk(s) unreadable', 'unreadable: sda')),
+    ('unreadable_cmdline', {'SMART_SCAN': SCAN2, 'SMART_RC_nvme0': '1'}, (),
+     ('warning', '1 disk(s) unreadable', 'unreadable: nvme0')),
+    ('unreadable_and_prefail', {'SMART_SCAN': SCAN2, 'SMART_RC_sda': '2', 'SMART_RC_nvme0': '32'}, (),
+     ('warning', '1 disk(s) unreadable', 'unreadable: sda; prefail: nvme0')),
     ('mixed', {'SMART_SCAN': SCAN2, 'SMART_RC_sda': '8', 'SMART_RC_nvme0': '2'}, (),
      ('critical', '1 disk(s) failing', 'failing: sda; unreadable: nvme0')),
     ('log_bits_only', {'SMART_SCAN': SCAN2, 'SMART_RC_sda': '192'}, (), ('ok', '2 disk(s) ok', '')),
