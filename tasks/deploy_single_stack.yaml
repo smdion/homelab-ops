@@ -42,6 +42,30 @@
     - ansible.builtin.fail:
         msg: "Template .env for stack '{{ _current_stack }}' failed (undefined variable?). Re-run with -e debug_no_log=yes for details."
 
+# A static IP on a network without ip_range can be handed to another container first; then the
+# static one fails with "Address already in use" (vpn stack, 2026-12-08).
+- name: "Assert default_network ipam for static IPs — {{ _current_stack }}"
+  vars:
+    _stack_def: "{{ stack_definitions[_current_stack] }}"
+    _static_ips: >-
+      {{ container_definitions.values()
+         | selectattr('stack', 'defined') | selectattr('stack', 'equalto', _current_stack)
+         | selectattr('compose', 'defined') | map(attribute='compose')
+         | selectattr('static_ip', 'defined') | map(attribute='static_ip') | list }}
+  ansible.builtin.assert:
+    that:
+      - _stack_def.default_network.subnet is defined
+      - _stack_def.default_network.ip_range is defined
+      - _stack_def.default_network.gateway is defined
+    fail_msg: >-
+      Stack '{{ _current_stack }}' gives {{ _static_ips | join(', ') }} a static IP on its own default network,
+      so stack_definitions needs default_network {subnet, ip_range, gateway}, with the static IPs outside ip_range.
+    quiet: true
+  when:
+    - stack_definitions[_current_stack].generate_compose | default(false) | bool
+    - not (stack_definitions[_current_stack].network | default('homelab'))
+    - _static_ips | length > 0
+
 - name: "Generate docker-compose.yaml from definitions (staging) — {{ _current_stack }}"
   become: true
   ansible.builtin.template:
