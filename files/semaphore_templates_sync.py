@@ -156,7 +156,6 @@ def plan_schedules(desired, live_schedules, template_ids):
     by_tid = {}
     for sch in live_schedules:
         by_tid.setdefault(sch["template_id"], []).append(sch)
-    id_to_name = {v: k for k, v in template_ids.items()}
     creates, updates, extras = [], [], []
     for d in desired:
         want = d.get("schedule") or []
@@ -212,7 +211,9 @@ def main():
     ap.add_argument("--prune", action="store_true")
     args = ap.parse_args()
 
-    say = lambda m: print(m, file=sys.stderr)
+    def say(m):
+        print(m, file=sys.stderr)
+
     reg = json.load(open(args.desired))
     desired, defaults = reg["templates"], reg.get("defaults", {})
     api = Api(args.url, os.environ.get("SEMAPHORE_TOKEN", ""), args.project)

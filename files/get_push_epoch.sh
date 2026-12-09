@@ -6,6 +6,8 @@
 # Usage: source this file, then call: get_push_epoch "image:tag"
 # Returns: epoch timestamp (or 0 if unknown)
 
+# 'local' is not POSIX, but every shell this is sourced from (dash, bash, busybox ash) supports it.
+# shellcheck disable=SC3043
 get_push_epoch() {
   local img="$1" hub_img tag ns repo pd epoch cr
   hub_img="${img#docker.io/}"; hub_img="${hub_img#lscr.io/}"

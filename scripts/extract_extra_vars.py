@@ -171,11 +171,12 @@ def parse_header(filepath: Path) -> dict:
                     clean,
                 )
                 if var_match:
-                    # Fake the second group
+                    # Fake the second group. Bind the real match now: var_match is rebound to _M() below,
+                    # so a late-bound closure would make group(1) call itself forever.
                     class _M:
-                        def group(self, n):
+                        def group(self, n, _real=var_match):
                             if n == 1:
-                                return var_match.group(1)
+                                return _real.group(1)
                             return ""
                     var_match = _M()
             if var_match and not line.lstrip().startswith("Do NOT"):

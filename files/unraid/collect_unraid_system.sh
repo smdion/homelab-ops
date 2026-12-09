@@ -210,6 +210,7 @@ lscpu -e > "$H/lscpu-e.txt" 2>&1 || err "lscpu -e failed"
 lspci -nnk > "$H/lspci-nnk.txt" 2>&1 || err "lspci -nnk failed"
 {
   if [ -d /sys/kernel/iommu_groups ] && [ -n "$(ls -A /sys/kernel/iommu_groups 2>/dev/null)" ]; then
+    # shellcheck disable=SC2012  # IOMMU group names are plain integers, and ls|sort -n gives numeric order
     for g in $(ls /sys/kernel/iommu_groups | sort -n); do
       echo "IOMMU group $g:"
       for d in /sys/kernel/iommu_groups/"$g"/devices/*; do
@@ -267,7 +268,7 @@ EOF
 # ---------------------------------------------------------------- verify
 for f in "$H"/system-uuid.txt "$H"/dmidecode.txt "$H"/lscpu-e.txt "$H"/lspci-nnk.txt \
          "$H"/iommu-groups.txt "$H"/unraid-version.txt "$H"/disks.ini "$H"/virsh-list-all.txt; do
-  [ -s "$f" ] || err "empty or missing: ${f#$OUT/}"
+  [ -s "$f" ] || err "empty or missing: ${f#"$OUT"/}"
 done
 
 if $VMS_ENABLED; then

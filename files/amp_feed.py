@@ -98,7 +98,7 @@ def _instance_call(instance_id, endpoint, body):
 
 def who_online(instance_id):
     """Sorted names of the players online on a running instance; ['?'] when it can't be read."""
-    for attempt in (1, 2):
+    for _attempt in (1, 2):
         sid = _instance_sessions.get(instance_id)
         try:
             if sid is None:

@@ -23,7 +23,7 @@ import urllib3
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-import requests
+import requests  # noqa: E402 - imported after the urllib3 warning filter on purpose
 
 # ---------------------------------------------------------------------------
 # Constants

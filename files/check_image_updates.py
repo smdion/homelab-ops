@@ -26,7 +26,6 @@ import argparse
 import json
 import re
 import subprocess
-import sys
 
 # Tags that are rolling/branch pointers, not comparable versions.
 ROLLING_TAGS = {
