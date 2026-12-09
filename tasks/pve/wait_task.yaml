@@ -16,9 +16,11 @@
 #
 # Sets:
 #   _wt_status   — the last status answer (json.data: status, exitstatus, ...)
+#   _wt_warnings — {count, lines}: the warnings of a task that ended "WARNINGS: <n>" (count 0, lines [] when OK)
 #
-# Fails when the task has not stopped within _wt_timeout, or stopped with an exitstatus other than OK
-# (a PVE task that ended with warnings reports "WARNINGS: <n>" and fails here as well: check its log).
+# Passes when the task stopped with exitstatus "OK", or "WARNINGS: <n>" (the work was done, with warnings: they are
+# printed from the task log), as proxmox_kvm itself accepts. Fails on any other exitstatus, or when the task has not
+# stopped within _wt_timeout.
 
 # failed_when false: a poll that errors (or the retries running out) is judged by the assert below, which names the
 # task, its node and its last status instead of a bare "retries exhausted".
@@ -42,7 +44,7 @@
   ansible.builtin.assert:
     that:
       - _wt_data.status | default('') == 'stopped'
-      - _wt_data.exitstatus | default('') == 'OK'
+      - "_wt_data.exitstatus | default('') == 'OK' or _wt_data.exitstatus | default('') is match('^WARNINGS: [0-9]+$')"
     fail_msg: >-
       PVE task {{ _wt_label | default('') }} ({{ _wt_upid }}) on {{ _wt_node | default(_wt_upid.split(':')[1]) }}
       {{ ('ended with exitstatus ' ~ (_wt_data.exitstatus | default('none')) ~ ', not OK')
@@ -52,3 +54,34 @@
     quiet: true
   vars:
     _wt_data: "{{ (_wt_status.json | default({})).data | default({}) }}"
+
+# A task that ended "WARNINGS: <n>" did its work; its WARN: lines are in the task log. Best effort: the warning count
+# is reported from the exitstatus even when the log cannot be read.
+- name: Read the warnings of the PVE task — {{ _wt_label | default(_wt_upid) }}
+  ansible.builtin.uri:
+    url: >-
+      {{ _wt_base | default(_pve.base) }}/nodes/{{ _wt_node | default(_wt_upid.split(':')[1]) }}/tasks/{{ _wt_upid | urlencode }}/log?limit=500
+    method: GET
+    headers:
+      Authorization: "{{ _wt_auth | default(_pve.auth) }}"
+    validate_certs: false
+  register: _wt_log
+  failed_when: false
+  check_mode: false
+  when: _wt_status.json.data.exitstatus is match('^WARNINGS:')
+  no_log: "{{ _no_log }}"
+
+- name: Record the warnings of the PVE task
+  ansible.builtin.set_fact:
+    _wt_warnings:
+      count: "{{ (_wt_status.json.data.exitstatus | regex_search('[0-9]+') | default('0', true)) | int }}"
+      lines: >-
+        {{ ((_wt_log.json | default({})).data | default([])) | map(attribute='t') | select('match', '^WARN')
+           | list if _wt_status.json.data.exitstatus is match('^WARNINGS:') else [] }}
+
+- name: Show the warnings of the PVE task — {{ _wt_label | default(_wt_upid) }}
+  ansible.builtin.debug:
+    msg: >-
+      PVE task {{ _wt_label | default('') }} ({{ _wt_upid }}) finished with {{ _wt_warnings.count }} warning(s):
+      {{ _wt_warnings.lines | join(' | ') if _wt_warnings.lines | length > 0 else 'see its task log in Proxmox' }}
+  when: _wt_warnings.count | int > 0

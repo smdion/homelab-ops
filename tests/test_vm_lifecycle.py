@@ -109,7 +109,9 @@ class PveStub:
                 if len(parts) >= 4 and parts[0] == 'nodes' and parts[2] == 'tasks':
                     upid = parts[3]
                     if parts[4:] == ['log']:
-                        return self._send(200, [{'n': 1, 't': 'stub log'}])
+                        return self._send(200, [{'n': 1, 't': 'stub log'},
+                                                {'n': 2, 't': 'WARN: stub warning one'},
+                                                {'n': 3, 't': 'TASK WARNINGS: 1'}])
                     if upid not in stub.tasks:
                         return self._send(500, None, 'no such task')
                     exitstatus = stub.tasks[upid]
@@ -372,6 +374,32 @@ def test_wait_task_ok(tmp_path, stub_factory):
     assert rc == 0, out
     assert 'WAIT_DONE' in out, out
     assert ('GET', '/api2/json/nodes/pve1/tasks/%s/status' % upid) in stub.requests, stub.requests
+
+
+def test_wait_task_passes_with_warnings_and_shows_them(tmp_path, stub_factory):
+    """Owner decision (PR #161): "WARNINGS: <n>" passes, as in proxmox_kvm, and the warnings are shown."""
+    upid = _upid('qmsnapshot', 1301)
+    stub = stub_factory(task_exit={upid: 'WARNINGS: 1'})
+    rc, out = run_tasks(tmp_path, [
+        {'name': 'Wait', 'ansible.builtin.include_tasks': 'tasks/pve/wait_task.yaml',
+         'vars': {'_wt_upid': upid, '_wt_label': 'stub task', '_wt_delay': 1}},
+        {'name': 'Marker', 'ansible.builtin.debug': {
+            'msg': 'WAIT_DONE count={{ _wt_warnings.count }} lines={{ _wt_warnings.lines | join(",") }}'}},
+    ], port=stub.port)
+    assert rc == 0, out
+    assert 'finished with 1 warning(s): WARN: stub warning one' in out, out
+    assert 'WAIT_DONE count=1 lines=WARN: stub warning one' in out, out
+    assert ('GET', '/api2/json/nodes/pve1/tasks/%s/log' % upid) in stub.requests, stub.requests
+
+
+@pytest.mark.parametrize('exitstatus', ['WARNINGS: some', 'WARN', 'interrupted by signal'])
+def test_wait_task_fails_on_other_exitstatus(tmp_path, stub_factory, exitstatus):
+    upid = _upid('qmrollback', 1301)
+    stub = stub_factory(task_exit={upid: exitstatus})
+    rc, out = wait(tmp_path, stub, upid)
+    assert rc != 0, out
+    assert 'ended with exitstatus %s, not OK' % exitstatus in out, out
+    assert 'WAIT_DONE' not in out, out
 
 
 def test_wait_task_fails_on_bad_exitstatus(tmp_path, stub_factory):
