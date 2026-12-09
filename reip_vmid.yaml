@@ -10,12 +10,14 @@
 # touch a running VM. Back up important VMs before re-IDing.
 #
 # Usage:
-#   ansible-playbook reip_vmid.yaml -e old_vmid=300 -e new_vmid=400 -e confirm=yes
-#   ansible-playbook reip_vmid.yaml -e old_vmid=300 -e new_vmid=400 -e pve_node=homeone -e confirm=yes
+#   ansible-playbook reip_vmid.yaml -e old_vmid=300 -e new_vmid=400 -e expect_name=myvm -e confirm=yes
+#   ansible-playbook reip_vmid.yaml -e old_vmid=300 -e new_vmid=400 -e expect_name=myvm -e pve_node=homeone -e confirm=yes
 #
 # Required extra vars:
-#   old_vmid  — current VMID of the VM to rename
-#   new_vmid  — target VMID (must not already exist)
+#   old_vmid    — current VMID of the VM to rename
+#   new_vmid    — target VMID (must not exist anywhere in the cluster)
+#   expect_name — the live Proxmox name of the VM at old_vmid. A VMID alone does not identify a guest; a different
+#                 name (or a CT at that VMID) stops the run before anything is renamed (tasks/vm/assert_guest_identity.yaml)
 #   confirm=yes — safety gate (VMID rename modifies storage volumes and config files)
 #
 # Optional extra vars:
@@ -45,7 +47,8 @@
           - old_vmid is defined
           - new_vmid is defined
           - old_vmid | int != new_vmid | int
-        fail_msg: "Required: -e old_vmid=<current> -e new_vmid=<target>"
+          - expect_name | default('') | length > 0
+        fail_msg: "Required: -e old_vmid=<current> -e new_vmid=<target> -e expect_name=<live name of the VM at old_vmid>"
       run_once: true
 
   tasks:
@@ -83,6 +86,23 @@
       ansible.builtin.assert:
         that: _vm_data.vmid is defined
         fail_msg: "VM {{ old_vmid }} not found in cluster"
+      run_once: true
+
+    - name: Check the guest at the old VMID is the expected VM
+      ansible.builtin.include_tasks: tasks/vm/assert_guest_identity.yaml
+      vars:
+        _gi_vmid: "{{ old_vmid }}"
+        _gi_expect_name: "{{ expect_name }}"
+        _gi_resources: "{{ _cluster_vms.json.data }}"
+
+    # The stat below only sees the owning node's /etc/pve/qemu-server; a CT, or a VM elsewhere, can hold it too
+    - name: Assert the new VMID is free in the whole cluster
+      ansible.builtin.assert:
+        that: _cluster_vms.json.data | selectattr('vmid', 'equalto', new_vmid | int) | list | length == 0
+        fail_msg: >-
+          VMID {{ new_vmid }} is already used by
+          {{ (_cluster_vms.json.data | selectattr('vmid', 'equalto', new_vmid | int) | list | first).name | default('(unnamed)') }}
+          in the cluster.
       run_once: true
 
     - name: Assert VM is stopped

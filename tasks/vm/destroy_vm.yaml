@@ -1,73 +1,149 @@
 ---
-# Destroy a VM on Proxmox: drop its HA resource → stop → pause → delete (purged from HA/backup/replication jobs).
-# Reusable task — called from build_ubuntu, bootstrap_amp, verify_isolation,
-# cleanup_test_vms, and any future playbook that needs to remove a VM.
+# Destroy a VM on Proxmox: check it is the expected guest → drop its HA resource → stop → delete (purged from
+# HA/backup/replication jobs) → confirm the VMID is gone from the cluster.
+# Reusable task — called from build_ubuntu, bootstrap_amp, verify_isolation, cleanup_test_vms, retire_vm and any
+# future playbook that needs to remove a VM.
+#
+# Fails, never reports success, unless the VMID is absent from /cluster/resources at the end: proxmox_kvm
+# state=absent without force answers changed=false (a success) for a VM that is still running, so a stop that failed
+# (e.g. the VM locked by a backup) used to leave the VM in place while the caller went on as if it were gone.
+# A VMID that is already free is a no-op success. A VMID held by a different guest (another name, or a CT) fails
+# before any write (tasks/vm/assert_guest_identity.yaml).
 #
 # Expects (set as vars by caller):
 #   _destroy_vmid  — VMID to destroy
-#   _destroy_node  — PVE node where VM resides
-#   _destroy_name  — VM name for task labels (optional, default: 'VM')
+#   _destroy_node  — PVE node where the VM resides (fallback only: the node the cluster reports wins)
+#   _destroy_name  — the VM's name: task labels and the name the live guest must have
+# Optional:
+#   _destroy_expect_name — the live name to require when it differs from _destroy_name (retire_vm: expect_live_name)
+#
+# Sets:
+#   _destroy_gone  — true once the VMID is confirmed absent from the cluster (false until then)
 #
 # Requires in scope:
-#   _pve — dict from resolve_pve_api.yaml (api_host, api_user, api_token_id, api_token_secret, template_node)
+#   _pve — dict from resolve_pve_api.yaml (api_host, api_user, api_token_id, api_token_secret, base, auth)
 #   pve_api_port — from vars/configs/pve_platform.yaml
+
+- name: Reset the destroy result
+  ansible.builtin.set_fact:
+    _destroy_gone: false
+
+- name: Check the guest is the expected one — {{ _destroy_name | default('VM') ~ ' (VMID ' ~ _destroy_vmid ~ ')' }}
+  ansible.builtin.include_tasks: tasks/vm/assert_guest_identity.yaml
+  vars:
+    _gi_vmid: "{{ _destroy_vmid }}"
+    _gi_expect_name: "{{ _destroy_expect_name | default(_destroy_name) }}"
+
+- name: Resolve where the guest lives
+  ansible.builtin.set_fact:
+    _destroy_present: "{{ _gi_live | length > 0 }}"
+    _destroy_live_node: "{{ _gi_live.node | default(_destroy_node) }}"
 
 - name: Look up HA resources
   ansible.builtin.uri:
-    url: "https://{{ _pve.api_host }}:{{ pve_api_port }}/api2/json/cluster/ha/resources"
+    url: "{{ _pve.base }}/cluster/ha/resources"
     method: GET
     headers:
       Authorization: "{{ _pve.auth }}"
     validate_certs: false
   register: _destroy_ha_resources
+  check_mode: false
   failed_when: false  # best-effort probe — standalone nodes have no cluster HA API
   no_log: "{{ _no_log }}"
 
 # An HA resource would restart the guest we are about to stop (and dangle after the delete), so drop it first.
 - name: Remove HA resource — {{ _destroy_name | default('VM') ~ ' (VMID ' ~ _destroy_vmid ~ ')' }}
   ansible.builtin.uri:
-    url: "https://{{ _pve.api_host }}:{{ pve_api_port }}/api2/json/cluster/ha/resources/vm:{{ _destroy_vmid }}"
+    url: "{{ _pve.base }}/cluster/ha/resources/vm:{{ _destroy_vmid }}"
     method: DELETE
     headers:
       Authorization: "{{ _pve.auth }}"
     validate_certs: false
   when: >-
-    (_destroy_ha_resources.json.data | default([])) | selectattr('sid', 'equalto', 'vm:' ~ _destroy_vmid) | list | length > 0
+    ((_destroy_ha_resources.json | default({})).data | default([])) | selectattr('sid', 'equalto', 'vm:' ~ _destroy_vmid) | list | length > 0
   no_log: "{{ _no_log }}"
 
 - name: Wait for HA to release the guest
   ansible.builtin.pause:
     seconds: 15
   when: >-
-    (_destroy_ha_resources.json.data | default([])) | selectattr('sid', 'equalto', 'vm:' ~ _destroy_vmid) | list | length > 0
+    ((_destroy_ha_resources.json | default({})).data | default([])) | selectattr('sid', 'equalto', 'vm:' ~ _destroy_vmid) | list | length > 0
 
+# Only "the VM is already gone" (deleted since the check above) is tolerated: a stop that failed for any other
+# reason (locked by a backup, timed out) stops the destroy here.
 - name: Stop VM — {{ _destroy_name | default('VM') ~ ' (VMID ' ~ _destroy_vmid ~ ')' }}
   community.proxmox.proxmox_kvm:
     api_host: "{{ _pve.api_host }}"
+    api_port: "{{ pve_api_port }}"
     api_user: "{{ _pve.api_user }}"
     api_token_id: "{{ _pve.api_token_id }}"
     api_token_secret: "{{ _pve.api_token_secret }}"
     validate_certs: false
-    node: "{{ _destroy_node }}"
+    node: "{{ _destroy_live_node }}"
     vmid: "{{ _destroy_vmid }}"
     state: stopped
     force: true
-  failed_when: false  # best-effort — VM may already be stopped or destroyed
+  register: _destroy_stop
+  failed_when: _destroy_stop is failed and 'does not exist' not in (_destroy_stop.msg | default(''))
+  when: _destroy_present | bool
   no_log: "{{ _no_log }}"
 
-- name: Wait for VM to stop
-  ansible.builtin.pause:
-    seconds: 5
-
+# force: true: proxmox_kvm 2.1.0 state=absent on a running VM otherwise exits changed=false with "Stop it before
+# deletion or use force=true", a success that deletes nothing. With force it stops the VM (failing if that fails),
+# then deletes it and waits for the delete task, failing on timeout.
 - name: Remove VM — {{ _destroy_name | default('VM') ~ ' (VMID ' ~ _destroy_vmid ~ ')' }}
   community.proxmox.proxmox_kvm:
     api_host: "{{ _pve.api_host }}"
+    api_port: "{{ pve_api_port }}"
     api_user: "{{ _pve.api_user }}"
     api_token_id: "{{ _pve.api_token_id }}"
     api_token_secret: "{{ _pve.api_token_secret }}"
     validate_certs: false
-    node: "{{ _destroy_node }}"
+    node: "{{ _destroy_live_node }}"
     vmid: "{{ _destroy_vmid }}"
     state: absent
+    force: true
     purge: true
+  when: _destroy_present | bool
   no_log: "{{ _no_log }}"
+
+# The proof the caller relies on: retire_vm deletes the VM's backups, Guacamole connection and DNS record only after
+# this. failed_when false: the assert below names the guest instead of a bare "retries exhausted".
+- name: Read the cluster guests after the delete
+  ansible.builtin.uri:
+    url: "{{ _pve.base }}/cluster/resources?type=vm"
+    method: GET
+    headers:
+      Authorization: "{{ _pve.auth }}"
+    validate_certs: false
+  register: _destroy_after
+  until: >-
+    (_destroy_after.json | default({})).data is defined
+    and _destroy_after.json.data | selectattr('vmid', 'equalto', _destroy_vmid | int) | list | length == 0
+  retries: 5
+  delay: 2
+  failed_when: false
+  check_mode: false
+  when: not ansible_check_mode
+  no_log: "{{ _no_log }}"
+
+- name: Assert the VM is gone — {{ _destroy_name | default('VM') ~ ' (VMID ' ~ _destroy_vmid ~ ')' }}
+  ansible.builtin.assert:
+    that:
+      - (_destroy_after.json | default({})).data is defined
+      - _destroy_after.json.data | selectattr('vmid', 'equalto', _destroy_vmid | int) | list | length == 0
+    fail_msg: >-
+      VMID {{ _destroy_vmid }} ({{ _destroy_name | default('VM') }}) is
+      {{ ('still present after the delete: '
+          ~ (_destroy_after.json.data | selectattr('vmid', 'equalto', _destroy_vmid | int) | list | first).status | default('?')
+          ~ ' on ' ~ (_destroy_after.json.data | selectattr('vmid', 'equalto', _destroy_vmid | int) | list | first).node | default('?'))
+         if (_destroy_after.json | default({})).data is defined
+         else 'unconfirmed: the cluster could not be read after the delete (' ~ (_destroy_after.msg | default('?')) ~ ')' }}.
+      Nothing that depends on the VM being gone was done.
+    quiet: true
+  when: not ansible_check_mode
+
+- name: Record that the VM is gone
+  ansible.builtin.set_fact:
+    _destroy_gone: true
+  when: not ansible_check_mode

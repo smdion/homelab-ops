@@ -1,0 +1,51 @@
+---
+# Refuse to touch a guest that is not the one the definition describes.
+# A VMID alone does not identify a guest: once retired or re-IDed, the number can be reused by a different VM, or by
+# a CT (/cluster/resources?type=vm lists both). Destroying, rolling back, starting or reconfiguring "whatever holds
+# VMID n" would then hit that other guest. Run this before any destructive or reconfiguring write: it passes when the
+# VMID is free (nothing to protect) or held by a QEMU VM whose live name is the expected one, and fails otherwise,
+# before the caller has written anything.
+#
+# Expects (vars on the include):
+#   _gi_vmid        — the VMID about to be written to
+#   _gi_expect_name — the name the live guest must have (the definition's vm_name)
+# Optional:
+#   _gi_resources   — the /cluster/resources?type=vm data the caller already read; read fresh through _pve when unset
+#   _gi_hint        — extra text for the failure message (e.g. the override a playbook offers)
+#
+# Sets:
+#   _gi_live        — the guest's cluster resource entry ({} when the VMID is free)
+#   _gi_mismatch    — true when another guest holds the VMID. Set before the assert fails, so a caller's failure
+#                     handler (e.g. "stop the test VM to free the slot") can leave that guest alone.
+
+- name: Read the cluster guests for the identity check
+  ansible.builtin.uri:
+    url: "{{ _pve.base }}/cluster/resources?type=vm"
+    method: GET
+    headers:
+      Authorization: "{{ _pve.auth }}"
+    validate_certs: false
+  register: _gi_read
+  check_mode: false
+  when: _gi_resources is not defined
+  no_log: "{{ _no_log }}"
+
+- name: Find the guest that holds VMID {{ _gi_vmid }}
+  ansible.builtin.set_fact:
+    _gi_live: "{{ _gi_list | selectattr('vmid', 'equalto', _gi_vmid | int) | list | first | default({}) }}"
+    _gi_mismatch: >-
+      {{ (_gi_list | selectattr('vmid', 'equalto', _gi_vmid | int) | list | length > 0)
+         and not ((_gi_list | selectattr('vmid', 'equalto', _gi_vmid | int) | list | first).type | default('') == 'qemu'
+                  and (_gi_list | selectattr('vmid', 'equalto', _gi_vmid | int) | list | first).name | default('') == _gi_expect_name | string) }}
+  vars:
+    _gi_list: "{{ _gi_resources if _gi_resources is defined else (_gi_read.json.data | default([])) }}"
+
+- name: Assert the guest is the expected one — VMID {{ _gi_vmid }}
+  ansible.builtin.assert:
+    that: not (_gi_mismatch | bool)
+    fail_msg: >-
+      VMID {{ _gi_vmid }} on {{ _gi_live.node | default('?') }} is the {{ _gi_live.type | default('?') }} guest
+      '{{ _gi_live.name | default('(unnamed)') }}', not the QEMU VM '{{ _gi_expect_name }}' the definition expects.
+      Nothing was changed. The VMID may have been reused by another guest: check it in Proxmox before going on.
+      {{ _gi_hint | default('') }}
+    quiet: true

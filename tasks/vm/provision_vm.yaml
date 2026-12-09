@@ -43,63 +43,20 @@
   ansible.builtin.set_fact:
     _vm_already_exists: "{{ _cluster_vms.json.data | selectattr('vmid', 'equalto', _vm.vm_id | int) | list | length > 0 }}"
 
-# --- Auto-advance slot if selected VMID is currently running ---
-# Applies to any VM in the test pool (vm_test_slot_base to slot_base+count-1).
-# Named VMs outside that range are not auto-advanced.
-- name: Auto-advance slot if selected VMID is running
-  when: >-
-    _vm_already_exists | bool and
-    (_vm.vm_id | int) >= (vm_test_slot_base | int) and
-    (_vm.vm_id | int) <= ((vm_test_slot_base + vm_test_slot_count - 1) | int) and
-    (_cluster_vms.json.data | selectattr('vmid', 'equalto', _vm.vm_id | int)
-     | selectattr('status', 'equalto', 'running') | list | length > 0)
-  block:
-    - name: Assert a free slot exists
-      ansible.builtin.assert:
-        that: >-
-          (range(vm_test_slot_base | int, (vm_test_slot_base + vm_test_slot_count) | int) | list)
-          | difference(
-              _cluster_vms.json.data
-              | selectattr('status', 'equalto', 'running')
-              | map(attribute='vmid') | map('int') | list
-            ) | length > 0
-        fail_msg: >-
-          VMID {{ _vm.vm_id }} ({{ _vm.vm_name }}) is running and all slots
-          (VMIDs {{ vm_test_slot_base }}–{{ vm_test_slot_base + vm_test_slot_count - 1 }})
-          are also running. Stop a slot first, or pass vm_index= explicitly.
+# --- Auto-advance slot if selected VMID is currently running (test pool only; MAC follows the index) ---
+- name: Auto-advance a running test slot
+  ansible.builtin.include_tasks: tasks/vm/advance_test_slot.yaml
 
-    - name: Resolve next free VMID
-      ansible.builtin.set_fact:
-        _next_free_vmid: >-
-          {{ ((range(vm_test_slot_base | int, (vm_test_slot_base + vm_test_slot_count) | int) | list)
-              | difference(
-                  _cluster_vms.json.data
-                  | selectattr('status', 'equalto', 'running')
-                  | map(attribute='vmid') | map('int') | list
-                ) | map('int') | sort | first) | int }}
-
-    - name: Compute new slot index
-      ansible.builtin.set_fact:
-        _new_vm_index: "{{ (_next_free_vmid | int) - (vm_test_slot_base | int) }}"
-
-    - name: Update _vm to next free slot
-      ansible.builtin.set_fact:
-        vm_index: "{{ _new_vm_index }}"
-        _vm: >-
-          {{ _vm | combine({
-            'vm_id': _next_free_vmid | int,
-            'vm_name': (_vm.vm_name | regex_replace('[0-9]+$', '')) ~ _new_vm_index,
-            'vm_hostname': (_vm.vm_name | regex_replace('[0-9]+$', '')) ~ _new_vm_index ~ (_vm.vm_hostname | regex_replace('^[^.]+', '')),
-            'vm_ip': vault_test_vm_ip_prefix ~ (((vault_test_vm_ip_offset | int) + (_new_vm_index | int)) | string)
-          }) }}
-        _vm_already_exists: >-
-          {{ _cluster_vms.json.data | selectattr('vmid', 'equalto', _next_free_vmid | int) | list | length > 0 }}
-
-    - name: Show auto-advanced slot
-      ansible.builtin.debug:
-        msg: >-
-          Auto-advanced to vm_index={{ _new_vm_index }}
-          (VMID {{ _vm.vm_id }}, IP {{ _vm.vm_ip }}) — previous slot was running.
+# --- An existing VMID is only "ours" if the guest holding it is this VM ---
+# The steps below rename it, resize its CPU/memory, rewrite ipconfig0 and swap its net0 MAC: on a VMID reused by
+# another guest that would rebuild that guest's identity. Checked before any write.
+- name: Check the existing guest is this VM
+  ansible.builtin.include_tasks: tasks/vm/assert_guest_identity.yaml
+  vars:
+    _gi_vmid: "{{ _vm.vm_id }}"
+    _gi_expect_name: "{{ _vm.vm_name }}"
+    _gi_resources: "{{ _cluster_vms.json.data }}"
+  when: _vm_already_exists | bool
 
 # --- Clone, configure, resize, start —
 #     grouped block: rescue fires on any step failure with a debug hint ---

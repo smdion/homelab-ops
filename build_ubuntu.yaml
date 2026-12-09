@@ -163,6 +163,16 @@
             _destroy_name: "{{ _vm.vm_name }}"
           when: _vm_state == 'absent'
 
+        # Snapshot / revert act on whatever holds the VMID: it must be this VM (a rollback rewrites its disk).
+        # (The absent path checks the same inside tasks/vm/destroy_vm.yaml.)
+        - name: Check the guest is this VM before the snapshot / revert
+          ansible.builtin.include_tasks: tasks/vm/assert_guest_identity.yaml
+          vars:
+            _gi_vmid: "{{ _vm.vm_id }}"
+            _gi_expect_name: "{{ _vm.vm_name }}"
+            _gi_resources: "{{ _cluster_vms.json.data }}"
+          when: _vm_state in ['snapshot', 'revert']
+
         # ═════════════════════════════════════════════════════════
         # SNAPSHOT PATH — vm_state == 'snapshot'
         # ═════════════════════════════════════════════════════════
@@ -177,7 +187,16 @@
               snapname: "{{ snapshot_name }}"
               vmstate: 0
             validate_certs: false
+          register: _snapshot_task
           no_log: "{{ _no_log }}"
+          when: _vm_state == 'snapshot' and not ansible_check_mode
+
+        - name: Wait for the snapshot task
+          ansible.builtin.include_tasks: tasks/pve/wait_task.yaml
+          vars:
+            _wt_upid: "{{ _snapshot_task.json.data }}"
+            _wt_node: "{{ _vm_actual_node }}"
+            _wt_label: "snapshot {{ snapshot_name }} of {{ _vm.vm_name }}"
           when: _vm_state == 'snapshot' and not ansible_check_mode
 
         # ═════════════════════════════════════════════════════════
@@ -205,7 +224,17 @@
             headers:
               Authorization: "{{ _pve.auth }}"
             validate_certs: false
+          register: _rollback_task
           no_log: "{{ _no_log }}"
+          when: _vm_state == 'revert' and not ansible_check_mode
+
+        # The start below must not run on a half-done or failed rollback
+        - name: Wait for the rollback task
+          ansible.builtin.include_tasks: tasks/pve/wait_task.yaml
+          vars:
+            _wt_upid: "{{ _rollback_task.json.data }}"
+            _wt_node: "{{ _vm_actual_node }}"
+            _wt_label: "rollback of {{ _vm.vm_name }} to {{ snapshot_name }}"
           when: _vm_state == 'revert' and not ansible_check_mode
 
         - name: Start VM after revert
@@ -283,8 +312,10 @@
             vmid: "{{ _vm.vm_id }}"
             state: stopped
             force: true
+          # Never when the identity check failed: the VMID then holds another guest, which is not ours to stop
           when: >-
             build_failed | bool and _vm_state == 'present' and
+            not (_gi_mismatch | default(false) | bool) and
             (_vm.vm_id | int) >= (vm_test_slot_base | int) and
             (_vm.vm_id | int) <= ((vm_test_slot_base + vm_test_slot_count - 1) | int)
           ignore_errors: true  # noqa: ignore-errors rescue cleanup may run before the node facts exist; best-effort — VM may already be stopped; slot cleanup is primary goal
@@ -652,8 +683,19 @@
             headers:
               Authorization: "{{ _pve.auth }}"
             validate_certs: false
+          register: _old_snapshot_delete
           no_log: "{{ _no_log }}"
           when: _vm_snapshots.json.data | selectattr('name', 'equalto', 'pre-test-restore') | list | length > 0
+
+        - name: Wait for the snapshot delete task
+          ansible.builtin.include_tasks: tasks/pve/wait_task.yaml
+          vars:
+            _wt_upid: "{{ _old_snapshot_delete.json.data }}"
+            _wt_node: "{{ _vm_actual_node }}"
+            _wt_label: "delete of the old pre-test-restore snapshot of {{ _vm.vm_name }}"
+          when:
+            - not ansible_check_mode
+            - _vm_snapshots.json.data | selectattr('name', 'equalto', 'pre-test-restore') | list | length > 0
 
         - name: Wait for VM lock to clear after snapshot delete
           ansible.builtin.uri:
@@ -680,7 +722,17 @@
               snapname: pre-test-restore
               vmstate: 0
             validate_certs: false
+          register: _pretest_snapshot
           no_log: "{{ _no_log }}"
+
+        # Play 5 rolls back to this snapshot: a restore test must not start without it
+        - name: Wait for the pre-test snapshot task
+          ansible.builtin.include_tasks: tasks/pve/wait_task.yaml
+          vars:
+            _wt_upid: "{{ _pretest_snapshot.json.data }}"
+            _wt_node: "{{ _vm_actual_node }}"
+            _wt_label: "pre-test-restore snapshot of {{ _vm.vm_name }}"
+          when: not ansible_check_mode
 
       rescue:
         - name: Set restore prep failed flag
@@ -859,11 +911,17 @@
             headers:
               Authorization: "{{ _pve.auth }}"
             validate_certs: false
+          register: _pretest_rollback
           no_log: "{{ _no_log }}"
 
-        - name: Wait for snapshot rollback to complete
-          ansible.builtin.pause:
-            seconds: 20
+        # Was a fixed 20 s pause: a failed or slow rollback then went on to delete the snapshot it needed
+        - name: Wait for the snapshot rollback task
+          ansible.builtin.include_tasks: tasks/pve/wait_task.yaml
+          vars:
+            _wt_upid: "{{ _pretest_rollback.json.data }}"
+            _wt_node: "{{ _vm_actual_node }}"
+            _wt_label: "rollback of {{ _vm.vm_name }} to pre-test-restore"
+          when: not ansible_check_mode
 
         - name: Delete pre-test snapshot
           ansible.builtin.uri:
@@ -872,7 +930,16 @@
             headers:
               Authorization: "{{ _pve.auth }}"
             validate_certs: false
+          register: _pretest_snapshot_delete
           no_log: "{{ _no_log }}"
+
+        - name: Wait for the pre-test snapshot delete task
+          ansible.builtin.include_tasks: tasks/pve/wait_task.yaml
+          vars:
+            _wt_upid: "{{ _pretest_snapshot_delete.json.data }}"
+            _wt_node: "{{ _vm_actual_node }}"
+            _wt_label: "delete of the pre-test-restore snapshot of {{ _vm.vm_name }}"
+          when: not ansible_check_mode
 
     - name: Fail if restore test failed
       ansible.builtin.fail:
