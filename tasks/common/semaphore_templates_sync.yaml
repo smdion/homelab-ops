@@ -7,6 +7,9 @@
 # Mode (all default false = REPORT ONLY, nothing is written):
 #   semaphore_apply=true   create missing templates, fix drifted ones (incl. attaching the vault)
 #   semaphore_prune=true   with apply: also DELETE live templates that are not in the registry
+#   semaphore_apply_descriptions=true
+#                          write ONLY drifted descriptions (the live template with just its description replaced) and
+#                          report every other difference; maintain_health CHECK 34. Not combinable with the two above.
 # Sets `_semaphore_res` (the command result); stdout is one JSON document, stderr the human report.
 
 - name: Write the registry for the sync script
@@ -29,12 +32,16 @@
       {{ ['python3', playbook_dir ~ '/files/semaphore_templates_sync.py',
           '--url', vault_semaphore_host_url, '--desired', _semaphore_file.path, '--repo-root', playbook_dir]
          + (['--apply'] if semaphore_apply | default(false) | bool else [])
-         + (['--prune'] if semaphore_prune | default(false) | bool else []) }}
+         + (['--prune'] if semaphore_prune | default(false) | bool else [])
+         + (['--apply-descriptions-only'] if semaphore_apply_descriptions | default(false) | bool else []) }}
   environment:
     SEMAPHORE_TOKEN: "{{ vault_semaphore_api_token }}"
   register: _semaphore_res
   failed_when: false  # judged below so the script's own error line (no secrets in it) shows despite no_log
-  changed_when: (semaphore_apply | default(false) | bool) and _semaphore_res.rc | default(1) == 0 and (_semaphore_res.stdout | from_json).drift
+  changed_when: >-
+    _semaphore_res.rc | default(1) in [0, 2]
+    and (((semaphore_apply | default(false) | bool) and (_semaphore_res.stdout | from_json).drift)
+         or ((_semaphore_res.stdout | from_json).descriptions_synced | default([]) | length > 0))
   no_log: "{{ not (debug_no_log | default(false) | bool) }}"
 
 - name: Remove the temporary registry file

@@ -1,0 +1,254 @@
+"""files/semaphore_templates_sync.py --apply-descriptions-only (maintain_health CHECK 34).
+
+Runs the script's real main() against a fake Semaphore API on a local HTTP server; no real Semaphore is ever called.
+The mode must write ONLY template descriptions: each PUT is the live template exactly as the API returned it with just
+`description` replaced, whatever else has drifted, and every other difference must still be reported as drift.
+"""
+
+import copy
+import importlib.util
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+_spec = importlib.util.spec_from_file_location('semaphore_templates_sync', ROOT / 'files' / 'semaphore_templates_sync.py')
+sync = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(sync)
+
+PLAYBOOK = 'maintain_example.yaml'
+OLD_DESC = 'Example maintenance\nOptional: old_var'
+NEW_DESC = 'Example maintenance\nOptional: old_var, new_var'
+VAULT_KEY_ID = 7
+
+# A live template as GET /templates/{id} returns it: managed fields in sync with REGISTRY below, plus unmanaged
+# fields (survey vars, vault row ids, branch, extra task_params, ...) that no write may lose or change.
+LIVE_TEMPLATE = {
+    'id': 11, 'project_id': 1, 'name': 'Maintain — Example', 'playbook': PLAYBOOK, 'app': 'ansible', 'type': '',
+    'repository_id': 1, 'git_branch': 'main', 'view_id': 3, 'inventory_id': 4, 'environment_id': 5,
+    'environment_ids': [5], 'arguments': '["--diff"]', 'description': OLD_DESC, 'suppress_success_alerts': True,
+    'allow_override_args_in_task': True, 'allow_override_branch_in_task': True, 'autorun': False,
+    'task_params': {'allow_debug': True, 'limit': 'core', 'tags': ['keep-me']},
+    'survey_vars': [{'name': 'target', 'title': 'Target', 'type': '', 'required': False}],
+    'vaults': [{'id': 99, 'template_id': 11, 'vault_key_id': VAULT_KEY_ID, 'type': 'password'}],
+}
+REGISTRY = {
+    'defaults': {'vault_key': 'ansible-vault'},
+    'templates': [{'name': 'Maintain — Example', 'playbook': PLAYBOOK, 'view': 'Maintain', 'inventory': 'main',
+                   'environment': 'default', 'arguments': '["--diff"]', 'suppress_success_alerts': True,
+                   'allow_debug': True, 'limit': 'core'}],
+}
+
+
+class FakeSemaphore:
+    """Minimal Semaphore project API: serves fixed GET data, records every request, and answers writes with
+    `write_status` (200 by default)."""
+
+    def __init__(self, templates, schedules=()):
+        self.templates = {t['id']: copy.deepcopy(t) for t in templates}
+        self.schedules = list(schedules)
+        self.requests = []
+        self.write_status = 200
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def _send(self, status, payload):
+                data = json.dumps(payload).encode() if payload is not None else b''
+                self.send_response(status)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def _route(self, method):
+                n = int(self.headers.get('Content-Length') or 0)
+                body = json.loads(self.rfile.read(n)) if n else None
+                path = self.path.split('/api/project/1', 1)[1]
+                fake.requests.append((method, path, body))
+                if method != 'GET':
+                    return self._send(fake.write_status, {'error': 'boom'} if fake.write_status >= 400 else None)
+                static = {
+                    '/templates': [{'id': i, 'name': t['name']} for i, t in fake.templates.items()],
+                    '/schedules': fake.schedules,
+                    '/views': [{'id': 3, 'title': 'Maintain'}],
+                    '/inventory': [{'id': 4, 'name': 'main'}],
+                    '/environment': [{'id': 5, 'name': 'default'}],
+                    '/keys': [{'id': VAULT_KEY_ID, 'name': 'ansible-vault'}],
+                }
+                if path in static:
+                    return self._send(200, static[path])
+                if path.startswith('/templates/'):
+                    t = fake.templates.get(int(path.rsplit('/', 1)[1]))
+                    return self._send(200 if t else 404, t)
+                return self._send(404, None)
+
+            def do_GET(self):
+                self._route('GET')
+
+            def do_PUT(self):
+                self._route('PUT')
+
+            def do_POST(self):
+                self._route('POST')
+
+            def do_DELETE(self):
+                self._route('DELETE')
+
+        self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        self.url = f'http://127.0.0.1:{self.server.server_address[1]}'
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def writes(self):
+        return [r for r in self.requests if r[0] != 'GET']
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def run(tmp_path, monkeypatch, capsys):
+    """run(templates, registry, *flags, derived=..., write_status=...) -> (exit code, JSON result, fake API)."""
+    servers = []
+    monkeypatch.setenv('SEMAPHORE_TOKEN', 'test-token')
+
+    def _run(templates, registry=REGISTRY, *flags, derived=None, write_status=200):
+        fake = FakeSemaphore(templates)
+        fake.write_status = write_status
+        servers.append(fake)
+        desired = tmp_path / 'desired.json'
+        desired.write_text(json.dumps(registry))
+        monkeypatch.setattr(sync, 'derive_descriptions',
+                            lambda _root: {PLAYBOOK: NEW_DESC} if derived is None else derived)
+        monkeypatch.setattr('sys.argv', ['semaphore_templates_sync.py', '--url', fake.url,
+                                         '--desired', str(desired), *flags])
+        rc = sync.main()
+        out = capsys.readouterr()
+        return rc, json.loads(out.out), fake, out.err
+
+    yield _run
+    for s in servers:
+        s.close()
+
+
+def test_description_only_drift_is_written_as_the_live_object_with_only_the_description_changed(run):
+    rc, res, fake, err = run([LIVE_TEMPLATE], REGISTRY, '--apply-descriptions-only')
+
+    assert fake.writes() == [('PUT', '/templates/11', {**LIVE_TEMPLATE, 'description': NEW_DESC})]
+    body = fake.writes()[0][2]
+    assert {k for k in LIVE_TEMPLATE if body[k] != LIVE_TEMPLATE[k]} == {'description'}
+    assert set(body) == set(LIVE_TEMPLATE)
+    # nothing alert-worthy is left: no drift, no findings, exit 0
+    assert rc == 0
+    assert res['drift'] is False
+    assert res['descriptions_synced'] == ['Maintain — Example']
+    assert res['errors'] == []
+    assert all(not v for v in res['details'].values())
+    assert 'synced 1 description(s)' in err
+
+
+def test_mixed_drift_writes_only_the_description_and_still_reports_the_arguments(run):
+    registry = copy.deepcopy(REGISTRY)
+    registry['templates'][0]['arguments'] = '["--check"]'  # registry wants other arguments than live has
+
+    rc, res, fake, _ = run([LIVE_TEMPLATE], registry, '--apply-descriptions-only')
+
+    # the write keeps the LIVE arguments: only the description changes
+    assert fake.writes() == [('PUT', '/templates/11', {**LIVE_TEMPLATE, 'description': NEW_DESC})]
+    assert fake.writes()[0][2]['arguments'] == '["--diff"]'
+    assert res['descriptions_synced'] == ['Maintain — Example']
+    assert res['drift'] is True
+    assert res['details']['changed'] == ['Maintain — Example (arguments)']
+    assert rc == 2
+
+
+def test_other_drift_alone_is_never_written(run):
+    registry = copy.deepcopy(REGISTRY)
+    registry['templates'][0]['limit'] = 'all'
+    registry['templates'].append(dict(registry['templates'][0], name='Missing — Template'))
+    extra = dict(LIVE_TEMPLATE, id=12, name='Hand — Made')
+
+    rc, res, fake, _ = run([LIVE_TEMPLATE, extra], registry, '--apply-descriptions-only',
+                           derived={PLAYBOOK: OLD_DESC})
+
+    assert fake.writes() == []
+    assert rc == 2
+    assert res['details']['changed'] == ['Maintain — Example (limit)']
+    assert res['details']['missing'] == ['Missing — Template']
+    assert res['details']['extra'] == ['Hand — Made']
+
+
+def test_no_drift_writes_nothing(run):
+    rc, res, fake, _ = run([LIVE_TEMPLATE], REGISTRY, '--apply-descriptions-only', derived={PLAYBOOK: OLD_DESC})
+
+    assert fake.writes() == []
+    assert rc == 0
+    assert res['drift'] is False
+    assert res['descriptions_synced'] == []
+
+
+def test_api_error_on_the_description_write_is_reported_not_swallowed(run):
+    rc, res, fake, err = run([LIVE_TEMPLATE], REGISTRY, '--apply-descriptions-only', write_status=500)
+
+    assert [r[:2] for r in fake.writes()] == [('PUT', '/templates/11')]
+    assert rc == 1
+    assert res['descriptions_synced'] == []
+    assert len(res['errors']) == 1 and res['errors'][0].startswith('description Maintain — Example: HTTP 500')
+    # the unsynced description is still drift
+    assert res['drift'] is True
+    assert res['details']['changed'] == ['Maintain — Example (description)']
+    assert 'ERROR description Maintain — Example: HTTP 500' in err
+
+
+def test_unreachable_api_on_the_description_write_is_reported(monkeypatch):
+    class DownApi:
+        def call(self, method, path, body=None):
+            raise OSError('connection refused')
+
+    updates = [{'name': 'T', 'id': 1, 'diff': {'description': ('a', 'b')}, 'want': {}}]
+    synced, errors, remaining = sync.apply_descriptions(DownApi(), updates, {'T': {'id': 1, 'description': 'a'}})
+
+    assert synced == []
+    assert errors == ['description T: HTTP None connection refused']
+    assert remaining == updates
+
+
+def test_duplicate_live_names_are_not_written(run):
+    twin = dict(LIVE_TEMPLATE, id=12)
+
+    rc, res, fake, _ = run([LIVE_TEMPLATE, twin], REGISTRY, '--apply-descriptions-only')
+
+    assert fake.writes() == []
+    assert res['details']['duplicates'] == ['Maintain — Example']
+    assert rc == 2
+
+
+def test_report_mode_is_unchanged_and_writes_nothing(run):
+    rc, res, fake, _ = run([LIVE_TEMPLATE], REGISTRY)
+
+    assert fake.writes() == []
+    assert rc == 2
+    assert res['descriptions_synced'] == []
+    assert res['details']['changed'] == ['Maintain — Example (description)']
+
+
+def test_description_body_does_not_alias_the_live_template():
+    live = copy.deepcopy(LIVE_TEMPLATE)
+    body = sync.description_body(live, NEW_DESC)
+    body['task_params']['limit'] = 'changed'
+
+    assert live == LIVE_TEMPLATE
+    assert sync.description_body(live, None)['description'] == ''
+
+
+@pytest.mark.parametrize('other', ['--apply', '--prune'])
+def test_mode_cannot_be_combined_with_apply_or_prune(run, other):
+    with pytest.raises(SystemExit) as e:
+        run([LIVE_TEMPLATE], REGISTRY, '--apply-descriptions-only', other)
+    assert e.value.code == 2

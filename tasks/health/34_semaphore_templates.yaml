@@ -1,20 +1,38 @@
 ---
 # CHECK 34 — Semaphore templates and schedules vs the git registry. Play 1 (localhost) of maintain_health.yaml, which
 # includes this file and sets the run order.
-# Checks: Live Semaphore templates and schedules against vars/configs/semaphore_templates.yaml (report only).
+# Checks: Live Semaphore templates and schedules against vars/configs/semaphore_templates.yaml (report only, except
+#         that drifted template descriptions are synced in place).
 # Reads:  _semaphore_res (set by tasks/common/semaphore_templates_sync.yaml), _prev_open_v
-# Sets:   _st_findings; the semaphore_templates row in play1_health_results; maintenance_failed on a check error
+# Sets:   _st_findings, _st_synced; the semaphore_templates row in play1_health_results; maintenance_failed on a check
+#         error
 
 # ── CHECK 34: Semaphore templates + schedules vs the git registry ─────────────
 # Templates AND their schedules are IaC (vars/configs/semaphore_templates.yaml). This alerts when the live project
 # differs — a template or schedule created or edited by hand (UI, CLI, API), one missing, or a setting that drifted —
-# i.e. whenever something bypassed the registry. (It replaced the old schedule-only CHECK 28b + schedule_baseline.yaml.) Report only; deploy_semaphore_templates.yaml -e semaphore_apply=true fixes it (never delete by default).
+# i.e. whenever something bypassed the registry. (It replaced the old schedule-only CHECK 28b + schedule_baseline.yaml.)
+# Report only; deploy_semaphore_templates.yaml -e semaphore_apply=true fixes it (never delete by default).
+# The one exception: template DESCRIPTIONS are derived from playbook headers, not stored in the registry, so every
+# header edit used to alert until template 143 ran. Those are written here (semaphore_apply_descriptions: the live
+# template with only its description replaced) and logged as "synced N description(s)" instead of alerting. Every
+# other difference is still only reported, and alerts as before.
 - name: Check Semaphore templates against the registry
   block:
-    - name: Compare live templates with the registry (report only)
+    - name: Compare live templates with the registry (report only; descriptions synced)
       ansible.builtin.include_tasks: tasks/common/semaphore_templates_sync.yaml
       vars:
         semaphore_apply: false
+        semaphore_prune: false
+        semaphore_apply_descriptions: true
+
+    - name: Collect synced Semaphore template descriptions
+      ansible.builtin.set_fact:
+        _st_synced: "{{ (_semaphore_res.stdout | from_json).descriptions_synced | default([]) }}"
+
+    - name: Log synced Semaphore template descriptions
+      ansible.builtin.debug:
+        msg: "CHECK 34: synced {{ _st_synced | length }} description(s): {{ _st_synced | join(', ') }}"
+      when: _st_synced | length > 0
 
     - name: Collect Semaphore template drift findings
       ansible.builtin.set_fact:
@@ -56,8 +74,13 @@
           {{ play1_health_results + [{
             'check_name': 'semaphore_templates',
             'status': ('check_warning' if (_st_findings | from_json) | length > 0 else 'ok'),
-            'value': ((_st_findings | from_json) | length | string ~ ' finding(s)') if (_st_findings | from_json) | length > 0 else 'in sync',
-            'detail': (_st_findings | from_json) | join('; ') | truncate(500)
+            'value': ((_st_findings | from_json) | length | string ~ ' finding(s)') if (_st_findings | from_json) | length > 0
+                     else ('synced ' ~ (_st_synced | length | string) ~ ' description(s)') if _st_synced | length > 0
+                     else 'in sync',
+            'detail': (((_st_findings | from_json)
+                        + (['synced ' ~ (_st_synced | length | string) ~ ' description(s): ' ~ _st_synced | join(', ')]
+                           if _st_synced | length > 0 else []))
+                       | join('; ') | truncate(500))
           }] }}
 
   rescue:
