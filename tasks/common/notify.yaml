@@ -85,13 +85,18 @@
           | combine({'image': {'url': discord_image}} if discord_image | default('') | length > 0 else {})
         }}
   register: _discord_result
-  # Retry until Discord accepts the post (a 429 rate limit, a 5xx, a connection error): up to 4 attempts,
-  # 5 s apart (Discord's webhook retry_after is normally a second or two). `until` must test the HTTP code the module returns (204 on a
-  # webhook post), not `is succeeded`: failed_when false makes every attempt "succeeded", so the old
-  # condition stopped after the first try and a rate-limited alert was dropped (tests/test_notify_discord_retry.py).
+  # Retry only what can pass on a later try (a 429 rate limit, a 5xx, a connection error = -1, no code): up to 4
+  # attempts, 5 s apart (Discord's webhook retry_after is normally a second or two). Any other code ends it at once:
+  # 200/204 delivered, and a permanent 4xx (401/403/404 = a revoked or wrong webhook) would fail every retry too,
+  # adding 15 s to each alert. `until` must test the HTTP code the module returns (204 on a webhook post), not
+  # `is succeeded`: failed_when false makes every attempt "succeeded", so the old condition stopped after the first
+  # try and a rate-limited alert was dropped (tests/test_notify_discord_retry.py).
   retries: 3
   delay: 5
-  until: (_discord_result.http_code | default(0) | int) in [200, 204]
+  until: >-
+    (_discord_result.http_code | default(-1) | int) >= 200
+    and (_discord_result.http_code | default(-1) | int) < 500
+    and (_discord_result.http_code | default(-1) | int) != 429
   # Send from the controller, like the Apprise tasks below — an alert about an unreachable host
   # (failed reboot, dead SSH) must not depend on reaching that host.
   delegate_to: localhost
