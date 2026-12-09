@@ -50,7 +50,7 @@
         - stack is not defined
 
     - name: Resolve scope (role injection + stack/role filtering)
-      include_tasks: tasks/common/resolve_scope.yaml
+      ansible.builtin.include_tasks: tasks/common/resolve_scope.yaml
 
     - name: Assert UNVR not targeted
       ansible.builtin.assert:
@@ -65,13 +65,13 @@
           Use verify_backups.yaml to inspect archives without restoring.
 
     - name: Assert sufficient disk space
-      include_tasks: tasks/common/assert_disk_space.yaml
+      ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml
       vars:
         assert_disk_path: "/"
         assert_disk_min_gb: "{{ backup_assert_disk_min_gb | default(2) }}"
 
     - name: Run standard pre-flight assertions
-      include_tasks: tasks/common/pre_task_assertions.yaml
+      ansible.builtin.include_tasks: tasks/common/pre_task_assertions.yaml
       vars:
         pre_assert_config_file: true
         pre_playbook: "restore_hosts.yaml"
@@ -93,7 +93,7 @@
         - not (_unraid_docker_client.stat.exists | default(false))
 
     - name: Put PiKVM in RW mode
-      raw: rw
+      ansible.builtin.raw: rw
       when:
         - inventory_hostname in groups["pikvm"]
         - not ansible_check_mode
@@ -121,7 +121,7 @@
     - block:
         # ===== PER-STACK PATH (docker_stacks — single stack or role) =====
         - name: Restore stack — {{ _restore_stack_item }}
-          include_tasks: tasks/restore/restore_single_stack.yaml
+          ansible.builtin.include_tasks: tasks/restore/restore_single_stack.yaml
           loop: "{{ _target_stacks }}"
           loop_control:
             loop_var: _restore_stack_item
@@ -133,11 +133,11 @@
           when: _restore_path == 'stack'
 
         # ===== SELECTIVE APP PATH (docker_run with restore_app) =====
-        - include_tasks: tasks/restore/restore_selective_app.yaml
+        - ansible.builtin.include_tasks: tasks/restore/restore_selective_app.yaml
           when: _restore_path == 'app'
 
         # ===== MONOLITHIC PATH (full host archive) =====
-        - include_tasks: tasks/restore/restore_monolithic.yaml
+        - ansible.builtin.include_tasks: tasks/restore/restore_monolithic.yaml
           when: _restore_path == 'monolithic'
 
       rescue:
@@ -145,7 +145,7 @@
           ansible.builtin.set_fact:
             restore_failed: true
 
-        - include_tasks: tasks/docker/docker_start.yaml
+        - ansible.builtin.include_tasks: tasks/docker/docker_start.yaml
           vars:
             _docker_ignore_errors: true  # best-effort — safety net to restart Docker in rescue block
           when: inventory_hostname in groups["docker_stacks"] | default([]) or inventory_hostname in groups["docker_run"] | default([])
@@ -163,7 +163,7 @@
           when: _restore_path == 'stack'
 
         - name: Send per-stack notification
-          include_tasks: tasks/common/notify.yaml
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
           vars:
             discord_name: "{{ backup_name }}"
             discord_operation: "Restore"
@@ -181,7 +181,7 @@
           when: _restore_path == 'stack'
 
         - name: Log per-stack restores to MariaDB
-          include_tasks: tasks/restore/log_restore.yaml
+          ansible.builtin.include_tasks: tasks/restore/log_restore.yaml
           loop: "{{ _stack_restore_results }}"
           loop_control:
             loop_var: _stack_result
@@ -200,7 +200,7 @@
 
         # ===== REPORTING (single result — app / monolithic) =====
         - name: Send notification
-          include_tasks: tasks/common/notify.yaml
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
           vars:
             discord_name: "{{ backup_name }}"
             discord_operation: "Restore"
@@ -218,7 +218,7 @@
           when: _restore_path != 'stack'
 
         - name: Log restore to MariaDB
-          include_tasks: tasks/restore/log_restore.yaml
+          ansible.builtin.include_tasks: tasks/restore/log_restore.yaml
           vars:
             log_hostname: "{{ inventory_hostname }}"
             restore_application: "{{ restore_app | default(backup_name) }}"
@@ -231,7 +231,7 @@
           when: _restore_path != 'stack'
 
         - name: Put PiKVM back in RO mode
-          raw: ro
+          ansible.builtin.raw: ro
           when:
             - inventory_hostname in groups["pikvm"]
             - not ansible_check_mode

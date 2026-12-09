@@ -30,7 +30,7 @@
       when: not ansible_check_mode
 
     - name: Deploy databases stack (dependency for DB restore)
-      include_tasks: tasks/docker/deploy_single_stack.yaml
+      ansible.builtin.include_tasks: tasks/docker/deploy_single_stack.yaml
       vars:
         _current_stack: databases
         _test_mode: true
@@ -39,7 +39,7 @@
         - _cur_stack != 'databases'
 
     - name: Reset DB passwords to match vault (restored data may differ)
-      include_tasks: tasks/db/reset_db_auth.yaml
+      ansible.builtin.include_tasks: tasks/db/reset_db_auth.yaml
       vars:
         _db_mariadb_password: "{{ vault_db_password }}"
         _db_postgres_password: "{{ vault_docker_postgres_password }}"
@@ -81,7 +81,7 @@
         - _cur_stack != 'databases'
 
     - name: Deploy {{ _cur_stack }} stack for {{ _test_app }} restore
-      include_tasks: tasks/docker/deploy_single_stack.yaml
+      ansible.builtin.include_tasks: tasks/docker/deploy_single_stack.yaml
       vars:
         _current_stack: "{{ _cur_stack }}"
         _test_mode: true
@@ -104,7 +104,7 @@
         _cur_db_names: >-
           {{ ((_app_label_raw.stdout_lines[0] | default('|||')).split('|')[1])
              .split(',') | reject('eq', '') | list }}
-        _cur_health_url:    "{{ (_app_label_raw.stdout_lines[0] | default('|||')).split('|')[2] }}"
+        _cur_health_url: "{{ (_app_label_raw.stdout_lines[0] | default('|||')).split('|')[2] }}"
         _cur_health_status: "{{ (_app_label_raw.stdout_lines[0] | default('|||')).split('|')[3] or '200' }}"
 
     - name: Load DB engine config for {{ _test_app }}
@@ -113,12 +113,12 @@
       when: _cur_db_config | default('') | length > 0
 
     - name: Stop {{ _cur_stack }} stack before restore
-      include_tasks: tasks/docker/docker_stop.yaml
+      ansible.builtin.include_tasks: tasks/docker/docker_stop.yaml
       vars:
         _docker_selective_stacks: ["{{ _cur_stack }}"]
 
     - name: Copy production DB backup to test VM staging — {{ _db_name_item }}
-      ansible.builtin.synchronize:
+      ansible.posix.synchronize:
         src: "{{ _db_archive_map[_db_name_item] }}"
         dest: "/tmp/restore_{{ _test_app }}/{{ _db_archive_map[_db_name_item] | basename }}"
         compress: false
@@ -150,7 +150,7 @@
         - _db_rsync_result is failed
 
     - name: Restore DB on test VM — {{ _db_name_item }}
-      include_tasks: tasks/db/db_restore.yaml
+      ansible.builtin.include_tasks: tasks/db/db_restore.yaml
       loop: "{{ _cur_db_names | default([]) }}"
       loop_control:
         loop_var: _db_name_item
@@ -167,24 +167,24 @@
         - not ansible_check_mode
 
     - name: Restore appdata on test VM — {{ _test_app }}
-      include_tasks: tasks/restore/restore_appdata.yaml
+      ansible.builtin.include_tasks: tasks/restore/restore_appdata.yaml
       vars:
         backup_tmp_dir: "/tmp/restore_{{ _test_app }}"
         _restore_archive_path: "{{ _stack_archive_map[_test_app] }}"
         _restore_app_name: "{{ _test_app }}"
 
     - name: Start {{ _cur_stack }} stack after restore
-      include_tasks: tasks/docker/docker_start.yaml
+      ansible.builtin.include_tasks: tasks/docker/docker_start.yaml
       vars:
         _docker_selective_stacks: ["{{ _cur_stack }}"]
 
     - name: Verify container health — {{ _test_app }}
-      include_tasks: tasks/docker/verify_docker_health.yaml
+      ansible.builtin.include_tasks: tasks/docker/verify_docker_health.yaml
       vars:
         _test_mode: true
 
     - name: Verify HTTP health — {{ _test_app }}
-      include_tasks: tasks/docker/verify_app_http.yaml
+      ansible.builtin.include_tasks: tasks/docker/verify_app_http.yaml
       vars:
         _health_check_urls:
           - name: "{{ _test_app }}"
@@ -216,7 +216,7 @@
              'detail': (ansible_failed_result.msg | default('check Semaphore logs')) ~ ((' | ' + (ansible_failed_result.stdout | default('') | trim)) if ansible_failed_result.stdout | default('') | trim | length > 0 else '')}] }}
 
     - name: Restart stack after failure (best effort) — {{ _test_app }}
-      include_tasks: tasks/docker/docker_start.yaml
+      ansible.builtin.include_tasks: tasks/docker/docker_start.yaml
       vars:
         _docker_selective_stacks: ["{{ _cur_stack }}"]
         _docker_ignore_errors: true
