@@ -60,7 +60,11 @@ ansible-playbook backup_hosts.yaml -i inventory.yaml \
 3. Add an `ansible.builtin.include_tasks: tasks/health/<nn>_<name>.yaml` line to `maintain_health.yaml`
    at the right point in its play (the order of the includes is the run order). Put nothing else on the
    include: no `when`, tags or vars, so the block decides everything
-4. Add any new thresholds to `vars/configs/health.yaml`
+4. Add any new thresholds to `vars/configs/health.yaml`. It reaches every play through `group_vars/all/`,
+   so a group or host can override a threshold in `group_vars/<group>.yaml` or inventory vars. Never list
+   `health.yaml` in a play's `vars_files`: vars_files outrank those overrides. A play whose `hosts:` is
+   templated from `health_check_groups` lists only `vars/configs/health_groups.yaml`, which holds nothing
+   else
 
 ## Restore / Verify Playbooks
 
