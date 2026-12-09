@@ -128,23 +128,9 @@
         label: "{{ item.key }}"
       no_log: true
 
-    - name: Ensure User Scripts entry directory exists
-      become: true
-      ansible.builtin.file:
-        path: "/boot/config/plugins/user.scripts/scripts/{{ user_scripts_name }}"
-        state: directory
-        mode: "0700"
-
-    # Matches the file layout/permissions of existing User Scripts entries (e.g.
-    # "Fix RealIP") exactly: 0600, not executable — the plugin's startCustom.php
-    # bash-execs the content itself rather than relying on the execute bit.
-    - name: Set User Scripts display name
-      become: true
-      ansible.builtin.copy:
-        content: "{{ user_scripts_name }}"
-        dest: "/boot/config/plugins/user.scripts/scripts/{{ user_scripts_name }}/name"
-        mode: "0600"
-
+    # The entry itself (directory, display name, script; 0600 like hand-made entries, no
+    # schedule): tasks/host/unraid_user_script.yaml.
+    #
     # User Scripts overwrites log.txt fresh on every run, so it can only ever show
     # the latest invocation. The persistent, size-capped log fast_check.py writes
     # under each platform's state dir lives inside the metube container, which
@@ -155,10 +141,11 @@
     # fast_check.py's LOG_MAX_BYTES comment for the line-rate math) — well
     # within a single un-rotated log file, so this window is always backed by
     # real data.
-    - name: Deploy User Scripts wrapper
-      become: true
-      ansible.builtin.copy:
-        content: |
+    - name: Register the fast-check User Scripts entry
+      ansible.builtin.include_tasks: tasks/host/unraid_user_script.yaml
+      vars:
+        _user_script_name: "{{ user_scripts_name }}"
+        _user_script_content: |
           #!/bin/bash
           {% for platform, cfg in fast_check_platforms.items() %}
           docker exec metube python3 /configs/scripts/fast_check.py --platform {{ platform }}
@@ -170,8 +157,6 @@
           echo "--- recent history ({{ platform }}, last 2000 lines) ---"
           docker exec metube tail -n 2000 /configs/{{ cfg.state_dir_name }}/fast_check.log
           {% endfor %}
-        dest: "/boot/config/plugins/user.scripts/scripts/{{ user_scripts_name }}/script"
-        mode: "0600"
 
     # --- Second User Scripts entry: keep yt-dlp current -----------------------
     # The metube container runs non-root (PUID/PGID 99:100), and metube's
@@ -185,24 +170,11 @@
     # 30 4 * * *) after the first run. Twitch's init-fragment issue
     # (yt-dlp #10878) is handled separately by --downloader "m3u8:ffmpeg" in
     # templates/metube.conf.j2, not by this.
-    - name: Ensure yt-dlp updater User Scripts entry directory exists
-      become: true
-      ansible.builtin.file:
-        path: "/boot/config/plugins/user.scripts/scripts/{{ ytdlp_update_scripts_name }}"
-        state: directory
-        mode: "0700"
-
-    - name: Set yt-dlp updater display name
-      become: true
-      ansible.builtin.copy:
-        content: "{{ ytdlp_update_scripts_name }}"
-        dest: "/boot/config/plugins/user.scripts/scripts/{{ ytdlp_update_scripts_name }}/name"
-        mode: "0600"
-
-    - name: Deploy yt-dlp updater script
-      become: true
-      ansible.builtin.copy:
-        content: |
+    - name: Register the yt-dlp updater User Scripts entry
+      ansible.builtin.include_tasks: tasks/host/unraid_user_script.yaml
+      vars:
+        _user_script_name: "{{ ytdlp_update_scripts_name }}"
+        _user_script_content: |
           #!/bin/bash
           # Refresh yt-dlp inside the metube container. metube's built-in nightly
           # self-update is disabled for non-root containers, and yt-dlp lives in
@@ -212,8 +184,6 @@
           docker exec -u 0 metube python3 -m pip install --root-user-action=ignore \
             -U --pre "yt-dlp[default,curl-cffi,deno]"
           echo "yt-dlp now: $(docker exec metube yt-dlp --version)"
-        dest: "/boot/config/plugins/user.scripts/scripts/{{ ytdlp_update_scripts_name }}/script"
-        mode: "0600"
 
 # ═══════════════════════════════════════════════════════════════════
 # Monitoring — register / clean up in Beszel + Dozzle (best effort, see tasks/monitoring/monitoring_hook.yaml)
