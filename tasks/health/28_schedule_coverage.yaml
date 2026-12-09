@@ -2,7 +2,7 @@
 # CHECK 28 — Semaphore schedule coverage. Play 1 (localhost) of maintain_health.yaml, which includes this file and sets
 # the run order.
 # Checks: Every Semaphore template has an active schedule unless its playbook is marked exempt.
-# Reads:  project_id, schedule_exempt_marker, schedule_exempt_pattern, the playbooks' headers, _prev_open_v
+# Reads:  project_id, schedule_exempt_marker, schedule_exempt_pattern, the playbooks' headers, _prev_health
 # Sets:   _scheduled_ids, _missing_schedules; the schedule_coverage row in play1_health_results; maintenance_failed on a
 #         check error
 
@@ -70,25 +70,6 @@
       ansible.builtin.debug:
         msg: "Templates: {{ (_sched_templates.content | from_json) | length }} | Scheduled: {{ _scheduled_ids | length }} | Missing: {{ _missing_schedules | length }}"
 
-    - name: Send alert for missing schedules
-      ansible.builtin.include_tasks: tasks/common/notify.yaml
-      when:
-        - _missing_schedules | length > 0
-        - (controller_fqdn ~ '|schedule_coverage|' ~ (_missing_schedules | length | string) ~ ' missing') not in (_prev_open_v | default([]))
-      vars:
-        discord_name: "Semaphore"
-        discord_operation: "Schedule Coverage"
-        discord_status: "warning"
-        discord_detail: "{{ _missing_schedules | length }} template(s) missing active schedule"
-        discord_color: "{{ discord_color_warning }}"
-        discord_author: "{{ controller_fqdn }}"
-        discord_fields:
-          - name: "Missing"
-            value: "{{ _missing_schedules | map(attribute='name') | join(', ') }}"
-        discord_footer:
-          text: "Health Check"
-        discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
-
     - name: Record schedule coverage result
       ansible.builtin.set_fact:
         play1_health_results: >-
@@ -98,6 +79,29 @@
             'value': (_missing_schedules | length | string + ' missing') if _missing_schedules | length > 0 else 'all covered',
             'detail': _missing_schedules | map(attribute='name') | join(', ') if _missing_schedules | length > 0 else ''
           }] }}
+
+    # Alert on change by template (filter_plugins/health.py): a template that was covered last run re-alerts
+    - name: Send alert for missing schedules
+      ansible.builtin.include_tasks: tasks/common/notify.yaml
+      when:
+        - _missing_schedules | length > 0
+        - _hc.action == 'alert'
+      vars:
+        _hc: "{{ [play1_health_results | last] | health_alert_plan(_prev_health | default([]), controller_fqdn) | first }}"
+        discord_name: "Semaphore"
+        discord_operation: "Schedule Coverage"
+        discord_status: "warning"
+        discord_detail: >-
+          {{ _missing_schedules | length }} template(s) missing active schedule{{
+             (' — new: ' ~ _hc.new_items | join(', ')) | truncate(500, true) if _hc.new_items else '' }}
+        discord_color: "{{ discord_color_warning }}"
+        discord_author: "{{ controller_fqdn }}"
+        discord_fields:
+          - name: "Missing"
+            value: "{{ _missing_schedules | map(attribute='name') | join(', ') }}"
+        discord_footer:
+          text: "Health Check"
+        discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
 
   rescue:
     - name: Set maintenance failed (schedule coverage error)

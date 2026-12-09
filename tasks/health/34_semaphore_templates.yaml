@@ -3,7 +3,7 @@
 # includes this file and sets the run order.
 # Checks: Live Semaphore templates and schedules against vars/configs/semaphore_templates.yaml (report only, except
 #         that drifted template descriptions are synced in place).
-# Reads:  _semaphore_res (set by tasks/common/semaphore_templates_sync.yaml), _prev_open_v
+# Reads:  _semaphore_res (set by tasks/common/semaphore_templates_sync.yaml), _prev_health
 # Sets:   _st_findings, _st_synced; the semaphore_templates row in play1_health_results; maintenance_failed on a check
 #         error
 
@@ -49,25 +49,6 @@
           {%- if r.details.problems -%}{%- set _ = out.append('Registry problems: ' ~ r.details.problems | join('; ')) -%}{%- endif -%}
           {{ out | to_json }}
 
-    - name: Send alert for Semaphore template drift
-      ansible.builtin.include_tasks: tasks/common/notify.yaml
-      when:
-        - (_st_findings | from_json) | length > 0
-        - (controller_fqdn ~ '|semaphore_templates|' ~ ((_st_findings | from_json) | length | string) ~ ' finding(s)') not in (_prev_open_v | default([]))
-      vars:
-        discord_name: "Semaphore"
-        discord_operation: "Template Drift"
-        discord_status: "warning"
-        discord_detail: "{{ (_st_findings | from_json) | length }} finding(s) — live templates differ from the git registry"
-        discord_color: "{{ discord_color_warning }}"
-        discord_author: "{{ controller_fqdn }}"
-        discord_fields:
-          - name: "Findings"
-            value: "{{ (_st_findings | from_json) | join('\n') | truncate(1000) }}"
-        discord_footer:
-          text: "Health Check"
-        discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
-
     - name: Record Semaphore template drift result
       ansible.builtin.set_fact:
         play1_health_results: >-
@@ -82,6 +63,31 @@
                            if _st_synced | length > 0 else []))
                        | join('; ') | truncate(500))
           }] }}
+
+    # Alert on change by item (filter_plugins/health.py): each template or schedule a finding names is an item, so
+    # a second drifting template re-alerts although it adds no finding line. Items are read from the detail above
+    # (cut at 500 characters), so a new item past the cut is only seen once the list before it shrinks.
+    - name: Send alert for Semaphore template drift
+      ansible.builtin.include_tasks: tasks/common/notify.yaml
+      when:
+        - (_st_findings | from_json) | length > 0
+        - _hc.action == 'alert'
+      vars:
+        _hc: "{{ [play1_health_results | last] | health_alert_plan(_prev_health | default([]), controller_fqdn) | first }}"
+        discord_name: "Semaphore"
+        discord_operation: "Template Drift"
+        discord_status: "warning"
+        discord_detail: >-
+          {{ (_st_findings | from_json) | length }} finding(s) — live templates differ from the git registry{{
+             (' — new: ' ~ _hc.new_items | join(', ')) | truncate(500, true) if _hc.new_items else '' }}
+        discord_color: "{{ discord_color_warning }}"
+        discord_author: "{{ controller_fqdn }}"
+        discord_fields:
+          - name: "Findings"
+            value: "{{ (_st_findings | from_json) | join('\n') | truncate(1000) }}"
+        discord_footer:
+          text: "Health Check"
+        discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
 
   rescue:
     - name: Set maintenance failed (Semaphore template drift check error)

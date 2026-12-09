@@ -3,7 +3,7 @@
 # order.
 # Checks: UniFi device state and firmware via the Network API; logs device metrics to unifi_devices. Skipped without
 #         vault_unifi_network_api_key.
-# Reads:  vault_unifi_network_api_key, health_unifi_network_url, skip_db, _prev_open_v
+# Reads:  vault_unifi_network_api_key, health_unifi_network_url, skip_db, _prev_health
 # Sets:   _unifi_all_devices, _unifi_disconnected, _unifi_upgradable, _unifi_loggable_devices, _unifi_device_args; the
 #         unifi_device_health row in play1_health_results; maintenance_failed on a check error
 
@@ -46,25 +46,6 @@
              | map(attribute='name')
              | list }}
 
-    - name: Send alert for disconnected UniFi devices
-      ansible.builtin.include_tasks: tasks/common/notify.yaml
-      when:
-        - _unifi_disconnected | length > 0
-        - (controller_fqdn ~ '|unifi_device_health|' ~ (_unifi_disconnected | length | string) ~ ' disconnected') not in (_prev_open_v | default([]))
-      vars:
-        discord_name: "Semaphore"
-        discord_operation: "UniFi Device Health"
-        discord_status: "failed"
-        discord_detail: "{{ _unifi_disconnected | length }} device(s) disconnected"
-        discord_color: "{{ discord_color_failure }}"
-        discord_author: "{{ controller_fqdn }}"
-        discord_fields:
-          - name: "Disconnected"
-            value: "{{ _unifi_disconnected | join(', ') }}"
-        discord_footer:
-          text: "Health Check"
-        discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
-
     - name: Record UniFi device health result
       ansible.builtin.set_fact:
         play1_health_results: >-
@@ -81,6 +62,30 @@
                        else (_unifi_upgradable | join(', ')
                              if _unifi_upgradable | length > 0 else ''))
           }] }}
+
+    # Alert on change by device (filter_plugins/health.py): a device that was connected last run re-alerts. Only
+    # disconnects alert; upgradable devices reach Needs Attention only, as before.
+    - name: Send alert for disconnected UniFi devices
+      ansible.builtin.include_tasks: tasks/common/notify.yaml
+      when:
+        - _unifi_disconnected | length > 0
+        - _hc.action == 'alert'
+      vars:
+        _hc: "{{ [play1_health_results | last] | health_alert_plan(_prev_health | default([]), controller_fqdn) | first }}"
+        discord_name: "Semaphore"
+        discord_operation: "UniFi Device Health"
+        discord_status: "failed"
+        discord_detail: >-
+          {{ _unifi_disconnected | length }} device(s) disconnected{{
+             (' — new: ' ~ _hc.new_items | join(', ')) | truncate(500, true) if _hc.new_items else '' }}
+        discord_color: "{{ discord_color_failure }}"
+        discord_author: "{{ controller_fqdn }}"
+        discord_fields:
+          - name: "Disconnected"
+            value: "{{ _unifi_disconnected | join(', ') }}"
+        discord_footer:
+          text: "Health Check"
+        discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
 
     # device_mac is NOT NULL and part of unifi_devices' own unique key
     # (device_name, device_mac, log_date). A multi-VALUES INSERT fails in

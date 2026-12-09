@@ -1,7 +1,7 @@
 ---
 # CHECK 2 — Stale backups. Play 1 (localhost) of maintain_health.yaml, which includes this file and sets the run order.
 # Checks: Hosts (in estate_hosts) with no backup row in health_backup_stale_days.
-# Reads:  health_backup_stale_days, estate_hosts (setup_attention.yaml), _prev_open_v
+# Reads:  health_backup_stale_days, estate_hosts (setup_attention.yaml), _prev_health
 # Sets:   stale_backup_lines; the stale_backup row in play1_health_results; maintenance_failed on a check error
 
 # ── CHECK 2: Stale backups ─────────────────────────────────────────────────
@@ -38,25 +38,6 @@
       ansible.builtin.set_fact:
         stale_backup_lines: "{{ _stale_backup_result.query_result[0] | map(attribute='line') | list }}"
 
-    - name: Send alert for stale backups
-      ansible.builtin.include_tasks: tasks/common/notify.yaml
-      when:
-        - stale_backup_lines | length > 0
-        - (controller_fqdn ~ '|stale_backup|' ~ (stale_backup_lines | length | string) ~ ' stale') not in (_prev_open_v | default([]))
-      vars:
-        discord_name: "Semaphore"
-        discord_operation: "Backup Check"
-        discord_status: "warning"
-        discord_detail: "{{ stale_backup_lines | length }} host(s) stale over {{ health_backup_stale_days }} days"
-        discord_color: "{{ discord_color_warning }}"
-        discord_author: "{{ controller_fqdn }}"
-        discord_fields:
-          - name: "Host — last backup"
-            value: "{{ stale_backup_lines | join('\n') }}"
-        discord_footer:
-          text: "ansible_logging backup check"
-        discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
-
     - name: Record stale backup check result
       ansible.builtin.set_fact:
         play1_health_results: >-
@@ -66,6 +47,29 @@
             'value': (stale_backup_lines | length | string + ' stale'),
             'detail': (stale_backup_lines | join(' | ') if stale_backup_lines | length > 0 else 'all hosts current')
           }] }}
+
+    # Alert on change by host (filter_plugins/health.py): a host that was not stale last run re-alerts
+    - name: Send alert for stale backups
+      ansible.builtin.include_tasks: tasks/common/notify.yaml
+      when:
+        - stale_backup_lines | length > 0
+        - _hc.action == 'alert'
+      vars:
+        _hc: "{{ [play1_health_results | last] | health_alert_plan(_prev_health | default([]), controller_fqdn) | first }}"
+        discord_name: "Semaphore"
+        discord_operation: "Backup Check"
+        discord_status: "warning"
+        discord_detail: >-
+          {{ stale_backup_lines | length }} host(s) stale over {{ health_backup_stale_days }} days{{
+             (' — new: ' ~ _hc.new_items | join(', ')) | truncate(500, true) if _hc.new_items else '' }}
+        discord_color: "{{ discord_color_warning }}"
+        discord_author: "{{ controller_fqdn }}"
+        discord_fields:
+          - name: "Host — last backup"
+            value: "{{ stale_backup_lines | join('\n') }}"
+        discord_footer:
+          text: "ansible_logging backup check"
+        discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
 
   rescue:
     - name: Set maintenance failed (stale backup check error)
