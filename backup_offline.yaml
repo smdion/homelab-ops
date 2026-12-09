@@ -6,6 +6,13 @@
 # into a subfolder, unmounts, shuts down Synology, verifies shutdown.
 # Sends notification + logs to MariaDB.
 #
+# Retention (owner decision 2026-12-09, values in vars/configs/synology.yaml):
+#   - local Backup share: files older than synology_cleanup_age are deleted, but the newest synology_keep_newest
+#     copies of each backup are always kept;
+#   - offline copy: deletions are not mirrored. rsync moves what it deletes or overwrites into
+#     <share root>/deleted/<date>/<share>/, pruned after synology_deleted_retention_days;
+#   - a share whose source is empty or under synology_sync_min_ratio of the offline file count is not synced.
+#
 # Required extra vars:
 #   hosts_variable  — inventory group to target (pre-filled by Semaphore environment)
 #
@@ -71,6 +78,15 @@
             state: directory
             recurse: true
 
+        # Retention: age limit, but never below the newest synology_keep_newest copies of each backup
+        # (filter_plugins/backup.py backup_prune_candidates; owner decision 2026-12-09)
+        - name: Find all backup files (ranks each backup by age)
+          become: true
+          ansible.builtin.find:
+            paths: "{{ synology_backup_path }}"
+            recurse: true
+          register: _all_backup_files
+
         - name: Find all files older than {{ synology_cleanup_age }}
           become: true
           ansible.builtin.find:
@@ -79,12 +95,20 @@
             recurse: true
           register: _old_files
 
-        - name: Remove files older than {{ synology_cleanup_age }}
+        - name: Select old files to delete, keeping the newest copies of each backup — keep {{ synology_keep_newest | default(4) }}
+          ansible.builtin.set_fact:
+            _prune_files: >-
+              {{ _old_files.files
+                 | backup_prune_candidates(_all_backup_files.files, synology_keep_newest | default(4)) }}
+
+        - name: Remove old files except the newest copies — older than {{ synology_cleanup_age }}
           become: true
           ansible.builtin.file:
             path: "{{ item.path }}"
             state: absent
-          loop: "{{ _old_files.files }}"
+          loop: "{{ _prune_files }}"
+          loop_control:
+            label: "{{ item.path }}"
 
         - name: Wait for boot
           ansible.builtin.wait_for:
@@ -143,10 +167,28 @@
             _mount_point: "{{ _mount_point_raw.stdout | trim }}"
 
         # === Rsync each share as subfolder ===
+        # Guard first: a share whose source has no files, or far fewer than the offline copy, is not synced
+        # (exit 3, reported as a failed share). Then rsync without losing anything on the offline side:
+        # files the sync deletes or overwrites move to <mount>/deleted/<date>/<share>/ (--backup-dir),
+        # pruned after synology_deleted_retention_days by the next task.
         - name: Rsync share to Synology  # noqa: command-instead-of-module local rsync into the NFS mount; synchronize is for host-to-host
           become: true
           ansible.builtin.shell: |
-            rsync -a --stats {% for e in backup_definitions.exclude | default([]) if e.startswith(item ~ '/') %}--exclude='/{{ e[(item | length) + 1:] }}/' {% endfor %}{{ backup_definitions.src_base_path }}{{ item }}/ "{{ _mount_point }}/{{ item }}/" --delete-after 2>&1
+            src="{{ backup_definitions.src_base_path }}{{ item }}/"
+            dest="{{ _mount_point }}/{{ item }}/"
+            src_n=$(find "$src" -type f 2>/dev/null | wc -l)
+            dest_n=0
+            if [ -d "$dest" ]; then dest_n=$(find "$dest" -type f | wc -l); fi
+            echo "files: source=$src_n offline=$dest_n"
+            if [ "$src_n" -eq 0 ]; then
+              echo "GUARD: source $src has no files (offline copy has $dest_n); not syncing {{ item }}"
+              exit 3
+            fi
+            if [ "$dest_n" -gt 0 ] && [ $((src_n * 100)) -lt $((dest_n * {{ ((synology_sync_min_ratio | default(0.5) | float) * 100) | int }})) ]; then
+              echo "GUARD: source has $src_n files, under {{ synology_sync_min_ratio | default(0.5) }} x the $dest_n on the offline copy; not syncing {{ item }}"
+              exit 3
+            fi
+            rsync -a --stats {% for e in backup_definitions.exclude | default([]) if e.startswith(item ~ '/') %}--exclude='/{{ e[(item | length) + 1:] }}/' {% endfor %}"$src" "$dest" --delete-after --backup --backup-dir="{{ _mount_point }}/deleted/{{ ansible_facts.date_time.date }}/{{ item }}" 2>&1
           loop: "{{ backup_definitions.shares }}"
           register: _rsync_results
           ignore_errors: true  # best-effort — individual share sync may fail; others continue
@@ -156,6 +198,26 @@
         - name: Collect sync results
           ansible.builtin.set_fact:
             _sync_results: "{{ _rsync_results.results }}"
+
+        - name: Prune the offline deleted/ area — days kept {{ synology_deleted_retention_days | default(90) }}
+          become: true
+          ansible.builtin.shell: |
+            base="{{ _mount_point }}/deleted"
+            [ -d "$base" ] || exit 0
+            cutoff=$(date -d "-{{ synology_deleted_retention_days | default(90) | int }} days" +%Y-%m-%d)
+            for d in "$base"/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]; do
+              [ -d "$d" ] || continue
+              name=$(basename "$d")
+              if [[ "$name" < "$cutoff" ]]; then
+                echo "removing $d"
+                rm -rf -- "$d"
+              fi
+            done
+          args:
+            executable: /bin/bash
+          register: _deleted_prune
+          changed_when: "'removing' in _deleted_prune.stdout"
+          when: not ansible_check_mode
 
         - name: Flush writes to disk
           ansible.builtin.command: sync
@@ -217,7 +279,16 @@
           retries: 12
           delay: 10
           changed_when: false
-          failed_when: _shutdown_ping.rc == 0
+          # Not a task failure here: that would skip the rest of always: (notifications, DB logging).
+          # Recorded below and failed at the end of the play instead.
+          failed_when: false
+          when:
+            - not ansible_check_mode
+            - not (synology_skip_shutdown | default(false) | bool)
+
+        - name: Record Synology shutdown result
+          ansible.builtin.set_fact:
+            _synology_still_up: "{{ _shutdown_ping.rc | default(1) == 0 }}"
           when:
             - not ansible_check_mode
             - not (synology_skip_shutdown | default(false) | bool)
@@ -253,7 +324,9 @@
             discord_fields:
               - name: "{{ '❌ ' if _sync_result.rc != 0 else '✅ ' }}{{ _sync_result.item }}"
                 value: >-
-                  {{ 'FAILED' if _sync_result.rc != 0 else
+                  {{ ('SKIPPED (guard: source empty or far smaller than the offline copy)'
+                      if 'GUARD:' in (_sync_result.stdout | default('')) else 'FAILED')
+                     if _sync_result.rc != 0 else
                      (((_sync_result.stdout | default('') |
                         regex_search('Total transferred file size: ([\d,]+)', '\1') |
                         default(['0'], true) | first | replace(',', '')) | float
@@ -302,7 +375,23 @@
             log_file_size: "0"
             log_backup_level: "offline"
 
+        - name: Send notification for failed Synology shutdown
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
+          when: _synology_still_up | default(false) | bool
+          vars:
+            discord_name: "{{ backup_name }}"
+            discord_operation: "Shutdown"
+            discord_status: "failed"
+            discord_detail: "Synology still responding after the shutdown request (HA entity {{ vault_ha_shutdown_button }})"
+            discord_color: "{{ discord_color_failure }}"
+            discord_url: "{{ backup_url }}"
+
         - name: Fail play if sync failed
           ansible.builtin.fail:
             msg: "Offline sync failed — see notification for details"
           when: sync_failed
+
+        - name: Fail play if the Synology did not shut down
+          ansible.builtin.fail:
+            msg: "Synology still responding after the shutdown request — check HA entity {{ vault_ha_shutdown_button }}"
+          when: _synology_still_up | default(false) | bool
