@@ -2,6 +2,12 @@
 # Restore a single database from backup.
 # When _db_target_name differs from _db_name, creates the target DB first (verify flow).
 #
+# Failure handling: bash with pipefail; psql runs with ON_ERROR_STOP=1 inside --single-transaction, so one SQL
+# error aborts (and rolls back) the restore and fails the task. psql output goes to a log file whose tail is
+# printed: the last lines on success, the error on failure, without a pipe masking the exit code.
+# The decompressed dump is plaintext: it is written with umask 077 to a mktemp file on the host and copied to a
+# unique path in the container, and both copies are removed by an EXIT trap whether the restore worked or not.
+#
 # Expects:
 #   _db_name, _db_container, _db_username, _db_password (default ''),
 #   _db_source_file, _db_is_postgres, _db_is_mariadb
@@ -12,47 +18,73 @@
 - block:
     - name: "Restore database — {{ _db_target_name | default(_db_name) }}"
       ansible.builtin.shell: |
-        set -ex
+        set -ex -o pipefail
+        umask 077
         {{ _gz_detect }}
+        src={{ _db_source_file | quote }}
         # Auto-detect compression from magic bytes (1f 8b = gzip), not extension
-        if head -c2 "{{ _db_source_file }}" | od -An -tx1 | grep -q '1f 8b'; then
+        # (no grep -q here: with pipefail an early-exiting reader could fail the pipe on SIGPIPE)
+        magic=$(head -c2 "$src" | od -An -tx1 | tr -d ' \n')
+        if [ "$magic" = "1f8b" ]; then
           _decompress="$_gz -dc"
         else
           _decompress="cat"
         fi
-        echo "[db_restore] source={{ _db_source_file }} decompress=$_decompress"
+        echo "[db_restore] source=$src decompress=$_decompress"
+        host_sql=$(mktemp /tmp/_db_restore.XXXXXXXX)
+        ctr_sql="/tmp/$(basename "$host_sql").sql"
+        log=$(mktemp /tmp/_db_restore_log.XXXXXXXX)
+        cleanup() {
+          rm -f "$host_sql" "$log"
+          docker exec {{ _db_container }} rm -f "$ctr_sql" >/dev/null 2>&1 || true
+        }
+        trap cleanup EXIT
         {% set target = _db_target_name | default(_db_name) %}
         {% if _db_is_postgres | default(false) | bool %}
         echo "[db_restore] Terminating stale connections to '{{ target }}'..."
         docker exec {{ _db_container }} psql -U {{ _db_username }} -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='{{ target }}' AND pid <> pg_backend_pid();" postgres || true
         echo "[db_restore] Ensuring database '{{ target }}' exists..."
-        docker exec {{ _db_container }} psql -U {{ _db_username }} -tc "SELECT 1 FROM pg_database WHERE datname='{{ target }}'" postgres | grep -q 1 \
-          || docker exec {{ _db_container }} psql -U {{ _db_username }} -c 'CREATE DATABASE "{{ target }}";' postgres
-        echo "[db_restore] Decompressing to /tmp/_db_restore_{{ target }}.sql..."
-        $_decompress {{ _db_source_file }} > /tmp/_db_restore_{{ target }}.sql
-        ls -lh /tmp/_db_restore_{{ target }}.sql
-        echo "[db_restore] Copying SQL into container..."
-        docker cp /tmp/_db_restore_{{ target }}.sql {{ _db_container }}:/tmp/_db_restore.sql
-        echo "[db_restore] Running psql -f (this may take a few minutes for large databases)..."
-        docker exec {{ _db_container }} psql -U {{ _db_username }} --single-transaction -f /tmp/_db_restore.sql "{{ target }}" 2>&1 | tail -5
-        echo "[db_restore] psql complete, cleaning up..."
-        docker exec {{ _db_container }} rm -f /tmp/_db_restore.sql
-        rm -f /tmp/_db_restore_{{ target }}.sql
+        exists=$(docker exec {{ _db_container }} psql -U {{ _db_username }} -tAc "SELECT 1 FROM pg_database WHERE datname='{{ target }}'" postgres)
+        if [ "$exists" != "1" ]; then
+          docker exec {{ _db_container }} psql -U {{ _db_username }} -c 'CREATE DATABASE "{{ target }}";' postgres
+        fi
         {% elif _db_is_mariadb | default(false) | bool %}
         echo "[db_restore] Ensuring database '{{ target }}' exists..."
         docker exec -e MYSQL_PWD="$DB_PASSWORD" {{ _db_container }} mysql -u {{ _db_username }} -e "CREATE DATABASE IF NOT EXISTS \`{{ target }}\`;"
-        echo "[db_restore] Decompressing to /tmp/_db_restore_{{ target }}.sql..."
-        $_decompress {{ _db_source_file }} > /tmp/_db_restore_{{ target }}.sql
-        ls -lh /tmp/_db_restore_{{ target }}.sql
+        {% else %}
+        echo "[db_restore] neither _db_is_postgres nor _db_is_mariadb is set for {{ target }}" >&2
+        exit 1
+        {% endif %}
+        echo "[db_restore] Decompressing to $host_sql..."
+        $_decompress "$src" > "$host_sql"
+        ls -lh "$host_sql"
         echo "[db_restore] Copying SQL into container..."
-        docker cp /tmp/_db_restore_{{ target }}.sql {{ _db_container }}:/tmp/_db_restore.sql
+        docker cp "$host_sql" {{ _db_container }}:"$ctr_sql"
+        # the copy keeps mode 0600: hand it to the user docker exec runs as (best effort, a read failure still fails below)
+        ctr_uid=$(docker exec {{ _db_container }} id -u) || ctr_uid=0
+        docker exec -u 0 {{ _db_container }} chown "$ctr_uid" "$ctr_sql" || true
+        {% if _db_is_postgres | default(false) | bool %}
+        echo "[db_restore] Running psql -f (this may take a few minutes for large databases)..."
+        if ! docker exec {{ _db_container }} psql -v ON_ERROR_STOP=1 -U {{ _db_username }} --single-transaction -f "$ctr_sql" "{{ target }}" > "$log" 2>&1; then
+          echo "[db_restore] psql FAILED (the transaction was rolled back); last 50 lines:" >&2
+          tail -n 50 "$log" >&2
+          exit 1
+        fi
+        tail -n 5 "$log"
+        echo "[db_restore] psql complete"
+        {% else %}
         echo "[db_restore] Running mysql import (this may take a few minutes for large databases)..."
-        docker exec -e MYSQL_PWD="$DB_PASSWORD" {{ _db_container }} sh -c '{ echo "SET autocommit=0; SET foreign_key_checks=0; SET unique_checks=0;"; cat /tmp/_db_restore.sql; echo "COMMIT; SET foreign_key_checks=1; SET unique_checks=1;"; } | mysql -u {{ _db_username }} {{ target }}'
-        echo "[db_restore] mysql complete, cleaning up..."
-        docker exec {{ _db_container }} rm -f /tmp/_db_restore.sql
-        rm -f /tmp/_db_restore_{{ target }}.sql
+        if ! docker exec -e MYSQL_PWD="$DB_PASSWORD" {{ _db_container }} sh -c 'test -r "$1" || { echo "cannot read $1" >&2; exit 1; }; { echo "SET autocommit=0; SET foreign_key_checks=0; SET unique_checks=0;"; cat "$1"; echo "COMMIT; SET foreign_key_checks=1; SET unique_checks=1;"; } | mysql -u {{ _db_username }} {{ target }}' sh "$ctr_sql" > "$log" 2>&1; then
+          echo "[db_restore] mysql import FAILED; last 50 lines:" >&2
+          tail -n 50 "$log" >&2
+          exit 1
+        fi
+        tail -n 5 "$log"
+        echo "[db_restore] mysql complete"
         {% endif %}
         echo "[db_restore] Done."
+      args:
+        executable: /bin/bash
       environment:
         DB_PASSWORD: "{{ _db_password | default('') }}"
       register: _db_restore_result

@@ -2,22 +2,51 @@
 # Dump a single database from a Docker container.
 # PostgreSQL/MariaDB: SQL dump piped through gzip.
 #
+# The dump is written to <dest>.partial and only moved into place once it is known good:
+#   - bash with pipefail, so a failing pg_dump / mysqldump (or docker exec) fails the task
+#     instead of leaving a 20-byte gzip of nothing (dash has no pipefail);
+#   - gzip -t on the result;
+#   - at least _db_dump_min_bytes (default 100) of SQL once decompressed. A failed dump writes 0 bytes,
+#     while the smallest real dump (an empty database) is still several hundred bytes: pg_dump and
+#     mysqldump both write a comment header and SET statements before any table.
+# A previous good file at <dest> is never replaced by a failed dump.
+#
 # Expects:
 #   _db_name, _db_container, _db_username, _db_password (default ''),
 #   _db_dest_file, _db_is_postgres, _db_is_mariadb
 # Optional:
 #   _db_delegate_host — target host (default: inventory_hostname)
+#   _db_dump_min_bytes — smallest accepted uncompressed dump size (default 100)
 # Registers: _db_dump_result
 
 - block:
     - name: "Dump database — {{ _db_name }}"
       ansible.builtin.shell: |
+        set -eo pipefail
         {{ _gz_detect }}
+        dest={{ _db_dest_file | quote }}
+        tmp="$dest.partial"
+        rm -f "$tmp"
+        trap 'rm -f "$tmp"' EXIT
         {% if _db_is_postgres | default(false) | bool %}
-        docker exec {{ _db_container }} pg_dump {{ _db_name }} --clean --if-exists --username={{ _db_username }} | $_gz -1 > {{ _db_dest_file }}
+        docker exec {{ _db_container }} pg_dump {{ _db_name }} --clean --if-exists --username={{ _db_username }} | $_gz -1 > "$tmp"
         {% elif _db_is_mariadb | default(false) | bool %}
-        docker exec -e MYSQL_PWD="$DB_PASSWORD" {{ _db_container }} mysqldump --opt --single-transaction --quick --user {{ _db_username }} {{ _db_name }} | $_gz -1 > {{ _db_dest_file }}
+        docker exec -e MYSQL_PWD="$DB_PASSWORD" {{ _db_container }} mysqldump --opt --single-transaction --quick --user {{ _db_username }} {{ _db_name }} | $_gz -1 > "$tmp"
+        {% else %}
+        echo "db_dump: neither _db_is_postgres nor _db_is_mariadb is set for {{ _db_name }}" >&2
+        exit 1
         {% endif %}
+        $_gz -t "$tmp"
+        # head stops reading early, so the decompressor may die of SIGPIPE: that is not an error here
+        size=$( { $_gz -dc "$tmp" || true; } | head -c {{ _db_dump_min_bytes | default(100) | int }} | wc -c)
+        if [ "$size" -lt {{ _db_dump_min_bytes | default(100) | int }} ]; then
+          echo "db_dump: dump of {{ _db_name }} is only $size bytes uncompressed; refusing it" >&2
+          exit 1
+        fi
+        mv -f "$tmp" "$dest"
+        trap - EXIT
+      args:
+        executable: /bin/bash
       environment:
         DB_PASSWORD: "{{ _db_password | default('') }}"
       register: _db_dump_result
