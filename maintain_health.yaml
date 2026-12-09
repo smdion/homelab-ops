@@ -560,15 +560,12 @@
     # their Proxmox state decides what Play 3 reports: stopped = ok "powered off (on demand)"; running but not answering
     # SSH = the usual critical unreachable alert. A state that cannot be read counts as running (alert, not silence).
     # CHECK 5 does not expect maintenance runs from a powered-off one either.
-    # proxmox.yaml is loaded under a name: its backup_*/update_* keys must not leak into this play.
+    # The Proxmox platform settings (pve_api_port, pve_template_node, pve_storage) come from group_vars/all
+    # (vars/configs/pve_platform.yaml); proxmox.yaml is no longer loaded here (it used to be, under a name, so its
+    # backup_*/update_* keys would not leak).
     - name: Read the power state of on-demand VMs
       when: groups['on_demand'] | default([]) | length > 0
       block:
-        - name: Load the Proxmox settings (namespaced)
-          ansible.builtin.include_vars:
-            file: vars/configs/proxmox.yaml
-            name: _proxmox_cfg
-
         - name: Read each on-demand VM's state
           ansible.builtin.include_tasks: tasks/on_demand_power.yaml
           loop: "{{ groups['on_demand'] | map('regex_replace', '[.].*$', '') | list }}"
@@ -576,10 +573,8 @@
             loop_var: _od_name
           vars:
             _od_action: status
-            pve_api_port: "{{ _proxmox_cfg.pve_api_port }}"
-            pve_template_node: "{{ _proxmox_cfg.pve_template_node }}"
-            pve_storage: "{{ _proxmox_cfg.pve_storage }}"
-            vault_pve_api_host: "{{ _proxmox_cfg.vault_pve_api_host }}"   # the cluster VIP, as in proxmox.yaml
+            # the cluster VIP: vars/secrets.yaml (in this play's vars_files) carries an older value of this variable
+            vault_pve_api_host: "{{ vault_pve_vip }}"
 
         # on_demand_power.yaml appends each stopped VM to _od_off_acc (a loop leaves only the last _od_status)
         - name: Collect the on-demand VMs that are powered off
