@@ -4,15 +4,31 @@
 # Unlike restore_single_stack.yaml, does NOT stop/start the stack
 # (caller handles stop before and compose up after image rollback).
 #
+# Picks the newest archive taken BEFORE the stack's rollback snapshot (tasks/restore/resolve_rollback_cutoff.yaml):
+# a backup from after the update may hold data the new version already migrated. Fails if there is none.
+#
 # Required (from caller scope):
 #   _rollback_stack    — stack name (e.g. 'auth')
 #   backup_base_dir    — controller-side backup root
 #   backup_tmp_dir     — temp directory on target host
+# Appends to: _rollback_backups_used (list of "<file> (<age>)" strings for the notification)
 
-- name: Find per-stack backup archive for {{ _rollback_stack }}
-  ansible.builtin.shell: >
-    ls -t {{ backup_base_dir }}/{{ _rollback_stack }}/backup_{{ _rollback_stack }}_{{ restore_date | default('') }}*.tar.gz
-    2>/dev/null | head -1
+- name: Resolve the rollback cutoff for {{ _rollback_stack }}
+  ansible.builtin.include_tasks: tasks/restore/resolve_rollback_cutoff.yaml
+  vars:
+    _rb_cutoff_stack: "{{ _rollback_stack }}"
+
+# Prints three lines: path, mtime (epoch), age in seconds. Nothing when no archive predates the snapshot.
+- name: Find newest per-stack backup archive older than the snapshot for {{ _rollback_stack }}
+  ansible.builtin.shell: |
+    now=$(date +%s)
+    for f in $(ls -t {{ backup_base_dir }}/{{ _rollback_stack }}/backup_{{ _rollback_stack }}_{{ restore_date | default('') }}*.tar.gz 2>/dev/null); do
+      m=$(stat -c %Y "$f")
+      if [ "$m" -lt {{ _rb_snapshot_epoch | int }} ]; then
+        printf '%s\n%s\n%s\n' "$f" "$m" "$((now - m))"
+        exit 0
+      fi
+    done
   register: _rb_archive_file
   delegate_to: localhost
   become: false
@@ -21,13 +37,25 @@
 
 - name: Assert archive exists for {{ _rollback_stack }}
   ansible.builtin.assert:
-    that: _rb_archive_file.stdout | length > 0
-    fail_msg: "No backup archive found for stack '{{ _rollback_stack }}'"
+    that: _rb_archive_file.stdout_lines | length == 3
+    fail_msg: >-
+      No backup archive for stack '{{ _rollback_stack }}' older than its rollback snapshot ({{ _rb_snapshot_ts }}).
+      Restoring a newer one could bring back data the updated version already migrated.
+
+- name: Record the archive used for {{ _rollback_stack }}
+  ansible.builtin.set_fact:
+    _rb_archive_path: "{{ _rb_archive_file.stdout_lines[0] }}"
+    _rollback_backups_used: >-
+      {{ _rollback_backups_used | default([])
+         + [(_rb_archive_file.stdout_lines[0] | basename) ~ ' ('
+            ~ ((_rb_archive_file.stdout_lines[2] | int) / 86400) | round(1) ~ ' days old, '
+            ~ (((_rb_snapshot_epoch | int) - (_rb_archive_file.stdout_lines[1] | int)) / 86400) | round(1)
+            ~ ' days before the update)'] }}
 
 - name: Verify archive integrity for {{ _rollback_stack }}
   ansible.builtin.shell: |
     {{ _gz_detect }}
-    $_gz -t "{{ _rb_archive_file.stdout }}"
+    $_gz -t "{{ _rb_archive_path }}"
   delegate_to: localhost
   become: false
   changed_when: false
@@ -35,7 +63,7 @@
 
 - ansible.builtin.include_tasks: tasks/restore/restore_appdata.yaml
   vars:
-    _restore_archive_path: "{{ _rb_archive_file.stdout }}"
+    _restore_archive_path: "{{ _rb_archive_path }}"
     _restore_app_name: "{{ _rollback_stack }}"
   when: not ansible_check_mode
 

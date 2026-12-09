@@ -103,6 +103,11 @@
                    (item.content | b64decode | from_json).containers.keys()
                    | map('regex_replace', '.+', item.item) | list
                  ))) }}
+        # Each stack's own snapshot time: with_backup restores the newest backup taken BEFORE it
+        # (tasks/restore/resolve_rollback_cutoff.yaml)
+        _snapshot_ts_map: >-
+          {{ _snapshot_ts_map | default({})
+             | combine({item.item: (item.content | b64decode | from_json).timestamp | default('')}) }}
       loop: "{{ _snapshot_stacks_raw.results | default([]) | selectattr('content', 'defined') | list }}"
       when: inventory_hostname in (stack_assignments | default({}))
 
@@ -154,6 +159,7 @@
       ansible.builtin.set_fact:
         rollback_failed: false
         _rollback_detail: ""
+        _rollback_backups_used: []
 
     - block:
         # ═══════════════════════════════════════════════════════════════════
@@ -278,6 +284,11 @@
                 inline: true
               - name: "Detail"
                 value: "{{ _rollback_detail | default('') }}"
+              - name: "Backups Restored"
+                value: >-
+                  {{ 'not requested (image rollback only)' if with_backup | default('') != 'yes'
+                     else ((_rollback_backups_used | join(', '))
+                           if _rollback_backups_used | default([]) | length > 0 else 'none') }}
 
         - name: Log rollback to MariaDB
           ansible.builtin.include_tasks: tasks/restore/log_restore.yaml
