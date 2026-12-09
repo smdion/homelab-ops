@@ -4,6 +4,8 @@
 # Deploy Docker stacks from Git to target hosts.
 # Templates .env from vault, copies compose files, validates, and starts stacks.
 # Stacks deploy in stack_assignments order — databases before auth, etc.
+# Hosts deploy one at a time; a failed host is recorded and the run goes on to the next host, then fails at the end
+# listing every failed host.
 #
 # Required extra vars:
 #   hosts_variable        — inventory group to target (pre-filled by Semaphore environment)
@@ -28,8 +30,7 @@
 
 - name: Deploy Docker stacks from Git
   hosts: "{{ hosts_variable }}"
-  gather_facts: true
-  gather_subset: ['!all', 'date_time', 'hardware']
+  gather_facts: false   # gathered in pre_tasks, where an unreachable host is recorded instead of ending the run
   serial: 1
   vars_files:
     - vars/configs/{{ config_file }}.yaml
@@ -42,82 +43,106 @@
     # dry_run / pull_only render and validate into a temp dir only (tasks/docker/deploy_single_stack.yaml)
     _deploy_stage_only: "{{ (dry_run | default(false) | bool) or (pull_only | default('') == 'yes') }}"
 
+  # A failing host never fails inside this serial play (that would end the run for every later host): pre-flight
+  # failures and deploy failures record _deploy_host_failed and the host ends; the last play fails the run and
+  # lists them.
   pre_tasks:
-    - name: Resolve deploy_stack → stack alias
-      ansible.builtin.set_fact:
-        stack: "{{ deploy_stack }}"
-      when:
-        - deploy_stack is defined
-        - stack is not defined
+    - block:
+        # An unreachable host is not caught by rescue, and serial: 1 would end the whole run on it.
+        - name: Gather facts
+          ansible.builtin.setup:
+            gather_subset: ['!all', 'date_time', 'hardware']
+          ignore_unreachable: true
+          register: _deploy_facts
 
-    - name: Resolve scope (role injection + stack/role filtering)
-      ansible.builtin.include_tasks: tasks/common/resolve_scope.yaml
+        - name: Stop this host when it is unreachable
+          ansible.builtin.fail:
+            msg: "{{ inventory_hostname }} is unreachable: {{ _deploy_facts.msg | default('') }}"
+          when: _deploy_facts is unreachable
 
-    - name: Inject VRRP priority for unmapped hosts (test VMs)
-      ansible.builtin.set_fact:
-        vault_docker_vrrp_priorities: >-
-          {{ vault_docker_vrrp_priorities | default({})
-             | combine({inventory_hostname.split('.')[0]: 100}) }}
-      when: _role_injected | default(false)
+        - name: Resolve deploy_stack → stack alias
+          ansible.builtin.set_fact:
+            stack: "{{ deploy_stack }}"
+          when:
+            - deploy_stack is defined
+            - stack is not defined
 
-    - name: Assert host has a role assignment
-      ansible.builtin.assert:
-        that:
-          - inventory_hostname in host_roles
-        fail_msg: >-
-          {{ inventory_hostname }} is not in host_roles (derived from vm_definitions + host_definitions).
-          Add a definitions entry with stacks defined for this host's role.
+        - name: Resolve scope (role injection + stack/role filtering)
+          ansible.builtin.include_tasks: tasks/common/resolve_scope.yaml
 
-    - name: Assert role is valid (exists in stack_roles)
-      ansible.builtin.assert:
-        that:
-          - host_roles[inventory_hostname] in stack_roles
-        fail_msg: >-
-          host_roles[{{ inventory_hostname }}] = '{{ host_roles[inventory_hostname] }}'
-          which is not a valid key in stack_roles.
-          Valid roles: {{ stack_roles.keys() | list | join(', ') }}
+        - name: Inject VRRP priority for unmapped hosts (test VMs)
+          ansible.builtin.set_fact:
+            vault_docker_vrrp_priorities: >-
+              {{ vault_docker_vrrp_priorities | default({})
+                 | combine({inventory_hostname.split('.')[0]: 100}) }}
+          when: _role_injected | default(false)
 
-    - name: Assert the Docker host declares its Dozzle (log viewer) role
-      ansible.builtin.assert:
-        that:
-          - (all_definitions[host_roles[inventory_hostname]].dozzle | default({})).role | default('') in ['hub', 'agent', 'none']
-        fail_msg: >-
-          {{ host_roles[inventory_hostname] }} runs Docker stacks but has no `dozzle: {role: hub|agent|none}` block in
-          vm_definitions / host_definitions. Add one — `agent` for a normal Docker host (the hub on apps then lists it
-          automatically), `none` to opt out with a comment saying why.
-      when: not (_role_injected | default(false))
+        - name: Assert host has a role assignment
+          ansible.builtin.assert:
+            that:
+              - inventory_hostname in host_roles
+            fail_msg: >-
+              {{ inventory_hostname }} is not in host_roles (derived from vm_definitions + host_definitions).
+              Add a definitions entry with stacks defined for this host's role.
 
-    - name: Assert hosts running the infra/vpn stack declare a container Beszel agent
-      ansible.builtin.assert:
-        that:
-          - (all_definitions[host_roles[inventory_hostname]].beszel | default({})).agent | default('') == 'container'
-        fail_msg: >-
-          {{ host_roles[inventory_hostname] }} runs a stack that deploys a beszel-agent container (infra / vpn) but its definition
-          does not declare `beszel: { agent: container }`. The container is deployed regardless, so declaring `none` or
-          `binary` would leave it unregistered and unfirewalled — set `container`.
-      when:
-        - not (_role_injected | default(false))
-        - (all_definitions[host_roles[inventory_hostname]].stacks | default([])) | intersect(['infra', 'vpn']) | length > 0
+        - name: Assert role is valid (exists in stack_roles)
+          ansible.builtin.assert:
+            that:
+              - host_roles[inventory_hostname] in stack_roles
+            fail_msg: >-
+              host_roles[{{ inventory_hostname }}] = '{{ host_roles[inventory_hostname] }}'
+              which is not a valid key in stack_roles.
+              Valid roles: {{ stack_roles.keys() | list | join(', ') }}
 
-    - name: Assert host has stack assignments
-      ansible.builtin.assert:
-        that: inventory_hostname in stack_assignments
-        fail_msg: >-
-          No stack_assignments entry for {{ inventory_hostname }}.
-          Check host_roles and stack_roles in vars/definitions/vm_definitions.yaml.
-      when: stack is not defined
+        - name: Assert the Docker host declares its Dozzle (log viewer) role
+          ansible.builtin.assert:
+            that:
+              - (all_definitions[host_roles[inventory_hostname]].dozzle | default({})).role | default('') in ['hub', 'agent', 'none']
+            fail_msg: >-
+              {{ host_roles[inventory_hostname] }} runs Docker stacks but has no `dozzle: {role: hub|agent|none}` block in
+              vm_definitions / host_definitions. Add one — `agent` for a normal Docker host (the hub on apps then lists it
+              automatically), `none` to opt out with a comment saying why.
+          when: not (_role_injected | default(false))
 
-    - name: Assert sufficient disk space on target
-      ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml
-      vars:
-        assert_disk_path: /opt
-        assert_disk_min_gb: "{{ backup_assert_disk_min_gb | default(1) }}"
+        - name: Assert hosts running the infra/vpn stack declare a container Beszel agent
+          ansible.builtin.assert:
+            that:
+              - (all_definitions[host_roles[inventory_hostname]].beszel | default({})).agent | default('') == 'container'
+            fail_msg: >-
+              {{ host_roles[inventory_hostname] }} runs a stack that deploys a beszel-agent container (infra / vpn) but its definition
+              does not declare `beszel: { agent: container }`. The container is deployed regardless, so declaring `none` or
+              `binary` would leave it unregistered and unfirewalled — set `container`.
+          when:
+            - not (_role_injected | default(false))
+            - (all_definitions[host_roles[inventory_hostname]].stacks | default([])) | intersect(['infra', 'vpn']) | length > 0
 
-    - name: Run standard pre-flight assertions
-      ansible.builtin.include_tasks: tasks/common/pre_task_assertions.yaml
-      vars:
-        pre_assert_config_file: true
-        pre_playbook: "deploy_stacks.yaml"
+        - name: Assert host has stack assignments
+          ansible.builtin.assert:
+            that: inventory_hostname in stack_assignments
+            fail_msg: >-
+              No stack_assignments entry for {{ inventory_hostname }}.
+              Check host_roles and stack_roles in vars/definitions/vm_definitions.yaml.
+          when: stack is not defined
+
+        - name: Assert sufficient disk space on target
+          ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml
+          vars:
+            assert_disk_path: /opt
+            assert_disk_min_gb: "{{ backup_assert_disk_min_gb | default(1) }}"
+
+        - name: Run standard pre-flight assertions
+          ansible.builtin.include_tasks: tasks/common/pre_task_assertions.yaml
+          vars:
+            pre_assert_config_file: true
+            pre_playbook: "deploy_stacks.yaml"
+      rescue:
+        - name: Record the pre-flight failure (the run fails at the end; later hosts still deploy)
+          ansible.builtin.set_fact:
+            _deploy_host_failed: true
+            _deploy_host_failure: "pre-flight: {{ ansible_failed_result.msg | default('see log') }}"
+
+        - name: End this host
+          ansible.builtin.meta: end_host
 
   tasks:
     - name: Initialize deploy state
@@ -128,22 +153,22 @@
           {{ [stack] if stack is defined
              else stack_assignments[inventory_hostname] }}
 
-    - name: Ensure shared Docker network exists
-      community.docker.docker_network:
-        name: "{{ docker_network_name }}"
-        state: present
-      become: true
-      when:
-        - host_roles[inventory_hostname] in vm_definitions
-        - not (_deploy_stage_only | bool)
-
-    - name: Install boot recovery for containers on a shared (service:) network
-      ansible.builtin.include_tasks: tasks/docker/docker_netns_recovery.yaml
-      when:
-        - inventory_hostname in groups["docker_stacks"] | default([])
-        - not (_deploy_stage_only | bool)
-
     - block:
+        - name: Ensure shared Docker network exists
+          community.docker.docker_network:
+            name: "{{ docker_network_name }}"
+            state: present
+          become: true
+          when:
+            - host_roles[inventory_hostname] in vm_definitions
+            - not (_deploy_stage_only | bool)
+
+        - name: Install boot recovery for containers on a shared (service:) network
+          ansible.builtin.include_tasks: tasks/docker/docker_netns_recovery.yaml
+          when:
+            - inventory_hostname in groups["docker_stacks"] | default([])
+            - not (_deploy_stage_only | bool)
+
         - name: Check for port conflicts across stacks
           ansible.builtin.shell: |
             conflicts=""
@@ -228,9 +253,10 @@
             log_subtype: "{{ maintenance_subtype }}"
             log_status: "{{ 'failed' if deploy_failed else 'success' }}"
 
-        - name: Fail play if deploy failed
-          ansible.builtin.fail:
-            msg: "Deploy failed: {{ _deploy_detail }}"
+        - name: Record the deploy failure (the run fails at the end; later hosts still deploy)
+          ansible.builtin.set_fact:
+            _deploy_host_failed: true
+            _deploy_host_failure: "{{ _deploy_detail }}"
           when: deploy_failed
 
 # ═══════════════════════════════════════════════════════════════════
@@ -249,3 +275,24 @@
 
     - name: Register / clean up monitoring
       ansible.builtin.include_tasks: tasks/monitoring/monitoring_hook.yaml
+
+# ═══════════════════════════════════════════════════════════════════
+# Result — fail the run if any host failed (each host already notified and logged its own result)
+# ═══════════════════════════════════════════════════════════════════
+# Targets the deploy hosts, not localhost: a --limit would skip a localhost play and let a failed run pass.
+- name: "Fail the run if any host failed"
+  hosts: "{{ hosts_variable }}"
+  gather_facts: false
+  tasks:
+    - name: Fail when a host failed its deploy
+      run_once: true
+      ansible.builtin.fail:
+        msg: "Deploy failed on {{ _failed_hosts | length }} host(s): {{ _failed_hosts | join(' | ') }}"
+      vars:
+        _failed_hosts: >-
+          {%- set out = [] -%}
+          {%- for h in query('inventory_hostnames', hosts_variable) if hostvars[h]._deploy_host_failed | default(false) -%}
+            {%- set _ = out.append(h ~ ': ' ~ (hostvars[h]._deploy_host_failure | default('failed'))) -%}
+          {%- endfor -%}
+          {{ out }}
+      when: _failed_hosts | length > 0
