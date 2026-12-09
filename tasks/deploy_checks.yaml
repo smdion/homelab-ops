@@ -1,0 +1,53 @@
+---
+# Post-start checks declared by containers — called by deploy_single_stack.yaml and update_systems.yaml after
+# containers are (re)created.
+#
+# A container opts in with labels:
+#   homelab.deploy_check          — shell command run inside the container (docker exec ... sh -c); exit 0 = ok
+#   homelab.deploy_check_timeout  — seconds to keep retrying while the container's own init runs (default 600)
+#
+# Why: a LSIO custom-cont-init.d script that fails leaves the container running without what it installs, and
+# nothing noticed (2026-12-09: code-server came up with no node, python3, gh or ansible after a Node bump).
+# Not a Docker healthcheck on purpose: autoheal restarts every unhealthy container (AUTOHEAL_CONTAINER_LABEL=all),
+# and restarting code-server ends every session on dev.
+#
+# Expects: _deploy_check_stacks (list of compose project names). Fails the play when a check never passes.
+
+- name: "Discover deploy checks — {{ _deploy_check_stacks | join(', ') }}"
+  become: true
+  ansible.builtin.shell: |
+    for p in {{ _deploy_check_stacks | map('quote') | join(' ') }}; do
+      docker ps -q --filter "label=com.docker.compose.project=$p" --filter "label=homelab.deploy_check"
+    done | sort -u | while read -r id; do
+      [ -n "$id" ] && docker inspect --format '{% raw %}{{.Name}}{% endraw %}' "$id" | sed 's#^/##'
+    done
+  register: _deploy_check_containers
+  changed_when: false
+  check_mode: false
+
+- name: "Run deploy checks — {{ _deploy_check_stacks | join(', ') }}"
+  become: true
+  ansible.builtin.shell: |
+    c={{ item | quote }}
+    cmd=$(docker inspect --format '{% raw %}{{index .Config.Labels "homelab.deploy_check"}}{% endraw %}' "$c")
+    timeout=$(docker inspect --format '{% raw %}{{index .Config.Labels "homelab.deploy_check_timeout"}}{% endraw %}' "$c")
+    case "$timeout" in ''|*[!0-9]*) timeout=600 ;; esac
+    start=$(date +%s)
+    while :; do
+      if out=$(docker exec "$c" sh -c "$cmd" 2>&1); then
+        echo "ok after $(( $(date +%s) - start ))s: $out"
+        exit 0
+      fi
+      if [ $(( $(date +%s) - start )) -ge "$timeout" ]; then
+        echo "deploy check for $c still failing after ${timeout}s: $out"
+        echo "--- init log (custom-init lines, last 20) ---"
+        docker logs --since "$(( timeout + 120 ))s" "$c" 2>&1 | grep -E 'custom-init|cont-init|ERROR|Error' | tail -20
+        exit 1
+      fi
+      sleep 15
+    done
+  args:
+    executable: /bin/bash
+  loop: "{{ _deploy_check_containers.stdout_lines | default([]) | reject('eq', '') | list }}"
+  register: _deploy_check_results
+  changed_when: false

@@ -43,10 +43,12 @@ fi
 rm -f /etc/apt/sources.list.d/nodesource.list /etc/apt/sources.list.d/nodesource.sources
 NODE_DIST="node-v${NODE_VERSION}-linux-x64"
 NODE_TMP=$(mktemp -d)
-curl -fsSL -o "${NODE_TMP}/${NODE_DIST}.tar.xz" "https://nodejs.org/dist/v${NODE_VERSION}/${NODE_DIST}.tar.xz"
+# .tar.gz, not .tar.xz: the code-server base image has no xz, and apt (which could add it) runs after this.
+# With .tar.xz, tar -J failed and set -e stopped the whole script, leaving no python3/ansible/gh/node (2026-12-09).
+curl -fsSL -o "${NODE_TMP}/${NODE_DIST}.tar.gz" "https://nodejs.org/dist/v${NODE_VERSION}/${NODE_DIST}.tar.gz"
 curl -fsSL -o "${NODE_TMP}/SHASUMS256.txt" "https://nodejs.org/dist/v${NODE_VERSION}/SHASUMS256.txt"
-(cd "$NODE_TMP" && grep " ${NODE_DIST}.tar.xz\$" SHASUMS256.txt | sha256sum -c -)
-tar -xJf "${NODE_TMP}/${NODE_DIST}.tar.xz" -C /usr/local --strip-components=1 --no-same-owner \
+(cd "$NODE_TMP" && grep " ${NODE_DIST}.tar.gz\$" SHASUMS256.txt | sha256sum -c -)
+tar -xzf "${NODE_TMP}/${NODE_DIST}.tar.gz" -C /usr/local --strip-components=1 --no-same-owner \
   --exclude CHANGELOG.md --exclude LICENSE --exclude README.md
 rm -rf "$NODE_TMP"
 echo "[custom-init] Node $(/usr/local/bin/node -v) installed"
@@ -113,7 +115,7 @@ apt-get clean
 rm -rf /var/lib/apt/lists/*
 
 # Ansible Galaxy collections (includes ansible.posix for syntax checks)
-ansible-galaxy collection install -r /workspace/dev/repos/homelab-ops/requirements.yaml --force
+ansible-galaxy collection install -r /workspace/dev/repos/homelab-ops/requirements.yml --force
 
 # Ensure Ansible tmp dir exists and is owned by abc (LSIO container user)
 mkdir -p /config/.ansible/tmp
