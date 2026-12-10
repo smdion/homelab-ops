@@ -1,50 +1,123 @@
 ---
 # CHECK 1 — Semaphore failed tasks. Play 1 (localhost) of maintain_health.yaml, which includes this file and sets the
 # run order.
-# Checks: Semaphore tasks that ended in error since the last health run; one Discord alert per failed task.
-# Reads:  last_check, project_id and task_count (play vars), semaphore_url, vault_semaphore_api_token
-# Sets:   tasks_list, new_failures; the semaphore_tasks row in play1_health_results; maintenance_failed on a check error
+# Checks: Semaphore tasks that ended in error since the last health run; one Discord alert per failed task. The row is
+#         critical only for failures that no later successful run of the same template has superseded.
+# Reads:  last_check, project_id (play var), semaphore_db_name, the logging DB credentials (vault_logging_db_*, which
+#         also read the Semaphore DB, as Needs Attention and maintain_ansible.yaml do)
+# Sets:   new_failures, open_failures; the semaphore_tasks row in play1_health_results; maintenance_failed on a check
+#         error
 
 # ── CHECK 1: Semaphore failed tasks ───────────────────────────────────────
+# Read from the Semaphore DB, not the API: the API's tasks/last?count=20 let frequent Download runs crowd failures
+# out. A failure is "error" only, as before: a stopped run was stopped by a person, and Needs Attention lists it
+# (failed_run, warning) until the next successful run.
+# Cleared by a later success (filter_plugins/health.py unsuperseded_failures, the rule CHECK 4 shares): a failure is
+# superseded when a LATER task (higher id) of the same template ended in success. That is the key and the order
+# Needs Attention's failed_run uses (the latest task per template). A later stopped or failed run clears nothing.
+# Every new failure is still sent to Discord; only the row's status follows the rule.
 - name: Check Semaphore for failed tasks
   block:
-    - name: Get recent tasks from Semaphore
-      ansible.builtin.uri:
-        url: "{{ semaphore_url }}/api/project/{{ project_id }}/tasks/last?count={{ task_count }}"
-        method: GET
-        headers:
-          Authorization: "Bearer {{ vault_semaphore_api_token }}"
-          Accept: "application/json"
-        return_content: true
-        status_code: 200
-      register: _tasks_response
-      retries: 3
-      delay: 5
-      until: _tasks_response is succeeded
+    # The fields (tpl_alias, tpl_playbook, start, end) are named as the API named them, so the alert reads the same.
+    - name: Query Semaphore tasks that failed since the last check
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      ansible.mysql.mysql_query:
+        login_host: "{{ vault_logging_db_host }}"
+        login_port: "{{ vault_logging_db_port }}"
+        login_user: "{{ vault_logging_db_user }}"
+        login_password: "{{ vault_logging_db_password }}"
+        login_db: "{{ semaphore_db_name }}"
+        query: >-
+          SELECT t.id, t.template_id, t.status, t.user_id,
+                 tp.name AS tpl_alias, tp.playbook AS tpl_playbook,
+                 DATE_FORMAT(t.start, '%%Y-%%m-%%dT%%H:%%i:%%sZ') AS `start`,
+                 DATE_FORMAT(t.end, '%%Y-%%m-%%dT%%H:%%i:%%sZ') AS `end`
+          FROM task t
+          JOIN project__template tp ON tp.id = t.template_id
+          WHERE tp.project_id = %s
+            AND t.status = 'error'
+            AND t.end > STR_TO_DATE(%s, '%%Y-%%m-%%dT%%H:%%i:%%sZ')
+          ORDER BY t.id
+        positional_args:
+          - "{{ project_id }}"
+          - "{{ last_check }}"
+      register: _failed_tasks_result
       no_log: "{{ _no_log }}"
+      changed_when: false
+      check_mode: false
 
-    - name: Parse API response
-      ansible.builtin.set_fact:
-        tasks_list: "{{ _tasks_response.content | from_json }}"
+    # The latest success per template: a failure with a lower id is superseded.
+    - name: Query the latest successful task of each template
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      ansible.mysql.mysql_query:
+        login_host: "{{ vault_logging_db_host }}"
+        login_port: "{{ vault_logging_db_port }}"
+        login_user: "{{ vault_logging_db_user }}"
+        login_password: "{{ vault_logging_db_password }}"
+        login_db: "{{ semaphore_db_name }}"
+        query: >-
+          SELECT t.template_id, MAX(t.id) AS id, 'success' AS status
+          FROM task t
+          JOIN project__template tp ON tp.id = t.template_id
+          WHERE tp.project_id = %s
+            AND t.status = 'success'
+          GROUP BY t.template_id
+        positional_args:
+          - "{{ project_id }}"
+      register: _task_successes_result
+      when: _failed_tasks_result.query_result[0] | length > 0
+      no_log: "{{ _no_log }}"
+      changed_when: false
+      check_mode: false
 
-    # Build failure list using a loop so we can normalize each task's 'end'
-    # timestamp before comparison. Semaphore may return +00:00 suffix while
-    # last_check uses Z — both are UTC but sort differently as strings.
-    - name: Identify new failed tasks
-      ansible.builtin.set_fact:
-        new_failures: "{{ new_failures | default([]) + [item] }}"
-      loop: "{{ tasks_list | selectattr('status', 'equalto', 'error') | selectattr('end', 'defined') | list }}"
-      loop_control:
-        label: "Task #{{ item.id }}"
-      when: (item.end | regex_replace('\\+00:00$', 'Z')) > last_check
+    # Who started each run, for the alert. Separate and allowed to fail: without it the alert says "Scheduler / API"
+    # for scheduled runs and "user #N" for the rest, and the check itself still works.
+    - name: Query the names of the users who started the failed tasks
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      ansible.mysql.mysql_query:
+        login_host: "{{ vault_logging_db_host }}"
+        login_port: "{{ vault_logging_db_port }}"
+        login_user: "{{ vault_logging_db_user }}"
+        login_password: "{{ vault_logging_db_password }}"
+        login_db: "{{ semaphore_db_name }}"
+        query: "SELECT id AS user_id, name AS user_name FROM `user`"
+      register: _task_users_result
+      when: _failed_tasks_result.query_result[0] | selectattr('user_id') | list | length > 0
+      failed_when: false
+      no_log: "{{ _no_log }}"
+      changed_when: false
+      check_mode: false
 
-    - name: Initialize new_failures if no error tasks
+    - name: Identify new and unsuperseded failed tasks
+      vars:
+        _user_names: >-
+          {{ (_task_users_result.query_result | default([[]]) | first | default([]))
+             | items2dict(key_name='user_id', value_name='user_name') }}
       ansible.builtin.set_fact:
-        new_failures: "{{ new_failures | default([]) }}"
+        new_failures: >-
+          {%- set out = [] -%}
+          {%- for f in _failed_tasks_result.query_result[0] -%}
+          {%- if f.user_id is none -%}
+          {%- set _ = out.append(f) -%}
+          {%- else -%}
+          {%- set _ = out.append(f | combine({'user_name': _user_names[f.user_id] | default('user #' ~ f.user_id)})) -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {{ out }}
+        _task_successes: "{{ _task_successes_result.query_result | default([[]]) | first | default([]) }}"
+
+    - name: Keep the failures no later successful run has superseded
+      ansible.builtin.set_fact:
+        open_failures: "{{ new_failures | unsuperseded_failures(_task_successes, ['template_id'], 'id') }}"
 
     - name: Show results
       ansible.builtin.debug:
-        msg: "Last check: {{ last_check }} | New failures: {{ new_failures | length }}"
+        msg: >-
+          Last check: {{ last_check }} | New failures: {{ new_failures | length }}
+          | Not yet superseded: {{ open_failures | length }}
 
     - name: Send alert per failed task
       ansible.builtin.include_tasks: tasks/common/notify.yaml
@@ -72,27 +145,23 @@
             value: "{{ item.user_name | default('Scheduler / API') }}"
             inline: true
           - name: "Started"
-            value: "{{ item.start | default('N/A') }}"
+            value: "{{ item.start | default('N/A', true) }}"
             inline: true
           - name: "Ended"
-            value: "{{ item.end | default('N/A') }}"
+            value: "{{ item.end | default('N/A', true) }}"
             inline: true
           - name: "Task ID"
             value: "[#{{ item.id }}]({{ semaphore_ext_url }}/api/project/{{ project_id }}/tasks/{{ item.id }}/raw_output)"
             inline: true
         discord_footer:
           text: "Semaphore Alert"
-        discord_timestamp: "{{ item.end | default(item.start) | default(now(utc=true) | string) }}"
+        discord_timestamp: "{{ item.end | default(item.start, true) | default(now(utc=true) | string, true) }}"
 
     - name: Record Semaphore check result
       ansible.builtin.set_fact:
         play1_health_results: >-
-          {{ play1_health_results + [{
-            'check_name': 'semaphore_tasks',
-            'status': ('critical' if new_failures | length > 0 else 'ok'),
-            'value': (new_failures | length | string + ' failed'),
-            'detail': (new_failures | map(attribute='tpl_alias') | join(', ') if new_failures | length > 0 else 'no failures')
-          }] }}
+          {{ play1_health_results
+             + [new_failures | failures_health_row(open_failures, 'semaphore_tasks', 'tpl_alias', 'critical')] }}
 
   rescue:
     - name: Set maintenance failed (Semaphore check error)

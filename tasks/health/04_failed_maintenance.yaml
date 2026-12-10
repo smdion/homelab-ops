@@ -1,12 +1,18 @@
 ---
 # CHECK 4 — Failed maintenance runs. Play 1 (localhost) of maintain_health.yaml, which includes this file and sets the
 # run order.
-# Checks: Maintenance rows with status failed since the last health run.
+# Checks: Maintenance rows with status failed since the last health run; one Discord alert listing them. The row is a
+#         warning only for failures that no later successful run of the same job has superseded.
 # Reads:  last_check
-# Sets:   failed_maintenance_lines; the failed_maintenance row in play1_health_results; maintenance_failed on a check
-#         error
+# Sets:   failed_maintenance_rows, failed_maintenance_lines, failed_maintenance_open; the failed_maintenance row in
+#         play1_health_results; maintenance_failed on a check error
 
 # ── CHECK 4: Failed maintenance runs ──────────────────────────────────────
+# Cleared by a later success (filter_plugins/health.py unsuperseded_failures, the rule CHECK 1 shares): a failure is
+# superseded when a NEWER row of the same application + hostname + type + subtype has status success. That is the key
+# and the rule the Logging DB Cleanup purges superseded maintenance failures by (maintain_logging_db.yaml). A newer
+# warning, partial or failed row clears nothing. Every new failure is still sent to Discord; only the row's status
+# follows the rule.
 - name: Check for failed maintenance
   block:
     - name: Query maintenance table for failures since last check
@@ -19,7 +25,9 @@
         login_password: "{{ vault_logging_db_password }}"
         login_db: "{{ vault_logging_db_name }}"
         query: >-
-          SELECT CONCAT(application, ' on ', hostname, ' (', type, '/', subtype, ')') AS line
+          SELECT application, hostname, type, subtype,
+                 DATE_FORMAT(timestamp, '%%Y-%%m-%%dT%%H:%%i:%%sZ') AS ts,
+                 CONCAT(application, ' on ', hostname, ' (', type, '/', subtype, ')') AS line
           FROM maintenance
           WHERE status = 'failed'
           AND timestamp > STR_TO_DATE(%s, '%%Y-%%m-%%dT%%H:%%i:%%sZ')
@@ -31,9 +39,41 @@
       changed_when: false
       check_mode: false
 
+    # The newest success per job since the last check: a success that supersedes a failure from after the last check
+    # is newer than that failure, so it is after the last check too. Same timestamp format as the failures.
+    - name: Query the newest successful maintenance run of each job since last check
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      ansible.mysql.mysql_query:
+        login_host: "{{ vault_logging_db_host }}"
+        login_port: "{{ vault_logging_db_port }}"
+        login_user: "{{ vault_logging_db_user }}"
+        login_password: "{{ vault_logging_db_password }}"
+        login_db: "{{ vault_logging_db_name }}"
+        query: >-
+          SELECT application, hostname, type, subtype, 'success' AS status,
+                 DATE_FORMAT(MAX(timestamp), '%%Y-%%m-%%dT%%H:%%i:%%sZ') AS ts
+          FROM maintenance
+          WHERE status = 'success'
+          AND timestamp > STR_TO_DATE(%s, '%%Y-%%m-%%dT%%H:%%i:%%sZ')
+          GROUP BY application, hostname, type, subtype
+        positional_args:
+          - "{{ last_check }}"
+      register: _maintenance_successes_result
+      when: _failed_maintenance_result.query_result[0] | length > 0
+      no_log: "{{ _no_log }}"
+      changed_when: false
+      check_mode: false
+
     - name: Parse failed maintenance results
+      vars:
+        _failures: "{{ _failed_maintenance_result.query_result[0] }}"
+        _successes: "{{ _maintenance_successes_result.query_result | default([[]]) | first | default([]) }}"
       ansible.builtin.set_fact:
-        failed_maintenance_lines: "{{ _failed_maintenance_result.query_result[0] | map(attribute='line') | list }}"
+        failed_maintenance_lines: "{{ _failures | map(attribute='line') | list }}"
+        failed_maintenance_rows: "{{ _failures }}"
+        failed_maintenance_open: >-
+          {{ _failures | unsuperseded_failures(_successes, ['application', 'hostname', 'type', 'subtype'], 'ts') }}
 
     - name: Send alert for failed maintenance runs
       ansible.builtin.include_tasks: tasks/common/notify.yaml
@@ -55,12 +95,9 @@
     - name: Record failed maintenance check result
       ansible.builtin.set_fact:
         play1_health_results: >-
-          {{ play1_health_results + [{
-            'check_name': 'failed_maintenance',
-            'status': ('warning' if failed_maintenance_lines | length > 0 else 'ok'),
-            'value': (failed_maintenance_lines | length | string + ' failed'),
-            'detail': (failed_maintenance_lines | join(' | ') if failed_maintenance_lines | length > 0 else 'no failures')
-          }] }}
+          {{ play1_health_results
+             + [failed_maintenance_rows | failures_health_row(failed_maintenance_open, 'failed_maintenance', 'line',
+                                                              'warning', ' | ')] }}
 
   rescue:
     - name: Set maintenance failed (maintenance check error)
