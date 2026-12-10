@@ -218,15 +218,33 @@
           - name: "Steps"
             value: "{{ _pb_warnings | join('\n') | truncate(1000) }}"
 
-    - name: Log the post-build result
+    # One row per step that ran, so the job that fixes a step also clears it (tasks/common/clear_attention.yaml):
+    # maintain_guacamole.yaml clears "Guacamole", maintain_known_hosts.yaml (template 120) clears "Known Hosts".
+    # Until 2026-12-09 both shared one "Build" row that only a rebuild of the VM cleared.
+    - name: Log each post-build step that ran
       ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
+      loop:
+        - {subtype: "Guacamole", ran: "{{ _pb_vm.guacamole is defined }}", prefix: "Guacamole"}
+        - {subtype: "Known Hosts", ran: "{{ _pb_lan | bool }}", prefix: "known_hosts"}
+      loop_control:
+        loop_var: _pb_step
+        label: "{{ _pb_step.subtype }}"
+      when: _pb_step.ran | bool
       vars:
         log_table: maintenance
         log_application: "Post-build"
         log_hostname: "{{ _pb_vm.vm_hostname | default(_pb_name) }}"
         log_type: "Servers"
-        log_subtype: "Build"
-        log_status: "{{ 'warning' if _pb_warnings | length > 0 else 'success' }}"
+        log_subtype: "{{ _pb_step.subtype }}"
+        log_status: "{{ 'warning' if _pb_warnings | select('match', _pb_step.prefix) | list | length > 0 else 'success' }}"
+
+    - name: Clear this VM's old combined post-build warning (replaced by the per-step rows above)
+      ansible.builtin.include_tasks: tasks/common/clear_attention.yaml
+      vars:
+        _ca_table: maintenance
+        _ca_application: "Post-build"
+        _ca_subtype: "Build"
+        _ca_hosts: ["{{ _pb_vm.vm_hostname | default(_pb_name) }}"]
 
     # ── 5. Inventory ──
     - name: Check the VM against inventory.yaml

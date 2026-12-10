@@ -1,0 +1,139 @@
+---
+# Clear an open Needs Attention item once a job has fixed it: a job that can put an item on the list also takes it off
+# (owner request 2026-12-09). For the cases where the fixing run does not write the failing key itself: a run-level
+# failure row that a good run never writes again (update_systems Docker / Plugins, verify_backups and restore_databases
+# "unhandled" rows), and an item another job fixes (the post-build steps, the UniFi client record, Guacamole orphans
+# deleted on request).
+#
+# Each open row is read back from the DB and its success row is written with the SAME key (hostname exactly as stored,
+# FQDN or short name, and its type / subtype), through the shared writers tasks/common/log_mariadb.yaml and
+# tasks/restore/log_restore.yaml. Nothing open = nothing written, so a run adds no rows of its own.
+#
+# "Open" is what templates/attention/attention.sql.j2 shows for that table:
+#   maintenance  the latest row per (application, hostname, type, subtype) is warning / partial   (source maintenance)
+#   updates      the latest row per (application, hostname) failed                                (source failed_update)
+#   restores     the latest row per (application, hostname, operation) is not success            (source failed_restore)
+#
+# Vars (pass on the include):
+#   _ca_table        maintenance | updates | restores
+#   _ca_application  the application of the item
+#   _ca_subtype      maintenance: its subtype; restores: its operation (verify, restore, ...); not used for updates
+#   _ca_hosts        only these hosts (FQDN or short name, compared on the short name); omit = every host
+#   _ca_detail       restores: the detail text of the success row (default: cleared by <the playbook>)
+# Reads (play scope): vault_logging_db_*, _no_log. Skipped in check mode, dry runs and skip_db, like the writers.
+
+- name: Clear open Needs Attention items
+  when:
+    - not (skip_db | default(false) | bool)
+    - not ansible_check_mode
+    - not (_is_dry_run | default(false) | bool)
+  block:
+    - name: Find the open items of {{ _ca_application }}
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+        _ca_queries:
+          maintenance: >-
+            SELECT DISTINCT m.hostname, m.type, m.subtype
+            FROM maintenance m
+            JOIN (SELECT hostname, type, MAX(timestamp) AS ts FROM maintenance
+                  WHERE application = %s AND subtype = %s GROUP BY hostname, type) lm
+              ON lm.hostname = m.hostname AND lm.type = m.type AND lm.ts = m.timestamp
+            WHERE m.application = %s AND m.subtype = %s AND m.status IN ('warning', 'partial')
+          updates: >-
+            SELECT DISTINCT u.hostname, u.update_type, u.update_subtype
+            FROM updates u
+            JOIN (SELECT hostname, MAX(COALESCE(last_seen, timestamp)) AS ts FROM updates
+                  WHERE application = %s GROUP BY hostname) lu
+              ON lu.hostname = u.hostname AND lu.ts = COALESCE(u.last_seen, u.timestamp)
+            WHERE u.application = %s AND u.status = 'failed'
+          restores: >-
+            SELECT DISTINCT r.hostname, r.restore_type, r.restore_subtype
+            FROM restores r
+            JOIN (SELECT hostname, MAX(timestamp) AS ts FROM restores
+                  WHERE application = %s AND operation = %s GROUP BY hostname) lr
+              ON lr.hostname = r.hostname AND lr.ts = r.timestamp
+            WHERE r.application = %s AND r.operation = %s AND r.status <> 'success'
+        _ca_args:
+          maintenance: ["{{ _ca_application }}", "{{ _ca_subtype | default('') }}", "{{ _ca_application }}", "{{ _ca_subtype | default('') }}"]
+          updates: ["{{ _ca_application }}", "{{ _ca_application }}"]
+          restores: ["{{ _ca_application }}", "{{ _ca_subtype | default('') }}", "{{ _ca_application }}", "{{ _ca_subtype | default('') }}"]
+      become: false
+      connection: local
+      ansible.mysql.mysql_query:
+        login_host: "{{ vault_logging_db_host }}"
+        login_port: "{{ vault_logging_db_port }}"
+        login_user: "{{ vault_logging_db_user }}"
+        login_password: "{{ vault_logging_db_password }}"
+        login_db: "{{ vault_logging_db_name }}"
+        query: "{{ _ca_queries[_ca_table] }}"
+        positional_args: "{{ _ca_args[_ca_table] }}"
+      register: _ca_found
+      retries: 40
+      delay: 10
+      until: _ca_found is succeeded
+      changed_when: false
+      no_log: "{{ _no_log }}"
+
+    - name: Keep the open items of the hosts this run fixed
+      ansible.builtin.set_fact:
+        _ca_open: >-
+          {%- set shorts = (_ca_hosts | default([])) | map('string') | map('regex_replace', '[.].*$', '') | list -%}
+          {%- set out = [] -%}
+          {%- for r in _ca_found.query_result[0] | default([])
+                if _ca_hosts is not defined or (r.hostname | string | regex_replace('[.].*$', '')) in shorts -%}
+            {%- set _ = out.append(r) -%}
+          {%- endfor -%}
+          {{ out }}
+
+    - name: Report what is cleared
+      ansible.builtin.debug:
+        msg: >-
+          Needs Attention: {{ _ca_table }} {{ _ca_application }} {{ _ca_subtype | default('') }} —
+          {{ ('clearing ' ~ (_ca_open | map(attribute='hostname') | join(', '))) if _ca_open else 'nothing open' }}
+
+    - name: Log success under each open maintenance key
+      ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
+      loop: "{{ _ca_open if _ca_table == 'maintenance' else [] }}"
+      loop_control:
+        loop_var: _ca_row
+        label: "{{ _ca_row.hostname }}"
+      vars:
+        log_table: maintenance
+        log_application: "{{ _ca_application }}"
+        log_hostname: "{{ _ca_row.hostname }}"
+        log_type: "{{ _ca_row.type }}"
+        log_subtype: "{{ _ca_row.subtype }}"
+        log_status: success
+
+    # version "OK": the updates key is (application, hostname, version), so one row per host, refreshed by each clear
+    - name: Log success under each open updates key
+      ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
+      loop: "{{ _ca_open if _ca_table == 'updates' else [] }}"
+      loop_control:
+        loop_var: _ca_row
+        label: "{{ _ca_row.hostname }}"
+      vars:
+        log_table: updates
+        log_application: "{{ _ca_application }}"
+        log_hostname: "{{ _ca_row.hostname }}"
+        log_version: "OK"
+        log_status: success
+        log_updated: false
+        update_type: "{{ _ca_row.update_type }}"
+        update_subtype: "{{ _ca_row.update_subtype }}"
+
+    - name: Log success under each open restores key
+      ansible.builtin.include_tasks: tasks/restore/log_restore.yaml
+      loop: "{{ _ca_open if _ca_table == 'restores' else [] }}"
+      loop_control:
+        loop_var: _ca_row
+        label: "{{ _ca_row.hostname }}"
+      vars:
+        log_hostname: "{{ _ca_row.hostname }}"
+        restore_application: "{{ _ca_application }}"
+        restore_source_file: "-"
+        restore_type: "{{ _ca_row.restore_type }}"
+        restore_subtype: "{{ _ca_row.restore_subtype }}"
+        restore_operation: "{{ _ca_subtype }}"
+        restore_status: success
+        restore_detail: "{{ _ca_detail | default('cleared by ' ~ (ansible_play_name | default('a later run'))) }}"

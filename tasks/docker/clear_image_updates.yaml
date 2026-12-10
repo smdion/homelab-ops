@@ -1,0 +1,91 @@
+---
+# Clear the image_update items (Needs Attention) of this host whose container now runs the release the item asked for.
+# Included by deploy_stacks.yaml and update_systems.yaml (Docker scope) on the Docker host, after a good run.
+#
+# An image_updates row (written only by maintain_health, tasks/health/report_image_updates.yaml) is open while
+# update_available = 1. Until now it stayed open after the container was moved to that release, until the next health
+# run. Here a row is closed when the container of the same name runs a tag equal to the row's latest_version: the
+# row gets current_version = that tag and update_available = 0, exactly what the next health run writes for it
+# (current = latest, newer = false). last_notified_version is left alone, so the health run's once-per-version alert
+# dedup is unchanged. A container on any other tag (an older pin, a rolling tag) is left to the health run.
+# Tags are read as files/check_image_updates.py split_ref reads them (digest dropped, tag = after the last ':' of the
+# last path segment), so the comparison matches what the health check stored.
+#
+# Reads (play scope): inventory_hostname (the hostname the health run stores), vault_logging_db_*, _no_log.
+
+- name: Clear image updates this host now runs
+  when:
+    - not ansible_check_mode
+    - not (skip_db | default(false) | bool)
+    - not (_is_dry_run | default(false) | bool)
+  block:
+    - name: Read the open image updates of this host
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      become: false
+      connection: local
+      ansible.mysql.mysql_query:
+        login_host: "{{ vault_logging_db_host }}"
+        login_port: "{{ vault_logging_db_port }}"
+        login_user: "{{ vault_logging_db_user }}"
+        login_password: "{{ vault_logging_db_password }}"
+        login_db: "{{ vault_logging_db_name }}"
+        query: "SELECT container, latest_version FROM image_updates WHERE hostname = %s AND update_available = 1"
+        positional_args:
+          - "{{ inventory_hostname }}"
+      register: _ciu_open
+      changed_when: false
+      no_log: "{{ _no_log }}"
+
+    - name: List the running containers and their images
+      ansible.builtin.command:
+        argv: [docker, ps, --format, "{% raw %}{{.Names}}|{{.Image}}{% endraw %}"]
+      become: true
+      register: _ciu_ps
+      changed_when: false
+      when: _ciu_open.query_result[0] | default([]) | length > 0
+
+    - name: Match each open row with the tag its container runs now
+      ansible.builtin.set_fact:
+        _ciu_done: >-
+          {%- set running = {} -%}
+          {%- for line in _ciu_ps.stdout_lines | default([]) if '|' in line -%}
+            {%- set name, image = line.split('|', 1) -%}
+            {%- set last = image.strip().split('@')[0].split('/') | last -%}
+            {%- set _ = running.update({name.strip(): (last.split(':') | last) if ':' in last else ''}) -%}
+          {%- endfor -%}
+          {%- set out = [] -%}
+          {%- for r in _ciu_open.query_result[0] | default([])
+                if running.get(r.container, '') != '' and running[r.container] == r.latest_version -%}
+            {%- set _ = out.append({'container': r.container, 'tag': running[r.container]}) -%}
+          {%- endfor -%}
+          {{ out }}
+
+    - name: Close the image updates that are done
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      become: false
+      connection: local
+      ansible.mysql.mysql_query:
+        login_host: "{{ vault_logging_db_host }}"
+        login_port: "{{ vault_logging_db_port }}"
+        login_user: "{{ vault_logging_db_user }}"
+        login_password: "{{ vault_logging_db_password }}"
+        login_db: "{{ vault_logging_db_name }}"
+        query: >-
+          UPDATE image_updates SET current_version = %s, update_available = 0
+          WHERE hostname = %s AND container = %s AND latest_version = %s AND update_available = 1
+        positional_args:
+          - "{{ item.tag }}"
+          - "{{ inventory_hostname }}"
+          - "{{ item.container }}"
+          - "{{ item.tag }}"
+      loop: "{{ _ciu_done }}"
+      loop_control:
+        label: "{{ item.container }} {{ item.tag }}"
+      no_log: "{{ _no_log }}"
+  rescue:
+    # observational — never fails the deploy or update that included it; the next health run corrects the row anyway
+    - name: Note that the image updates were not cleared
+      ansible.builtin.debug:
+        msg: "Image updates not cleared on {{ inventory_hostname }} ({{ ansible_failed_result.msg | default('see log') }}); the next health run updates them"

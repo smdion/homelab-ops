@@ -5,6 +5,8 @@
 # Runs on all health_check_groups hosts. Safe to re-run (idempotent via known_hosts module).
 # Parked hosts (tasks/pve/parked_hosts.yaml) are skipped both ways, reported "parked: skipped": they are not scanned (a
 # stopped guest has no SSH to scan) and they do not run the sync. Unparked, they are picked up on the next run.
+# Last play: a VM whose post-build known_hosts step failed ("Post-build / Known Hosts" warning, tasks/vm/post_build.yaml)
+# is cleared from Needs Attention once every synced host got its full set of keys in this run.
 
 - name: Skip parked hosts
   hosts: localhost
@@ -185,3 +187,42 @@
             finish_what: "Known hosts sync"
             # warning (Needs Attention) when a scan came back partial: this host's known_hosts is incomplete
             finish_status: "{{ 'failed' if maintenance_failed else ('warning' if _keyscan_partial | default([]) | length > 0 else 'success') }}"
+
+# A build whose known_hosts step failed logs "Post-build / Known Hosts: warning" under the VM and says this sync catches
+# up (tasks/vm/post_build.yaml). Once every host that ran here holds a target's full set of keys, that item is fixed:
+# clear it (tasks/common/clear_attention.yaml writes success only where one is open).
+- name: Clear post-build known_hosts warnings this sync fixed
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Work out the targets every synced host now has all keys for
+      ansible.builtin.set_fact:
+        _kh_fixed: >-
+          {%- set ran = [] -%}
+          {%- set bad = [] -%}
+          {%- set targets = [] -%}
+          {%- set ns = namespace(ok=true) -%}
+          {%- for h in groups['all'] if hostvars[h]._known_hosts_targets is defined -%}
+            {%- set hv = hostvars[h] -%}
+            {%- set _ = ran.append(h) -%}
+            {%- set _ = targets.extend(hv._known_hosts_targets) -%}
+            {%- set _ = bad.extend(hv._keyscan_failures | default([])) -%}
+            {%- set _ = bad.extend(hv._keyscan_partial | default([]) | map('regex_replace', ' [(].*$', '') | list) -%}
+            {#- a host that failed, was unreachable, or never got to the scan report holds an unknown set of keys -#}
+            {%- if hv.maintenance_failed | default(true) | bool or hv.ansible_user_id is not defined
+                  or hv._keyscan_failures is not defined
+                  or (hv._keyscan_results.results | default([]) | selectattr('unreachable', 'defined')
+                      | selectattr('unreachable') | list | length > 0) -%}
+              {%- set ns.ok = false -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {{ (targets | unique | difference(bad) | list) if (ns.ok and ran | length > 0) else [] }}
+
+    - name: Clear the post-build known_hosts warnings of those targets
+      ansible.builtin.include_tasks: tasks/common/clear_attention.yaml
+      when: _kh_fixed | length > 0
+      vars:
+        _ca_table: maintenance
+        _ca_application: "Post-build"
+        _ca_subtype: "Known Hosts"
+        _ca_hosts: "{{ _kh_fixed }}"

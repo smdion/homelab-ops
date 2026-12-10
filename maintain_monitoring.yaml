@@ -62,6 +62,19 @@
         - name: Compare UniFi client records with the definitions (report only unless unifi_apply=true)
           ansible.builtin.include_tasks: tasks/monitoring/unifi_client_sync.yaml
 
+        # The drift row below is one row for every record. A run scoped with -e unifi_vm_names saw only those VMs, so
+        # it would log success while other VMs still drift (hiding them until the next weekly run). Re-check every
+        # record, report only, so the warning, the row and its clearing always describe all of them.
+        - name: Re-check every UniFi client record after a scoped run (report only)
+          ansible.builtin.include_tasks: tasks/monitoring/unifi_client_sync.yaml
+          when:
+            - unifi_vm_names | default([]) | length > 0
+            - not (_unifi_sync.skipped | default(false))
+          vars:
+            _unifi_names: []
+            _unifi_write: false
+            _unifi_clear: false
+
         - name: Warn on Discord about UniFi client drift
           ansible.builtin.include_tasks: tasks/common/notify.yaml
           when:
@@ -95,6 +108,19 @@
             log_type: "Appliances"
             log_subtype: "Client Drift"
             log_status: "{{ 'warning' if _unifi_sync.drift | length > 0 else 'success' }}"
+
+        # A build whose UniFi step failed logs "UniFi / Client Sync: warning" (tasks/vm/post_build.yaml) and points here.
+        # No drift on any record = that record is right now, so clear it.
+        - name: Clear a build's UniFi client sync warning (every record matches)
+          ansible.builtin.include_tasks: tasks/common/clear_attention.yaml
+          when:
+            - not (_unifi_sync.skipped | default(false))
+            - _unifi_sync.drift | length == 0
+          vars:
+            _ca_table: maintenance
+            _ca_application: "UniFi"
+            _ca_subtype: "Client Sync"
+            _ca_hosts: ["{{ controller_fqdn }}"]
       rescue:
         - name: Remember the UniFi failure
           ansible.builtin.set_fact:
