@@ -1255,6 +1255,26 @@
             log_version: "FAILED"
             log_status: "failed"
 
+        # The failure above is a run-level row (application = update_name) that a good run never writes again (it logs
+        # one row per container), so without this a failed_update item stayed on Needs Attention for good.
+        - name: Clear an earlier Docker update failure (this run updated the host)
+          ansible.builtin.include_tasks: tasks/common/clear_attention.yaml
+          when:
+            - _is_docker_update | bool
+            - not update_failed
+          vars:
+            _ca_table: updates
+            _ca_application: "{{ update_name }}"
+            _ca_hosts: ["{{ inventory_hostname }}"]
+
+        # A pinned container this run left on the newest release leaves the image_update item at once, not at the
+        # next health run
+        - name: Clear the image updates this host now runs
+          ansible.builtin.include_tasks: tasks/docker/clear_image_updates.yaml
+          when:
+            - _is_docker_update | bool
+            - not update_failed
+
         - name: Send plugin update notification
           ansible.builtin.include_tasks: tasks/common/notify.yaml
           when:
@@ -1295,6 +1315,16 @@
             log_hostname: "{{ inventory_hostname }}"
             log_version: "FAILED"
             log_status: "failed"
+
+        - name: Clear an earlier plugin update failure (this run updated the host)
+          ansible.builtin.include_tasks: tasks/common/clear_attention.yaml
+          when:
+            - _is_plugin_update | bool
+            - not update_failed
+          vars:
+            _ca_table: updates
+            _ca_application: "{{ update_name }}"
+            _ca_hosts: ["{{ inventory_hostname }}"]
 
         - name: Shut down the on-demand VM again (this run started it)
           ansible.builtin.include_tasks:

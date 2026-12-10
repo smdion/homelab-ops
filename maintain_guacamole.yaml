@@ -228,6 +228,20 @@
             - _orphaned_connections | default([]) | length > 0
             - not ansible_check_mode
 
+        # The orphan check above logged its warning before the delete; the delete fixed it, so it clears it in the
+        # same run (moved orphans are still orphans, so only the delete clears)
+        - name: Clear the orphan warning (the orphans were deleted)
+          ansible.builtin.include_tasks: tasks/common/clear_attention.yaml
+          when:
+            - remove_unmanaged | default('') == 'yes'
+            - confirm | default('') == 'yes'
+            - _orphaned_connections | default([]) | length > 0
+          vars:
+            _ca_table: maintenance
+            _ca_application: "Guacamole"
+            _ca_subtype: "Orphans"
+            _ca_hosts: ["{{ controller_fqdn }}"]
+
         # Clean up empty connection groups not in the managed list
         - name: Remove empty unmanaged connection groups
           ansible.builtin.shell: |
@@ -244,6 +258,15 @@
           when:
             - remove_unmanaged | default('') == 'yes'
             - not ansible_check_mode
+
+        # A build whose Guacamole step failed logs "Post-build / Guacamole: warning" under the VM and tells you to run
+        # this playbook (tasks/vm/post_build.yaml). Every connection converged above, so that item is fixed: clear it.
+        - name: Clear post-build Guacamole warnings (every connection converged)
+          ansible.builtin.include_tasks: tasks/common/clear_attention.yaml
+          vars:
+            _ca_table: maintenance
+            _ca_application: "Post-build"
+            _ca_subtype: "Guacamole"
 
       rescue:
         - name: Set maintenance failed
