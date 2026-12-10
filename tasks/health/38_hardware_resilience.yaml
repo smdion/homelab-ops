@@ -1,0 +1,50 @@
+---
+# CHECK 38 — Hardware resilience. Play 2 (each SSH host in health_check_groups, minus parked) of maintain_health.yaml,
+# which includes this file and sets the run order.
+# Checks: on bare metal only (systemd-detect-virt "none"; VMs, LXC guests and cloud VMs get one ok row "not
+#         applicable (<virt>)"): is a hardware watchdog active, is crash capture (pstore backend, systemd-pstore,
+#         lockup panic sysctls) in place, and is there a crash record. Same probe and plan as
+#         maintain_hardware_resilience.yaml (tasks/host/hardware_resilience_probe.yaml, filter_plugins/hardware_resilience.py).
+# Reads:  hw_resilience_* (vars/configs/hardware_resilience.yaml through group_vars/all)
+# Sets:   _hwr_probe, _hwr_check_plan; the hardware_resilience and crash_records rows in host_health_issues
+#         (hardware_resilience value check_error if the probe or the check itself fails)
+#
+# Beszel already alerts on temperature, CPU, memory and an unreachable agent; this check covers only what Beszel cannot
+# see: whether the box can recover from a hard freeze by itself, and whether it left a record when it did.
+#
+# hardware_resilience  warning exactly when maintain_hardware_resilience.yaml has something to do on the host, or a
+#                      reboot is pending to activate what it wrote; the detail lists those gaps (one item each, for
+#                      filter_plugins/health.py). Never a warning for what no apply can fix (a board without a hardware
+#                      watchdog, a non-UEFI board without a pstore backend), nor on unRAID/other platforms, which are
+#                      report only (value "report only (<platform>): ...").
+# crash_records        critical while a crash record is not acknowledged, one item per record:
+#                        "pstore: <file>"         still in /sys/fs/pstore (systemd-pstore has not archived it yet)
+#                        "archived: <record>"     archived by systemd-pstore in /var/lib/systemd/pstore
+#                        "watchdog reset: boot <boot_id>"  a watchdog reported WDIOF_CARDRESET: the last reboot was a
+#                                                 hardware watchdog reset (a freeze it recovered from)
+#                      Ack (decision: any record present alerts, acknowledged by moving it aside, so nothing is lost
+#                      and nothing depends on run timing): read it, then on the host
+#                        mkdir -p /var/lib/systemd/pstore/acknowledged
+#                        mv /var/lib/systemd/pstore/<record> /var/lib/systemd/pstore/acknowledged/
+#                        touch /var/lib/systemd/pstore/acknowledged/watchdog-reset-$(cat /proc/sys/kernel/random/boot_id)
+#                      A record still in /sys/fs/pstore: `systemctl start systemd-pstore` archives it first.
+
+# ── CHECK 38: Hardware resilience ────────────────────────────────────────────
+- name: Check hardware resilience (watchdog, crash capture, crash records)
+  block:
+    - name: Probe the host
+      ansible.builtin.include_tasks: tasks/host/hardware_resilience_probe.yaml
+
+    - name: Plan from the probe
+      ansible.builtin.set_fact:
+        _hwr_check_plan: "{{ _hwr_probe | hw_resilience_plan(hw_resilience_plan_settings) }}"
+
+    - name: Record hardware resilience result
+      ansible.builtin.set_fact:
+        host_health_issues: "{{ host_health_issues + (_hwr_check_plan | hw_resilience_health) }}"
+
+  rescue:
+    - name: Record hardware resilience check error
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{ host_health_issues + [{'check_name': 'hardware_resilience', 'status': 'critical', 'value': 'check_error', 'detail': 'hardware resilience check task failed'}] }}
