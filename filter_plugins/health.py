@@ -17,9 +17,16 @@ Needs Attention stay exactly as they were:
 A check without an item rule (numeric drift such as disk %, memory, load) keeps the status key: it alerts when its
 status was not open last run.
 
+Also here: the one rule "a failure is cleared by a later success of the same job" (unsuperseded_failures) and the
+health row built from it (failures_health_row), used by CHECK 1 (Semaphore runs, per template) and CHECK 4
+(maintenance runs, per application + hostname + type + subtype). It is the rule Needs Attention's failed_run source
+(latest run per template) and the Logging DB Cleanup's "superseded" purge (maintain_logging_db.yaml) already apply.
+
 Usage (Ansible):
     {{ [row] | health_alert_plan(_prev_health, controller_fqdn) | first }}
     {{ issues | health_alert_plan(_prev_health, inventory_hostname) | selectattr('action', 'equalto', 'alert') }}
+    {{ failures | unsuperseded_failures(successes, ['template_id'], 'id') }}
+    {{ failures | failures_health_row(open_failures, 'semaphore_tasks', 'tpl_alias', 'critical') }}
 """
 
 import re
@@ -226,9 +233,82 @@ def health_alert_plan(current, previous, hostname):
     return out
 
 
+def unsuperseded_failures(failures, successes, key, order):
+    """The failures that no LATER success of the same job has cleared, in their given order.
+
+    failures  -- failed runs: mappings with the key fields and the order field
+    successes -- successful runs of any job (or only the latest one per job): mappings with the key fields and the
+                 order field. A run that carries a status counts only when that status is 'success' (a stopped or
+                 failed run never clears anything); one without a status is taken as a success.
+    key       -- the field (or list of fields) that names the job, e.g. ['template_id'] or
+                 ['application', 'hostname', 'type', 'subtype']; compared as text
+    order     -- the field that orders runs of a job (a Semaphore task id, a timestamp in one fixed text format).
+                 A success clears a failure only when its value is strictly greater: an earlier or equal one does not.
+
+    A missing (None) key field or order value never matches, so such a failure stays open, as the Cleanup's SQL
+    keeps a row with a NULL key.
+    """
+    fields = [key] if isinstance(key, str) else list(key)
+
+    def job(run):
+        values = [run.get(f) for f in fields]
+        return None if any(v is None for v in values) else tuple(str(v) for v in values)
+
+    latest = {}
+    for s in successes or []:
+        if not isinstance(s, Mapping) or str(s.get('status', 'success')) != 'success':
+            continue
+        k, o = job(s), s.get(order)
+        if k is None or o is None:
+            continue
+        if k not in latest or o > latest[k]:
+            latest[k] = o
+    out = []
+    for f in failures or []:
+        k, o = job(f), f.get(order)
+        if k is None or o is None or k not in latest or not latest[k] > o:
+            out.append(f)
+    return out
+
+
+def failures_health_row(failures, open_failures, check_name, label, status, sep=', '):
+    """The health row of a "failed runs since the last check" check (CHECK 1, CHECK 4).
+
+    failures       -- every new failure since the last check (each one is still sent to Discord)
+    open_failures  -- those not yet superseded (unsuperseded_failures)
+    label          -- the field that names a failure in the detail (a template name, a maintenance line)
+    status         -- the status while any failure is open ('critical', 'warning')
+
+    Open failures: status, value "<open> failed", detail = their names (plus the superseded ones, named as such).
+    All superseded: ok, value "0 failed", detail "<N> failed since last check, all superseded by later successful
+    runs: <names>". None: ok, "0 failed", "no failures" (as before).
+    """
+    failures = list(failures or [])
+    open_failures = list(open_failures or [])
+    superseded = [f for f in failures if f not in open_failures]
+
+    def names(rows):
+        return sep.join(str(r.get(label) if r.get(label) is not None else 'Unknown') for r in rows)
+
+    row = {'check_name': check_name, 'value': '%d failed' % len(open_failures)}
+    if open_failures:
+        detail = names(open_failures)
+        if superseded:
+            detail += ' (%d more superseded by later successful runs: %s)' % (len(superseded), names(superseded))
+        row.update(status=status, detail=detail)
+    elif superseded:
+        row.update(status='ok', detail='%d failed since last check, all superseded by later successful runs: %s'
+                   % (len(superseded), names(superseded)))
+    else:
+        row.update(status='ok', detail='no failures')
+    return {k: row[k] for k in ('check_name', 'status', 'value', 'detail')}
+
+
 class FilterModule(object):
     def filters(self):
         return {
             'health_items': health_items,
             'health_alert_plan': health_alert_plan,
+            'unsuperseded_failures': unsuperseded_failures,
+            'failures_health_row': failures_health_row,
         }
