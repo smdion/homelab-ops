@@ -5,7 +5,11 @@ Guidelines for modifying or extending this project.
 ## Code Style
 
 - **File extension:** `.yaml` everywhere (playbooks, vars, tasks, group_vars, requirements)
-- **Shared tasks:** Reusable logic goes in `tasks/<area>/` (common, host, pve, vm, docker, db, backup, restore, monitoring, guacamole) — not duplicated across playbooks. `scripts/check_task_includes.py` (CI) fails on a file left directly in `tasks/` or a path that does not exist
+- **Shared tasks:** Reusable logic goes in `tasks/<area>/` (common, host, pve, vm, docker, db, backup, restore, monitoring, guacamole, health) — not duplicated across playbooks. Include them by their full `tasks/<area>/<name>.yaml` path. `scripts/check_task_includes.py` (CI) fails on a file left directly in `tasks/`, a bare sibling include, or a path that does not exist
+- **Data transforms:** Anything beyond a short expression (loops, `namespace()`, nested `map`/`selectattr`/`combine`) goes in a Python filter in `filter_plugins/`, with pytest in `tests/filter_plugins/` (render the call site with Ansible's templar where it replaced Jinja)
+- **Shell:** `/bin/sh` is dash on Debian/Ubuntu/PVE: keep `shell:` blocks POSIX, or set `executable: /bin/bash`; pipes whose failure matters need bash with `set -o pipefail`. A probe that produced nothing parseable records `check_error`, never ok
+- **Dashboard state:** A job that can put an item on Needs Attention must clear it when a later run fixes it — finish maintain runs with `tasks/common/maintenance_finish.yaml`, and clear superseded items with `tasks/common/clear_attention.yaml` (same key as the failure, so the view's "latest row per key" drops it)
+- **Schedules:** Every Semaphore template needs a schedule in the registry or an exemption in its playbook header: `# Schedule: none` for the whole playbook, or `# Schedule-exempt: <part of the template name>` per template (health CHECK 28; `scripts/check_semaphore_templates.py` enforces it in CI)
 - **Vars separation:** Deployment-specific values (URLs, paths, containers, thresholds) go in
   `vars/` files. Operation metadata (names, types, descriptions) stays in play-level `vars:`
 - **No hardcoded values:** Anything that would change between deployments belongs in a vars file
@@ -17,6 +21,25 @@ Guidelines for modifying or extending this project.
   `mariadb -e`
 
 ## Testing
+
+### CI (every PR and push to main)
+
+`.github/workflows/checks.yml` runs, with the tool versions pinned in `.github/requirements-ci.txt` (ansible-core and
+Python match the production Semaphore image; bump them when Semaphore's change, not when Dependabot offers newer):
+
+1. **ruff** on the Python in `scripts/`, `files/`, `filter_plugins/`, `callback_plugins/` and `tests/`
+2. **pytest** `tests/`: filter plugins checked against the Jinja they replaced, and task files run on localhost
+   against stubs (probes, notify, backup/restore, VM lifecycle, attention feed). Never against live systems
+3. **shellcheck** on the shell scripts in `scripts/`, `files/` and the dev init scripts
+4. every **`scripts/check_*.py`**: definitions, monitoring hooks, the Semaphore registry and schedule exemptions,
+   task include paths, VM identity rules
+5. **`ansible-playbook --syntax-check`** on every top-level playbook
+6. **ansible-lint** (production profile). `.ansible-lint-ignore` is empty: new code lints clean, and a deliberate
+   exception is a targeted `# noqa: <rule> <reason>`
+
+`main` is protected: the `checks` job must pass before merging. Run the same locally before pushing (copy
+`vars/secrets.yaml.example` / `inventory.example.yaml` over the vault files in a scratch checkout, and never commit
+them).
 
 ### Dry-run (check mode)
 

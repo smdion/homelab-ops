@@ -17,7 +17,7 @@ maintenance, deployment, and provisioning — orchestrated via
 | **Verify** | Restores each database to a temp instance and validates config archives |
 | **Restore** | Safety-gated database and appdata restore with pre-restore snapshots |
 | **Rollback** | Revert Docker containers to previous image versions |
-| **Health** | 37 scheduled checks — disk, memory, CPU, Docker, SSL, ZFS, BTRFS, SMART, NTP, DNS, plus platform-specific |
+| **Health** | 38 scheduled checks — disk, memory, CPU, Docker, SSL, ZFS, BTRFS, SMART, NTP, DNS, plus platform-specific |
 | **Updates** | OS package and Docker container updates with version tracking |
 | **Maintenance** | Docker pruning, cache clearing, Semaphore cleanup, service restarts |
 | **Deploy** | Docker stacks from Git — `.env` templating, compose validation, dependency-ordered start |
@@ -58,10 +58,10 @@ Once that works, add more platforms by creating `vars/configs/` files and invent
 
 | Component | Required? | Purpose |
 |---|---|---|
-| **Ansible** >= 2.14 | Yes | Automation engine |
-| **Python** >= 3.9 | Yes | Controller (PyMySQL, proxmoxer) |
+| **ansible-core** 2.20 (>= 2.19 required) | Yes | Automation engine. Production (Semaphore v2.20.24) and CI run 2.20.11; the playbooks rely on 2.19+ templating |
+| **Python** >= 3.12 | Yes | Controller (PyMySQL, proxmoxer, jmespath). Production and CI run 3.14 |
 | **MariaDB** >= 10.5 | Yes | Logging database (`ansible_logging`) |
-| **Semaphore** | No | Scheduling UI — [CLI works too](#running-playbooks) |
+| **Semaphore** | No | Scheduling UI — [CLI works too](#running-playbooks). Pin an exact tag (here `v2.20.24`); extra Python packages go in `requirements.txt` in its config dir, reinstalled at every start |
 | **Grafana** | No | Dashboard (data is in MariaDB regardless) |
 | **Discord / Apprise** | No | Notifications (silently skipped if not configured) |
 
@@ -76,18 +76,20 @@ for platforms you don't have are automatically skipped.
 | `disk_space` | All SSH hosts | Filesystem usage (warning/critical thresholds) |
 | `memory` | All SSH hosts | RAM usage percentage |
 | `cpu_load` | All SSH hosts | 5-minute load average vs. vCPU count |
-| `journal_errors` | All SSH hosts | Systemd journal errors since last check |
-| `oom_kills` | All SSH hosts | Out-of-memory kills in dmesg |
+| `journal_errors` | All SSH hosts | Systemd journal errors since last check (as root; `not applicable` on unRAID) |
+| `oom_kills` | All SSH hosts | Kernel OOM kills since last check, system and memory-cgroup (journal, as root; `not applicable` on unRAID) |
 | `docker_health` | All SSH hosts | Containers that should run but don't (missing, exited, created, restarting, paused, dead), worked out from what the host was deployed with, plus unhealthy ones; skipped during a docker maintenance window. See [Container alerts](../infrastructure/monitoring.md#container-alerts) |
-| `smart_health` | All SSH hosts | SMART disk status (auto-installs `smartmontools`) |
+| `smart_health` | All SSH hosts | SMART health per disk, judged on smartctl's exit bitmask (auto-installs `smartmontools`) |
 | `ssl_cert` | All SSH hosts | Let's Encrypt certificate expiry |
-| `zfs_pool` | All SSH hosts | ZFS pool health (skips if no ZFS) |
-| `btrfs_health` | All SSH hosts | BTRFS device error counters (skips if no BTRFS) |
+| `zfs_pool` | All SSH hosts | ZFS health per pool plus `zpool status -x` (skips if no ZFS) |
+| `btrfs_health` | All SSH hosts | BTRFS device error counters per mount (skips if no BTRFS) |
 | `ntp_sync` | All SSH hosts | Time synchronization status |
 | `dns_resolution` | All SSH hosts | DNS resolver working |
 | `docker_http` | Configured hosts | HTTP endpoint checks for Docker containers |
 | `opt_orphan_entries` | `[docker_stacks]` only | Unexpected files/directories in `/opt` |
 | `reboot_required` | All SSH hosts | A reboot is pending (Ubuntu and Proxmox hosts only) |
+| `hardware_resilience` | Bare-metal hosts | Bare-metal hosts only (detected): hardware watchdog active and crash capture (pstore, lockup panics) in place; `not applicable` on VMs, `report only` on unRAID. See [Hardware resilience](#hardware_resilience--crash_records) |
+| `crash_records` | Bare-metal hosts | Bare-metal hosts only: a saved kernel crash record (pstore) or a watchdog reset that is not yet acknowledged |
 | Docker image updates | All SSH hosts | A version-pinned container has a newer release upstream (see below) |
 | `pve_cluster` | `[pve]` only | Proxmox cluster quorum |
 | `ceph_health` | `[pve]` only | Ceph cluster status |
@@ -205,7 +207,10 @@ SMBIOS UUID (`hardware/system-uuid.txt`). Full steps: `unraid-system/RESTORE.txt
 | `vars/configs/health.yaml` | Health check thresholds (all tunable, also per group/host in `group_vars/<group>.yaml` or inventory vars) |
 | `vars/configs/health_groups.yaml` | `health_check_groups`, the SSH groups the health run covers: the only file the plays with a templated `hosts:` list in `vars_files` |
 | `vars/configs/pve_platform.yaml` | Proxmox platform settings (API, template, pools, disk flags) |
-| `group_vars/all/` | Loaded for every play: `00_main.yaml` plus symlinks to the secrets, every `vars/definitions` file, `pve_platform`, `health`, `beszel` and `health_groups` (numbered so a later file wins) |
+| `vars/configs/hardware_resilience.yaml` | Hardware watchdog drivers, crash-capture sysctls and pstore settings for bare-metal hosts (`maintain_hardware_resilience.yaml`, health CHECK 38) |
+| `group_vars/all/` | Loaded for every play: `00_main.yaml` plus symlinks to the secrets, every `vars/definitions` file, `pve_platform`, `health`, `beszel`, `health_groups` and `hardware_resilience` (numbered so a later file wins) |
+| `filter_plugins/` | Data transforms as tested Python filters (`tests/filter_plugins/`), instead of long inline Jinja |
+| `tasks/<area>/` | Shared task files by area (common, host, pve, vm, docker, db, backup, restore, monitoring, guacamole, health); include them by full path |
 | `inventory.example.yaml` | Expected inventory group structure |
 
 ## Documentation
