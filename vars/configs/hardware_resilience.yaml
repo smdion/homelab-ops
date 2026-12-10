@@ -1,0 +1,99 @@
+---
+# Hardware resilience: a hardware watchdog plus crash capture on every bare-metal host.
+# Loaded for every play through group_vars/all/70_hardware_resilience.yaml, so a group or host can override a value in
+# group_vars/<group>.yaml or inventory vars (none does today: the design has no per-server cases).
+#
+# Used by:
+#   tasks/host/hardware_resilience_probe.yaml   read-only probe (virtualization, platform, watchdogs, pstore, sysctls)
+#   filter_plugins/hardware_resilience.py       the plan built from the probe (what is active, what apply would do)
+#   tasks/host/hardware_resilience.yaml         report, and with hw_resilience_apply=true write the files
+#   maintain_hardware_resilience.yaml           the playbook (report-only by default, one host at a time)
+#   tasks/health/38_hardware_resilience.yaml    maintain_health CHECK 38 (gaps = warning, crash records = critical)
+#
+# Why: a hard-frozen kernel stops everything, including softdog (the Proxmox HA default), which is only a kernel timer.
+# Only a watchdog in the chipset or the BMC resets a frozen box; only pstore (written at panic time) leaves a record.
+#
+# Applicability is DETECTED, never listed: a host qualifies when systemd-detect-virt says "none" (no systemd: no
+# "hypervisor" CPU flag). VMs, LXC guests and cloud VMs skip themselves. Platform (also detected):
+#   pve      /usr/sbin/watchdog-mux exists: WATCHDOG_MODULE=<module> in /etc/default/pve-ha-manager (read by
+#            watchdog-mux when it starts, i.e. at the next boot). watchdog-mux keeps /dev/watchdog open, so nothing else
+#            may claim it: no systemd RuntimeWatchdogSec on these hosts.
+#   systemd  any other systemd host (plain Debian/Ubuntu, PBS): a oneshot unit loads the module at boot, and a
+#            system.conf drop-in sets RuntimeWatchdogSec/RebootWatchdogSec (PID 1 opens /dev/watchdog0 and pings it).
+#   unraid   /etc/unraid-version (Slackware, no systemd, RAM root): report only, never changed.
+#   other    report only.
+# Never restart watchdog-mux or pve-ha-lrm to pick the module up live: that can fence the node. It takes effect at
+# the next reboot.
+
+# Hardware watchdog drivers, in order of preference. The first one whose hardware is present, that the kernel ships,
+# and that has not proved unusable on this host (a failed load leaves a marker in hw_resilience_state_dir) is chosen.
+# A watchdog device that is already registered and is not a software one always wins over this list (its driver is
+# then the module).
+#   match: modalias  the hardware is present when a PCI or platform device's modalias matches one of the module's own
+#                    aliases (`modinfo -F alias`): the kernel's device table, no IDs copied here
+#   match: present   the hardware is present when one of `paths` exists (globs, for drivers without device aliases)
+# Kernel packages (Debian, Ubuntu, Proxmox) blacklist every watchdog driver so none loads by itself. A blacklist only
+# stops alias autoloading: watchdog-mux and the oneshot unit load the module by name, which it does not block
+# (systemd-modules-load does apply it, which is why modules-load.d is not used for the watchdog).
+hw_resilience_watchdog_modules:
+  - module: ipmi_watchdog       # BMC watchdog: independent of the host CPU and chipset (servers with IPMI)
+    match: present
+    paths: ["/sys/class/ipmi/ipmi*", "/dev/ipmi*"]
+  - module: sp5100_tco          # AMD FCH / SB800 / Hudson / KERNCZ TCO timer (Ryzen, EPYC and older AMD chipsets)
+    match: modalias
+  - module: iTCO_wdt            # Intel ICH / PCH TCO timer
+    match: modalias
+  - module: wdat_wdt            # ACPI WDAT watchdog (firmware-described; some Intel boards expose this instead of iTCO)
+    match: modalias
+
+# Watchdog identities (/sys/class/watchdog/*/identity) that are software, not hardware.
+hw_resilience_software_identities: ["Software Watchdog", "softdog"]
+
+# systemd hosts: PID 1 pings the watchdog; a hung PID 1 or kernel resets the box after RuntimeWatchdogSec.
+# RebootWatchdogSec bounds a hung reboot.
+hw_resilience_runtime_watchdog_sec: "30s"
+hw_resilience_reboot_watchdog_sec: "10min"
+
+# Crash capture. A detected lockup becomes a panic; pstore records the panic log (efi_pstore in UEFI variables, or
+# any backend the kernel already registered, e.g. ACPI ERST); kernel.panic reboots N seconds later.
+# Only keys the running kernel has (/proc/sys/<key>) are written; a missing one is reported, never forced.
+hw_resilience_sysctls:
+  kernel.panic: 10                # reboot 10 s after a panic (0 = hang forever, the default)
+  kernel.softlockup_panic: 1      # a CPU stuck in kernel mode > 2 x watchdog_thresh (20 s) panics instead of warning
+  kernel.hardlockup_panic: 1      # a CPU stuck with interrupts off (NMI detector) panics; needs kernel.nmi_watchdog=1
+# kernel.hung_task_panic stays OFF on purpose: it panics when any task sits in D state for 120 s, which a slow NFS
+# mount, a Ceph or ZFS stall or a dying USB disk all cause. On a cluster it would turn one storage hiccup into a node
+# reboot (or several nodes at once). A frozen kernel is caught by the lockup detectors and the hardware watchdog
+# instead. These are read and reported, never written:
+hw_resilience_sysctls_report: [kernel.hung_task_panic, kernel.nmi_watchdog]
+# Load the sysctl file at once when it changes (they are runtime knobs: no fencing risk). false = next boot.
+hw_resilience_sysctl_now: true
+
+# pstore backend module for UEFI hosts without a backend. A non-UEFI host without one is reported only: ramoops needs
+# a reserved RAM region that differs per board, which is not trivially safe to pick generically.
+hw_resilience_pstore_module: efi_pstore
+# systemd-pstore.service moves records from /sys/fs/pstore here at boot (freeing the UEFI variable space).
+hw_resilience_pstore_archive: /var/lib/systemd/pstore
+# Acknowledge a crash record (CHECK 38 critical) by moving it here; a watchdog reset of the current boot by creating
+# watchdog-reset-<boot_id> here. See tasks/health/38_hardware_resilience.yaml.
+hw_resilience_ack_dir: /var/lib/systemd/pstore/acknowledged
+
+# Files the apply writes (all mode 0644; the state dir 0755).
+hw_resilience_unit: hardware-watchdog-load.service
+hw_resilience_dropin: /etc/systemd/system.conf.d/60-hardware-watchdog.conf
+hw_resilience_sysctl_file: /etc/sysctl.d/90-hardware-resilience.conf
+hw_resilience_modules_load_file: /etc/modules-load.d/hardware-resilience.conf
+hw_resilience_pve_default: /etc/default/pve-ha-manager
+hw_resilience_state_dir: /var/lib/hardware-resilience
+
+# The settings filter_plugins/hardware_resilience.py hw_resilience_plan reads (built from the values above).
+hw_resilience_plan_settings:
+  software_identities: "{{ hw_resilience_software_identities }}"
+  sysctls: "{{ hw_resilience_sysctls }}"
+  pstore_module: "{{ hw_resilience_pstore_module }}"
+  sysctl_file: "{{ hw_resilience_sysctl_file }}"
+  unit: "{{ hw_resilience_unit }}"
+  state_dir: "{{ hw_resilience_state_dir }}"
+
+# Testing only: a scratch root every probed and written path is prefixed with (tests/test_hardware_resilience_tasks.py).
+hw_resilience_root: ""

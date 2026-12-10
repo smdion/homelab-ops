@@ -92,6 +92,11 @@ ITEM_RULES = {
     'docker_http': {'mode': 'list', 'sep': ', '},
     'known_hosts': {'mode': 'list', 'sep': ', '},
     'ssl_cert': {'mode': 'list', 'sep': ', ', 'item_subs': [(r' -?\d+d$', '')]},   # "name 12d" -> "name"
+    # CHECK 38 (filter_plugins/hardware_resilience.py): "watchdog: set WATCHDOG_MODULE=sp5100_tco; sysctl: kernel.panic=10"
+    # -> one item per gap; a gap that turns into "reboot pending: ..." after an apply is a new item (worth one alert).
+    'hardware_resilience': {'mode': 'list', 'sep': '; '},
+    # "pstore: dmesg-efi_pstore-1; archived: 1733750000; watchdog reset: boot <id>" -> one item per crash record
+    'crash_records': {'mode': 'list', 'sep': '; '},
 }
 
 _LABEL_RE = re.compile(r'^([^:()\[\]]+): (.+)$', re.S)

@@ -72,6 +72,14 @@ def _plan(row, previous, host=CTRL):
     ('docker_http', 'radarr, sonarr', ['radarr', 'sonarr']),
     ('known_hosts', 'a.lan, a', ['a', 'a.lan']),
     ('ssl_cert', 'one.example 12d, two.example -3d', ['one.example', 'two.example']),
+    # CHECK 38: one item per gap / per crash record; parentheses keep "(watchdog-mux loads it at boot)" whole
+    ('hardware_resilience',
+     'watchdog: set WATCHDOG_MODULE=sp5100_tco; pstore: load efi_pstore; sysctl: kernel.panic=10',
+     ['pstore: load efi_pstore', 'sysctl: kernel.panic=10', 'watchdog: set WATCHDOG_MODULE=sp5100_tco']),
+    ('hardware_resilience', 'reboot pending: hardware watchdog sp5100_tco (watchdog-mux loads it at boot; once)',
+     ['reboot pending: hardware watchdog sp5100_tco (watchdog-mux loads it at boot; once)']),
+    ('crash_records', 'pstore: dmesg-efi_pstore-173375000001; archived: 173370000; watchdog reset: boot abc',
+     ['archived: 173370000', 'pstore: dmesg-efi_pstore-173375000001', 'watchdog reset: boot abc']),
     # empty / missing detail
     ('docker_http', '', []),
     ('docker_http', None, []),

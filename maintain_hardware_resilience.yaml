@@ -1,0 +1,108 @@
+---
+# Category: Maintain
+# Schedule: none
+# Give every bare-metal host a hardware watchdog and crash capture, so a frozen kernel resets the box by itself and
+# leaves a record. Report-only by default; writes only with hw_resilience_apply=true, on the hosts named in
+# hw_resilience_hosts, one host at a time.
+#
+# Not scheduled: maintain_health CHECK 38 (tasks/health/38_hardware_resilience.yaml) runs the same probe every day and
+# warns while a host has a gap, so a weekly report would only repeat it. Applying is a per-host decision.
+#
+# Which hosts: every SSH host of health_check_groups (parked ones skipped, a powered-off on_demand host ends itself).
+# Each host decides for itself whether it applies: bare metal only (systemd-detect-virt "none"); VMs, LXC guests and
+# cloud VMs print "not bare metal: skipped". Nothing in here names a host.
+#
+# Per platform (detected; details in vars/configs/hardware_resilience.yaml and tasks/host/hardware_resilience.yaml):
+#   Proxmox VE  WATCHDOG_MODULE=<driver> in /etc/default/pve-ha-manager; watchdog-mux loads it at its next start
+#   systemd     (plain Debian/Ubuntu, PBS) a oneshot unit loads the driver at boot + RuntimeWatchdogSec drop-in
+#   unRAID      report only, never changed (Slackware, no systemd, RAM root)
+#   all         pstore backend (efi_pstore on UEFI), systemd-pstore archiving, lockup -> panic -> reboot sysctls
+# The driver comes from a data-driven list (sp5100_tco AMD, iTCO_wdt Intel, ipmi_watchdog BMC, wdat_wdt ACPI) matched
+# against the hardware, or an already registered non-software watchdog. No hardware watchdog = reported, not failed.
+#
+# The watchdog takes effect at the NEXT REBOOT. Never restart watchdog-mux or pve-ha-lrm to pick it up live: with HA
+# active that can fence (hard-reset) the node. Drain the node, reboot it, then check CHECK 38 / the report again.
+#
+# Optional extra vars:
+#   hw_resilience_apply=true          — write the files (default: report only)
+#   hw_resilience_hosts=host1,host2   — inventory short names to apply on (required with hw_resilience_apply; the
+#                                       other hosts are still reported). Semaphore drops --limit, so this is the scope.
+#
+# Usage:
+#   ansible-playbook maintain_hardware_resilience.yaml                                                   # report all
+#   ansible-playbook maintain_hardware_resilience.yaml -e hw_resilience_apply=true -e hw_resilience_hosts=pve01
+#   ansible-playbook maintain_hardware_resilience.yaml --check --diff -e hw_resilience_apply=true -e hw_resilience_hosts=pve01
+#
+# Required: vars/configs/hardware_resilience.yaml (through group_vars/all), vars/configs/health_groups.yaml
+
+- name: Skip parked hosts
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Require hw_resilience_hosts with hw_resilience_apply
+      ansible.builtin.assert:
+        that: (hw_resilience_hosts | default('') | length) > 0
+        fail_msg: "hw_resilience_apply=true needs -e hw_resilience_hosts=<short name>[,<short name>]: an apply is always scoped"
+        quiet: true
+      when: hw_resilience_apply | default(false) | bool
+
+    - name: Find the parked hosts among the SSH hosts
+      ansible.builtin.include_tasks: tasks/pve/parked_hosts.yaml
+      vars:
+        _parked_scope: "{{ query('inventory_hostnames', health_check_groups | join(':')) }}"
+
+- name: Hardware resilience — watchdog and crash capture on bare metal
+  hosts: "{{ health_check_groups | join(':') }}:!parked"
+  # One host at a time: an apply that fails stops before the next host (maintenance_finish fails the play).
+  serial: 1
+  gather_facts: false
+  ignore_unreachable: true
+  # hosts: above is templated before any host exists, where group_vars are not available (see maintain_health.yaml).
+  vars_files:
+    - vars/configs/health_groups.yaml
+  vars:
+    hw_resilience_apply: false
+    hw_resilience_hosts: []
+    maintenance_name: "Hardware Resilience"
+    maintenance_type: "Servers"
+    maintenance_subtype: "Hardware Resilience"
+    maintenance_url: ""
+    maintenance_description: "Hardware watchdog and crash capture on bare-metal hosts"
+
+  tasks:
+    - name: Gather minimal facts (SSH probe)
+      ansible.builtin.setup:
+        gather_subset: ['!all', 'date_time']
+      register: _hwr_facts_probe
+
+    # A powered-off on_demand host (or any unreachable one) has nothing to probe; maintain_health reports it.
+    - name: Stop on an unreachable host
+      ansible.builtin.meta: end_host
+      when: _hwr_facts_probe.unreachable | default(false)
+
+    - name: Run standard pre-flight assertions
+      ansible.builtin.include_tasks: tasks/common/pre_task_assertions.yaml
+      vars:
+        pre_playbook: "maintain_hardware_resilience.yaml"
+
+    - name: Initialize maintenance state
+      ansible.builtin.set_fact:
+        maintenance_failed: false
+
+    - name: Probe, report and (with hw_resilience_apply) write
+      block:
+        - name: Hardware resilience on this host
+          ansible.builtin.include_tasks: tasks/host/hardware_resilience.yaml
+
+      rescue:
+        - name: Set maintenance failed
+          ansible.builtin.set_fact:
+            maintenance_failed: true
+
+      always:
+        - name: Finish (alert on failure, log, fail on failure)
+          ansible.builtin.include_tasks: tasks/common/maintenance_finish.yaml
+          vars:
+            # Report-only runs and hosts not applied to are not logged (like maintain_pve_ha.yaml).
+            finish_log: "{{ _hwr_applied | default(false) | bool }}"
+            finish_what: "Hardware resilience"

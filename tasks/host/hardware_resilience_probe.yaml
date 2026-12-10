@@ -1,0 +1,152 @@
+---
+# Read-only probe of a host's hardware resilience: virtualization, platform, watchdog devices and drivers, pstore,
+# crash records, lockup sysctls. Changes nothing. Used by tasks/host/hardware_resilience.yaml (report/apply) and
+# maintain_health CHECK 38 (tasks/health/38_hardware_resilience.yaml).
+#
+# Reads:  the hw_resilience_* settings (vars/configs/hardware_resilience.yaml, through group_vars/all)
+# Sets:   _hwr_probe_raw (the shell result), _hwr_probe (parsed: filter_plugins/hardware_resilience.py
+#         hw_resilience_parse; state "ok" only when the probe ran to its "end" line, else "check_error")
+#
+# The script is POSIX sh: Debian, Ubuntu and PVE run it under dash, unRAID under bash; tests/test_hardware_resilience_tasks.py
+# runs it under both against a scratch root (HWR_ROOT) with stub binaries. It only reads sysfs/procfs/files and runs
+# query commands (systemd-detect-virt, modinfo, modprobe --showconfig, systemctl is-active/is-enabled/show). It never
+# opens /dev/watchdog*: opening one can arm it. Inputs come through the environment, never Jinja inside the script.
+#
+# Output, one line each: key=value facts, then
+#   wd|<dev>|<identity>|<state>|<bootstatus>|<timeout>|<driver module>   per /sys/class/watchdog/watchdog*
+#   mod|<module>|<shipped 0/1>|<loaded 0/1>|<blacklisted 0/1>|<hardware present 0/1>   per configured module
+#   sysctl|<key>|<value or absent>, sysctlfile|<key>|<value> (our sysctl.d file), pstore|<file>, archived|<record>,
+#   ack|<name>, unusable|<module>, end
+
+- name: Probe watchdog, pstore and lockup settings
+  become: true
+  ansible.builtin.shell: |
+    R="${HWR_ROOT:-}"
+    if command -v systemd-detect-virt >/dev/null 2>&1; then
+      virt=$(systemd-detect-virt 2>/dev/null)
+      [ -n "$virt" ] || virt=none
+      echo "virt_source=systemd-detect-virt"
+    elif grep -qw hypervisor "$R/proc/cpuinfo" 2>/dev/null; then
+      virt=vm
+      echo "virt_source=cpuinfo"
+    else
+      virt=none
+      echo "virt_source=cpuinfo"
+    fi
+    echo "virt=$virt"
+    if [ -f "$R/etc/unraid-version" ]; then platform=unraid
+    elif [ -e "$R/usr/sbin/watchdog-mux" ]; then platform=pve
+    elif [ -d "$R/run/systemd/system" ]; then platform=systemd
+    else platform=other; fi
+    echo "platform=$platform"
+    if [ -d "$R/sys/firmware/efi" ]; then echo "efi=1"; else echo "efi=0"; fi
+    echo "boot_id=$(cat "$R/proc/sys/kernel/random/boot_id" 2>/dev/null)"
+    has_systemctl=0
+    command -v systemctl >/dev/null 2>&1 && [ "$platform" != unraid ] && has_systemctl=1
+    unit_state() {
+      if [ "$has_systemctl" = 1 ]; then systemctl "$1" "$2" 2>/dev/null | head -n 1; else echo none; fi
+    }
+    echo "wdmux=$(unit_state is-active watchdog-mux.service)"
+    echo "wd_daemon=$(unit_state is-active watchdog.service)"
+    echo "pstore_unit=$(unit_state is-enabled systemd-pstore.service)"
+    echo "load_unit=$(unit_state is-enabled "$HWR_UNIT")"
+    if [ "$has_systemctl" = 1 ]; then
+      echo "sd_runtime_wd=$(systemctl show -p RuntimeWatchdogUSec --value 2>/dev/null | head -n 1)"
+    else
+      echo "sd_runtime_wd="
+    fi
+    pvemod=""
+    [ -f "$R$HWR_PVE_DEFAULT" ] && pvemod=$(sed -n 's/^[[:space:]]*WATCHDOG_MODULE=//p' "$R$HWR_PVE_DEFAULT" | tail -n 1)
+    echo "pve_module=$pvemod"
+    unitmod=""
+    [ -f "$R/etc/systemd/system/$HWR_UNIT" ] && unitmod=$(sed -n 's/^ExecStart=.*modprobe //p' "$R/etc/systemd/system/$HWR_UNIT" | tail -n 1)
+    echo "unit_module=$unitmod"
+    if [ -f "$R$HWR_DROPIN" ]; then echo "dropin=1"; else echo "dropin=0"; fi
+    if [ -f "$R$HWR_SYSCTL_FILE" ]; then
+      echo "sysctl_file=1"
+      sed -n 's/^[[:space:]]*\([a-z0-9_.]*\)[[:space:]]*=[[:space:]]*\([^[:space:]]*\).*$/sysctlfile|\1|\2/p' "$R$HWR_SYSCTL_FILE"
+    else
+      echo "sysctl_file=0"
+    fi
+    for d in "$R"/sys/class/watchdog/watchdog*; do
+      [ -d "$d" ] || continue
+      id=$(head -n 1 "$d/identity" 2>/dev/null)
+      st=$(cat "$d/state" 2>/dev/null); [ -n "$st" ] || st=unknown
+      bs=$(cat "$d/bootstatus" 2>/dev/null); [ -n "$bs" ] || bs=0
+      to=$(cat "$d/timeout" 2>/dev/null)
+      drv=""
+      [ -e "$d/device/driver/module" ] && drv=$(basename "$(readlink -f "$d/device/driver/module")")
+      echo "wd|${d##*/}|$id|$st|$bs|$to|$drv"
+    done
+    blist=$(modprobe --showconfig 2>/dev/null | grep '^blacklist ')
+    aliasfiles=""
+    for f in "$R"/sys/bus/pci/devices/*/modalias "$R"/sys/bus/platform/devices/*/modalias; do
+      [ -f "$f" ] && aliasfiles="$aliasfiles $f"
+    done
+    printf '%s\n' "$HWR_MODULES" | while read -r mod how paths; do
+      [ -n "$mod" ] || continue
+      shipped=0; modinfo -F filename "$mod" >/dev/null 2>&1 && shipped=1
+      loaded=0; [ -d "$R/sys/module/$mod" ] && loaded=1
+      bl=0; printf '%s\n' "$blist" | grep -qx "blacklist $mod" && bl=1
+      hw=0
+      if [ "$how" = modalias ]; then
+        aliases=$(modinfo -F alias "$mod" 2>/dev/null)
+        set -f
+        for f in $aliasfiles; do
+          ma=$(cat "$f" 2>/dev/null)
+          for a in $aliases; do
+            case "$ma" in $a) hw=1 ;; esac
+          done
+        done
+        set +f
+      else
+        for g in $paths; do
+          for p in "$R"$g; do [ -e "$p" ] && hw=1; done
+        done
+      fi
+      echo "mod|$mod|$shipped|$loaded|$bl|$hw"
+    done
+    for f in "$R$HWR_STATE_DIR"/watchdog-unusable-*; do
+      [ -f "$f" ] && echo "unusable|${f##*/watchdog-unusable-}"
+    done
+    backend=$(cat "$R/sys/module/pstore/parameters/backend" 2>/dev/null)
+    echo "pstore_backend=$backend"
+    for f in "$R"/sys/fs/pstore/*; do
+      [ -e "$f" ] && echo "pstore|${f##*/}"
+    done
+    for f in "$R$HWR_PSTORE_ARCHIVE"/*; do
+      [ -e "$f" ] || continue
+      [ "$R$HWR_ACK_DIR" = "$f" ] && continue
+      echo "archived|${f##*/}"
+    done
+    for f in "$R$HWR_ACK_DIR"/*; do
+      [ -e "$f" ] && echo "ack|${f##*/}"
+    done
+    for k in $HWR_SYSCTLS; do
+      p="$R/proc/sys/$(printf '%s' "$k" | tr . /)"
+      if [ -f "$p" ]; then echo "sysctl|$k|$(head -n 1 "$p")"; else echo "sysctl|$k|absent"; fi
+    done
+    echo "end"
+  environment:
+    HWR_ROOT: "{{ hw_resilience_root | default('') }}"
+    # One line per module: "<module> <match> [<path glob> ...]"
+    HWR_MODULES: |
+      {% for m in hw_resilience_watchdog_modules %}
+      {{ m.module }} {{ m.match | default('modalias') }} {{ m.paths | default([]) | join(' ') }}
+      {% endfor %}
+    HWR_SYSCTLS: "{{ ((hw_resilience_sysctls | list) + hw_resilience_sysctls_report) | join(' ') }}"
+    HWR_UNIT: "{{ hw_resilience_unit }}"
+    HWR_DROPIN: "{{ hw_resilience_dropin }}"
+    HWR_SYSCTL_FILE: "{{ hw_resilience_sysctl_file }}"
+    HWR_PVE_DEFAULT: "{{ hw_resilience_pve_default }}"
+    HWR_STATE_DIR: "{{ hw_resilience_state_dir }}"
+    HWR_PSTORE_ARCHIVE: "{{ hw_resilience_pstore_archive }}"
+    HWR_ACK_DIR: "{{ hw_resilience_ack_dir }}"
+  register: _hwr_probe_raw
+  changed_when: false
+  failed_when: false  # observational — a failed probe is parsed as check_error by hw_resilience_parse
+  check_mode: false
+
+- name: Parse the probe
+  ansible.builtin.set_fact:
+    _hwr_probe: "{{ _hwr_probe_raw | hw_resilience_parse }}"
