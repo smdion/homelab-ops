@@ -1290,9 +1290,10 @@ container_definitions:
         timeout: "10s"
         retries: 3
         start_period: "30s"
-  # Serves attention.json — the Needs Attention list that maintain_health.yaml writes from the v_attention view — to
-  # Homepage's list tile. Internal only: no published port and no proxy; Homepage reaches it by container name.
-  # The file is regenerated every health run, so nothing here needs a backup.
+  # Serves attention.json — the Needs Attention feed that attention-feed-writer (below) regenerates from the v_attention
+  # view every minute — to Homepage's counts and list tiles; amp-feed's amp.json sits next to it. Internal only: no
+  # published port and no proxy; Homepage reaches it by container name.
+  # Both files are regenerated every minute, so nothing here needs a backup.
   attention-feed:
     image: "nginx"
     tag: "alpine"
@@ -1302,12 +1303,68 @@ container_definitions:
       volumes:
         - "${APPSDIR}/attention:/usr/share/nginx/html:ro"
       healthcheck:
-        # Any HTTP answer means nginx is up — attention.json only exists after the first health run.
+        # Any HTTP answer means nginx is up — attention.json only exists after the first write (writer or health run).
         test: ["CMD-SHELL", "wget -q -S --spider http://localhost/ 2>&1 | grep -q 'HTTP/' || exit 1"]
         interval: "30s"
         timeout: "10s"
         retries: 3
         start_period: "10s"
+  # The live Needs Attention feed: files/attention_feed.py reads the logging DB's v_attention view every minute and
+  # writes attention.json atomically into the directory attention-feed serves, so Homepage follows the DB (where jobs
+  # clear their own items) within a minute, as Grafana does. The JSON is exactly what maintain_health Play 3 writes
+  # (tasks/health/report_attention_feed.yaml, kept as a twice-daily fallback); tests/test_attention_feed.py holds the
+  # two to the same output. On a DB error the last good file stays and the healthcheck below goes unhealthy.
+  # Credentials: the logging DB login health and Grafana's Ansible-Logging datasource use (no read-only user exists).
+  attention-feed-writer:
+    image: "python"
+    tag: "alpine"          # rolling, same image as amp-feed: PyMySQL is pure Python, pinned by hash below
+    stack: apps
+    copy_files:
+      - src: files/attention_feed.py
+        dest: "${APPSDIR}/attention-feed-writer/attention_feed.py"
+      - src: files/attention_feed.requirements.txt
+        dest: "${APPSDIR}/attention-feed-writer/requirements.txt"
+    env:
+      ATTENTION_DB_HOST: "{{ vault_logging_db_host }}"
+      ATTENTION_DB_PORT: "{{ vault_logging_db_port }}"
+      ATTENTION_DB_USER: "{{ vault_logging_db_user }}"
+      ATTENTION_DB_PASSWORD: "{{ vault_logging_db_password }}"
+      ATTENTION_DB_NAME: "{{ vault_logging_db_name }}"
+    compose:
+      base: base
+      # The stock python image has no MySQL driver: install the hash-pinned PyMySQL, then run the feed. A failed
+      # install exits, so the container restarts instead of running without it.
+      command:
+        - "sh"
+        - "-c"
+        - >-
+          pip install --no-cache-dir --disable-pip-version-check --root-user-action=ignore -q
+          --require-hashes -r /app/requirements.txt && exec python -u /app/attention_feed.py
+      environment:
+        DB_HOST: "${ATTENTION_DB_HOST}"
+        DB_PORT: "${ATTENTION_DB_PORT}"
+        DB_USER: "${ATTENTION_DB_USER}"
+        DB_PASSWORD: "${ATTENTION_DB_PASSWORD}"
+        DB_NAME: "${ATTENTION_DB_NAME}"
+        INTERVAL: "60"
+        OUT: "/data/attention.json"
+      volumes:
+        - "${APPSDIR}/attention-feed-writer/attention_feed.py:/app/attention_feed.py:ro"
+        - "${APPSDIR}/attention-feed-writer/requirements.txt:/app/requirements.txt:ro"
+        - "${APPSDIR}/attention:/data"
+      labels:
+        # Deploys and Docker updates fail unless the start-up install gave the container its driver
+        # (tasks/docker/deploy_checks.yaml). No double quotes: the label is rendered inside them.
+        homelab.deploy_check: "python -c 'import pymysql'"
+        homelab.deploy_check_timeout: "300"
+      healthcheck:
+        # Healthy while attention.json is fresh: written every INTERVAL (60 s); older than 3 x INTERVAL = the DB or the
+        # writer is failing (a DB error keeps the last good file, untouched).
+        test: ["CMD-SHELL", "python -c \"import os,sys,time; sys.exit(0 if time.time()-os.path.getmtime('/data/attention.json')<180 else 1)\""]
+        interval: "60s"
+        timeout: "10s"
+        retries: 3
+        start_period: "120s"
   # AMP game-server status for Homepage's Games tiles: files/amp_feed.py asks the AMP panel for every instance's state,
   # players, CPU and memory each minute and writes amp.json next to attention.json (attention-feed serves both).
   # Logs in as a local AMP user whose role has only Core.Special + Instances.* (no in-instance permissions).
