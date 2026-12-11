@@ -4,9 +4,10 @@
 # Ansible environment upkeep and health check. Runs on localhost (plus one read-only docker inspect on the
 # Semaphore host).
 # First installs the pinned runner dependencies (galaxy-requirements.yaml collections into /etc/semaphore/collections,
-# requirements.txt packages into the controller Python) where they differ from the pins. Then checks for actionable
-# deprecation warnings, ansible-core version currency, collection pins behind Galaxy latest (bump them in a PR),
-# stuck Semaphore tasks and the Semaphore version.
+# requirements.txt packages into the controller Python) where they differ from the pins. Then checks the warnings
+# of the last week of runs (deprecations and announced future breakage, plus any other warning to review),
+# ansible-core version currency, collection pins behind Galaxy latest (bump them in a PR), stuck Semaphore tasks
+# and the Semaphore version.
 # Always sends a Discord embed regardless of status (low-noise weekly cadence). Run it right after merging a pin bump.
 
 - name: Maintain — Ansible health check
@@ -19,16 +20,8 @@
     maintenance_subtype: "Health Check"
     maintenance_url: "{{ semaphore_ext_url }}"
     _semaphore_docker_repo: "semaphoreui/semaphore"
-
-    # Known-unfixable warnings excluded from actionable count.
-    # These come from collection-internal Python code; upstream has not released
-    # fixes. They appear in the embed for awareness but do not affect
-    # green/yellow/red status. Target removal: ansible-core 2.24.
-    _known_unfixable_patterns:
-      - "Importing 'to_bytes' from 'ansible.module_utils._text'"
-      - "Importing 'to_native' from 'ansible.module_utils._text'"
-      - "Importing 'to_text' from 'ansible.module_utils._text'"
-      - "ansible.module_utils.common._collections_compat"
+    # CHECK 1 settings (warning window, future-breakage wording, notes, benign and upstream-unfixable lists) live in
+    # vars/configs/health.yaml (ansible_health_warning_*).
 
   pre_tasks:
     - name: Run standard pre-flight assertions
@@ -42,8 +35,7 @@
     - name: Initialize state
       ansible.builtin.set_fact:
         maintenance_failed: false
-        _dep_all: []
-        _dep_actionable: []
+        _warn_report: {actionable: [], other: [], benign: [], unfixable: []}
         _runner_deps: {applicable: false, drift: [], collections_drift: false, pip_drift: false}
         _runner_deps_installed: []
         _runner_deps_status: "ok"
@@ -84,10 +76,18 @@
               ansible.builtin.debug:
                 msg: "CONVERGE FAILED: runner dependency install error (Galaxy or PyPI unreachable?)"
 
-        # ── CHECK 1: Deprecation warnings ──────────────────────────────────────
-        - name: Check for deprecation warnings
+        # ── CHECK 1: Warnings in recent runs ───────────────────────────────────
+        # Every [WARNING] and [DEPRECATION WARNING] line of the runs of the last ansible_health_warning_days days,
+        # plus each template's latest run (monthly templates), classified by filter_plugins/ansible_warnings.py:
+        # actionable (deprecations and [WARNING]s announcing future breakage), other (listed for review), known
+        # benign and upstream-unfixable (listed, never counted). Until 2026-12 this matched [DEPRECATION WARNING]
+        # only, so collection notices printed as a plain [WARNING] (ansible.mysql dropping MariaDB in 6.0.0, in 67
+        # templates) and ordinary warnings (an unset compose variable) went unseen.
+        # ANSI colour codes are stripped in Python: MariaDB drops the unknown \x escape in a string literal, so the
+        # old REGEXP_REPLACE never matched them.
+        - name: Check for warnings in recent runs
           block:
-            - name: Query deprecation warnings from most recent run of each template
+            - name: Query warning lines from recent runs and the latest run of each template
               vars:
                 ansible_python_interpreter: "{{ ansible_playbook_python }}"
               become: false
@@ -99,38 +99,44 @@
                 login_password: "{{ vault_logging_db_password }}"
                 login_db: "{{ semaphore_db_name }}"
                 query: >-
-                  SELECT DISTINCT
-                    TRIM(REGEXP_REPLACE(o.output, '\x1B\[[0-9;]*[mK]', '')) AS warning
+                  SELECT DISTINCT pt.name AS template_name, t.id AS task_id, o.output AS line
                   FROM task__output o
                   JOIN task t ON o.task_id = t.id
-                  WHERE t.id IN (
-                    SELECT MAX(id) FROM task
-                    WHERE status IN ('success', 'error')
-                    GROUP BY template_id
-                  )
-                  AND o.output LIKE '%%[DEPRECATION WARNING]%%'
-                  AND o.output NOT LIKE '%%deprecation_warnings=False%%'
-              register: _dep_raw
+                  JOIN project__template pt ON pt.id = t.template_id
+                  WHERE t.status IN ('success', 'error')
+                  AND (t.start >= UTC_TIMESTAMP() - INTERVAL %s DAY
+                       OR t.id IN (SELECT MAX(id) FROM task WHERE status IN ('success', 'error')
+                                   GROUP BY template_id))
+                  AND (o.output LIKE '%%[WARNING]%%' OR o.output LIKE '%%[DEPRECATION WARNING]%%')
+                positional_args:
+                  - "{{ ansible_health_warning_days | int }}"
+              register: _warn_raw
               no_log: "{{ _no_log }}"
               changed_when: false
               check_mode: false
 
-            - name: Parse all deprecation warnings
+            - name: Classify the warnings
               ansible.builtin.set_fact:
-                _dep_all: "{{ _dep_raw.query_result[0] | map(attribute='warning') | list }}"
+                _warn_report: >-
+                  {{ _warn_raw.query_result[0] | default([])
+                     | ansible_warnings_report(ansible_health_warning_future_patterns,
+                                               ansible_health_warning_benign,
+                                               ansible_health_warning_notes,
+                                               ansible_health_warning_unfixable) }}
 
-            - name: Filter to actionable warnings (exclude known-unfixable)
-              ansible.builtin.set_fact:
-                _dep_actionable: >-
-                  {{ _dep_all | reject('search', (_known_unfixable_patterns | join('|'))) | list }}
+            - name: Show the classified warnings
+              ansible.builtin.debug:
+                msg: >-
+                  CHECK 1: {{ _warn_report.actionable | length }} actionable, {{ _warn_report.other | length }} other,
+                  {{ _warn_report.benign | length }} benign, {{ _warn_report.unfixable | length }} upstream-unfixable
 
           rescue:
-            - name: Set maintenance failed (deprecation check error)
+            - name: Set maintenance failed (warning check error)
               ansible.builtin.set_fact:
                 maintenance_failed: true
-            - name: Log deprecation check failure
+            - name: Log warning check failure
               ansible.builtin.debug:
-                msg: "CHECK 1 FAILED: Deprecation warning query error"
+                msg: "CHECK 1 FAILED: warning query error"
 
         # ── CHECK 2: ansible-core version ──────────────────────────────────────
         - name: Check ansible-core version currency
@@ -393,18 +399,20 @@
       always:
 
         # ── NOTIFY: Always send summary embed ──────────────────────────────────
-        - name: Compute deprecation status and field values
+        # Actionable warnings: 4+ red, 1+ yellow. Any other (unclassified) warning is at least yellow, so a new kind
+        # of warning is always reviewed once; mark it benign in vars/configs/health.yaml if it is.
+        - name: Compute warning status and field values
           ansible.builtin.set_fact:
             _dep_status: >-  # noqa: jinja[spacing] the space before {%- is a YAML folding artifact that {%- strips
-              {% if _dep_actionable | length >= 4 %}red
-              {%- elif _dep_actionable | length >= 1 %}yellow
+              {% if _warn_report.actionable | length >= 4 %}red
+              {%- elif _warn_report.actionable | length >= 1 or _warn_report.other | length >= 1 %}yellow
               {%- else %}ok{% endif %}
             _dep_field_value: >-
-              {{ _dep_actionable | join('\n') if _dep_actionable | length > 0 else 'None' }}
+              {{ _warn_report.actionable | ansible_warnings_lines
+                 if _warn_report.actionable | length > 0 else 'None' }}
+            _warn_other_value: "{{ _warn_report.other | ansible_warnings_lines }}"
             _dep_known_value: >-
-              {{ _dep_all | select('search', (_known_unfixable_patterns | join('|'))) | list | join('\n')
-                 if (_dep_all | select('search', (_known_unfixable_patterns | join('|'))) | list | length > 0)
-                 else '' }}
+              {{ ((_warn_report.benign + _warn_report.unfixable) | ansible_warnings_lines(1, 120)) }}
 
         - name: Determine overall embed color
           vars:
@@ -427,7 +435,9 @@
         - name: Build embed fields
           ansible.builtin.set_fact:
             _embed_fields:
-              - name: "{{ '❌' if _dep_status == 'red' else ('⚠️' if _dep_status == 'yellow' else '✅') }} Deprecations ({{ _dep_actionable | length }} actionable)"
+              - name: >-
+                  {{ '❌' if _warn_report.actionable | length >= 4 else ('⚠️' if _warn_report.actionable | length >= 1 else '✅') }}
+                  Deprecations and future breakage ({{ _warn_report.actionable | length }})
                 value: "{{ _dep_field_value | truncate(900, False) }}"
               - name: "✅ ansible-core"
                 value: "{{ _core_current }} installed / {{ _core_latest }} latest"
@@ -457,11 +467,20 @@
                      | join('\n')
                      if _stuck_tasks | length > 0 else 'None' }}
 
-        - name: Append known-unfixable field if any present
+        - name: Append the other-warnings field if any present
+          ansible.builtin.set_fact:
+            _embed_fields: >-
+              {{ _embed_fields[:1] + [{
+                'name': '⚠️ Other warnings (' ~ (_warn_report.other | length | string) ~ ', review)',
+                'value': _warn_other_value | truncate(900, False)
+              }] + _embed_fields[1:] }}
+          when: _warn_report.other | length > 0
+
+        - name: Append the known benign and upstream field if any present
           ansible.builtin.set_fact:
             _embed_fields: >-
               {{ _embed_fields + [{
-                'name': '🔕 Known-unfixable (upstream)',
+                'name': '🔕 Known benign / upstream (not counted)',
                 'value': _dep_known_value | truncate(900, False)
               }] }}
           when: _dep_known_value | length > 0
@@ -476,7 +495,7 @@
             discord_author: "{{ controller_fqdn }}"
             discord_fields: "{{ _embed_fields }}"
             discord_footer:
-              text: "Ansible Health — deprecations from most recent run per template"
+              text: "Ansible Health — warnings from the last {{ ansible_health_warning_days }} days and each template's latest run"
             discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
 
         - name: Log maintenance to MariaDB
@@ -487,7 +506,7 @@
             log_hostname: "{{ controller_fqdn }}"
             log_type: "{{ maintenance_type }}"
             log_subtype: "{{ maintenance_subtype }}"
-            # warning (→ Needs Attention) only for what you can act on: deprecations, stuck tasks and runner
+            # warning (→ Needs Attention) only for what you can act on: warnings (actionable or unreviewed), stuck tasks and runner
             # dependencies still off the pins. Collection pins behind Galaxy and the Semaphore version are bumped on
             # purpose, so those stay Discord-only. A converge that cannot reach Galaxy or PyPI is failed; the next
             # successful run clears it.
