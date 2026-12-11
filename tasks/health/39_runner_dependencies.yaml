@@ -1,0 +1,51 @@
+---
+# CHECK 39 — Runner dependencies vs the pins. Play 1 (localhost) of maintain_health.yaml, which includes this file and
+# sets the run order.
+# Checks: the Galaxy collections in the shared path and the Python packages of the controller interpreter against
+#         galaxy-requirements.yaml and requirements.txt (report only; Maintain — Ansible [Health] installs them).
+#         ok with "not on the Semaphore runner" when the playbook runs elsewhere (dev).
+# Reads:  runner_deps_root, runner_deps_collections_path (vars/configs/health.yaml), _prev_health
+# Sets:   _runner_deps; the runner_dependencies row in play1_health_results; maintenance_failed on a check error
+
+# ── CHECK 39: Runner dependencies vs the pins ───────────────────────────────────
+# Drift means a pin was bumped (merged) and Maintain — Ansible [Health] has not installed it yet, or something
+# changed the runner by hand. Each differing collection or package is an item, so a new one alerts once.
+- name: Check runner dependencies against the pins
+  block:
+    - name: Read installed runner dependencies
+      ansible.builtin.include_tasks: tasks/common/runner_dependencies_probe.yaml
+
+    - name: Record the runner_dependencies result
+      ansible.builtin.set_fact:
+        play1_health_results: "{{ play1_health_results + [_runner_deps | runner_deps_health_row] }}"
+
+    - name: Send alert for runner dependency drift
+      ansible.builtin.include_tasks: tasks/common/notify.yaml
+      when:
+        - _runner_deps.drift | length > 0
+        - _hc.action == 'alert'
+      vars:
+        _hc: "{{ [play1_health_results | last] | health_alert_plan(_prev_health | default([]), controller_fqdn) | first }}"
+        discord_name: "Semaphore"
+        discord_operation: "Runner Dependencies"
+        discord_status: "warning"
+        discord_detail: >-
+          {{ _runner_deps.drift | length }} collection(s) or package(s) differ from the pins — run
+          Maintain — Ansible [Health] to install them{{
+             (' — new: ' ~ _hc.new_items | join(', ')) | truncate(500, true) if _hc.new_items else '' }}
+        discord_color: "{{ discord_color_warning }}"
+        discord_author: "{{ controller_fqdn }}"
+        discord_fields:
+          - name: "Differences"
+            value: "{{ _runner_deps.drift | join('\n') | truncate(1000) }}"
+        discord_footer:
+          text: "Health Check"
+        discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+
+  rescue:
+    - name: Set maintenance failed (runner dependency check error)
+      ansible.builtin.set_fact:
+        maintenance_failed: true
+    - name: Log debug check results
+      ansible.builtin.debug:
+        msg: "CHECK 39 FAILED: runner dependency check error — skipping"

@@ -1,10 +1,13 @@
 ---
 # Category: Maintain
 # Schedule: weekly
-# Ansible environment health check. Runs entirely on localhost — no SSH to managed hosts.
-# Checks for actionable deprecation warnings, ansible-core version currency,
-# outdated Galaxy collections, and stuck Semaphore tasks.
-# Always sends a Discord embed regardless of status (low-noise weekly cadence).
+# Ansible environment upkeep and health check. Runs on localhost (plus one read-only docker inspect on the
+# Semaphore host).
+# First installs the pinned runner dependencies (galaxy-requirements.yaml collections into /etc/semaphore/collections,
+# requirements.txt packages into the controller Python) where they differ from the pins. Then checks for actionable
+# deprecation warnings, ansible-core version currency, collection pins behind Galaxy latest (bump them in a PR),
+# stuck Semaphore tasks and the Semaphore version.
+# Always sends a Discord embed regardless of status (low-noise weekly cadence). Run it right after merging a pin bump.
 
 - name: Maintain — Ansible health check
   hosts: localhost
@@ -41,7 +44,9 @@
         maintenance_failed: false
         _dep_all: []
         _dep_actionable: []
-        _galaxy_upgrade: {}
+        _runner_deps: {applicable: false, drift: [], collections_drift: false, pip_drift: false}
+        _runner_deps_installed: []
+        _runner_deps_status: "ok"
         _core_current: "unknown"
         _core_latest: "unknown"
         _core_status: "ok"
@@ -57,6 +62,27 @@
 
     - name: Run Ansible health checks
       block:
+
+        # ── CONVERGE: runner dependencies (before the checks, which use the collections) ───────────────────────
+        # Only on the Semaphore runner; elsewhere it reports "not on the Semaphore runner". A Galaxy or PyPI outage
+        # that outlasts the retries fails this step only: the jobs keep the set installed last time.
+        - name: Install the pinned runner dependencies
+          block:
+            - name: Converge the runner dependencies to the pins
+              ansible.builtin.include_tasks: tasks/common/runner_dependencies.yaml
+
+            - name: Evaluate runner dependency status
+              ansible.builtin.set_fact:
+                _runner_deps_status: "{{ 'red' if _runner_deps.drift | length > 0 else 'ok' }}"
+
+          rescue:
+            - name: Set maintenance failed (runner dependency install error)
+              ansible.builtin.set_fact:
+                maintenance_failed: true
+                _runner_deps_status: "red"
+            - name: Log runner dependency install failure
+              ansible.builtin.debug:
+                msg: "CONVERGE FAILED: runner dependency install error (Galaxy or PyPI unreachable?)"
 
         # ── CHECK 1: Deprecation warnings ──────────────────────────────────────
         - name: Check for deprecation warnings
@@ -153,22 +179,17 @@
               ansible.builtin.debug:
                 msg: "CHECK 2 FAILED: ansible-core version check error"
 
-        # ── CHECK 3: Galaxy collection currency ────────────────────────────────
-        - name: Check Galaxy collections for updates
+        # ── CHECK 3: Collection pins vs Galaxy latest ──────────────────────────
+        # Report only: a pin behind Galaxy (minor or major) is bumped by hand in galaxy-requirements.yaml (a PR;
+        # read the changelog for a major), then this playbook installs it. Nothing is upgraded here: the old
+        # in-place upgrade only reached this template own working directory, never the other jobs.
+        - name: Check collection pins against Galaxy
+          vars:
+            _collection_pins: >-
+              {{ (lookup('ansible.builtin.file', playbook_dir ~ '/galaxy-requirements.yaml') | from_yaml).collections
+                 | items2dict(key_name='name', value_name='version') }}
           block:
-            - name: Get installed collection versions
-              ansible.builtin.shell: ansible-galaxy collection list --format=json
-              register: _galaxy_raw
-              changed_when: false
-              check_mode: false
-
-            - name: Flatten installed collections into single lookup dict
-              ansible.builtin.set_fact:
-                _installed_flat: >-
-                  {{ _galaxy_raw.stdout | from_json | dict2items
-                     | map(attribute='value') | map('dict2items') | flatten | items2dict }}
-
-            - name: Query Galaxy API for latest version of each watched collection
+            - name: Query Galaxy API for latest version of each pinned collection
               ansible.builtin.uri:
                 url: "https://galaxy.ansible.com/api/v3/plugin/ansible/content/published/collections/index/{{ item.split('.')[0] }}/{{ item.split('.')[1] }}/"
                 method: GET
@@ -176,27 +197,26 @@
                 status_code: 200
                 timeout: 15
               register: _galaxy_api_results
-              loop: "{{ ansible_health_collections_check }}"
+              loop: "{{ _collection_pins.keys() | list }}"
               retries: 3
               delay: 5
               until: _galaxy_api_results is succeeded
 
-            - name: Identify outdated or missing collections
+            - name: Identify pins behind Galaxy latest
               vars:
                 _fqcn: "{{ item.item }}"
                 _latest_raw: "{{ (item.content | from_json).highest_version.version | default('0.0.0') }}"
                 _latest: "{{ _latest_raw | regex_replace('-.*$', '') }}"
-                _installed_ver: "{{ (_installed_flat.get(_fqcn, {})).get('version', 'missing') }}"
-                _inst_parts: "{{ (_installed_ver != 'missing') | ternary(_installed_ver.split('.') | map('int') | list, [-1, -1, -1]) }}"
+                _pinned: "{{ _collection_pins[_fqcn] | string }}"
+                _pin_parts: "{{ _pinned.split('.') | map('int') | list }}"
                 _lat_parts: "{{ _latest.split('.') | map('int') | list }}"
               ansible.builtin.set_fact:
                 _collections_outdated: >-
-                  {{ _collections_outdated + [_fqcn + ' ' + _installed_ver + ' → ' + _latest] }}
+                  {{ _collections_outdated + [_fqcn + ' pinned ' + _pinned + ' → ' + _latest] }}
               loop: "{{ _galaxy_api_results.results }}"
               when: >-
-                _installed_ver == 'missing' or
-                _inst_parts[0] < _lat_parts[0] or
-                _inst_parts[1] < _lat_parts[1]
+                _pin_parts[0] < _lat_parts[0] or
+                _pin_parts[1] < _lat_parts[1]
 
             - name: Evaluate collections status
               ansible.builtin.set_fact:
@@ -204,17 +224,6 @@
                   {% if _collections_outdated | length >= 3 %}red
                   {%- elif _collections_outdated | length >= 1 %}yellow
                   {%- else %}ok{% endif %}
-
-            - name: Update outdated collections
-              ansible.builtin.shell: >-
-                ansible-galaxy collection install -r requirements.yml --upgrade
-              args:
-                chdir: "{{ playbook_dir }}"
-              when:
-                - _collections_outdated | length > 0
-                - not ansible_check_mode
-              register: _galaxy_upgrade
-              changed_when: "'was installed successfully' in _galaxy_upgrade.stdout"
 
           rescue:
             - name: Set maintenance failed (collection check error)
@@ -401,9 +410,10 @@
           vars:
             # ansible-core is locked to the Semaphore container image — no independent
             # action possible, so it never affects embed color (purely informational).
-            # Collections auto-update in-place; Semaphore staleness has its own signal.
+            # Collection pins behind Galaxy and Semaphore staleness are yellow (a bump to plan); runner
+            # dependencies that still differ from the pins after the converge are red.
             _any_red: >-
-              {{ _dep_status == 'red' or _stuck_status == 'red' }}
+              {{ _dep_status == 'red' or _stuck_status == 'red' or _runner_deps_status == 'red' }}
             _any_yellow: >-
               {{ _dep_status == 'yellow' or
                  _collections_status in ['red', 'yellow'] or
@@ -422,11 +432,17 @@
               - name: "✅ ansible-core"
                 value: "{{ _core_current }} installed / {{ _core_latest }} latest"
                 inline: true
-              - name: "{{ '⚠️' if _collections_status in ['red', 'yellow'] else '✅' }} Collections"
+              - name: "{{ '❌' if _runner_deps_status == 'red' else '✅' }} Runner dependencies"
                 value: >-
-                  {{ ('Updated: ' + _collections_outdated | join(', '))
-                     if (_collections_outdated | length > 0 and _galaxy_upgrade is defined and _galaxy_upgrade is changed)
-                     else (_collections_outdated | join(', ') if _collections_outdated | length > 0 else 'All current') }}
+                  {{ ('Differ from the pins: ' ~ _runner_deps.drift | join('; '))
+                     if _runner_deps.drift | length > 0
+                     else ('Installed: ' ~ _runner_deps_installed | join(', ') ~ '; now as pinned')
+                     if _runner_deps_installed | length > 0
+                     else ('As pinned' if _runner_deps.applicable | default(false) else 'Not on the Semaphore runner') }}
+              - name: "{{ '⚠️' if _collections_status in ['red', 'yellow'] else '✅' }} Collection pins vs Galaxy"
+                value: >-
+                  {{ ('Bump in galaxy-requirements.yaml: ' ~ _collections_outdated | join(', '))
+                     if _collections_outdated | length > 0 else 'All current' }}
               - name: "{{ '⚠️' if _semaphore_status in ['red', 'yellow'] else '✅' }} Semaphore"
                 value: >-  # noqa: jinja[spacing] the space before {%- is a YAML folding artifact that {%- strips
                   {{ _semaphore_current }} installed / {{ _semaphore_latest }} latest
@@ -471,11 +487,14 @@
             log_hostname: "{{ controller_fqdn }}"
             log_type: "{{ maintenance_type }}"
             log_subtype: "{{ maintenance_subtype }}"
-            # warning (→ Needs Attention) only for what you can act on: deprecations and stuck tasks. Collections
-            # self-update, and the Semaphore version is pinned on purpose, so those stay Discord-only.
+            # warning (→ Needs Attention) only for what you can act on: deprecations, stuck tasks and runner
+            # dependencies still off the pins. Collection pins behind Galaxy and the Semaphore version are bumped on
+            # purpose, so those stay Discord-only. A converge that cannot reach Galaxy or PyPI is failed; the next
+            # successful run clears it.
             log_status: >-
               {{ 'failed' if maintenance_failed
                  else ('warning' if _dep_status | default('green') in ['red', 'yellow'] or _stuck_status | default('green') == 'red'
+                       or _runner_deps_status | default('ok') == 'red'
                  else 'success') }}
 
         - name: Fail play if maintenance failed

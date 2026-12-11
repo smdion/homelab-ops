@@ -1,0 +1,68 @@
+---
+# Runner dependencies, read only: what the Semaphore runner has installed vs the repo pins (galaxy-requirements.yaml,
+# requirements.txt). Included by tasks/common/runner_dependencies.yaml (the converge) and maintain_health CHECK 39.
+# Runs on localhost; applies only where runner_deps_root (the container persistent appdata, /etc/semaphore) is a
+# writable directory holding Semaphore config.json, i.e. inside the Semaphore container. Elsewhere (dev, CI) it only
+# sets applicable: false.
+#
+# Reads:  runner_deps_root, runner_deps_collections_path (vars/configs/health.yaml), playbook_dir (the repo root)
+# Sets:   _runner_deps (filter_plugins/runner_deps.py runner_deps_plan, plus applicable)
+
+- name: Check for the Semaphore runner appdata directory
+  ansible.builtin.stat:
+    path: "{{ runner_deps_root }}"
+  register: _runner_deps_root_stat
+  check_mode: false
+
+# Semaphore own config file marks the runner, so a stray directory elsewhere does not count.
+- name: Check for the Semaphore config file in it
+  ansible.builtin.stat:
+    path: "{{ runner_deps_root }}/config.json"
+  register: _runner_deps_config_stat
+  check_mode: false
+
+- name: Decide whether this is the Semaphore runner
+  ansible.builtin.set_fact:
+    _runner_deps_on_runner: >-
+      {{ _runner_deps_root_stat.stat.isdir | default(false) and _runner_deps_root_stat.stat.writeable | default(false)
+         and _runner_deps_config_stat.stat.exists }}
+
+- name: Mark runner dependencies as not applicable here
+  ansible.builtin.set_fact:
+    _runner_deps: {applicable: false, drift: [], collections_drift: false, pip_drift: false}
+  when: not _runner_deps_on_runner | bool
+
+- name: Read installed runner dependencies
+  when: _runner_deps_on_runner | bool
+  block:
+    - name: Check for the shared collections directory
+      ansible.builtin.stat:
+        path: "{{ runner_deps_collections_path }}/ansible_collections"
+      register: _runner_deps_coll_stat
+      check_mode: false
+
+    # -p adds the shared path to the configured ones; runner_deps_plan keeps only the shared path entries.
+    - name: List the collections installed in the shared path
+      ansible.builtin.command:
+        argv: [ansible-galaxy, collection, list, -p, "{{ runner_deps_collections_path }}", --format, json]
+        chdir: "{{ playbook_dir }}"
+      register: _runner_deps_coll_raw
+      changed_when: false
+      check_mode: false
+      when: _runner_deps_coll_stat.stat.isdir | default(false)
+
+    - name: List the Python packages of the controller interpreter
+      ansible.builtin.command:
+        argv: ["{{ ansible_playbook_python }}", -m, pip, list, --format, json, --disable-pip-version-check]
+      register: _runner_deps_pip_raw
+      changed_when: false
+      check_mode: false
+
+    - name: Compare installed runner dependencies with the pins
+      ansible.builtin.set_fact:
+        _runner_deps: >-
+          {{ (lookup('ansible.builtin.file', playbook_dir ~ '/galaxy-requirements.yaml') | from_yaml)
+             | runner_deps_plan(lookup('ansible.builtin.file', playbook_dir ~ '/requirements.txt'),
+                                _runner_deps_coll_raw.stdout | default('{}', true),
+                                _runner_deps_pip_raw.stdout,
+                                runner_deps_collections_path) }}

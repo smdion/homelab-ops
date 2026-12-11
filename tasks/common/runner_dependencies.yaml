@@ -1,0 +1,86 @@
+---
+# Runner dependencies, converge: install the pinned Galaxy collections (galaxy-requirements.yaml) into the shared
+# persistent path ansible.cfg searches first, and the pinned Python packages (requirements.txt) into the controller
+# interpreter, on the Semaphore runner only. Included first by maintain_ansible.yaml (Maintain — Ansible [Health]).
+#
+# Why: Semaphore auto-installs a requirements.yml from Galaxy per template at run time, again after every upgrade,
+# so a Galaxy outage failed whichever job ran first. Now jobs never download; only this converge does, with retries,
+# and when it cannot reach Galaxy or PyPI the jobs keep using the set installed last time.
+# Installs only what drifted (--force reinstalls the pinned versions over a different one). Also copies
+# requirements.txt to <runner_deps_root>/requirements.txt, which the container start script pip-installs at every
+# start, so a recreate installs the same pins.
+#
+# Reads:  runner_deps_root, runner_deps_collections_path, runner_deps_install_retries, runner_deps_install_delay
+#         (vars/configs/health.yaml)
+# Sets:   _runner_deps (after any install), _runner_deps_before, _runner_deps_installed (list of what ran)
+
+- name: Read runner dependencies before the converge
+  ansible.builtin.include_tasks: tasks/common/runner_dependencies_probe.yaml
+
+- name: Keep the state before the converge
+  ansible.builtin.set_fact:
+    _runner_deps_before: "{{ _runner_deps }}"
+    _runner_deps_installed: []
+
+- name: Converge runner dependencies
+  when: _runner_deps.applicable | bool
+  block:
+    - name: Create the shared collections directory
+      ansible.builtin.file:
+        path: "{{ runner_deps_collections_path }}"
+        state: directory
+        mode: "0755"
+
+    - name: Install the pinned Galaxy collections into the shared path
+      ansible.builtin.command:
+        argv:
+          - ansible-galaxy
+          - collection
+          - install
+          - -r
+          - "{{ playbook_dir }}/galaxy-requirements.yaml"
+          - -p
+          - "{{ runner_deps_collections_path }}"
+          - --force
+        chdir: "{{ playbook_dir }}"   # the repo ansible.cfg (collections_path) applies, as in the jobs
+      register: _runner_deps_galaxy
+      retries: "{{ runner_deps_install_retries }}"
+      delay: "{{ runner_deps_install_delay }}"
+      until: _runner_deps_galaxy.rc == 0
+      changed_when: true
+      when: _runner_deps.collections_drift | bool
+
+    - name: Install the pinned Python packages into the controller interpreter
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - -m
+          - pip
+          - install
+          - --disable-pip-version-check
+          - -r
+          - "{{ playbook_dir }}/requirements.txt"
+      register: _runner_deps_pip
+      retries: "{{ runner_deps_install_retries }}"
+      delay: "{{ runner_deps_install_delay }}"
+      until: _runner_deps_pip.rc == 0
+      changed_when: "'Successfully installed' in _runner_deps_pip.stdout"
+      when: _runner_deps.pip_drift | bool
+
+    - name: Keep the container start requirements file in step with the pins
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/requirements.txt"
+        dest: "{{ runner_deps_root }}/requirements.txt"
+        mode: "0644"
+      register: _runner_deps_start_file
+
+    - name: Record what the converge installed
+      ansible.builtin.set_fact:
+        _runner_deps_installed: >-
+          {{ (['collections'] if _runner_deps_galaxy is changed else [])
+             + (['python packages'] if _runner_deps_pip is changed else [])
+             + (['start requirements file'] if _runner_deps_start_file is changed else []) }}
+
+    - name: Read runner dependencies after the converge
+      ansible.builtin.include_tasks: tasks/common/runner_dependencies_probe.yaml
+      when: _runner_deps_installed | length > 0
