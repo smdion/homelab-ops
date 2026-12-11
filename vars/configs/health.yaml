@@ -97,6 +97,45 @@ ansible_health_semaphore_docker_host: "redemption.{{ vault_domain_local }}"
 ansible_health_semaphore_container_name: semaphore
 # (maintain_ansible CHECK 3 compares every collection pinned in galaxy-requirements.yaml with Galaxy latest.)
 
+# CHECK 1 — warnings in recent Semaphore runs (filter_plugins/ansible_warnings.py). It reads every run of the last
+# ansible_health_warning_days days plus the latest run of each template, whatever its age (monthly templates).
+# Coverage: failed runs are never pruned; successful runs are, but only by the templates that call
+# tasks/common/clean_semaphore_tasks.yaml (the Download jobs and Manage — Vault keep their newest one), so every
+# other template has all of its runs in the window.
+ansible_health_warning_days: 7
+# A [WARNING] whose wording matches one of these announces future breakage and counts like a [DEPRECATION WARNING]
+# (collections often warn this way: ansible.mysql 5.x "MariaDB ... support will be dropped in 6.0.0").
+# Regexes, case-insensitive.
+ansible_health_warning_future_patterns:
+  - 'deprecat'
+  - 'will be removed'
+  - 'will be dropped'
+  - 'support will (be )?end'
+  - 'removed in (version )?\d'
+  - 'no longer (be )?supported'
+  - 'end[- ]of[- ]life'
+# Context printed next to a matching warning. The warning stays counted: this only says what protects us today.
+ansible_health_warning_notes:
+  - pattern: 'MariaDB has been detected'
+    note: >-
+      safe while galaxy-requirements.yaml pins ansible.mysql 5.x (CI blocks 6.x); fix = move the DB tasks to the
+      ansible.mariadb collection
+# Known harmless warnings: listed under "Known benign" with the reason, never counted. Keep each pattern narrow.
+ansible_health_warning_benign:
+  - pattern: '^Found variable using reserved name: action$'
+    reason: "Manage — Vault: -e action= is its documented interface (noqa var-naming[no-reserved])"
+  - pattern: '^Could not match supplied host pattern, ignoring: build_target$'
+    reason: "Build — Ubuntu: build_target stays empty when the run provisions no VM (provision_vm.yaml add_host fills it)"
+  - pattern: '^Module remote_tmp \S+ did not exist and was created with a mode of 0700'
+    reason: "first become on a fresh host creates remote_tmp; harmless here (one remote user)"
+# Upstream warnings nothing in this repo can fix (collection-internal imports): listed as "Known-unfixable", never
+# counted. Target removal: ansible-core 2.24.
+ansible_health_warning_unfixable:
+  - "Importing 'to_bytes' from 'ansible.module_utils._text'"
+  - "Importing 'to_native' from 'ansible.module_utils._text'"
+  - "Importing 'to_text' from 'ansible.module_utils._text'"
+  - "ansible.module_utils.common._collections_compat"
+
 # Runner dependencies (tasks/common/runner_dependencies.yaml, maintain_health CHECK 39): the Semaphore container
 # persistent appdata, the shared collections path inside it (ansible.cfg collections_path lists it first), and the
 # retries for a Galaxy or PyPI outage during the converge.
