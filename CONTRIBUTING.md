@@ -32,7 +32,8 @@ Python match the production Semaphore image; bump them when Semaphore's change, 
    against stubs (probes, notify, backup/restore, VM lifecycle, attention feed). Never against live systems
 3. **shellcheck** on the shell scripts in `scripts/`, `files/` and the dev init scripts
 4. every **`scripts/check_*.py`**: definitions, monitoring hooks, the Semaphore registry and schedule exemptions,
-   task include paths, VM identity rules
+   task include paths, VM identity rules, and that every `${VAR}` a generated stack's compose uses is defined in
+   that stack's `.env` (`check_stack_env_refs.py`: put the value in the container's `env:`)
 5. **`ansible-playbook --syntax-check`** on every top-level playbook
 6. **ansible-lint** (production profile). `.ansible-lint-ignore` is empty: new code lints clean, and a deliberate
    exception is a targeted `# noqa: <rule> <reason>`
