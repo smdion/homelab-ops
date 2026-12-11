@@ -17,7 +17,7 @@ maintenance, deployment, and provisioning — orchestrated via
 | **Verify** | Restores each database to a temp instance and validates config archives |
 | **Restore** | Safety-gated database and appdata restore with pre-restore snapshots |
 | **Rollback** | Revert Docker containers to previous image versions |
-| **Health** | 38 scheduled checks — disk, memory, CPU, Docker, SSL, ZFS, BTRFS, SMART, NTP, DNS, plus platform-specific |
+| **Health** | 39 scheduled checks — disk, memory, CPU, Docker, SSL, ZFS, BTRFS, SMART, NTP, DNS, plus platform-specific |
 | **Updates** | OS package and Docker container updates with version tracking |
 | **Maintenance** | Docker pruning, cache clearing, Semaphore cleanup, service restarts |
 | **Deploy** | Docker stacks from Git — `.env` templating, compose validation, dependency-ordered start |
@@ -33,7 +33,7 @@ history, version status, stale detection, health trends, and maintenance logs.
 # 1. Clone and install dependencies
 git clone <this-repo> && cd homelab-ops
 pip install -r requirements.txt
-ansible-galaxy collection install -r requirements.yml
+ansible-galaxy collection install -r galaxy-requirements.yaml   # exact pins, the same as Semaphore and CI
 
 # 2. Set up vault
 cp vars/secrets.yaml.example vars/secrets.yaml
@@ -61,7 +61,7 @@ Once that works, add more platforms by creating `vars/configs/` files and invent
 | **ansible-core** 2.20 (>= 2.19 required) | Yes | Automation engine. Production (Semaphore v2.20.24) and CI run 2.20.11; the playbooks rely on 2.19+ templating |
 | **Python** >= 3.12 | Yes | Controller (PyMySQL, proxmoxer, jmespath). Production and CI run 3.14 |
 | **MariaDB** >= 10.5 | Yes | Logging database (`ansible_logging`) |
-| **Semaphore** | No | Scheduling UI — [CLI works too](#running-playbooks). Pin an exact tag (here `v2.20.24`); extra Python packages go in `requirements.txt` in its config dir, reinstalled at every start |
+| **Semaphore** | No | Scheduling UI — [CLI works too](#running-playbooks). Pin an exact tag (here `v2.20.24`). Its collections (`galaxy-requirements.yaml`) and Python packages (`requirements.txt`) are pinned in this repo and installed once by `maintain_ansible.yaml` into its config dir; health CHECK 39 flags drift |
 | **Grafana** | No | Dashboard (data is in MariaDB regardless) |
 | **Discord / Apprise** | No | Notifications (silently skipped if not configured) |
 
@@ -109,6 +109,7 @@ for platforms you don't have are automatically skipped.
 | `dozzle_agents` | localhost | Dozzle log-viewer hub vs the definitions: agents missing from / extra on the hub, agents not answering from the hub |
 | `semaphore_templates` | localhost | Live Semaphore templates vs the git registry: created outside IaC, missing, or drifted |
 | `inventory_coverage` | localhost | Each VM definition's `inventory_groups` / `unmanaged` vs the live inventory, plus inventory hosts with no definition |
+| `runner_dependencies` | localhost | Semaphore runner collections and Python packages vs the pins in `galaxy-requirements.yaml` / `requirements.txt` (Maintain — Ansible [Health] installs them) |
 | `host_reachable` | Aggregated | Detects hosts unreachable during SSH checks |
 <!-- END AUTO-GENERATED: readme-health-checks -->
 
