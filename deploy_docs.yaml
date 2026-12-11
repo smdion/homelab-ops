@@ -2,14 +2,16 @@
 # Category: Deploy
 # Schedule: none
 # Deploy homelab-docs MkDocs site to the docs container on the dev VM.
-# The local /opt/repos/homelab-docs (code-server sees it at /workspace/dev/repos/homelab-docs)
-# is the source of truth. Generates auto-pages from this run's homelab-ops commit (an export of
-# Semaphore's checkout of main — never the /opt/repos/homelab-ops working copy), builds with mkdocs,
-# and the site/ directory is served directly by the docs container.
+# The source of truth is homelab-docs main on GitHub. Each run shallow-clones it into a throwaway export on
+# the docs host with a read-only deploy key (vault_homelab_docs_deploy_key; GitHub host keys pinned in
+# files/github_known_hosts), generates the auto-pages there from this run homelab-ops commit (an export of
+# Semaphore checkout of main), and builds with mkdocs straight into /opt/repos/homelab-docs/site, which the
+# docs Nginx container serves as its webroot.
 #
-# The homelab-docs repo lives at /opt/repos/homelab-docs on the dev VM (code-server sees it
-# at /workspace/dev/repos/homelab-docs). The docs Nginx container serves
-# /opt/repos/homelab-docs/site as its webroot.
+# The working checkout at /opt/repos/homelab-docs (code-server sees it at /workspace/dev/repos/homelab-docs)
+# is NOT read and NOT written, apart from its site/ directory: uncommitted or unpushed edits are never
+# published, and the generator no longer dirties it. (Until 2026-12-11 the deploy built that checkout as it
+# stood; dev has no GitHub credentials to pull, so pushed commits went unpublished for days.)
 #
 # Required extra vars:
 #   hosts_variable        — inventory group (pre-filled by Semaphore environment)
@@ -51,12 +53,68 @@
       ansible.builtin.set_fact:
         deploy_failed: false
         _deploy_detail: ""
+        _docs_sha: ""
 
     - block:
+        # ── Fetch homelab-docs main (the source of truth) ────────────
+        - name: Require the homelab-docs deploy key
+          ansible.builtin.assert:
+            that:
+              - vault_homelab_docs_deploy_key is defined
+              - vault_homelab_docs_deploy_key | trim | length > 0
+            fail_msg: >-
+              vault_homelab_docs_deploy_key is missing from the vault. It is the read-only GitHub deploy key that
+              clones the private homelab-docs repo; without it the deploy cannot get main.
+            quiet: true
+
+        - name: Create the private directory for the deploy key (docs host)
+          ansible.builtin.tempfile:
+            state: directory
+            suffix: .docs-auth
+          register: _docs_auth
+
+        - name: Write the deploy key (docs host)
+          ansible.builtin.copy:
+            content: "{{ vault_homelab_docs_deploy_key | trim }}\n"
+            dest: "{{ _docs_auth.path }}/id_deploy"
+            mode: "0600"
+          no_log: true
+
+        # Pinned from GitHub (gh api meta), so the clone never trusts a host key on first use.
+        - name: Copy the pinned GitHub host keys (docs host)
+          ansible.builtin.copy:
+            src: files/github_known_hosts
+            dest: "{{ _docs_auth.path }}/known_hosts"
+            mode: "0600"
+
+        - name: Create the homelab-docs export directory (docs host)
+          ansible.builtin.tempfile:
+            state: directory
+            suffix: .homelab-docs
+          register: _docs_export
+
+        - name: Clone homelab-docs main into the export (docs host)
+          ansible.builtin.git:
+            repo: "git@github.com:smdion/homelab-docs.git"
+            dest: "{{ _docs_export.path }}"
+            version: main
+            depth: 1
+            single_branch: true
+            key_file: "{{ _docs_auth.path }}/id_deploy"
+            accept_hostkey: false
+            ssh_opts: >-
+              -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes
+              -o UserKnownHostsFile={{ _docs_auth.path }}/known_hosts
+          register: _docs_clone
+
+        - name: Remember the published homelab-docs commit
+          ansible.builtin.set_fact:
+            _docs_sha: "{{ _docs_clone.after }}"
+
         # ── Install Python dependencies ──────────────────────────────
         - name: Install mkdocs-material and dependencies
           ansible.builtin.pip:
-            requirements: "{{ _docs_dir }}/requirements.txt"
+            requirements: "{{ _docs_export.path }}/requirements.txt"
             extra_args: "--break-system-packages"
 
         # ── Generate auto-generated pages ────────────────────────────
@@ -82,10 +140,10 @@
             src: "/tmp/homelab-ops-docs-{{ _task_tag }}.tar.gz"
             dest: "{{ _ops_export.path }}"
 
-        - name: Run generate_docs.py
+        - name: Run generate_docs.py (in the homelab-docs export)
           ansible.builtin.command:
-            cmd: "python3 {{ _docs_dir }}/scripts/generate_docs.py {{ _ops_export.path }}"
-            chdir: "{{ _docs_dir }}"
+            cmd: "python3 {{ _docs_export.path }}/scripts/generate_docs.py {{ _ops_export.path }}"
+            chdir: "{{ _docs_export.path }}"
           environment:
             SEMAPHORE_DB_HOST: "{{ vault_logging_db_host }}"
             SEMAPHORE_DB_PORT: "{{ vault_logging_db_port }}"
@@ -95,10 +153,11 @@
           changed_when: true
 
         # ── Build MkDocs site ────────────────────────────────────────
+        # Built from the export straight into the served webroot; the working checkout is not read.
         - name: Build MkDocs site
           ansible.builtin.command:
-            cmd: "python3 -m mkdocs build --strict"
-            chdir: "{{ _docs_dir }}"
+            argv: [python3, -m, mkdocs, build, --strict, --site-dir, "{{ _docs_dir }}/site"]
+            chdir: "{{ _docs_export.path }}"
           register: _mkdocs_build
           changed_when: true
 
@@ -121,9 +180,23 @@
         - name: Record failure
           ansible.builtin.set_fact:
             deploy_failed: true
-            _deploy_detail: "{{ ansible_failed_result.msg | default(ansible_failed_task.name | default('unknown')) }}"
+            _deploy_detail: >-
+              {{ ansible_failed_result.msg | default(ansible_failed_task.name | default('unknown')) }}{{
+                 (' (homelab-docs main @ ' ~ _docs_sha[:12] ~ ')') if _docs_sha | default('') | length > 0 else '' }}
 
       always:
+        - name: Remove the deploy key directory (docs host)
+          ansible.builtin.file:
+            path: "{{ _docs_auth.path }}"
+            state: absent
+          when: _docs_auth.path is defined
+
+        - name: Remove the homelab-docs export (docs host)
+          ansible.builtin.file:
+            path: "{{ _docs_export.path }}"
+            state: absent
+          when: _docs_export.path is defined
+
         - name: Remove the homelab-ops export (docs host)
           ansible.builtin.file:
             path: "{{ _ops_export.path }}"
@@ -150,7 +223,7 @@
               {{ _deploy_detail if deploy_failed
                  else (_mkdocs_warnings | length | string ~ ' build warning(s)')
                       if (_mkdocs_warnings | default([]) | length > 0)
-                 else '' }}
+                 else ('Published homelab-docs main @ ' ~ _docs_sha[:12]) }}
             discord_color: >-
               {{ discord_color_failure if deploy_failed
                  else (discord_color_warning if (_mkdocs_warnings | default([]) | length > 0)
@@ -161,7 +234,10 @@
               {{ [{'name': ('⚠️ MkDocs Warnings' if (_mkdocs_warnings | default([]) | length > 0) else '✅ Build'),
                    'value': (_mkdocs_warnings | join('\n') if (_mkdocs_warnings | default([]) | length > 0)
                              else 'Docs site built and deployed'),
-                   'inline': false}] }}
+                   'inline': false},
+                  {'name': 'homelab-docs',
+                   'value': ('main @ ' ~ _docs_sha[:12]) if _docs_sha | default('') | length > 0 else 'not fetched',
+                   'inline': true}] }}
           when: _is_semaphore | default(false)
 
         - name: Fail play if deploy failed
