@@ -35,16 +35,32 @@
 - name: Read installed runner dependencies
   when: _runner_deps_on_runner | bool
   block:
-    - name: Check for the shared collections directory
+    # The shared path is a symlink to the active set under <root>/collections.d/ (the converge swaps it atomically),
+    # or a plain directory before the first swap. ansible-galaxy prints real paths, so the listing and the compare
+    # use the resolved path. The converge sets runner_deps_probe_path to check a staged set before the swap.
+    - name: Resolve the collections path to check
       ansible.builtin.stat:
-        path: "{{ runner_deps_collections_path }}/ansible_collections"
+        path: "{{ runner_deps_probe_path | default(runner_deps_collections_path) }}"
+      register: _runner_deps_link_stat
+      check_mode: false
+
+    - name: Remember the resolved collections path
+      ansible.builtin.set_fact:
+        _runner_deps_real_path: >-
+          {{ _runner_deps_link_stat.stat.lnk_source
+             if _runner_deps_link_stat.stat.islnk | default(false)
+             else (runner_deps_probe_path | default(runner_deps_collections_path)) }}
+
+    - name: Check for the collections directory
+      ansible.builtin.stat:
+        path: "{{ _runner_deps_real_path }}/ansible_collections"
       register: _runner_deps_coll_stat
       check_mode: false
 
-    # -p adds the shared path to the configured ones; runner_deps_plan keeps only the shared path entries.
-    - name: List the collections installed in the shared path
+    # -p adds the path to the configured ones; runner_deps_plan keeps only the entries under that path.
+    - name: List the collections installed in the path
       ansible.builtin.command:
-        argv: [ansible-galaxy, collection, list, -p, "{{ runner_deps_collections_path }}", --format, json]
+        argv: [ansible-galaxy, collection, list, -p, "{{ _runner_deps_real_path }}", --format, json]
         chdir: "{{ playbook_dir }}"
       register: _runner_deps_coll_raw
       changed_when: false
@@ -65,4 +81,4 @@
              | runner_deps_plan(lookup('ansible.builtin.file', playbook_dir ~ '/requirements.txt'),
                                 _runner_deps_coll_raw.stdout | default('{}', true),
                                 _runner_deps_pip_raw.stdout,
-                                runner_deps_collections_path) }}
+                                _runner_deps_real_path) }}

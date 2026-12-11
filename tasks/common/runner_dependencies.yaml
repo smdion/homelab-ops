@@ -6,13 +6,16 @@
 # Why: Semaphore auto-installs a requirements.yml from Galaxy per template at run time, again after every upgrade,
 # so a Galaxy outage failed whichever job ran first. Now jobs never download; only this converge does, with retries,
 # and when it cannot reach Galaxy or PyPI the jobs keep using the set installed last time.
-# Installs only what drifted (--force reinstalls the pinned versions over a different one). Also copies
+# Installs only what drifted. Collections: a pin change stages the whole pinned set in <root>/collections.d/<time>,
+# checks it, and switches the shared path (a symlink) to it atomically, so running jobs never see a half-installed
+# set; the previous set stays for rollback. Python packages: pip installs the pins in place. Also copies
 # requirements.txt to <runner_deps_root>/requirements.txt, which the container start script pip-installs at every
 # start, so a recreate installs the same pins.
 #
 # Reads:  runner_deps_root, runner_deps_collections_path, runner_deps_install_retries, runner_deps_install_delay
 #         (vars/configs/health.yaml)
-# Sets:   _runner_deps (after any install), _runner_deps_before, _runner_deps_installed (list of what ran)
+# Sets:   _runner_deps (after any install), _runner_deps_before, _runner_deps_installed (list of what ran),
+#         _runner_deps_switched (collections switched to a new set this run)
 
 - name: Read runner dependencies before the converge
   ansible.builtin.include_tasks: tasks/common/runner_dependencies_probe.yaml
@@ -25,30 +28,142 @@
 - name: Converge runner dependencies
   when: _runner_deps.applicable | bool
   block:
-    - name: Create the shared collections directory
-      ansible.builtin.file:
-        path: "{{ runner_deps_collections_path }}"
-        state: directory
-        mode: "0755"
+    # Collections change without a gap for running jobs (up to SEMAPHORE_MAX_PARALLEL_TASKS run at once): the whole
+    # pinned set is installed into a fresh directory under <root>/collections.d/, checked against the pins, and only
+    # then does the shared path (a symlink) switch to it, by one atomic rename. An in-place --force reinstall
+    # deleted and re-extracted each collection while other jobs could be loading it. A Galaxy outage or a bad set
+    # leaves the active set untouched. The previous set is kept for a quick rollback; older ones are removed.
+    # A block when is re-evaluated for every task in it, and the staged-set check below overwrites _runner_deps, so
+    # the decision is fixed in its own fact first (otherwise every task after the check is skipped).
+    - name: Decide whether the collections need a new set
+      ansible.builtin.set_fact:
+        _runner_deps_coll_switch: "{{ _runner_deps.collections_drift | bool }}"
 
-    - name: Install the pinned Galaxy collections into the shared path
-      ansible.builtin.command:
-        argv:
-          - ansible-galaxy
-          - collection
-          - install
-          - -r
-          - "{{ playbook_dir }}/galaxy-requirements.yaml"
-          - -p
-          - "{{ runner_deps_collections_path }}"
-          - --force
-        chdir: "{{ playbook_dir }}"   # the repo ansible.cfg (collections_path) applies, as in the jobs
-      register: _runner_deps_galaxy
-      retries: "{{ runner_deps_install_retries }}"
-      delay: "{{ runner_deps_install_delay }}"
-      until: _runner_deps_galaxy.rc == 0
-      changed_when: true
-      when: _runner_deps.collections_drift | bool
+    - name: Stage, check and switch to the pinned Galaxy collections
+      when: _runner_deps_coll_switch | bool
+      block:
+        - name: Read the active collections path
+          ansible.builtin.stat:
+            path: "{{ runner_deps_collections_path }}"
+          register: _runner_deps_active
+
+        # previous = the set that stays for rollback: the active symlink target, or the plain directory once moved.
+        - name: Name the staging and previous sets
+          ansible.builtin.set_fact:
+            _runner_deps_sets: "{{ runner_deps_root }}/collections.d"
+            _runner_deps_stage: "{{ runner_deps_root }}/collections.d/{{ now().strftime('%Y%m%dT%H%M%S') }}"
+            _runner_deps_previous: >-
+              {{ _runner_deps_active.stat.lnk_source if _runner_deps_active.stat.islnk | default(false)
+                 else runner_deps_root ~ '/collections.d/initial' }}
+            _runner_deps_switched: false
+
+        - name: Create the directory that holds the collection sets
+          ansible.builtin.file:
+            path: "{{ _runner_deps_sets }}"
+            state: directory
+            mode: "0755"
+
+        - name: Install the pinned Galaxy collections into the staging directory
+          ansible.builtin.command:
+            argv:
+              - ansible-galaxy
+              - collection
+              - install
+              - -r
+              - "{{ playbook_dir }}/galaxy-requirements.yaml"
+              - -p
+              - "{{ _runner_deps_stage }}"
+              # Without it ansible-galaxy skips a pinned collection already present in another search path
+              # (the active set), and the staged set would miss it. The directory is new, so nothing is overwritten.
+              - --force
+            chdir: "{{ playbook_dir }}"   # the repo ansible.cfg applies, as in the jobs
+          register: _runner_deps_galaxy
+          retries: "{{ runner_deps_install_retries }}"
+          delay: "{{ runner_deps_install_delay }}"
+          until: _runner_deps_galaxy.rc == 0
+          changed_when: true
+
+        - name: Check the staged set against the pins
+          ansible.builtin.include_tasks: tasks/common/runner_dependencies_probe.yaml
+          vars:
+            runner_deps_probe_path: "{{ _runner_deps_stage }}"
+
+        - name: Refuse to switch to a staged set that differs from the pins
+          ansible.builtin.assert:
+            that: not _runner_deps.collections_drift | bool
+            fail_msg: "Staged collections differ from the pins: {{ _runner_deps.drift | join('; ') }}"
+            quiet: true
+
+        # One-time: before the first switch the shared path is a plain directory. It is moved into the sets
+        # directory (kept as the previous set) and the symlink takes its place a moment later.
+        - name: Move a plain collections directory into the sets directory
+          ansible.builtin.command:
+            argv: [mv, "{{ runner_deps_collections_path }}", "{{ _runner_deps_sets }}/initial"]
+          changed_when: true
+          when:
+            - _runner_deps_active.stat.exists
+            - not _runner_deps_active.stat.islnk
+            - _runner_deps_active.stat.isdir
+
+        # The file module writes a temporary link and renames it over the old one: atomic for running jobs.
+        - name: Switch the shared collections path to the staged set
+          ansible.builtin.file:
+            src: "{{ _runner_deps_stage }}"
+            dest: "{{ runner_deps_collections_path }}"
+            state: link
+            force: true
+
+        - name: Mark the switch as done
+          ansible.builtin.set_fact:
+            _runner_deps_switched: true
+
+      rescue:
+        # The switch never happened (it is the last step of the block), so the staged set is unused.
+        - name: Remove the unused staging directory
+          ansible.builtin.file:
+            path: "{{ _runner_deps_stage }}"
+            state: absent
+          when: _runner_deps_stage is defined
+
+        # Only if the plain directory was moved and the link then failed: put the directory back.
+        - name: Read the shared collections path after the failure
+          ansible.builtin.stat:
+            path: "{{ runner_deps_collections_path }}"
+          register: _runner_deps_after_fail
+
+        - name: Restore the plain collections directory
+          ansible.builtin.command:
+            argv: [mv, "{{ runner_deps_root }}/collections.d/initial", "{{ runner_deps_collections_path }}"]
+          changed_when: true
+          when:
+            - not _runner_deps_after_fail.stat.exists
+            - _runner_deps_active is defined
+            - _runner_deps_active.stat.isdir | default(false)
+            - not _runner_deps_active.stat.islnk | default(false)
+
+        - name: Fail the converge (jobs keep the active set)
+          ansible.builtin.fail:
+            msg: >-
+              Collections were not switched; jobs keep the active set. {{
+              ((ansible_failed_result.stderr | default('') | regex_findall('(?:ERROR|\*).*') | join(' '))
+               or ansible_failed_result.msg | default('')) | truncate(400) }}
+
+    # After a switch: keep the new set and the previous one (rollback), remove older sets.
+    - name: List the collection sets
+      ansible.builtin.find:
+        paths: "{{ runner_deps_root }}/collections.d"
+        file_type: directory
+      register: _runner_deps_all_sets
+      when: _runner_deps_switched | default(false) | bool
+
+    - name: Remove collection sets older than the previous one
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: >-
+        {{ _runner_deps_all_sets.files | map(attribute='path')
+           | reject('in', [_runner_deps_stage, _runner_deps_previous]) | list }}
+      when: _runner_deps_switched | default(false) | bool
 
     - name: Install the pinned Python packages into the controller interpreter
       ansible.builtin.command:
