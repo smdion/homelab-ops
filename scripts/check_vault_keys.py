@@ -61,9 +61,13 @@ def referenced_keys(root):
     """{key: first file} for every vault_* name in a scanned file (the example and the vaults themselves excluded)."""
     refs = {}
     skip = {EXAMPLE, ALLOWLIST, *ENCRYPTED}
+    # Also skip what resolves to them: group_vars/all/10_secrets.yaml is a symlink to vars/secrets.yaml.
+    skip_real = {(root / rel).resolve() for rel in skip}
     for path in tracked_files(root):
         rel = path.relative_to(root).as_posix()
-        if rel in skip or path.suffix not in SCANNED or SKIPPED_PARTS & set(path.relative_to(root).parts):
+        if rel in skip or path.resolve() in skip_real:
+            continue
+        if path.suffix not in SCANNED or SKIPPED_PARTS & set(path.relative_to(root).parts):
             continue
         try:
             text = path.read_text(errors="replace")
