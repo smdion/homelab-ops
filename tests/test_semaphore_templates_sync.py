@@ -336,3 +336,93 @@ def test_apply_creates_a_missing_paused_schedule_inactive(run):
     rc, res, fake, _ = run([LIVE_TEMPLATE], reg, '--apply', derived={PLAYBOOK: OLD_DESC}, schedules=[])
     posts = [b for m, p, b in fake.writes() if m == 'POST' and p == '/schedules']
     assert [(b['cron_format'], b['active']) for b in posts] == [('0 1 * * 0', False)]
+
+
+# ── B3: schedule-delete floor (LR-S5) and JSON on every error (LR-S6) ─────────
+
+def _deletes(fake):
+    return [r for r in fake.writes() if r[0] == 'DELETE']
+
+
+def test_empty_schedule_render_makes_zero_delete_calls(run):
+    """A render that lost every schedule (all live schedules look EXTRA) must delete nothing, and say so."""
+    live = [{'id': 40 + i, 'template_id': 11, 'cron_format': f'0 {i} * * *', 'name': f'n{i}', 'active': True}
+            for i in range(12)]
+    rc, res, fake, err = run([LIVE_TEMPLATE], REGISTRY, '--apply', '--prune', derived={PLAYBOOK: OLD_DESC},
+                             schedules=live)
+    assert _deletes(fake) == []
+    assert rc == 1
+    assert len([e for e in res['errors'] if e.startswith('schedule delete refused')]) == 12
+    assert 'below the floor' in err
+
+
+def test_schedule_floor_counts_the_whole_registry(monkeypatch):
+    extras = [{'id': 1, 'template': 'A', 'cron': '0 1 * * *'}]
+    small = [{'name': 'A', 'schedule': [{'cron': '0 2 * * *'}]}]
+    deletable, refused = sync.schedule_deletes(small, extras, min_schedules=10)
+    assert deletable == [] and 'below the floor of 10' in refused[0][1]
+    deletable, refused = sync.schedule_deletes(small, extras, min_schedules=1)
+    assert deletable == extras and refused == []
+
+
+def test_never_deletes_every_schedule_of_a_template_without_schedule_key():
+    big = [{'name': f'T{i}', 'schedule': [{'cron': f'0 {i} * * *'}]} for i in range(12)]
+    extras = [{'id': 9, 'template': 'Lost', 'cron': '0 3 * * *'}]
+    lost = big + [{'name': 'Lost'}]                      # the schedule key vanished from the render
+    deletable, refused = sync.schedule_deletes(lost, extras)
+    assert deletable == [] and 'every schedule' in refused[0][1]
+    explicit = big + [{'name': 'Lost', 'schedule': []}]  # `schedule: []` = deliberately none: deletable
+    deletable, refused = sync.schedule_deletes(explicit, extras)
+    assert deletable == extras and refused == []
+
+
+def test_extra_beside_a_wanted_schedule_is_deleted_above_the_floor(run, monkeypatch):
+    monkeypatch.setattr(sync, 'MIN_SCHEDULES', 1)
+    monkeypatch.setattr(sync, 'MIN_TEMPLATES', 1)  # the one-template test registry is under the template floor
+    reg = _with_schedule(ACTIVE_REG[0]['schedule'])
+    live = _live(True) + [{'id': 6, 'template_id': 11, 'cron_format': '0 5 * * *', 'name': 'old', 'active': True}]
+    rc, res, fake, _ = run([LIVE_TEMPLATE], reg, '--apply', '--prune', derived={PLAYBOOK: OLD_DESC}, schedules=live)
+    assert _deletes(fake) == [('DELETE', '/schedules/6', None)]
+    assert rc == 0 and res['errors'] == []
+
+
+def test_paused_schedule_is_never_deleted_by_prune(run, monkeypatch):
+    monkeypatch.setattr(sync, 'MIN_SCHEDULES', 1)
+    monkeypatch.setattr(sync, 'MIN_TEMPLATES', 1)
+    reg = _with_schedule(PAUSED_REG[0]['schedule'])
+    rc, res, fake, _ = run([LIVE_TEMPLATE], reg, '--apply', '--prune', derived={PLAYBOOK: OLD_DESC},
+                           schedules=_live(False))
+    assert fake.writes() == []
+    assert (rc, res['details']['schedules_paused']) == (0, ['Maintain — Example @ 0 1 * * 0'])
+
+
+def test_mid_apply_error_prints_json_and_exits_1(run, monkeypatch):
+    """A crash part-way through --apply (here: the template list re-read fails) still ends in the JSON + exit 1."""
+    reg = _with_schedule(ACTIVE_REG[0]['schedule'])
+    real_call = sync.Api.call
+
+    def flaky(self, method, path, body=None):
+        if method == 'GET' and path == '/templates' and getattr(self, '_listed', False):
+            raise OSError('connection reset')
+        if method == 'GET' and path == '/templates':
+            self._listed = True
+        return real_call(self, method, path, body)
+
+    monkeypatch.setattr(sync.Api, 'call', flaky)
+    rc, res, fake, err = run([LIVE_TEMPLATE], reg, '--apply', derived={PLAYBOOK: OLD_DESC}, schedules=[])
+    assert rc == 1
+    assert any(e.startswith('apply aborted: OSError: connection reset') for e in res['errors'])
+    assert set(res['details']) >= {'missing', 'changed', 'extra', 'schedules_paused'}
+    assert 'ERROR apply aborted' in err
+
+
+def test_early_error_prints_the_full_json_shape(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv('SEMAPHORE_TOKEN', 't')
+    monkeypatch.setattr('sys.argv', ['semaphore_templates_sync.py', '--url', 'http://127.0.0.1:9',
+                                     '--desired', str(tmp_path / 'missing.json')])
+    rc = sync.main()
+    out = capsys.readouterr()
+    res = json.loads(out.out)
+    assert rc == 1 and res['errors'] and res['drift'] is False
+    assert set(res['details']) == set(sync.empty_result()['details'])
+    assert 'ERROR: cannot read the registry' in out.err
