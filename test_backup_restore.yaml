@@ -77,67 +77,28 @@
         fail_msg: "'{{ item }}' not found in app_definitions. Valid apps: {{ app_definitions.keys() | list | join(', ') }}"
       loop: "{{ _test_apps }}"
 
-    # ===== FIND STACK ARCHIVES =====
-    - name: Find latest stack archive from production backups (read-only)
-      ansible.builtin.shell: >
-        ls -t {{ backup_base_dir }}/{{ app_definitions[item].stack }}/backup_{{ app_definitions[item].stack }}_*.tar.gz 2>/dev/null | head -1
-      loop: "{{ _test_apps }}"
-      register: _stack_archive_results
-      become: false
-      changed_when: false
-      check_mode: false
-      loop_control:
-        label: "{{ item }}"
-
-    - name: Assert stack archive found
-      ansible.builtin.assert:
-        that: item.stdout | length > 0
-        fail_msg: >-
-          No stack archive found for app '{{ item.item }}'
-          (stack '{{ app_definitions[item.item].stack }}').
-          Expected: {{ backup_base_dir }}/{{ app_definitions[item.item].stack }}/backup_{{ app_definitions[item.item].stack }}_*.tar.gz
-      loop: "{{ _stack_archive_results.results }}"
-      loop_control:
-        label: "{{ item.item }}"
-
-    - name: Build stack archive map
-      ansible.builtin.set_fact:
-        _stack_archive_map: >-
-          {{ dict(_test_apps | zip(_stack_archive_results.results | map(attribute='stdout') | list)) }}
-
-    # ===== FIND DB ARCHIVES =====
+    # ===== FIND STACK AND DB ARCHIVES =====
+    # Shared discovery (tasks/restore/discover_archives.yaml, plan PR 2): newest archive per stack of the tested apps
+    # and per database, "stacks n/n, DBs n/n", fails clearly on any missing one (allow_missing=<csv> to go on).
     - name: Gather all test DB names
       ansible.builtin.set_fact:
         _all_test_db_names: >-
           {{ _test_apps | map('extract', app_definitions)
              | map(attribute='db_names', default=[]) | flatten | unique | list }}
 
-    - name: Find latest DB backup from production backups (read-only)
-      ansible.builtin.shell: >
-        ls -t {{ backup_base_dir }}/databases/backup_{{ item }}_*.sql {{ backup_base_dir }}/databases/backup_{{ item }}_*.sql.gz 2>/dev/null | head -1
-      loop: "{{ _all_test_db_names }}"
-      register: _db_archive_results
-      become: false
-      changed_when: false
-      check_mode: false
-      loop_control:
-        label: "{{ item }}"
-      when: _all_test_db_names | length > 0
+    - name: Discover the stack archives and database dumps (read-only)
+      ansible.builtin.include_tasks: tasks/restore/discover_archives.yaml
+      vars:
+        discover_stacks: "{{ _test_apps | map('extract', app_definitions) | map(attribute='stack') | unique | list }}"
+        discover_db_names: "{{ _all_test_db_names }}"
 
-    - name: Assert DB backup found
-      ansible.builtin.assert:
-        that: item.stdout | length > 0
-        fail_msg: "No DB backup found for '{{ item.item }}' in databases stack (tried .sql and .sql.gz)"
-      loop: "{{ _db_archive_results.results | default([]) }}"
-      loop_control:
-        label: "{{ item.item }}"
-      when: _all_test_db_names | length > 0
-
-    - name: Build DB archive map
+    - name: Build the per-app stack archive map and the DB archive map
       ansible.builtin.set_fact:
-        _db_archive_map: >-
-          {{ dict(_all_test_db_names | zip(
-               _db_archive_results.results | default([]) | map(attribute='stdout') | list)) }}
+        _stack_archive_map: >-
+          {%- set out = {} -%}
+          {%- for a in _test_apps -%}{%- set _ = out.update({a: _da_stack_map.get(app_definitions[a].stack, '')}) -%}{%- endfor -%}
+          {{ out }}
+        _db_archive_map: "{{ _da_db_map }}"
 
     # ===== RESOLVE OR PROVISION VM =====
     - name: Resolve or provision test VM

@@ -13,21 +13,22 @@
 #   _stack_restore_results  — list to append results to (caller initializes to [])
 # Notification: caller (caller's always: block sends notification based on results list)
 
-- name: Find per-stack backup archive on controller for {{ _restore_stack_item }}
-  ansible.builtin.shell: >
-    ls -t {{ backup_base_dir }}/{{ _restore_stack_item }}/backup_{{ _restore_stack_item }}_*{{ restore_date | default('') }}*.tar.gz
-    2>/dev/null | head -1
-  register: _stack_archive_file
-  delegate_to: localhost
-  become: false
-  changed_when: false
-  check_mode: false
+- name: Forget the previous stack's archive
+  ansible.builtin.set_fact:
+    _da_stack_map: {}
 
 - block:
-    - name: Assert archive exists for {{ _restore_stack_item }}
-      ansible.builtin.assert:
-        that: _stack_archive_file.stdout | length > 0
-        fail_msg: "No backup archive found for stack '{{ _restore_stack_item }}'"
+    # Shared discovery (tasks/restore/discover_archives.yaml, plan PR 2): newest archive (or restore_date's), fails
+    # clearly when there is none; the failure is recorded by the rescue below like any other.
+    - name: Find the backup archive on the controller for {{ _restore_stack_item }}
+      ansible.builtin.include_tasks: tasks/restore/discover_archives.yaml
+      vars:
+        discover_stacks: ["{{ _restore_stack_item }}"]
+        allow_missing: ""
+
+    - name: Remember the archive for {{ _restore_stack_item }}
+      ansible.builtin.set_fact:
+        _stack_archive_file: {stdout: "{{ _da_stack_map[_restore_stack_item] }}"}
 
     - name: Verify archive integrity for {{ _restore_stack_item }}
       ansible.builtin.shell: |
@@ -61,7 +62,7 @@
       ansible.builtin.set_fact:
         _stack_restore_results: >-
           {{ _stack_restore_results + [{'stack': _restore_stack_item,
-             'archive': _stack_archive_file.stdout | default('unknown') | basename,
+             'archive': _da_stack_map[_restore_stack_item] | default('unknown') | basename,
              'failed': true}] }}
 
   always:

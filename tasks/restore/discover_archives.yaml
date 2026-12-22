@@ -1,0 +1,116 @@
+---
+# Shared backup-archive discovery for the restore paths (plan PR 2: remediation #1 + #36, logic review LR-S19).
+# One copy instead of the block that dr_rebuild, build_ubuntu (role restore test) and restore_app each carried.
+# Runs on the controller (delegate_to localhost), so it works from a localhost play and from a host play.
+#
+# Picks the newest archive per stack and per database, reports "stacks n/n" / "DBs n/n" with the file chosen for
+# each, and FAILS when an in-scope stack or database has no archive, unless allow_missing names it. (dr_rebuild used
+# to skip a stack without an archive and only failed when none at all was found, LR-S19.)
+#
+# Databases are a separate, owner-controlled step of DR (owner decision D3, 2026-12-22): dr_rebuild calls this for
+# stacks only. The restore test (build_ubuntu), restore_databases and restore_app also discover database dumps here.
+#
+# Optional vars (pass with vars: on include_tasks):
+#   discover_stacks      - stack names whose appdata archive is needed (default [])
+#   discover_stack_root  - directory holding <stack>/backup_<stack>_*.tar.gz (default backup_base_dir)
+#   discover_db_configs  - vars/configs/db_*.yaml files; a config is in scope when its db_container_name is a
+#                          container of one of discover_stacks (container_definitions[...].stack). Remediation #1:
+#                          this used to grep container_name: lines out of stacks/<s>/docker-compose.yaml, which are
+#                          generation stubs, so no database was ever in scope. Adds the names to discover_db_names.
+#   discover_db_names    - database names whose dump is needed (default [])
+#   discover_db_dir      - directory holding backup_<db>_*.<ext> (default backup_base_dir + /databases)
+#   discover_db_exts     - dump extensions to accept (default [sql, sql.gz])
+#   restore_date         - YYYY-MM-DD: only archives of that date (default: newest)
+#   allow_missing        - comma-separated stack / database names that may have no archive (default none)
+#   skip_dbs             - comma-separated database names left out of the database scope
+#
+# Sets:
+#   _archive_files  - picked stack archives, in discover_stacks order (the name the callers already use)
+#   _da_stack_map   - {stack: archive path}
+#   _da_db_map      - {database: dump path}
+#   _da_db_scope    - [{config, container, username, names}] for each in-scope discover_db_configs entry
+#   _da_summary     - the one-line report
+
+- name: Initialize archive discovery
+  ansible.builtin.set_fact:
+    _da_db_scope: []
+    _da_date: "{{ restore_date | default('') | string | trim }}"
+    _da_skip: "{{ (skip_dbs | default('')).split(',') | map('trim') | reject('equalto', '') | list }}"
+
+- name: Resolve the database scope from the DB configs
+  ansible.builtin.include_tasks: tasks/restore/discover_db_scope_one.yaml
+  loop: "{{ discover_db_configs | default([]) }}"
+  loop_control:
+    loop_var: _da_config
+
+- name: Collect the database names to discover
+  ansible.builtin.set_fact:
+    _da_db_names: >-
+      {{ ((discover_db_names | default([])) + (_da_db_scope | map(attribute='names') | flatten))
+         | unique | difference(_da_skip) }}
+
+- name: Find stack archives (controller)
+  ansible.builtin.find:
+    paths: "{{ discover_stack_root | default(backup_base_dir) }}/{{ item }}"
+    patterns: "{{ ['backup_' ~ item ~ '_*' ~ _da_date ~ '*.tar.gz'] if _da_date else ['backup_' ~ item ~ '_*.tar.gz'] }}"
+    file_type: file
+  loop: "{{ discover_stacks | default([]) }}"
+  register: _da_stack_found
+  delegate_to: localhost
+  become: false
+  check_mode: false
+
+- name: Find database dumps (controller)
+  ansible.builtin.find:
+    paths: "{{ discover_db_dir | default(backup_base_dir ~ '/databases') }}"
+    patterns: >-
+      {{ (discover_db_exts | default(['sql', 'sql.gz']))
+         | map('regex_replace', '^(.*)$', 'backup_' ~ item ~ '_' ~ (_da_date ~ '*' if _da_date else '*') ~ '.\1')
+         | list }}
+    file_type: file
+  loop: "{{ _da_db_names }}"
+  register: _da_db_found
+  delegate_to: localhost
+  become: false
+  check_mode: false
+
+- name: Pick the newest archive per stack and per database
+  ansible.builtin.set_fact:
+    _da_stack_pick: "{{ _da_stack_found.results | default([]) | archive_pick(allow_missing | default('')) }}"
+    _da_db_pick: "{{ _da_db_found.results | default([]) | archive_pick(allow_missing | default('')) }}"
+
+- name: Record the discovered archives
+  ansible.builtin.set_fact:
+    _da_stack_map: "{{ _da_stack_pick.picked }}"
+    _da_db_map: "{{ _da_db_pick.picked }}"
+    _archive_files: >-
+      {{ discover_stacks | default([]) | select('in', _da_stack_pick.picked) | map('extract', _da_stack_pick.picked) | list }}
+    _da_summary: >-
+      {%- set s = 'stacks %d/%d' | format(_da_stack_pick.picked | length, discover_stacks | default([]) | length) -%}
+      {%- if _da_stack_pick.allowed -%}{%- set s = s ~ ' (allowed missing: ' ~ _da_stack_pick.allowed | join(', ') ~ ')' -%}{%- endif -%}
+      {%- set s = s ~ (', DBs %d/%d' | format(_da_db_pick.picked | length, _da_db_names | length)) -%}
+      {%- if _da_db_pick.allowed -%}{%- set s = s ~ ' (allowed missing: ' ~ _da_db_pick.allowed | join(', ') ~ ')' -%}{%- endif -%}
+      {%- if _da_date -%}{%- set s = s ~ ' (date ' ~ _da_date ~ ')' -%}{%- endif -%}
+      {{ s }}
+
+- name: Report archive discovery
+  ansible.builtin.debug:
+    msg: >-
+      {%- set lines = [_da_summary] -%}
+      {%- for k, v in _da_stack_pick.picked.items() -%}{%- set _ = lines.append('stack ' ~ k ~ ': ' ~ (v | basename)) -%}{%- endfor -%}
+      {%- for k, v in _da_db_pick.picked.items() -%}{%- set _ = lines.append('db ' ~ k ~ ': ' ~ (v | basename)) -%}{%- endfor -%}
+      {{ lines }}
+
+- name: Fail on a stack or database without an archive
+  ansible.builtin.assert:
+    that:
+      - _da_stack_pick.missing | length == 0
+      - _da_db_pick.missing | length == 0
+    fail_msg: >-
+      No backup archive for
+      {{ ((['stack ' ~ (_da_stack_pick.missing | join(', '))] if _da_stack_pick.missing else [])
+          + (['database ' ~ (_da_db_pick.missing | join(', '))] if _da_db_pick.missing else [])) | join('; ') }}
+      {{- ' dated ' ~ _da_date if _da_date else '' }}
+      under {{ discover_stack_root | default(backup_base_dir) }}. ({{ _da_summary }})
+      To go on without them, pass -e allow_missing={{ (_da_stack_pick.missing + _da_db_pick.missing) | join(',') }}.
+    quiet: true
