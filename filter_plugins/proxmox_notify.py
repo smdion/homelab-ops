@@ -219,10 +219,11 @@ def proxmox_notify_matcher_params(want, name=None):
 
 
 def proxmox_notify_cli_args(params):
-    """PBS: `proxmox-backup-debug api create|set` options from the same parameters as the PVE API.
+    """PBS: `proxmox-backup-manager notification ... create|update <name>` options from the same parameters as the
+    PVE API (`proxmox-backup-debug api create|set` can't be used: its internal `method` collides with the webhook's).
 
     Every list becomes a repeated option (--header a --header b, --target x), the way the PBS CLI takes arrays.
-    'name' is kept: create takes --name; for set the caller puts the name in the path and drops it first.
+    'name' is kept if present; the PBS tasks pass none and give the name as the positional argument instead.
     """
     args = []
     for key, value in params.items():
