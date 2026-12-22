@@ -1,0 +1,78 @@
+---
+# CHECK 23b — PBS backup age. Play 1 (localhost) of maintain_health.yaml, which includes this file and sets the run
+# order.
+# Checks: Every guest a Proxmox backup job to a PBS storage covers has a snapshot newer than the job's schedule allows
+#         (36 h for a daily job, the longest gap of a weekday schedule plus 12 h; filter_plugins/pbs_backup_age.py).
+# Reads:  _pve_apis (tasks/pve/resolve_pve_api.yaml: the cluster VIP and every standalone node), _parked_hosts
+#         (setup_state.yaml), pbs_backup_age_max_hours (vars/configs/health.yaml)
+# Sets:   _pba_endpoints, _pba_plan; the pbs_backup_age row in play1_health_results; maintenance_failed on a check error
+
+# ── CHECK 23b: PBS backup age (the PVE side of CHECK 23) ──────────────────────
+# CHECK 23 (Play 2, on PBS) only checks a datastore exists, and maintain_pve Play 4 reads PBS task errors weekly. A job
+# that silently stopped covering a guest, a guest moved out of its backup pool, or a nightly job that no longer runs
+# showed nowhere. This reads each job's guests from the PVE API (all, pool or vmid list, minus exclude, on its node;
+# templates, parked guests and vmids that no longer exist skipped) and the newest snapshot of each on the job's PBS
+# storage. Each stale guest is one item ("<name> (<vmid>)"), so a guest that stays stale alerts once.
+# Normally-off (on_demand) guests are checked too: vzdump backs up a stopped guest, so their snapshots stay fresh.
+- name: Check the age of PBS backups
+  block:
+    - name: Resolve every PVE API endpoint
+      ansible.builtin.include_tasks: tasks/pve/resolve_pve_api.yaml
+      vars:
+        _pve_target_node: ""
+
+    - name: Start the endpoint list
+      ansible.builtin.set_fact:
+        _pba_endpoints: []
+
+    - name: Read each endpoint
+      ansible.builtin.include_tasks: tasks/pve/pbs_backup_snapshots.yaml
+      loop: "{{ _pve_apis | dict2items }}"
+      loop_control:
+        loop_var: _pba_ep   # the included file loops with item
+        label: "{{ _pba_ep.key }}"
+      vars:
+        _pba_name: "{{ _pba_ep.key }}"
+        _pba_api: "{{ _pba_ep.value }}"
+
+    - name: Compare each covered guest with its newest snapshot
+      ansible.builtin.set_fact:
+        _pba_plan: >-
+          {{ _pba_endpoints | pbs_backup_age_plan(now(utc=true).timestamp() | int, pbs_backup_age_max_hours,
+                                                  _parked_hosts | default([]) | map(attribute='host') | list) }}
+
+    - name: Record the PBS backup age result
+      ansible.builtin.set_fact:
+        play1_health_results: >-
+          {{ play1_health_results + [_pba_plan.row | combine({'check_name': 'pbs_backup_age',
+                                                              'detail': _pba_plan.row.detail | truncate(500)})] }}
+
+    - name: Send alert for stale PBS backups
+      ansible.builtin.include_tasks: tasks/common/notify.yaml
+      when:
+        - _pba_plan.row.status != 'ok'
+        - _hc.action == 'alert'
+      vars:
+        _hc: "{{ [play1_health_results | last] | health_alert_plan(_prev_health | default([]), controller_fqdn) | first }}"
+        discord_name: "PBS"
+        discord_operation: "Backup Age"
+        discord_status: "warning"
+        discord_detail: >-
+          {{ _pba_plan.row.value }} — newest snapshot missing or older than the job allows{{
+             (' — new: ' ~ _hc.new_items | join(', ')) | truncate(500, true) if _hc.new_items else '' }}
+        discord_color: "{{ discord_color_warning }}"
+        discord_author: "{{ controller_fqdn }}"
+        discord_fields:
+          - name: "Guests"
+            value: "{{ _pba_plan.stale | join('\n') | truncate(1000) }}"
+        discord_footer:
+          text: "Health Check"
+        discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+
+  rescue:
+    - name: Record PBS backup age check error
+      ansible.builtin.set_fact:
+        maintenance_failed: true
+        play1_health_results: >-
+          {{ play1_health_results + [{'check_name': 'pbs_backup_age', 'status': 'critical', 'value': 'check_error',
+                                      'detail': 'pbs backup age check task failed'}] }}

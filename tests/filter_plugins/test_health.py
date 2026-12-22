@@ -33,6 +33,7 @@ def _plan(row, previous, host=CTRL):
 @pytest.mark.parametrize('check,detail,want', [
     ('appliance_reachable', 'pikvm.lan, udmp.lan', ['pikvm.lan', 'udmp.lan']),
     ('stale_backup', 'a.lan — 9d ago (2026-11-30 UTC) | b.lan — 4d ago (2026-12-05 UTC)', ['a.lan', 'b.lan']),
+    ('pbs_backup_age', 'core (400) — 40h old, limit 36h | dev (402) — no snapshot', ['core (400)', 'dev (402)']),
     ('schedule_coverage', 'Deploy — Docs [Site], Backup — Hosts [All]', ['Backup — Hosts [All]', 'Deploy — Docs [Site]']),
     ('unifi_device_health', 'AP Office, Switch 8', ['AP Office', 'Switch 8']),
     ('runner_dependencies', 'ansible.mysql: missing, pinned 5.2.1; PyMySQL (pip): 1.1.0, pinned 1.2.3',
@@ -195,6 +196,7 @@ PLAY1 = {
     'tasks/health/34_semaphore_templates.yaml': 'semaphore_templates',
     'tasks/health/36_inventory_coverage.yaml': 'inventory_coverage',
     'tasks/health/39_runner_dependencies.yaml': 'runner_dependencies',
+    'tasks/health/23b_pbs_backup_age.yaml': 'pbs_backup_age',
 }
 
 

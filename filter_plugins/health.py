@@ -63,6 +63,8 @@ _SEMAPHORE_LABELS = (
 ITEM_RULES = {
     # ── Play 1 (hostname = the controller) ──
     'stale_backup': {'mode': 'list', 'sep': ' | ', 'item_subs': [(r' — .*$', '')]},   # "host — 5d ago (...)"
+    # "core (400) — 40h old, limit 36h" -> "core (400)": a guest whose snapshot keeps ageing stays one item
+    'pbs_backup_age': {'mode': 'list', 'sep': ' | ', 'item_subs': [(r' — .*$', '')]},
     'appliance_reachable': {'mode': 'list', 'sep': ', '},
     'schedule_coverage': {'mode': 'list', 'sep': ', '},
     'unifi_device_health': {'mode': 'list', 'sep': ', '},
