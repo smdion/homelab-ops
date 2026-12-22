@@ -35,6 +35,10 @@ def _plan(row, previous, host=CTRL):
     ('stale_backup', 'a.lan — 9d ago (2026-11-30 UTC) | b.lan — 4d ago (2026-12-05 UTC)', ['a.lan', 'b.lan']),
     ('pbs_backup_age', 'core (400) — 40h old, limit 36h | dev (402) — no snapshot', ['core (400)', 'dev (402)']),
     ('schedule_coverage', 'Deploy — Docs [Site], Backup — Hosts [All]', ['Backup — Hosts [All]', 'Deploy — Docs [Site]']),
+    # the registry-paused note is informational: never an item, with or without missing templates before it
+    ('schedule_coverage', 'Deploy — Docs [Site]; paused (intentional): Update — AMP [Instances], Update — Ubuntu [OS]',
+     ['Deploy — Docs [Site]']),
+    ('schedule_coverage', 'paused (intentional): Update — AMP [Instances], Update — Ubuntu [OS]', []),
     ('unifi_device_health', 'AP Office, Switch 8', ['AP Office', 'Switch 8']),
     ('runner_dependencies', 'ansible.mysql: missing, pinned 5.2.1; PyMySQL (pip): 1.1.0, pinned 1.2.3',
      ['PyMySQL (pip): 1.1.0, pinned 1.2.3', 'ansible.mysql: missing, pinned 5.2.1']),
@@ -395,3 +399,57 @@ def test_oom_rows_from_the_task_file():
     assert (p['action'], p['new_items']) == ('alert', ['node'])
     again = _plan(_oom(['java', 'java']), [_prev('oom_kills', java['status'], java['detail'])])
     assert again['action'] == 'open'
+
+
+# ── CHECK 28: registry-paused schedules (schedule_coverage_split) ─────────────
+
+PAUSE = {'active': False, 'paused_reason': 'owner pause'}
+REG = [
+    {'name': 'Update — AMP [Instances]', 'schedule': [{'cron': '0 3 * * 6', 'name': 'Sat', **PAUSE}]},
+    {'name': 'Backup — Hosts [All]', 'schedule': [{'cron': '0 1 * * 0', 'name': 'Sun'}]},
+    {'name': 'Split — Half [Paused]', 'schedule': [{'cron': '0 1 * * 1', **PAUSE}, {'cron': '0 1 * * 2'}]},
+    {'name': 'Manual — Run [Once]', 'playbook': 'x.yaml'},
+]
+
+
+def test_schedule_coverage_split_paused_vs_missing():
+    uncovered = [{'name': n} for n in ('Update — AMP [Instances]', 'Backup — Hosts [All]', 'Split — Half [Paused]',
+                                       'Manual — Run [Once]', 'Not — In [Registry]')]
+    got = health.schedule_coverage_split(uncovered, REG)
+    # only a template whose registry schedules are ALL paused is intentional
+    assert [t['name'] for t in got['paused']] == ['Update — AMP [Instances]']
+    # registry says active but live is off (switched off by hand): still missing, the warning stays
+    assert [t['name'] for t in got['missing']] == ['Backup — Hosts [All]', 'Split — Half [Paused]',
+                                                   'Manual — Run [Once]', 'Not — In [Registry]']
+    assert health.schedule_coverage_split([], REG) == {'missing': [], 'paused': []}
+    assert health.schedule_coverage_split(uncovered[:1], None)['missing'] == uncovered[:1]
+
+
+def _check28_row(missing, paused):
+    path = 'tasks/health/28_schedule_coverage.yaml'
+    split = {'_missing_schedules': [{'name': n} for n in missing + paused], 'semaphore_templates': REG}
+    got_paused = as_data(render(call_site(path, '_paused_schedules', 'schedule_coverage_split'), split))
+    got_missing = as_data(render(call_site(path, '_missing_schedules', 'schedule_coverage_split'), split))
+    expr = call_site(path, 'play1_health_results', "'schedule_coverage'")
+    rows = as_data(render(expr, {'play1_health_results': [], '_missing_schedules': got_missing,
+                                 '_paused_schedules': got_paused}))
+    return rows[-1]
+
+
+def test_check28_only_paused_is_ok_and_informational():
+    row = _check28_row([], ['Update — AMP [Instances]'])
+    assert (row['status'], row['value']) == ('ok', 'all covered (1 paused)')
+    assert row['detail'] == 'paused (intentional): Update — AMP [Instances]'
+    assert health.health_items(row['detail'], 'schedule_coverage') == []
+
+
+def test_check28_missing_still_warns_alongside_paused():
+    row = _check28_row(['Backup — Hosts [All]'], ['Update — AMP [Instances]'])
+    assert (row['status'], row['value']) == ('warning', '1 missing')
+    assert row['detail'] == 'Backup — Hosts [All]; paused (intentional): Update — AMP [Instances]'
+    assert health.health_items(row['detail'], 'schedule_coverage') == ['Backup — Hosts [All]']
+
+
+def test_check28_nothing_uncovered():
+    row = _check28_row([], [])
+    assert (row['status'], row['value'], row['detail']) == ('ok', 'all covered', '')

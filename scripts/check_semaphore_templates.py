@@ -4,7 +4,7 @@
 Semaphore templates are IaC: vars/configs/semaphore_templates.yaml is the single source (see the header of that file and
 deploy_semaphore_templates.yaml). Every playbook with a `# Category:` header must appear in it as some template's
 `playbook:`, unless it is listed in EXEMPT with a reason. Also checks the registry itself: unique names, known views,
-`Verb — Target` naming.
+`Verb — Target` naming, and schedule entries (a paused one, `active: false`, must carry a `paused_reason`).
 
 Usage: python3 scripts/check_semaphore_templates.py     (exit 1 with a list when something is wrong)
 """
@@ -44,6 +44,30 @@ def unscheduled_not_exempt(templates):
     return problems
 
 
+SCHEDULE_KEYS = {"cron", "name", "active", "paused_reason"}
+
+
+def schedule_problems(templates):
+    """Each schedule is {cron, name[, active, paused_reason]}. `active` may only be `false` (true is the default), and a
+    paused schedule must say why in `paused_reason`, so a pause is always deliberate and explained in git."""
+    problems = []
+    for t in templates:
+        for s in t.get("schedule") or []:
+            where = f"{t['name']} @ {s.get('cron')}"
+            unknown = set(s) - SCHEDULE_KEYS
+            if unknown:
+                problems.append(f"{where}: unknown schedule key(s) {', '.join(sorted(unknown))}")
+            if not s.get("cron"):
+                problems.append(f"{t['name']}: a schedule has no cron")
+            if "active" in s and s["active"] is not False:
+                problems.append(f"{where}: active may only be false (omit it for an active schedule)")
+            if s.get("active") is False and not str(s.get("paused_reason") or "").strip():
+                problems.append(f"{where}: a paused schedule (active: false) needs a paused_reason")
+            if "paused_reason" in s and s.get("active") is not False:
+                problems.append(f"{where}: paused_reason without active: false")
+    return problems
+
+
 def main():
     with open(os.path.join(ROOT, "vars", "configs", "semaphore_templates.yaml")) as f:
         reg = yaml.safe_load(f)
@@ -68,6 +92,7 @@ def main():
         if "# Category:" in head and pb not in covered and pb not in EXEMPT:
             problems.append(f"{pb}: no template in the registry (add one, or exempt it with a reason in this script)")
     problems += unscheduled_not_exempt(templates)
+    problems += schedule_problems(templates)
     if problems:
         print("Semaphore template registry problems:")
         for p in problems:

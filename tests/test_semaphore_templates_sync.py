@@ -118,8 +118,8 @@ def run(tmp_path, monkeypatch, capsys):
     servers = []
     monkeypatch.setenv('SEMAPHORE_TOKEN', 'test-token')
 
-    def _run(templates, registry=REGISTRY, *flags, derived=None, write_status=200):
-        fake = FakeSemaphore(templates)
+    def _run(templates, registry=REGISTRY, *flags, derived=None, write_status=200, schedules=()):
+        fake = FakeSemaphore(templates, schedules)
         fake.write_status = write_status
         servers.append(fake)
         desired = tmp_path / 'desired.json'
@@ -252,3 +252,87 @@ def test_mode_cannot_be_combined_with_apply_or_prune(run, other):
     with pytest.raises(SystemExit) as e:
         run([LIVE_TEMPLATE], REGISTRY, '--apply-descriptions-only', other)
     assert e.value.code == 2
+
+
+# ── schedules: registry pauses (active: false + paused_reason) ────────────────
+# A pause that live matches is informational (not drift). Any mismatch, in either direction, is drift and --apply
+# writes the registry state; cron/name mismatches and missing/extra schedules stay drift as before.
+
+TID = {'Maintain — Example': 11}
+PAUSED_REG = [{'name': 'Maintain — Example', 'schedule': [
+    {'cron': '0 1 * * 0', 'name': 'Sun', 'active': False, 'paused_reason': 'owner pause'}]}]
+ACTIVE_REG = [{'name': 'Maintain — Example', 'schedule': [{'cron': '0 1 * * 0', 'name': 'Sun'}]}]
+
+
+def _live(active, cron='0 1 * * 0', name='Sun'):
+    return [{'id': 5, 'template_id': 11, 'cron_format': cron, 'name': name, 'active': active}]
+
+
+def test_paused_in_registry_and_inactive_live_is_not_drift():
+    sp = sync.plan_schedules(PAUSED_REG, _live(False), TID)
+    assert (sp['creates'], sp['updates'], sp['extras']) == ([], [], [])
+    assert sp['paused'] == [{'template': 'Maintain — Example', 'cron': '0 1 * * 0', 'reason': 'owner pause'}]
+
+
+def test_paused_in_registry_but_active_live_is_drift_to_inactive():
+    sp = sync.plan_schedules(PAUSED_REG, _live(True), TID)
+    assert [(u['diff'], u['active']) for u in sp['updates']] == [({'active': (True, False)}, False)]
+    assert sp['paused'] == []
+
+
+def test_active_in_registry_but_off_live_is_drift_to_active():
+    sp = sync.plan_schedules(ACTIVE_REG, _live(False), TID)
+    assert [(u['diff'], u['active']) for u in sp['updates']] == [({'active': (False, True)}, True)]
+    assert sp['paused'] == []
+
+
+def test_active_in_sync_is_neither_drift_nor_paused():
+    sp = sync.plan_schedules(ACTIVE_REG, _live(True), TID)
+    assert (sp['creates'], sp['updates'], sp['extras'], sp['paused']) == ([], [], [], [])
+
+
+def test_paused_schedule_still_flags_cron_name_missing_and_extra():
+    renamed = sync.plan_schedules(PAUSED_REG, _live(False, name='Old'), TID)
+    assert [u['diff'] for u in renamed['updates']] == [{'name': ('Old', 'Sun')}]
+    moved = sync.plan_schedules(PAUSED_REG, _live(False, cron='0 2 * * 0'), TID)
+    assert [(c['cron'], c['active']) for c in moved['creates']] == [('0 1 * * 0', False)]
+    assert [x['cron'] for x in moved['extras']] == ['0 2 * * 0']
+    missing = sync.plan_schedules(PAUSED_REG, [], TID)
+    assert [(c['cron'], c['active']) for c in missing['creates']] == [('0 1 * * 0', False)]
+
+
+def _with_schedule(sched):
+    reg = copy.deepcopy(REGISTRY)
+    reg['templates'][0]['schedule'] = sched
+    return reg
+
+
+def test_report_lists_a_matching_pause_without_drift(run):
+    reg = _with_schedule(PAUSED_REG[0]['schedule'])
+    rc, res, fake, err = run([LIVE_TEMPLATE], reg, derived={PLAYBOOK: OLD_DESC}, schedules=_live(False))
+    assert (rc, res['drift']) == (0, False)
+    assert res['details']['schedules_paused'] == ['Maintain — Example @ 0 1 * * 0']
+    assert res['details']['schedules_changed'] == []
+    assert 'PAUSED  Maintain — Example @ 0 1 * * 0' in err
+    assert fake.writes() == []
+
+
+@pytest.mark.parametrize('sched,live_active,want_active', [
+    (PAUSED_REG[0]['schedule'], True, False),   # paused in git, active live: drift, apply turns it off
+    (ACTIVE_REG[0]['schedule'], False, True),   # active in git, off live: drift, apply turns it on
+])
+def test_active_mismatch_is_drift_and_apply_writes_the_registry_state(run, sched, live_active, want_active):
+    reg = _with_schedule(sched)
+    rc, res, fake, _ = run([LIVE_TEMPLATE], reg, derived={PLAYBOOK: OLD_DESC}, schedules=_live(live_active))
+    assert (rc, res['drift']) == (2, True)
+    assert res['details']['schedules_changed'] == ['Maintain — Example @ 0 1 * * 0 (active)']
+    rc, res, fake, _ = run([LIVE_TEMPLATE], reg, '--apply', derived={PLAYBOOK: OLD_DESC}, schedules=_live(live_active))
+    puts = [b for m, p, b in fake.writes() if m == 'PUT' and p == '/schedules/5']
+    assert [b['active'] for b in puts] == [want_active]
+
+
+def test_apply_creates_a_missing_paused_schedule_inactive(run):
+    reg = _with_schedule(PAUSED_REG[0]['schedule'])
+    rc, res, fake, _ = run([LIVE_TEMPLATE], reg, '--apply', derived={PLAYBOOK: OLD_DESC}, schedules=[])
+    posts = [b for m, p, b in fake.writes() if m == 'POST' and p == '/schedules']
+    assert [(b['cron_format'], b['active']) for b in posts] == [('0 1 * * 0', False)]
