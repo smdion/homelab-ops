@@ -1,0 +1,81 @@
+---
+# Read one PVE endpoint's backup jobs, PBS storages, guests and PBS snapshots (read-only, PVE API only, no PBS login).
+# Included in a loop by tasks/health/23b_pbs_backup_age.yaml, once per endpoint of _pve_apis (the cluster VIP and every
+# standalone node, tasks/pve/resolve_pve_api.yaml). The snapshot list comes from a node of the endpoint that is
+# online: GET /nodes/<node>/storage/<pbs storage>/content?content=backup lists the PBS snapshots with vmid and ctime.
+#
+# Expects: _pba_name (endpoint key), _pba_api ({base, auth})
+# Appends: one entry to _pba_endpoints: {endpoint, jobs, storages, resources, content: {storage: [entries]}}, or
+#          {endpoint, error} when a read fails (filter_plugins/pbs_backup_age.py turns that into one item)
+
+- name: "Read backup jobs, storages, guests and nodes ({{ _pba_name }})"
+  ansible.builtin.uri:
+    url: "{{ _pba_api.base }}{{ item }}"
+    method: GET
+    headers:
+      Authorization: "{{ _pba_api.auth }}"
+    validate_certs: false
+    timeout: 20
+  loop:
+    - /cluster/backup
+    - /storage
+    - /cluster/resources?type=vm
+    - /nodes
+  register: _pba_reads
+  failed_when: false   # an unreadable endpoint becomes an item, not a failed health run
+  no_log: "{{ _no_log | default(true) }}"
+  check_mode: false
+
+- name: "Check every read succeeded ({{ _pba_name }})"
+  ansible.builtin.set_fact:
+    _pba_status: "{{ _pba_reads.results | map(attribute='status') | map('default', 0) | list }}"
+
+- name: "Keep what the endpoint returned ({{ _pba_name }})"
+  ansible.builtin.set_fact:
+    _pba_ok: "{{ _pba_status | reject('equalto', 200) | list | length == 0 }}"
+    _pba_data: "{{ _pba_reads.results | map(attribute='json') | map(attribute='data') | list
+                   if (_pba_status | reject('equalto', 200) | list | length == 0) else [] }}"
+  no_log: "{{ _no_log | default(true) }}"
+
+- name: "Pick the PBS storages and an online node ({{ _pba_name }})"
+  ansible.builtin.set_fact:
+    _pba_storages: "{{ _pba_data[1] | selectattr('type', 'equalto', 'pbs') | rejectattr('disable', 'defined') | map(attribute='storage') | list }}"
+    _pba_node: "{{ (_pba_data[3] | selectattr('status', 'equalto', 'online') | map(attribute='node') | list + [''])[0] }}"
+  when: _pba_ok | bool
+
+- name: "Read the PBS snapshots ({{ _pba_name }})"
+  ansible.builtin.uri:
+    url: "{{ _pba_api.base }}/nodes/{{ _pba_node }}/storage/{{ item }}/content?content=backup"
+    method: GET
+    headers:
+      Authorization: "{{ _pba_api.auth }}"
+    validate_certs: false
+    timeout: 30
+  loop: "{{ _pba_storages | default([]) }}"
+  register: _pba_content
+  failed_when: false
+  no_log: "{{ _no_log | default(true) }}"
+  check_mode: false
+  when:
+    - _pba_ok | bool
+    - _pba_node | length > 0
+
+- name: "Record the endpoint ({{ _pba_name }})"
+  ansible.builtin.set_fact:
+    _pba_endpoints: >-
+      {%- set reads = _pba_content.results | default([]) | rejectattr('skipped', 'defined') | list -%}
+      {%- set bad = reads | map(attribute='status') | map('default', 0) | reject('equalto', 200) | list -%}
+      {%- if not (_pba_ok | bool) -%}
+        {%- set entry = {'endpoint': _pba_name, 'error': 'API read failed (HTTP ' ~ (_pba_status | reject('equalto', 200) | first) ~ ')'} -%}
+      {%- elif _pba_node | length == 0 -%}
+        {%- set entry = {'endpoint': _pba_name, 'error': 'no online node'} -%}
+      {%- elif bad | length > 0 -%}
+        {%- set entry = {'endpoint': _pba_name, 'error': 'snapshot list failed (HTTP ' ~ bad | first ~ ')'} -%}
+      {%- else -%}
+        {%- set content = {} -%}
+        {%- for r in reads -%}{%- set _ = content.update({r.item: r.json.data}) -%}{%- endfor -%}
+        {%- set entry = {'endpoint': _pba_name, 'jobs': _pba_data[0], 'storages': _pba_storages,
+                         'resources': _pba_data[2], 'content': content} -%}
+      {%- endif -%}
+      {{ _pba_endpoints + [entry] }}
+  no_log: "{{ _no_log | default(true) }}"
