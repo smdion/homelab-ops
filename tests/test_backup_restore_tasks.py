@@ -26,6 +26,9 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 STUBS = Path(__file__).resolve().parent / 'backup_stubs'
+# One password key per DB server (vars/configs/db_*.yaml db_password), never one shared key.
+DB_PASSWORDS = {'vault_docker_mariadb_password': 'pw', 'vault_docker_postgres_password': 'pw',
+                'vault_db_secondary_postgres_password': 'pw'}
 GZ_DETECT = yaml.safe_load((ROOT / 'group_vars' / 'all' / '00_main.yaml').read_text())['_gz_detect']
 
 
@@ -378,7 +381,7 @@ def _combined(env, tmp_path, extra_env=None):
     ]
     rc, out = env.run(tasks, gather=True, play_vars={'backup_base_dir': str(base)},
                       extra={'app_definitions': APPS, 'vault_db_host_primary': 'localhost',
-                             'vault_db_host_secondary': 'localhost', 'vault_db_password': 'pw',
+                             'vault_db_host_secondary': 'localhost', **DB_PASSWORDS,
                              'vault_domain_ext': 'placeholder', '_db_ready_retries': 1, '_db_ready_delay': 0},
                       env=dict({'DUMP_MODE': 'ok'}, **(extra_env or {})))
     if rc != 0:
@@ -487,7 +490,7 @@ def test_rollback_dbs_pick_dump_before_snapshot(env, tmp_path):
              debug('USED={{ _rollback_backups_used | to_json }}')]
     rc, out = env.run(tasks, gather=True, play_vars={'backup_base_dir': str(base), 'backup_tmp_dir': str(staging)},
                       extra={'rollback_snapshot': {'timestamp': _utc(now - 86400), 'containers': {}},
-                             '_snapshot_ts_map': {'auth': _utc(now - 86400)}, 'vault_db_password': 'pw',
+                             '_snapshot_ts_map': {'auth': _utc(now - 86400)}, **DB_PASSWORDS,
                              'vault_db_host_primary': 'localhost', 'vault_domain_ext': 'placeholder',
                              'skip_pre_backup': True},
                       env={'DUMP_MODE': 'ok'})
