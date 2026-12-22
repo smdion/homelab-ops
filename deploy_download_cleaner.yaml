@@ -1,0 +1,121 @@
+---
+# Category: Deploy
+# Schedule: none
+# Deploys files/completed_download_cleaner.py to liberty and registers the
+# "completed-download-cleaner" User Scripts entry that runs it.
+#
+# WHAT IT DOES: removes completed SABnzbd download folders that neither Sonarr
+# nor Radarr still has in its queue (imports rejected at import time otherwise
+# sit on disk forever). See the script header for the safety model.
+#
+# SECRETS: the script holds none. The Sonarr and Radarr API keys and the Discord
+# webhook are rendered from the vault into completed_download_cleaner.json next
+# to it (0600, root: User Scripts runs it as root). This replaced a hand-made
+# copy that had all three in plain text (plan live fix L4, audit #34).
+#
+# SCHEDULE: like the other User Scripts deploys, this does NOT set the cron
+# schedule (User Scripts regenerates schedule.json from its own GUI backend).
+# The entry keeps its name, so the existing schedule (Custom, 0 3 * * *) stays.
+# On a fresh host: User Scripts -> completed-download-cleaner -> Custom 0 3 * * *.
+#
+# Every run ends with a --dry-run pass (lists, deletes nothing, posts nothing),
+# which proves the config, the API keys and the paths.
+#
+# Required extra vars:
+#   hosts_variable — inventory group/host to target (use "liberty")
+#
+# Usage:
+#   ansible-playbook deploy_download_cleaner.yaml -e hosts_variable=liberty
+
+- name: Deploy completed-download cleaner
+  hosts: "{{ hosts_variable }}"
+  gather_facts: false
+  vars:
+    cleaner_scripts_dir: "/mnt/user/appdata/scripts"
+    user_scripts_name: completed-download-cleaner
+    cleaner_sonarr_url: "http://localhost:8989/sonarr"
+    cleaner_radarr_url: "http://localhost:7878/radarr"
+    cleaner_complete_dir: "/mnt/user/Downloads/nzb/complete"
+    cleaner_min_age_hours: 6
+
+  tasks:
+    - name: Ensure the scripts directory exists
+      become: true
+      ansible.builtin.file:
+        path: "{{ cleaner_scripts_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Deploy completed_download_cleaner.py
+      become: true
+      ansible.builtin.copy:
+        src: files/completed_download_cleaner.py
+        dest: "{{ cleaner_scripts_dir }}/completed_download_cleaner.py"
+        mode: "0755"
+
+    # 0600 root: holds the Sonarr and Radarr API keys and the Discord webhook.
+    - name: Render the cleaner config
+      become: true
+      ansible.builtin.copy:
+        content: "{{ cleaner_config | to_nice_json }}"
+        dest: "{{ cleaner_scripts_dir }}/completed_download_cleaner.json"
+        mode: "0600"
+        owner: root
+        group: root
+      vars:
+        cleaner_config:
+          sonarr_url: "{{ cleaner_sonarr_url }}"
+          sonarr_key: "{{ vault_sonarr_api_key }}"
+          radarr_url: "{{ cleaner_radarr_url }}"
+          radarr_key: "{{ vault_radarr_api_key }}"
+          complete_dir: "{{ cleaner_complete_dir }}"
+          min_age_hours: "{{ cleaner_min_age_hours }}"
+          # Same embed style as tasks/common/notify.yaml (colors + images from group_vars/all/00_main.yaml).
+          discord:
+            webhook_id: "{{ vault_discord_webhook_id }}"
+            webhook_token: "{{ vault_discord_webhook_token }}"
+            author: "{{ inventory_hostname }}"
+            icon: "{{ discord_icon_default }}"
+            thumbnail: "{{ discord_thumbnail_default }}"
+            color_success: "{{ discord_color_success }}"
+      no_log: true
+
+    # The entry itself (directory, display name, script; 0600 like the other entries, no schedule):
+    # tasks/host/unraid_user_script.yaml.
+    - name: Register the completed-download-cleaner User Scripts entry
+      ansible.builtin.include_tasks: tasks/host/unraid_user_script.yaml
+      vars:
+        _user_script_name: "{{ user_scripts_name }}"
+        _user_script_content: |
+          #!/bin/bash
+          python3 {{ cleaner_scripts_dir }}/completed_download_cleaner.py
+
+    - name: Dry run (lists what the next scheduled run would delete; changes nothing)
+      become: true
+      ansible.builtin.command:
+        argv: [python3, "{{ cleaner_scripts_dir }}/completed_download_cleaner.py", --dry-run]
+      register: _cleaner_dry_run
+      changed_when: false
+      check_mode: false
+      when: not ansible_check_mode
+
+    - name: Show the dry run
+      ansible.builtin.debug:
+        msg: "{{ _cleaner_dry_run.stdout_lines | default(['(skipped in check mode)']) }}"
+
+# ═══════════════════════════════════════════════════════════════════
+# Monitoring — register / clean up in Beszel + Dozzle (best effort, see tasks/monitoring/monitoring_hook.yaml)
+# ═══════════════════════════════════════════════════════════════════
+- name: "Sync monitoring (Beszel + Dozzle)"
+  hosts: localhost
+  gather_facts: true
+  gather_subset: ['!all', 'date_time']
+  vars:
+    playbook_name: "deploy_download_cleaner.yaml"
+    beszel_hook_prune: false
+  tasks:
+    - name: Resolve Semaphore task URL for notifications
+      ansible.builtin.include_tasks: tasks/common/resolve_semaphore_task.yaml
+
+    - name: Register / clean up monitoring
+      ansible.builtin.include_tasks: tasks/monitoring/monitoring_hook.yaml
