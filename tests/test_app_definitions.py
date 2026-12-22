@@ -33,6 +33,19 @@ def test_immich_and_filerun_use_live_names():
     assert APPS['filerun']['containers'] == ['FileRun']
 
 
+def test_db_container_deps_match_app_containers():
+    """restore_databases.yaml stops db_container_deps by name: for an app that lists its `containers` (the unRAID
+    apps), the same names. Compose-stack apps (authentik) list none; their deps are their stack's services."""
+    for cfg in ('db_primary_mariadb', 'db_primary_postgres', 'db_secondary_postgres'):
+        deps = yaml.safe_load((ROOT / 'vars' / 'configs' / f'{cfg}.yaml').read_text()).get('db_container_deps') or {}
+        for db, containers in deps.items():
+            for name, app in APPS.items():
+                if (db in (app.get('db_names') or []) and app.get('db_config') == cfg and containers
+                        and app.get('containers')):
+                    assert set(containers) <= set(app['containers']), (
+                        f"{cfg}.db_container_deps.{db} = {containers}: not the containers of app '{name}'")
+
+
 def test_dev_stack_apps_are_db_only():
     for name, app in APPS.items():
         if app.get('stack') == 'dev':
