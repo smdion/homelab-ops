@@ -49,9 +49,25 @@ health_update_stale_days: 14          # flag a host + update subtype no update r
 health_image_check_enabled: true
 health_image_skopeo_image: "quay.io/skopeo/stable"  # skopeo run as a throwaway container
 health_image_check_exclude: []        # container names or image substrings to skip
-# Live metrics Beszel alerts on (in real time, with its own thresholds). On hosts with a Beszel agent the health run
-# still records these for Needs Attention but does not also send them to Discord (owner 2026-12-02: no duplicates).
-health_beszel_owned_checks: [disk_space, memory, cpu_load]
+# One pager per signal (plan O4; owner 2026-12-02: no duplicates; owner decisions D20, D21 2026-12-22). A check listed
+# here is paged by its owner, not by the health run, on the hosts that owner covers (tasks/health/setup_state.yaml
+# _alert_owner_ctx). The health run still writes every row (logging DB, Needs Attention); this only decides who sends
+# the Discord alert and its recovery. A dict owns only those parts of a row (the check writes `parts`); the other
+# parts still page from health. Owners:
+#   beszel      the Beszel agent on the host: its live metrics, and ContainerHealth (a container reported unhealthy)
+#   dozzle      the Dozzle agent on the host: container crash and memory-cgroup OOM alerts (vars/configs/dozzle_alerts.yaml)
+#   unraid      unRAID native notifications on an unRAID host: array state, SMART (D20)
+#   beszel_hub  the hub network monitors probed from core (vars/configs/beszel.yaml beszel_network_monitors)
+health_alert_owners:
+  disk_space: beszel
+  memory: beszel
+  cpu_load: beszel
+  docker_health: { unhealthy: beszel }   # "not running" containers stay with health (nothing else sees them)
+  oom_kills: { cgroup: dozzle }          # system (kernel) OOMs stay with health (D21)
+  unraid_array: unraid
+  smart_health: unraid                   # PVE / PBS / Ubuntu disks stay with health (no native pager there)
+  wan_connectivity: beszel_hub           # core probes 1.1.1.1 (ICMP)
+  appliance_reachable: beszel_hub        # core probes the UDMP, UNVR and PiKVM (tcp 443, plan O5)
 rightsize_cpu_threshold: 0.10         # flag if 1-month avg CPU < 10%
 rightsize_mem_threshold: 0.30         # flag if 1-month avg mem < 30% of configured max
 health_keyscan_timeout: 5             # ssh-keyscan timeout in seconds per host
@@ -77,14 +93,13 @@ attention_min_estate_hosts: 5         # refuse to replace estate_hosts with fewe
 attention_json_host: "apps.{{ vault_domain_local }}"   # host running the attention-feed container (apps stack)
 attention_json_dir: /opt/attention                     # where attention.json is written on that host
 
-# Appliance reachability check — tested via TCP connect (port 443)
-# CUSTOMIZE: list your network appliances that lack SSH access
-# These hosts are NOT covered by Play 2 SSH checks, only by stale backup detection.
-# This check provides faster detection of appliance outages.
-appliance_check_hosts:
-  - "pikvm.{{ vault_domain_local }}"
-  - "udmp.{{ vault_domain_local }}"
-  - "unvr.{{ vault_domain_local }}"
+# Appliance reachability (CHECK 8): a TCP connect to port 443 of the appliances without SSH (UDMP, UNVR, PiKVM).
+# Since plan O5 the Beszel hub probes them live from core and pages (vars/configs/beszel.yaml beszel_network_monitors,
+# owner beszel_hub in health_alert_owners); CHECK 8 only records the row for Needs Attention. The targets are the core
+# monitors on port 443, defined once there. CHECK 8 is deleted after 30 days of parity: on or after 2027-01-22.
+appliance_check_hosts: >-
+  {{ (beszel_network_monitors.core | default([])) | selectattr('protocol', 'equalto', 'tcp')
+     | selectattr('port', 'defined') | selectattr('port', 'equalto', 443) | map(attribute='target') | list }}
 appliance_check_port: 443
 
 # UniFi Network device health check — queries UDMP API for device status

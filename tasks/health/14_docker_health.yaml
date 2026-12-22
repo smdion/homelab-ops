@@ -105,6 +105,9 @@
                                     'detail': 'docker maintenance window (backup, restore or rollback) in progress'}] }}
       when: _dk_flag.stdout | trim == 'maintenance'
 
+    # `parts` is for who pages (filter_plugins/health.py health_paged_issues, plan O4): Beszel's ContainerHealth
+    # alert owns the unhealthy part where a Beszel agent runs; containers not running stay with health. The stored
+    # row (status, value, detail) is unchanged.
     - name: Build Docker result
       when: _dk_flag.stdout | trim != 'maintenance'
       ansible.builtin.set_fact:
@@ -127,7 +130,17 @@
                 + (' | ' if docker_stopped | length > 0 and docker_unhealthy | length > 0 else '')
                 + (docker_unhealthy | length | string + ' unhealthy: ' + docker_unhealthy[:10] | join(', ')
                    if docker_unhealthy | length > 0 else '')
-              )
+              ),
+              'parts': [
+                {'part': 'stopped', 'status': 'critical' if docker_stopped | length > 0 else 'ok',
+                 'value': (docker_stopped[:5] | join(', ') + ' not running') if docker_stopped | length > 0 else '',
+                 'detail': (docker_stopped | length | string + ' not running: ' + docker_stopped[:10] | join(', '))
+                           if docker_stopped | length > 0 else ''},
+                {'part': 'unhealthy', 'status': 'critical' if docker_unhealthy | length > 0 else 'ok',
+                 'value': (docker_unhealthy[:5] | join(', ') + ' unhealthy') if docker_unhealthy | length > 0 else '',
+                 'detail': (docker_unhealthy | length | string + ' unhealthy: ' + docker_unhealthy[:10] | join(', '))
+                           if docker_unhealthy | length > 0 else ''}
+              ]
             }]
           }}
 

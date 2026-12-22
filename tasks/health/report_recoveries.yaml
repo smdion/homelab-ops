@@ -2,12 +2,13 @@
 # Report what recovered since the last run. Play 3 (localhost) of maintain_health.yaml, which includes this file and
 # sets the run order.
 # Checks: One message for everything open last run and ok now.
-# Reads:  _all_results, _prev_open, health_beszel_owned_checks, _beszel_hosts
+# Reads:  _all_results, _prev_open, health_alert_owners, _alert_owner_ctx
 # Sets:   _recovered
 
 # ── RECOVERIES — one message for everything open last run and ok now ───────────
-# Pairs with alert-on-change: an issue alerts once, and its recovery is reported once. Beszel-owned metrics on
-# Beszel hosts are left out (health never alerted on them, Beszel reports their recovery itself).
+# Pairs with alert-on-change: an issue alerts once, and its recovery is reported once. Checks another pager owns
+# whole on that host (health_alert_owners, filter_plugins/health.py health_owned_checks) are left out: health never
+# alerted on them, and their pager reports the recovery itself. A check owned only in part still reports here.
 - name: Find what recovered since the last run
   ansible.builtin.set_fact:
     _recovered: >-
@@ -15,7 +16,8 @@
       {%- set prev = _prev_open | default([]) | map('regex_replace', '[|][^|]*$', '') | list -%}
       {%- for r in _all_results if r.status == 'ok' and (r.hostname ~ '|' ~ r.check_name) in prev -%}
       {%- set short = r.hostname | regex_replace('[.].*$', '') -%}
-      {%- if not (r.check_name in (health_beszel_owned_checks | default([])) and short in (_beszel_hosts | default([]))) -%}
+      {%- if r.check_name not in (r.hostname | health_owned_checks(health_alert_owners | default({}),
+                                                                   _alert_owner_ctx | default({}))) -%}
       {%- set _ = out.append(short ~ ' · ' ~ (r.check_name | replace('_', ' '))) -%}
       {%- endif -%}
       {%- endfor -%}

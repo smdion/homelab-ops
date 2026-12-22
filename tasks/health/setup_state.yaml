@@ -4,8 +4,8 @@
 # Checks: Run setup: the previous run's open issues (alert on change), the hosts Beszel monitors, the parked hosts and
 #         the time of the last health run.
 # Reads:  logging DB (health_checks, health_check_state), vm_definitions, host_definitions, health_check_groups
-# Sets:   _prev_open, _prev_health, _beszel_hosts, _parked_hosts (tasks/pve/parked_hosts.yaml, also fills the
-#         `parked` group that Play 2 excludes), last_check
+# Sets:   _prev_open, _prev_health, _beszel_hosts, _alert_owner_ctx, _parked_hosts (tasks/pve/parked_hosts.yaml, also
+#         fills the `parked` group that Play 2 excludes), last_check
 
 # ── ALERT ON CHANGE — the previous run's open issues ──────────────────────────
 # Discord alerts only what is NEW or WORSE than the last run; ongoing problems stay on Needs Attention (v_attention),
@@ -50,8 +50,12 @@
         _prev_open: []
         _prev_health: []
 
-# Hosts with a Beszel agent: Beszel alerts on their live metrics (health_beszel_owned_checks), so Play 3 does not
-# also send those to Discord (they still reach Needs Attention). Inventory short names.
+# Who pages what (plan O4, health_alert_owners in vars/configs/health.yaml): the hosts each pager covers, as
+# inventory short names. Play 3 leaves a check to its owner on those hosts (it still reaches Needs Attention).
+#   beszel      a Beszel agent (definition beszel.agent != none): live metrics and ContainerHealth
+#   dozzle      a Dozzle agent or the hub (definition dozzle.role): container crash and memory-cgroup OOM alerts
+#   unraid      the unraid group: unRAID native notifications (array, SMART; owner decision D20)
+#   beszel_hub  every host ('*'): the hub network monitors probed from core (WAN, appliances; vars/configs/beszel.yaml)
 - name: Find the hosts Beszel monitors
   ansible.builtin.set_fact:
     _beszel_hosts: >-
@@ -62,6 +66,21 @@
       {%- endfor -%}
       {%- endfor -%}
       {{ out | unique | list }}
+
+- name: Find the pager that covers each host (alert owners)
+  ansible.builtin.set_fact:
+    _alert_owner_ctx:
+      beszel: "{{ _beszel_hosts }}"
+      dozzle: >-
+        {%- set out = [] -%}
+        {%- for src in [vm_definitions | default({}), host_definitions | default({})] -%}
+        {%- for k, d in src.items() if d is mapping and (d.dozzle | default({})).role | default('') in ['agent', 'hub'] -%}
+        {%- set _ = out.append((d.vm_hostname | default(k, true) | string).split('.')[0]) -%}
+        {%- endfor -%}
+        {%- endfor -%}
+        {{ out | unique | list }}
+      unraid: "{{ groups['unraid'] | default([]) | map('regex_replace', '[.].*$', '') | list }}"
+      beszel_hub: "*"
 
 # ── PARKED HOSTS — off on purpose, skipped by Play 2 ──────────────────────────
 # tasks/pve/parked_hosts.yaml puts each parked host (definition parked: true, or a stopped LXC guest) in the `parked`

@@ -276,3 +276,9 @@ def test_probe_task_records_the_right_row(tmp_path, bin_dirs, filename):
             assert detail in row['detail'], (name, row)
         else:
             assert row['detail'] == '', (name, row)
+        if check_name == 'oom_kills' and name == 'kills':
+            # plan O4 / D21: the row is split for the pager map, system (java) vs memory cgroup (node)
+            parts = {p['part']: p for p in row['parts']}
+            assert parts['system']['detail'] == '1 OOM kills — processes: java', row
+            assert parts['cgroup']['detail'] == '1 OOM kills — processes: node', row
+            assert parts['system']['status'] == parts['cgroup']['status'] == 'critical', row

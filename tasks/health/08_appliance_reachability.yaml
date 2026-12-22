@@ -2,13 +2,15 @@
 # CHECK 8 — Appliance reachability. Play 1 (localhost) of maintain_health.yaml, which includes this file and sets the
 # run order.
 # Checks: TCP connect to the appliances without SSH (PiKVM, UniFi consoles).
-# Reads:  appliance_check_hosts, appliance_check_port, _prev_health
+# Reads:  appliance_check_hosts, appliance_check_port, _prev_health, health_alert_owners, _alert_owner_ctx
 # Sets:   _unreachable_appliances; the appliance_reachable row in play1_health_results; maintenance_failed on a check
 #         error
 
 # ── CHECK 8: Appliance reachability ──────────────────────────────────────────
 # Appliances (PiKVM, UDMP, UNVR) lack SSH access so Play 2 can't check them.
-# This TCP connect test provides faster outage detection than stale backup alerts.
+# Since plan O5 (2026-12-22) the Beszel hub probes the same targets live from core and pages; this check only records
+# the row for Needs Attention (no Discord while health_alert_owners gives appliance_reachable to an owner). Delete
+# this check after 30 days of parity: on or after 2027-01-22 (appliance_check_hosts then goes too).
 - name: Check appliance reachability
   when: appliance_check_hosts | default([]) | length > 0
   block:
@@ -47,6 +49,8 @@
       ansible.builtin.include_tasks: tasks/common/notify.yaml
       when:
         - _unreachable_appliances | length > 0
+        - "'appliance_reachable' not in (controller_fqdn | health_owned_checks(health_alert_owners | default({}),
+                                                                              _alert_owner_ctx | default({})))"
         - _hc.action == 'alert'
       vars:
         _hc: "{{ [play1_health_results | last] | health_alert_plan(_prev_health | default([]), controller_fqdn) | first }}"
