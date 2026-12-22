@@ -1,8 +1,11 @@
 ---
 # PBS notifications: Discord webhook targets + severity matchers + datastore notification mode, against
 # vars/configs/proxmox_notifications.yaml (plan live fix L2 / O1, owner decision D8). Through
-# `proxmox-backup-debug api` on the PBS host (the same parameters as the REST API; the repo has no PBS API token yet,
-# plan PR 17). Report-only unless pbs_notify_apply. Included by maintain_pve.yaml Play 9 (hosts: pbs, become).
+# PBS host CLIs (the repo has no PBS API token yet, plan PR 17): reads through `proxmox-backup-debug api get`, writes
+# through `proxmox-backup-manager notification ...` (the same parameters as the REST API, the name positional).
+# `proxmox-backup-debug api create|set` can't write a webhook target: its own internal `method` parameter collides
+# with the webhook's `method` field ("duplicate parameter"; found on the first apply, 2026-12-22).
+# Report-only unless pbs_notify_apply. Included by maintain_pve.yaml Play 9 (hosts: pbs, become).
 #
 # Known gap until PR 17: when a target is created, updated or rotated, its secret values pass on the argv of one
 # root-run command on the PBS host (readable through /proc by local users for that moment; PBS has only root and the
@@ -46,8 +49,8 @@
     - name: Create the missing webhook targets
       ansible.builtin.command:
         argv: >-
-          {{ ['proxmox-backup-debug', 'api', 'create', '/config/notifications/endpoints/webhook']
-             + (_pn_desired.endpoints[item] | proxmox_notify_endpoint_params(item,
+          {{ ['proxmox-backup-manager', 'notification', 'endpoint', 'webhook', 'create', item]
+             + (_pn_desired.endpoints[item] | proxmox_notify_endpoint_params(none,
                   {'id': vault_discord_webhook_id, 'token': vault_discord_webhook_token}, true)
                 | proxmox_notify_cli_args) }}
       loop: "{{ _pn_plan.create_endpoints }}"
@@ -57,7 +60,7 @@
     - name: Update the differing webhook targets
       ansible.builtin.command:
         argv: >-
-          {{ ['proxmox-backup-debug', 'api', 'set', '/config/notifications/endpoints/webhook/' ~ item]
+          {{ ['proxmox-backup-manager', 'notification', 'endpoint', 'webhook', 'update', item]
              + (_pn_desired.endpoints[item] | proxmox_notify_endpoint_params(none,
                   {'id': vault_discord_webhook_id, 'token': vault_discord_webhook_token}, true)
                 | proxmox_notify_cli_args) }}
@@ -71,15 +74,15 @@
     - name: Create the missing matchers
       ansible.builtin.command:
         argv: >-
-          {{ ['proxmox-backup-debug', 'api', 'create', '/config/notifications/matchers']
-             + (_pn_desired.matchers[item] | proxmox_notify_matcher_params(item) | proxmox_notify_cli_args) }}
+          {{ ['proxmox-backup-manager', 'notification', 'matcher', 'create', item]
+             + (_pn_desired.matchers[item] | proxmox_notify_matcher_params | proxmox_notify_cli_args) }}
       loop: "{{ _pn_plan.create_matchers }}"
       changed_when: true
 
     - name: Update the differing matchers
       ansible.builtin.command:
         argv: >-
-          {{ ['proxmox-backup-debug', 'api', 'set', '/config/notifications/matchers/' ~ item]
+          {{ ['proxmox-backup-manager', 'notification', 'matcher', 'update', item]
              + (_pn_desired.matchers[item] | proxmox_notify_matcher_params
                 | combine({'delete': ['match-field', 'match-calendar', 'invert-match']}) | proxmox_notify_cli_args) }}
       loop: "{{ _pn_plan.update_matchers }}"
