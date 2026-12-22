@@ -1,0 +1,149 @@
+---
+# PVE notifications: Discord webhook targets + severity matchers + vzdump notification mode, against
+# vars/configs/proxmox_notifications.yaml (plan live fix L2 / O1, owner decision D8). Over the cluster API (the VIP and
+# the API token, pve_api_base / pve_api_auth), so the webhook secret travels only in an HTTPS body, never on argv.
+# Report-only unless pve_notify_apply. Included by maintain_pve.yaml Play 8 (localhost).
+#
+# Secrets are written whenever a target is created or updated, and to every target with proxmox_notify_rotate_secret
+# (after a webhook rotation): the API never returns secret values, so the report can only check that the id and token
+# secrets exist, not what they hold.
+#
+# Sets: _pn_plan (after any apply: the state read back), _pn_applied (list of what changed)
+
+- name: Build the desired PVE notification state
+  ansible.builtin.include_tasks: tasks/pve/proxmox_notify_desired.yaml
+  vars:
+    _pn_product_key: pve
+
+- name: Read the live PVE notification config and backup jobs
+  ansible.builtin.uri:
+    url: "{{ pve_api_base }}{{ item }}"
+    headers:
+      Authorization: "{{ pve_api_auth }}"
+    validate_certs: false
+    return_content: true
+  loop:
+    - /cluster/notifications/endpoints/webhook
+    - /cluster/notifications/matchers
+    - /cluster/backup
+  register: _pn_live
+  no_log: "{{ _no_log }}"
+  check_mode: false
+
+- name: Compare the live PVE notification config with the desired state
+  ansible.builtin.set_fact:
+    _pn_plan: >-
+      {{ _pn_desired | proxmox_notify_plan(_pn_live.results[0].json.data, _pn_live.results[1].json.data,
+                                           _pn_live.results[2].json.data, proxmox_notify_mode, 'vzdump job') }}
+    _pn_applied: []
+
+- name: Show the PVE notification report
+  ansible.builtin.debug:
+    msg: "{{ ['PVE notifications: in sync'] if _pn_plan.in_sync else _pn_plan.findings }}"
+
+- name: Apply the PVE notification config
+  when:
+    - pve_notify_apply | bool
+    - not _pn_plan.in_sync or proxmox_notify_rotate_secret | bool
+    - not ansible_check_mode
+  block:
+    - name: Create the missing webhook targets
+      ansible.builtin.uri:
+        url: "{{ pve_api_base }}/cluster/notifications/endpoints/webhook"
+        method: POST
+        headers:
+          Authorization: "{{ pve_api_auth }}"
+        body_format: json
+        body: >-
+          {{ _pn_desired.endpoints[item] | proxmox_notify_endpoint_params(item,
+               {'id': vault_discord_webhook_id, 'token': vault_discord_webhook_token}, true) }}
+        validate_certs: false
+      loop: "{{ _pn_plan.create_endpoints }}"
+      no_log: true  # the body carries the Discord webhook id and token
+      changed_when: true
+
+    - name: Update the differing webhook targets
+      ansible.builtin.uri:
+        url: "{{ pve_api_base }}/cluster/notifications/endpoints/webhook/{{ item }}"
+        method: PUT
+        headers:
+          Authorization: "{{ pve_api_auth }}"
+        body_format: json
+        body: >-
+          {{ _pn_desired.endpoints[item] | proxmox_notify_endpoint_params(none,
+               {'id': vault_discord_webhook_id, 'token': vault_discord_webhook_token}, true) }}
+        validate_certs: false
+      loop: >-
+        {{ (_pn_plan.update_endpoints
+            + ((_pn_desired.endpoints.keys() | list) if proxmox_notify_rotate_secret | bool else []))
+           | difference(_pn_plan.create_endpoints) | unique }}
+      no_log: true  # the body carries the Discord webhook id and token
+      changed_when: true
+
+    - name: Create the missing matchers
+      ansible.builtin.uri:
+        url: "{{ pve_api_base }}/cluster/notifications/matchers"
+        method: POST
+        headers:
+          Authorization: "{{ pve_api_auth }}"
+        body_format: json
+        body: "{{ _pn_desired.matchers[item] | proxmox_notify_matcher_params(item) }}"
+        validate_certs: false
+      loop: "{{ _pn_plan.create_matchers }}"
+      no_log: "{{ _no_log }}"
+      changed_when: true
+
+    - name: Update the differing matchers
+      ansible.builtin.uri:
+        url: "{{ pve_api_base }}/cluster/notifications/matchers/{{ item }}"
+        method: PUT
+        headers:
+          Authorization: "{{ pve_api_auth }}"
+        body_format: json
+        # Extra match rules (match-field, match-calendar, invert-match) would narrow the route: delete them.
+        body: "{{ _pn_desired.matchers[item] | proxmox_notify_matcher_params | combine({'delete': 'match-field,match-calendar,invert-match'}) }}"
+        validate_certs: false
+      loop: "{{ _pn_plan.update_matchers }}"
+      no_log: "{{ _no_log }}"
+      changed_when: true
+
+    - name: Hand the vzdump jobs to the notification system
+      ansible.builtin.uri:
+        url: "{{ pve_api_base }}/cluster/backup/{{ item }}"
+        method: PUT
+        headers:
+          Authorization: "{{ pve_api_auth }}"
+        body_format: json
+        body: {notification-mode: "{{ proxmox_notify_mode }}"}
+        validate_certs: false
+      loop: "{{ _pn_plan.fix_jobs }}"
+      no_log: "{{ _no_log }}"
+      changed_when: true
+
+    - name: Record what was applied
+      ansible.builtin.set_fact:
+        _pn_applied: >-
+          {{ _pn_plan.create_endpoints + _pn_plan.update_endpoints + _pn_plan.create_matchers
+             + _pn_plan.update_matchers + _pn_plan.fix_jobs
+             + (['secrets rotated'] if proxmox_notify_rotate_secret | bool else []) }}
+
+    - name: Read the PVE notification config back
+      ansible.builtin.uri:
+        url: "{{ pve_api_base }}{{ item }}"
+        headers:
+          Authorization: "{{ pve_api_auth }}"
+        validate_certs: false
+        return_content: true
+      loop:
+        - /cluster/notifications/endpoints/webhook
+        - /cluster/notifications/matchers
+        - /cluster/backup
+      register: _pn_live_after
+      no_log: "{{ _no_log }}"
+
+    - name: Compare again after applying
+      ansible.builtin.set_fact:
+        _pn_plan: >-
+          {{ _pn_desired | proxmox_notify_plan(_pn_live_after.results[0].json.data,
+                                               _pn_live_after.results[1].json.data,
+                                               _pn_live_after.results[2].json.data, proxmox_notify_mode, 'vzdump job') }}

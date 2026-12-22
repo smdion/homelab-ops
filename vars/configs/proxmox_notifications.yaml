@@ -1,0 +1,50 @@
+---
+# PVE and PBS native notifications (plan live fix L2 / O1, owner decision D8 2026-12-22: Discord, errors and warnings
+# only). Loaded for every play through group_vars/all/35_proxmox_notifications.yaml (a symlink). Reconciled by
+# maintain_pve.yaml (Plays 8 and 9): report-only by default, applied with -e pve_notify_apply=true and/or
+# -e pbs_notify_apply=true. Plan PRs 16/17 later move this into pve_cluster / pbs_definitions unchanged.
+#
+# One webhook target and one matcher per severity. A matcher sends a notification of that severity to its target;
+# info and notice match nothing, so successful backups and routine jobs never post. The builtin mail-to-root target
+# (disabled) and default-matcher are left as they are: the default matcher still points at the disabled target,
+# which delivers nothing.
+#
+# Each target posts to the same Discord webhook as tasks/common/notify.yaml (vault_discord_webhook_id / _token). The
+# id and token live in the target's own secret store (root-only on PVE: /etc/pve/priv/notifications.cfg), the URL
+# reads them as {{ secrets.id }} / {{ secrets.token }}. The body is templates/proxmox/discord_webhook_body.hbs.j2: a
+# multipart post with the styled embed plus the full notification text as an attached file, so a long vzdump log
+# never exceeds Discord's embed limits (PVE/PBS templates have no truncate helper).
+proxmox_notify_targets:
+  - name: discord-error
+    severity: error
+    status: Failed
+    color: "{{ discord_color_failure }}"
+  - name: discord-warning
+    severity: warning
+    status: Warning
+    color: "{{ discord_color_warning }}"
+
+# Webhook settings shared by every target. The boundary only has to be absent from notification text.
+proxmox_notify_url: "https://discord.com/api/webhooks/{% raw %}{{ secrets.id }}/{{ secrets.token }}{% endraw %}"
+proxmox_notify_boundary: "pve-notify-7f3a91c2"
+proxmox_notify_comment: "Managed by homelab-ops maintain_pve (proxmox_notifications.yaml)"
+
+# Per product: the bot name on the post and the footer label.
+proxmox_notify_products:
+  pve:
+    username: "Proxmox VE"
+    footer: "Proxmox VE notification · full text attached"
+  pbs:
+    username: "Proxmox Backup Server"
+    footer: "Proxmox Backup Server notification · full text attached"
+
+# Every vzdump job and every PBS datastore must hand its results to the notification system (the legacy
+# mailnotification/notify settings are ignored in that mode).
+proxmox_notify_mode: notification-system
+
+# Apply switches (report-only when false). Secrets are written when a target is created or updated; set
+# proxmox_notify_rotate_secret=true to push the current vault webhook into every existing target (after a rotation):
+# the APIs never return secret values, so a changed webhook is not detected as drift.
+pve_notify_apply: false
+pbs_notify_apply: false
+proxmox_notify_rotate_secret: false
