@@ -1,0 +1,116 @@
+---
+# PBS notifications: Discord webhook targets + severity matchers + datastore notification mode, against
+# vars/configs/proxmox_notifications.yaml (plan live fix L2 / O1, owner decision D8). Through
+# `proxmox-backup-debug api` on the PBS host (the same parameters as the REST API; the repo has no PBS API token yet,
+# plan PR 17). Report-only unless pbs_notify_apply. Included by maintain_pve.yaml Play 9 (hosts: pbs, become).
+#
+# Known gap until PR 17: when a target is created, updated or rotated, its secret values pass on the argv of one
+# root-run command on the PBS host (readable through /proc by local users for that moment; PBS has only root and the
+# ansible user). The task is no_log, so they never reach the Semaphore log.
+#
+# Sets: _pn_plan (after any apply: the state read back), _pn_applied (list of what changed)
+
+- name: Build the desired PBS notification state
+  ansible.builtin.include_tasks: tasks/pve/proxmox_notify_desired.yaml
+  vars:
+    _pn_product_key: pbs
+
+- name: Read the live PBS notification config and datastores
+  ansible.builtin.command:
+    argv: [proxmox-backup-debug, api, get, "{{ item }}", --output-format, json]
+  loop:
+    - /config/notifications/endpoints/webhook
+    - /config/notifications/matchers
+    - /config/datastore
+  register: _pn_live
+  changed_when: false
+  check_mode: false
+
+- name: Compare the live PBS notification config with the desired state
+  ansible.builtin.set_fact:
+    _pn_plan: >-
+      {{ _pn_desired | proxmox_notify_plan(_pn_live.results[0].stdout, _pn_live.results[1].stdout,
+                                           _pn_live.results[2].stdout, proxmox_notify_mode, 'datastore', 'name') }}
+    _pn_applied: []
+
+- name: Show the PBS notification report
+  ansible.builtin.debug:
+    msg: "{{ ['PBS notifications: in sync'] if _pn_plan.in_sync else _pn_plan.findings }}"
+
+- name: Apply the PBS notification config
+  when:
+    - pbs_notify_apply | bool
+    - not _pn_plan.in_sync or proxmox_notify_rotate_secret | bool
+    - not ansible_check_mode
+  block:
+    - name: Create the missing webhook targets
+      ansible.builtin.command:
+        argv: >-
+          {{ ['proxmox-backup-debug', 'api', 'create', '/config/notifications/endpoints/webhook']
+             + (_pn_desired.endpoints[item] | proxmox_notify_endpoint_params(item,
+                  {'id': vault_discord_webhook_id, 'token': vault_discord_webhook_token}, true)
+                | proxmox_notify_cli_args) }}
+      loop: "{{ _pn_plan.create_endpoints }}"
+      no_log: true  # the arguments carry the Discord webhook id and token
+      changed_when: true
+
+    - name: Update the differing webhook targets
+      ansible.builtin.command:
+        argv: >-
+          {{ ['proxmox-backup-debug', 'api', 'set', '/config/notifications/endpoints/webhook/' ~ item]
+             + (_pn_desired.endpoints[item] | proxmox_notify_endpoint_params(none,
+                  {'id': vault_discord_webhook_id, 'token': vault_discord_webhook_token}, true)
+                | proxmox_notify_cli_args) }}
+      loop: >-
+        {{ (_pn_plan.update_endpoints
+            + ((_pn_desired.endpoints.keys() | list) if proxmox_notify_rotate_secret | bool else []))
+           | difference(_pn_plan.create_endpoints) | unique }}
+      no_log: true  # the arguments carry the Discord webhook id and token
+      changed_when: true
+
+    - name: Create the missing matchers
+      ansible.builtin.command:
+        argv: >-
+          {{ ['proxmox-backup-debug', 'api', 'create', '/config/notifications/matchers']
+             + (_pn_desired.matchers[item] | proxmox_notify_matcher_params(item) | proxmox_notify_cli_args) }}
+      loop: "{{ _pn_plan.create_matchers }}"
+      changed_when: true
+
+    - name: Update the differing matchers
+      ansible.builtin.command:
+        argv: >-
+          {{ ['proxmox-backup-debug', 'api', 'set', '/config/notifications/matchers/' ~ item]
+             + (_pn_desired.matchers[item] | proxmox_notify_matcher_params
+                | combine({'delete': ['match-field', 'match-calendar', 'invert-match']}) | proxmox_notify_cli_args) }}
+      loop: "{{ _pn_plan.update_matchers }}"
+      changed_when: true
+
+    - name: Hand the datastores to the notification system
+      ansible.builtin.command:
+        argv: [proxmox-backup-debug, api, set, "/config/datastore/{{ item }}", --notification-mode, "{{ proxmox_notify_mode }}"]
+      loop: "{{ _pn_plan.fix_jobs }}"
+      changed_when: true
+
+    - name: Record what was applied
+      ansible.builtin.set_fact:
+        _pn_applied: >-
+          {{ _pn_plan.create_endpoints + _pn_plan.update_endpoints + _pn_plan.create_matchers
+             + _pn_plan.update_matchers + _pn_plan.fix_jobs
+             + (['secrets rotated'] if proxmox_notify_rotate_secret | bool else []) }}
+
+    - name: Read the PBS notification config back
+      ansible.builtin.command:
+        argv: [proxmox-backup-debug, api, get, "{{ item }}", --output-format, json]
+      loop:
+        - /config/notifications/endpoints/webhook
+        - /config/notifications/matchers
+        - /config/datastore
+      register: _pn_live_after
+      changed_when: false
+
+    - name: Compare again after applying
+      ansible.builtin.set_fact:
+        _pn_plan: >-
+          {{ _pn_desired | proxmox_notify_plan(_pn_live_after.results[0].stdout, _pn_live_after.results[1].stdout,
+                                               _pn_live_after.results[2].stdout, proxmox_notify_mode, 'datastore',
+                                               'name') }}

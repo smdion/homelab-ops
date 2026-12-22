@@ -1,0 +1,31 @@
+---
+# The desired PVE or PBS notification state (vars/configs/proxmox_notifications.yaml): one rendered body per target,
+# then the endpoints and matchers (filter_plugins/proxmox_notify.py). Included by tasks/pve/pve_notifications.yaml and
+# tasks/pve/pbs_notifications.yaml.
+#
+# The body template has CRLF line ends, as multipart/form-data requires; it is rendered with LF and converted here.
+#
+# Vars (pass on the include):
+#   _pn_product_key  pve | pbs (picks proxmox_notify_products)
+# Sets:   _pn_desired  {endpoints: {name: {...}}, matchers: {name: {...}}}
+
+- name: Start with no rendered bodies
+  ansible.builtin.set_fact:
+    _pn_bodies: {}
+
+- name: Render the Discord webhook body of each target
+  ansible.builtin.set_fact:
+    _pn_bodies: >-
+      {{ _pn_bodies | combine({item.name:
+           lookup('ansible.builtin.template', 'templates/proxmox/discord_webhook_body.hbs.j2',
+                  template_vars={'_pn_target': item, '_pn_product': proxmox_notify_products[_pn_product_key]})
+           | replace('\r\n', '\n') | replace('\n', '\r\n')}) }}
+  loop: "{{ proxmox_notify_targets }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Build the desired notification state
+  ansible.builtin.set_fact:
+    _pn_desired: >-
+      {{ proxmox_notify_targets | proxmox_notify_desired(_pn_bodies, proxmox_notify_url, proxmox_notify_boundary,
+                                                         proxmox_notify_comment) }}
