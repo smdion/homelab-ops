@@ -9,7 +9,9 @@ Guidelines for modifying or extending this project.
 - **Data transforms:** Anything beyond a short expression (loops, `namespace()`, nested `map`/`selectattr`/`combine`) goes in a Python filter in `filter_plugins/`, with pytest in `tests/filter_plugins/` (render the call site with Ansible's templar where it replaced Jinja)
 - **Shell:** `/bin/sh` is dash on Debian/Ubuntu/PVE: keep `shell:` blocks POSIX, or set `executable: /bin/bash`; pipes whose failure matters need bash with `set -o pipefail`. A probe that produced nothing parseable records `check_error`, never ok
 - **Dashboard state:** A job that can put an item on Needs Attention must clear it when a later run fixes it — finish maintain runs with `tasks/common/maintenance_finish.yaml`, and clear superseded items with `tasks/common/clear_attention.yaml` (same key as the failure, so the view's "latest row per key" drops it)
-- **Schedules:** Every Semaphore template needs a schedule in the registry or an exemption in its playbook header: `# Schedule: none` for the whole playbook, or `# Schedule-exempt: <part of the template name>` per template (health CHECK 28; `scripts/check_semaphore_templates.py` enforces it in CI)
+- **Schedules:** Every Semaphore template needs a schedule in the registry or an exemption in its playbook header: `# Schedule: none` for the whole playbook, or `# Schedule-exempt: <part of the template name>` per template (health CHECK 28; `scripts/check_semaphore_templates.py` enforces it in CI). To pause a schedule on
+  purpose, keep it in the registry with `active: false` and a `paused_reason` (CI requires the reason): the deploy keeps
+  it off, CHECK 28/34 report it as paused rather than drift, and any live mismatch either way is still drift
 - **Vars separation:** Deployment-specific values (URLs, paths, containers, thresholds) go in
   `vars/` files. Operation metadata (names, types, descriptions) stays in play-level `vars:`
 - **No hardcoded values:** Anything that would change between deployments belongs in a vars file

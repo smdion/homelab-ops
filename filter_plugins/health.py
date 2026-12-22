@@ -66,7 +66,8 @@ ITEM_RULES = {
     # "core (400) — 40h old, limit 36h" -> "core (400)": a guest whose snapshot keeps ageing stays one item
     'pbs_backup_age': {'mode': 'list', 'sep': ' | ', 'item_subs': [(r' — .*$', '')]},
     'appliance_reachable': {'mode': 'list', 'sep': ', '},
-    'schedule_coverage': {'mode': 'list', 'sep': ', '},
+    # The trailing "paused (intentional): ..." note (registry pauses, CHECK 28) is informational, never an item.
+    'schedule_coverage': {'mode': 'list', 'sep': ', ', 'seg_subs': [(r'(^|; )paused \(intentional\): .*$', '')]},
     'unifi_device_health': {'mode': 'list', 'sep': ', '},
     'beszel_monitoring': {'mode': 'findings', 'sep': '; ',
                           'seg_subs': [(r'^Down \d+h: ', 'Down: ')],
@@ -314,6 +315,26 @@ def failures_health_row(failures, open_failures, check_name, label, status, sep=
     return {k: row[k] for k in ('check_name', 'status', 'value', 'detail')}
 
 
+def schedule_coverage_split(uncovered, registry_templates):
+    """CHECK 28: split live templates without an active schedule into truly missing and deliberately paused.
+
+    `uncovered` are live templates (dicts with `name`) that have no active schedule and are not exempt by their
+    playbook. A template counts as paused only when the registry (vars/configs/semaphore_templates.yaml) lists at
+    least one schedule for it and EVERY one of them is `active: false` (a pause recorded with `paused_reason`). Any
+    other uncovered template is missing, as before, including one whose registry schedule is active but whose live
+    schedule was switched off by hand: that mismatch stays a warning here and is drift in CHECK 34.
+    Returns {"missing": [template, ...], "paused": [template, ...]}, both in input order."""
+    reg = {t.get('name'): (t.get('schedule') or []) for t in (registry_templates or [])}
+    missing, paused = [], []
+    for t in uncovered or []:
+        sched = reg.get(t.get('name')) or []
+        if sched and all(s.get('active', True) is False for s in sched):
+            paused.append(t)
+        else:
+            missing.append(t)
+    return {'missing': missing, 'paused': paused}
+
+
 class FilterModule(object):
     def filters(self):
         return {
@@ -321,4 +342,5 @@ class FilterModule(object):
             'health_alert_plan': health_alert_plan,
             'unsuperseded_failures': unsuperseded_failures,
             'failures_health_row': failures_health_row,
+            'schedule_coverage_split': schedule_coverage_split,
         }

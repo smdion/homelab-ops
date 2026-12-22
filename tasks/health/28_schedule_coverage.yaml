@@ -1,10 +1,12 @@
 ---
 # CHECK 28 — Semaphore schedule coverage. Play 1 (localhost) of maintain_health.yaml, which includes this file and sets
 # the run order.
-# Checks: Every Semaphore template has an active schedule unless its playbook is marked exempt.
-# Reads:  project_id, schedule_exempt_marker, schedule_exempt_pattern, the playbooks' headers, _prev_health
-# Sets:   _scheduled_ids, _missing_schedules; the schedule_coverage row in play1_health_results; maintenance_failed on a
-#         check error
+# Checks: Every Semaphore template has an active schedule unless its playbook is marked exempt, or the registry pauses
+#         all its schedules (`active: false` + paused_reason: reported as "paused (intentional)", status ok).
+# Reads:  project_id, schedule_exempt_marker, schedule_exempt_pattern, the playbooks' headers, semaphore_templates (the
+#         registry), _prev_health
+# Sets:   _scheduled_ids, _missing_schedules, _paused_schedules; the schedule_coverage row in play1_health_results;
+#         maintenance_failed on a check error
 
 # ── CHECK 28: Semaphore schedule coverage ──────────────────────────────────
 # Verifies every Semaphore template has at least one active schedule.
@@ -66,9 +68,19 @@
       ansible.builtin.set_fact:
         _missing_schedules: "{{ _missing_schedules | default([]) }}"
 
+    # A template whose registry schedules are ALL `active: false` (a pause recorded with paused_reason in
+    # vars/configs/semaphore_templates.yaml) is intentionally unscheduled: informational, not a warning. Everything
+    # else stays missing. A live/registry mismatch in either direction is drift in CHECK 34.
+    - name: Separate deliberately paused templates from missing ones
+      ansible.builtin.set_fact:
+        _paused_schedules: "{{ (_missing_schedules | schedule_coverage_split(semaphore_templates | default([]))).paused }}"
+        _missing_schedules: "{{ (_missing_schedules | schedule_coverage_split(semaphore_templates | default([]))).missing }}"
+
     - name: Show schedule coverage results
       ansible.builtin.debug:
-        msg: "Templates: {{ (_sched_templates.content | from_json) | length }} | Scheduled: {{ _scheduled_ids | length }} | Missing: {{ _missing_schedules | length }}"
+        msg: >-
+          Templates: {{ (_sched_templates.content | from_json) | length }} | Scheduled: {{ _scheduled_ids | length }}
+          | Missing: {{ _missing_schedules | length }} | Paused (registry): {{ _paused_schedules | length }}
 
     - name: Record schedule coverage result
       ansible.builtin.set_fact:
@@ -76,8 +88,13 @@
           {{ play1_health_results + [{
             'check_name': 'schedule_coverage',
             'status': ('warning' if _missing_schedules | length > 0 else 'ok'),
-            'value': (_missing_schedules | length | string + ' missing') if _missing_schedules | length > 0 else 'all covered',
-            'detail': _missing_schedules | map(attribute='name') | join(', ') if _missing_schedules | length > 0 else ''
+            'value': (_missing_schedules | length | string + ' missing') if _missing_schedules | length > 0
+                     else ('all covered (' ~ (_paused_schedules | length) ~ ' paused)') if _paused_schedules | length > 0
+                     else 'all covered',
+            'detail': ((_missing_schedules | map(attribute='name') | join(', '))
+                       ~ ('; ' if _missing_schedules | length > 0 and _paused_schedules | length > 0 else '')
+                       ~ ('paused (intentional): ' ~ (_paused_schedules | map(attribute='name') | join(', '))
+                          if _paused_schedules | length > 0 else ''))
           }] }}
 
     # Alert on change by template (filter_plugins/health.py): a template that was covered last run re-alerts
