@@ -84,11 +84,25 @@ host_model:
           db: ledgr_test
           password: ledgr-ci-placeholder  # = CI's POSTGRES_PASSWORD; keep the two equal
           port: 5432
+  # Inventory (plan Phase 1 PR 7; the PR 8 plugin reads the same): a host is in the inventory when it lists `groups`.
+  # Its name is its FQDN (hostname + the domain's vault var); `inventory: {ansible_host: true}` adds ansible_host = ip.
+  # Every role also becomes a role_<name> group (D12: the legacy group names above stay as permanent aliases).
+  # scripts/gen_inventory.py renders it; health CHECK 40 compares it with the live inventory every run.
+  inventory:
+    group_children:            # groups of groups (INI :children sections)
+      docker: [docker_stacks, docker_run]
+      proxmox: [pve, pbs, pve_standalone, pdm]
+    empty_groups: [parked]     # kept as known names though no host is in them today
+    extra_hosts:               # inventory hosts that are not machines
+      localhost:
+        groups: [local]
+        vars: {ansible_connection: local}
   hosts:
     vps:
       hostname: vps
       domain: ext
       platform: cloud
+      groups: [vps, ubuntu, docker_stacks]
       roles:
       - base
       - docker_host
@@ -148,6 +162,7 @@ host_model:
       domain: local
       ip: "10.10.10.17"
       platform: bare_metal
+      groups: [redemption, unraid, docker_run]
       roles:
       - unraid_host
       dozzle: {role: agent}  # unRAID dockerman container, kept current by update_systems
@@ -391,6 +406,7 @@ host_model:
       domain: local
       ip: "10.10.10.18"
       platform: bare_metal
+      groups: [liberty, unraid, docker_run]
       roles:
       - unraid_host
       dozzle: {role: agent}  # unRAID dockerman container, kept current by update_systems
@@ -582,6 +598,7 @@ host_model:
       domain: local
       ip: "10.10.10.60"
       platform: bare_metal
+      groups: [backup, pbs]
       roles: []
       beszel: {agent: binary, name: PBS}
       guacamole: {name: Backup, group: Proxmox}
@@ -611,6 +628,7 @@ host_model:
       domain: local
       ip: "10.10.10.30"
       platform: appliance
+      groups: [pikvm]
       roles: []
       beszel: {agent: none, reason: "appliance, not monitored"}
       guacamole: {name: PiKVM, group: Appliances}
@@ -663,6 +681,7 @@ host_model:
       domain: local
       ip: "10.10.10.10"
       platform: bare_metal
+      groups: [homeone, pve]
       roles:
       - pve_node
       beszel: {agent: binary}
@@ -696,6 +715,7 @@ host_model:
       domain: local
       ip: "10.10.10.11"
       platform: bare_metal
+      groups: [defiance, pve]
       roles:
       - pve_node
       beszel: {agent: binary}
@@ -729,6 +749,7 @@ host_model:
       domain: local
       ip: "10.10.10.12"
       platform: bare_metal
+      groups: [independence, pve]
       roles:
       - pve_node
       beszel: {agent: binary}
@@ -762,6 +783,7 @@ host_model:
       domain: local
       ip: "10.10.10.13"
       platform: bare_metal
+      groups: [sentinel, pve_standalone]
       roles:
       - pve_node
       # Temperature 95 (owner, 2026-12-02): a Ryzen 5 5600H (laptop chip, Tjmax 105) that holds Tctl at a flat ~91 C
@@ -808,7 +830,9 @@ host_model:
       # configures the CT over SSH like any host.
       hostname: bgw-syslog
       domain: local
+      ip: "10.10.10.61"  # D2: the one literal; Beszel's address and the inventory ansible_host derive from it
       platform: pve_lxc
+      inventory: {ansible_host: true}  # the inventory reaches the CT by IP (PR 7, generated inventory)
       # On demand (owner, 2026-12-01: "bgw-syslog is now off and on-demand", replacing parked): CT 601 is normally
       # stopped but maintained, like sandbox. The Wednesday update starts it, updates it and shuts it down again
       # (tasks/pve/on_demand_power.yaml, LXC or VM); health reports it "powered off (on demand)" (CHECK 37); Beszel keeps its
@@ -827,10 +851,10 @@ host_model:
       # CSVs recoverable; retention is the PBS datastore prune job. build_bgw_syslog.yaml recreates the job if it is
       # missing (never changes an existing one); template 148 reports a missing or different job.
       backup: {pbs: {schedule: "sun 01:00", storage: pbs}}
-      # address: no proxy/upstream entry to derive it from.
+      # address: an LXC has no proxy/upstream entry, so the views fill it from the host ip (definitions_views).
       # Temperature off (owner, 2026-12-02): an LXC guest's agent reads Sentinel's own sensors, so its Temperature alert
       # only duplicated Sentinel's (same 86 C at the same minute on 2026-12-02).
-      beszel: {agent: binary, name: bgw-syslog, address: "10.10.10.61", alerts: {Temperature: false}}
+      beszel: {agent: binary, name: bgw-syslog, alerts: {Temperature: false}}
       # UniFi client record (tasks/monitoring/unifi_client_sync.yaml): MAC and IP are read from build_bgw_syslog's own config, never
       # written twice. Parked or not, the stopped CT keeps its fixed IP + DNS record.
       unifi: {name: Inf-BGW-Syslog, config: bgw_syslog, mac_var: bgw_ct_mgmt_mac, ip_var: bgw_ct_mgmt_ip}
@@ -841,6 +865,7 @@ host_model:
       domain: local
       ip: "10.10.10.62"
       platform: pve_vm
+      groups: [pdm]
       roles:
       - pve_hardware
       beszel: {agent: binary, name: PDM}
@@ -988,6 +1013,22 @@ host_model:
           websocket: true
           directives:
           - "proxy_ssl_verify off"
+    # UniFi consoles (PR 7): in the inventory only, for the UniFi plays (maintain_unifi*, health UniFi checks) that
+    # target the unifi_network / unifi_protect groups. Reached by FQDN, so no ip or ansible_host here.
+    udmp:
+      hostname: udmp
+      domain: local
+      platform: appliance
+      groups: [udmp, unifi_network]
+      roles: []
+      beszel: {agent: none, reason: "appliance; reachability is a Beszel tcp/443 monitor on core (O5)"}
+    unvr:
+      hostname: unvr
+      domain: local
+      platform: appliance
+      groups: [unvr, unifi_protect]
+      roles: []
+      beszel: {agent: none, reason: "appliance; reachability is a Beszel tcp/443 monitor on core (O5)"}
     core:
       hostname: core
       domain: local
@@ -1231,6 +1272,7 @@ host_model:
       ip: "10.10.10.90"  # management VLAN — derived from VMID scheme (900 → .90)
       mac: "02:00:00:00:03:84" # static MAC — stable Unifi device identity; encodes VMID 900 (0x384)
       platform: pve_vm
+      inventory: {ansible_host: true}
       # Normally stopped: the update run starts it, updates it and shuts it down again; health reports it off as ok
       # (group_vars/on_demand.yaml; owner 2026-12-01: on-demand VMs get updates like the rest)
       groups: [ubuntu, on_demand]
@@ -1263,6 +1305,7 @@ host_model:
       ip: "10.10.10.91"  # Sentinel host VMs (.9x) — derived from VMID scheme (901 → .91)
       mac: "02:00:00:00:03:85" # static MAC — stable Unifi device identity; encodes VMID 901 (0x385)
       platform: pve_vm
+      inventory: {ansible_host: true}
       groups: [ubuntu]
       roles:
       - pve_guest
@@ -1304,6 +1347,7 @@ host_model:
       ip: "10.10.10.92"  # Sentinel host VMs (.9x) — derived from VMID scheme (902 → .92)
       mac: "02:00:00:00:03:86" # static MAC — stable Unifi device identity; encodes VMID 902 (0x386)
       platform: pve_vm
+      inventory: {ansible_host: true}
       groups: [ledgr_runners]
       profile: ledgr_runner
       roles:
@@ -1334,6 +1378,7 @@ host_model:
       ip: "10.10.10.20"  # expansion range (.2x) — derived from VMID scheme (200 → .20)
       mac: "02:00:00:00:02:00" # static MAC — stable Unifi device identity; encodes VMID 200
       platform: pve_vm
+      inventory: {ansible_host: true}
       groups: [ledgr_runners]
       profile: ledgr_runner
       roles:
@@ -1361,6 +1406,7 @@ host_model:
       ip: "10.10.10.21"  # expansion range (.2x) — derived from VMID scheme (201 → .21)
       mac: "02:00:00:00:02:01" # static MAC — stable Unifi device identity; encodes VMID 201
       platform: pve_vm
+      inventory: {ansible_host: true}
       groups: [ledgr_runners]
       profile: ledgr_runner
       roles:
@@ -1388,6 +1434,7 @@ host_model:
       ip: "10.10.10.22"  # expansion range (.2x) — derived from VMID scheme (202 → .22)
       mac: "02:00:00:00:02:02" # static MAC — stable Unifi device identity; encodes VMID 202
       platform: pve_vm
+      inventory: {ansible_host: true}
       groups: [ledgr_runners]
       profile: ledgr_runner
       roles:

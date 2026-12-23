@@ -132,6 +132,9 @@ def _host_view(e):
     if 'proxy' in out and 'ip' in e:
         for p in (out['proxy'] if isinstance(out['proxy'], list) else [out['proxy']]):
             p.setdefault('upstream_ip', e['ip'])
+    # D2: an LXC has no proxy entry to carry its address, so its Beszel registration takes the host ip (bgw-syslog).
+    if e.get('platform') == 'pve_lxc' and 'ip' in e and isinstance(out.get('beszel'), dict):
+        out['beszel'].setdefault('address', e['ip'])
     return out
 
 

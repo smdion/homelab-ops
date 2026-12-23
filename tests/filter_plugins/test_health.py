@@ -42,6 +42,8 @@ def _plan(row, previous, host=CTRL):
     ('unifi_device_health', 'AP Office, Switch 8', ['AP Office', 'Switch 8']),
     ('runner_dependencies', 'ansible.mysql: missing, pinned 5.2.1; PyMySQL (pip): 1.1.0, pinned 1.2.3',
      ['PyMySQL (pip): 1.1.0, pinned 1.2.3', 'ansible.mysql: missing, pinned 5.2.1']),
+    ('inventory_equality', 'group pve: a.lan only in the live inventory; host b.lan: ansible_host differs',
+     ['group pve: a.lan only in the live inventory', 'host b.lan: ansible_host differs']),
     ('inventory_coverage', 'vm1: not in group ubuntu; vm2: in inventory group docker but has no entry',
      ['vm1: not in group ubuntu', 'vm2: in inventory group docker but has no entry']),
     ('beszel_monitoring',
@@ -200,6 +202,7 @@ PLAY1 = {
     'tasks/health/34_semaphore_templates.yaml': 'semaphore_templates',
     'tasks/health/36_inventory_coverage.yaml': 'inventory_coverage',
     'tasks/health/39_runner_dependencies.yaml': 'runner_dependencies',
+    'tasks/health/40_inventory_equality.yaml': 'inventory_equality',
     'tasks/health/23b_pbs_backup_age.yaml': 'pbs_backup_age',
 }
 
