@@ -1,7 +1,7 @@
 ---
 # Roll back Docker images to their pre-update versions using snapshot data.
-# Handles local re-tag (fast) when old image is still on disk, or registry
-# pull (slow) when the image has been pruned.
+# Handles local re-tag (fast) when old image is still on disk, or a registry
+# pull BY DIGEST (slow) when the image has been pruned; no recorded digest fails.
 #
 # Caller is responsible for recreating containers after this task completes.
 #
@@ -32,7 +32,9 @@
 - name: Show rollback plan
   ansible.builtin.debug:
     msg: >-
-      {{ item }}: {{ 'local re-tag (fast)' if _image_local[item] else 'registry pull ' + rollback_snapshot.containers[item].version + ' (slow)' }}
+      {{ item }}: {{ 'local re-tag (fast)' if _image_local[item]
+                     else 'pull by digest ' + (rollback_snapshot.containers[item].repo_digest | default('(none recorded)'))
+                          + ' (slow)' }}
       — current image {{ rollback_snapshot.containers[item].image }}
       → version {{ rollback_snapshot.containers[item].version }}
   loop: "{{ _rollback_targets }}"
@@ -48,27 +50,48 @@
   loop: "{{ _rollback_targets | select('in', _image_local | dict2items | selectattr('value') | map(attribute='key')) | list }}"
 
 # ═══════════════════════════════════════════════════════════════════
-# SLOW PATH — image was pruned, pull old version from registry
+# SLOW PATH — image was pruned, pull the exact old image BY DIGEST
 # ═══════════════════════════════════════════════════════════════════
-- name: Determine registry pull tag for pruned images
+# Plan B5 (logic review LR-S14): the tag cannot be used, it now names the new (broken) image, so pulling it would
+# "roll back" to the very version being rolled back from. The snapshot records RepoDigests[0] (repo_digest); the
+# old image is pulled by that digest and re-tagged. No digest (a snapshot from before B5, or a local-only image)
+# is a failure, never reported as rolled back.
+- name: Determine the registry digest of each pruned image
   ansible.builtin.set_fact:
     _registry_pull: >-
       {{ _registry_pull | default({}) | combine({
-        item: rollback_snapshot.containers[item].image
+        item: rollback_snapshot.containers[item].repo_digest | default('')
       }) }}
   loop: "{{ _rollback_targets | reject('in', _image_local | dict2items | selectattr('value') | map(attribute='key')) | list }}"
 
-- name: Pull old version from registry (image was pruned)
+- name: Fail when a pruned image has no recorded digest
+  ansible.builtin.assert:
+    that: _no_digest | length == 0
+    fail_msg: >-
+      Cannot roll back {{ _no_digest | join(', ') }}: the old image was pruned and the snapshot has no registry
+      digest for it (a snapshot from before plan B5, or a local-only image). Pulling the tag would bring back the
+      new version. Restore from a backup instead, or pin an older tag in the definition.
+    quiet: true
+  vars:
+    _no_digest: "{{ _registry_pull | default({}) | dict2items | rejectattr('value') | map(attribute='key') | list }}"
+
+- name: Pull the old image by digest (image was pruned)
   become: true
-  ansible.builtin.shell: |
-    echo "Old image pruned — pulling {{ _registry_pull[item] }} from registry"
-    docker pull {{ _registry_pull[item] }}
-    docker tag {{ _registry_pull[item] }} {{ rollback_snapshot.containers[item].image }}
+  ansible.builtin.command:
+    argv: [docker, pull, "{{ _registry_pull[item] }}"]
   loop: "{{ _registry_pull | default({}) | list }}"
   register: _registry_pull_result
+  changed_when: true
   retries: 3
   delay: 15
   until: _registry_pull_result.rc == 0
+
+- name: Re-tag the image pulled by digest
+  become: true
+  ansible.builtin.command:
+    argv: [docker, tag, "{{ _registry_pull[item] }}", "{{ rollback_snapshot.containers[item].image }}"]
+  loop: "{{ _registry_pull | default({}) | list }}"
+  changed_when: true
 
 - name: Set image rollback detail
   ansible.builtin.set_fact:

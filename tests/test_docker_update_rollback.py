@@ -1,0 +1,233 @@
+"""Plan B5: Docker update holds and rollback by digest, under a stub `docker` (tests/update_stubs/docker.py).
+
+files/update_stack.sh and files/update_unraid.sh run as they do on a host, with the stub first on PATH and the
+helpers dir pointed at a scratch dir (the real pull_with_retry.sh, a get_push_epoch.sh that reads the stub state).
+tasks/docker/rollback_images.yaml runs through ansible-playbook against localhost (become off).
+
+  - LR-S13: a service held by update_delay_days gets its tag put back on the image it runs; recreates use
+    --no-deps; an unknown push age holds.
+  - LR-S14: a pruned image rolls back by its recorded digest, never by the tag; no digest fails (rc != 0).
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+STUBS = Path(__file__).resolve().parent / 'update_stubs'
+OLD, NEW = 'sha256:' + 'a' * 64, 'sha256:' + 'b' * 64
+DB_OLD, DB_NEW = 'sha256:' + 'c' * 64, 'sha256:' + 'd' * 64
+DIGEST = 'example/web@sha256:' + '1' * 64
+
+
+def _tool(name):
+    local = Path(sys.executable).parent / name
+    return str(local) if local.exists() else shutil.which(name)
+
+
+PLAYBOOK_BIN = _tool('ansible-playbook')
+DAY = 86400
+
+
+class Host:
+    def __init__(self, tmp_path, state):
+        self.tmp = tmp_path
+        self.bin = tmp_path / 'bin'
+        self.bin.mkdir()
+        for stub, name in (('docker.py', 'docker'), ('update_container.py', 'update_container')):
+            target = self.bin / name
+            target.write_text('#!%s\n%s' % (sys.executable, (STUBS / stub).read_text()))
+            target.chmod(0o755)
+        self.helpers = tmp_path / 'helpers'
+        self.helpers.mkdir()
+        shutil.copy(ROOT / 'files' / 'pull_with_retry.sh', self.helpers / 'pull_with_retry.sh')
+        (self.helpers / 'get_push_epoch.sh').write_text(
+            'get_push_epoch() {\n'
+            '  "%s" -c \'import json,os,sys; s=json.load(open(os.environ["DOCKER_STATE"])); '
+            'print(s.get("push_epoch", {}).get(sys.argv[1], 0))\' "$1"\n'
+            '}\n' % sys.executable)
+        self.state_file = tmp_path / 'state.json'
+        self.state_file.write_text(json.dumps(state))
+        self.stack_dir = tmp_path / 'stack'
+        self.stack_dir.mkdir()
+        self.env = dict(os.environ, PATH='%s:%s' % (self.bin, os.environ.get('PATH', '')),
+                        DOCKER_STATE=str(self.state_file), UPDATE_HELPER_DIR=str(self.helpers),
+                        UPDATE_CONTAINER_CMD=str(self.bin / 'update_container'))
+
+    @property
+    def state(self):
+        return json.loads(self.state_file.read_text())
+
+    def run(self, script, *args):
+        r = subprocess.run(['/bin/bash', str(ROOT / 'files' / script)] + [str(a) for a in args],
+                           cwd=self.stack_dir, env=self.env, capture_output=True, text=True, timeout=60)
+        return r, (json.loads(r.stdout) if r.stdout.strip().startswith('[') else None)
+
+
+def stack_state(web_push_age_days=None, db_push_age_days=30):
+    """web and db, both with a newer image in the registry; push ages in days (None = unknown)."""
+    now = int(time.time())
+    push = {}
+    if web_push_age_days is not None:
+        push['example/web:latest'] = now - web_push_age_days * DAY
+    if db_push_age_days is not None:
+        push['example/db:16'] = now - db_push_age_days * DAY
+    return {
+        'images': {OLD: {'repo_digests': [DIGEST]}, DB_OLD: {'repo_digests': ['example/db@sha256:' + '2' * 64]}},
+        'tags': {'example/web:latest': OLD, 'example/db:16': DB_OLD},
+        'registry': {'example/web:latest': NEW, 'example/db:16': DB_NEW},
+        'containers': {
+            'c1': {'name': 'stack-web-1', 'service': 'web', 'image': 'example/web:latest', 'image_id': OLD},
+            'c2': {'name': 'stack-db-1', 'service': 'db', 'image': 'example/db:16', 'image_id': DB_OLD},
+        },
+        'push_epoch': push,
+    }
+
+
+def by_name(results):
+    return {r['name']: r for r in results}
+
+
+# ── update_stack.sh (LR-S13) ────────────────────────────────────────────────────────────────────────────────────────
+
+def test_stack_held_service_is_tagged_back_and_only_approved_recreated(tmp_path):
+    h = Host(tmp_path, stack_state(web_push_age_days=1, db_push_age_days=30))
+    r, res = h.run('update_stack.sh', 3, 'web', 'db')
+    assert r.returncode == 0, r.stderr
+    res = by_name(res)
+    assert res['web']['held'] is True and res['web']['hold_reason'] == 'too_new'
+    assert res['web']['updated'] is False
+    assert res['db']['held'] is False and res['db']['updated'] is True
+    s = h.state
+    assert s['tags']['example/web:latest'] == OLD, 'the held tag must point back at the running image'
+    assert s['containers']['c1']['image_id'] == OLD
+    assert s['containers']['c2']['image_id'] == DB_NEW
+    ups = [c for c in s['calls'] if c[:2] == ['compose', 'up']]
+    assert ups == [['compose', 'up', '-d', '--no-deps', 'db']]
+    tag_calls = [c for c in s['calls'] if c[0] == 'tag']
+    assert tag_calls == [['tag', OLD, 'example/web:latest']]
+    assert s['calls'].index(tag_calls[0]) < s['calls'].index(ups[0]), 're-tag must happen before the recreate'
+
+
+def test_stack_unknown_push_age_holds(tmp_path):
+    h = Host(tmp_path, stack_state(web_push_age_days=None, db_push_age_days=30))
+    r, res = h.run('update_stack.sh', 3, 'web', 'db')
+    assert r.returncode == 0, r.stderr
+    res = by_name(res)
+    assert res['web']['held'] is True and res['web']['hold_reason'] == 'push_age_unknown'
+    assert h.state['tags']['example/web:latest'] == OLD
+    assert h.state['containers']['c1']['image_id'] == OLD
+
+
+def test_stack_no_delay_updates_everything(tmp_path):
+    h = Host(tmp_path, stack_state(web_push_age_days=1))
+    r, res = h.run('update_stack.sh', 0, 'web', 'db')
+    assert r.returncode == 0, r.stderr
+    assert all(x['updated'] and not x['held'] for x in res)
+    assert [c for c in h.state['calls'] if c[:2] == ['compose', 'up']] == [['compose', 'up', '-d', '--no-deps', 'web', 'db']]
+
+
+def test_stack_up_failure_exits_3_with_valid_results(tmp_path):
+    st = stack_state(web_push_age_days=30)
+    st['up_fail'] = True
+    h = Host(tmp_path, st)
+    r, res = h.run('update_stack.sh', 3, 'web', 'db')
+    assert r.returncode == 3
+    assert all(x['up_failed'] for x in res)
+
+
+# ── update_unraid.sh (LR-S13 on docker_run hosts) ───────────────────────────────────────────────────────────────────
+
+def unraid_state(web_push_age_days):
+    st = stack_state(web_push_age_days=web_push_age_days, db_push_age_days=30)
+    for c in st['containers'].values():
+        c.pop('service')
+    st['containers']['c1']['name'], st['containers']['c2']['name'] = 'web', 'db'
+    return st
+
+
+def test_unraid_held_image_tagged_back_approved_updated(tmp_path):
+    h = Host(tmp_path, unraid_state(web_push_age_days=1))
+    r, res = h.run('update_unraid.sh', 3, 'web', 'db')
+    assert r.returncode == 0, r.stderr
+    res = by_name(res)
+    assert res['web']['held'] is True and res['web']['hold_reason'] == 'too_new' and res['web']['updated'] is False
+    assert res['db']['updated'] is True
+    s = h.state
+    assert s['tags']['example/web:latest'] == OLD
+    assert [c for c in s['calls'] if c[0] == 'update_container'] == [['update_container', 'db']]
+
+
+def test_unraid_unknown_push_age_holds(tmp_path):
+    h = Host(tmp_path, unraid_state(web_push_age_days=None))
+    _, res = h.run('update_unraid.sh', 3, 'web', 'db')
+    assert by_name(res)['web']['hold_reason'] == 'push_age_unknown'
+    assert h.state['tags']['example/web:latest'] == OLD
+
+
+# ── rollback_images.yaml (LR-S14) ───────────────────────────────────────────────────────────────────────────────────
+
+def run_rollback(tmp_path, snapshot_entry, state):
+    h = Host(tmp_path, state)
+    play = tmp_path / 'play'
+    play.mkdir()
+    (play / 'tasks').symlink_to(ROOT / 'tasks')
+    (play / 'pb.yaml').write_text(json.dumps([{
+        'hosts': 'localhost', 'gather_facts': False,
+        'vars': {'_rollback_targets': ['web'], 'rollback_snapshot': {'containers': {'web': snapshot_entry}}},
+        'tasks': [{'ansible.builtin.include_tasks': 'tasks/docker/rollback_images.yaml'}],
+    }]))
+    env = dict(h.env, ANSIBLE_LOCALHOST_WARNING='false', ANSIBLE_INVENTORY_UNPARSED_WARNING='false',
+               ANSIBLE_NOCOLOR='1', ANSIBLE_RETRY_FILES_ENABLED='false')
+    env.pop('ANSIBLE_CONFIG', None)
+    r = subprocess.run([PLAYBOOK_BIN, '-i', 'localhost,', '-c', 'local', 'pb.yaml',
+                        '-e', 'ansible_become=false', '-e', 'ansible_python_interpreter=%s' % sys.executable],
+                       cwd=play, env=env, capture_output=True, text=True, timeout=300)
+    return r, h
+
+
+@pytest.mark.skipif(not PLAYBOOK_BIN, reason='ansible-playbook not installed')
+def test_rollback_pruned_image_pulls_by_digest(tmp_path):
+    st = stack_state()
+    st['images'].pop(OLD)                      # the old image was pruned
+    st['images'][NEW] = {'repo_digests': []}
+    st['tags']['example/web:latest'] = NEW     # the tag names the new (broken) image
+    st['registry'][DIGEST] = OLD               # the registry still has the old image by digest
+    entry = {'image': 'example/web:latest', 'image_id': OLD, 'repo_digest': DIGEST, 'version': '1.0'}
+    r, h = run_rollback(tmp_path, entry, st)
+    assert r.returncode == 0, r.stdout + r.stderr
+    s = h.state
+    assert ['pull', DIGEST] in s['calls']
+    assert ['pull', 'example/web:latest'] not in s['calls'], 'never pull the tag: it is the broken version'
+    assert s['tags']['example/web:latest'] == OLD
+
+
+@pytest.mark.skipif(not PLAYBOOK_BIN, reason='ansible-playbook not installed')
+def test_rollback_pruned_image_without_digest_fails(tmp_path):
+    st = stack_state()
+    st['images'].pop(OLD)
+    st['images'][NEW] = {'repo_digests': []}
+    st['tags']['example/web:latest'] = NEW
+    entry = {'image': 'example/web:latest', 'image_id': OLD, 'version': '1.0'}   # a snapshot from before B5
+    r, h = run_rollback(tmp_path, entry, st)
+    assert r.returncode != 0
+    assert 'no registry' in r.stdout and 'digest' in r.stdout
+    assert not [c for c in h.state['calls'] if c[0] == 'pull'], 'nothing may be pulled'
+    assert h.state['tags']['example/web:latest'] == NEW
+
+
+@pytest.mark.skipif(not PLAYBOOK_BIN, reason='ansible-playbook not installed')
+def test_rollback_local_image_retags_fast(tmp_path):
+    st = stack_state()
+    st['images'][NEW] = {'repo_digests': []}
+    st['tags']['example/web:latest'] = NEW
+    entry = {'image': 'example/web:latest', 'image_id': OLD, 'repo_digest': DIGEST, 'version': '1.0'}
+    r, h = run_rollback(tmp_path, entry, st)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not [c for c in h.state['calls'] if c[0] == 'pull']
+    assert h.state['tags']['example/web:latest'] == OLD
