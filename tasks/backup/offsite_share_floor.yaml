@@ -1,0 +1,58 @@
+---
+# Offsite sync guard (plan B2 / LR-S20c): measure every share in backup_definitions.shares and fail before
+# `restic backup` or `rclone sync` runs if one is below its floor (backup_definitions.floors). Included by
+# backup_offsite.yaml ahead of either method, inside the block whose rescue marks the sync failed, so a
+# failure here also skips `restic forget --prune`: an empty or unmounted share can never become the newest
+# snapshot and prune the good ones, and rclone never mirrors an empty source over the bucket.
+#
+# Reads:  backup_definitions (src_base_path, shares, floors), offsite_floor_skip (csv, optional: shares to let
+#         through for one run, e.g. one that shrank on purpose)
+# Sets:   _share_floor_stats ({share: {bytes, entries}}), _share_floor_violations (list of strings)
+
+# du -s -B1: size in bytes; find, capped at 1000 lines: enough to compare with min_entries without walking
+# a large share twice (du already did). The share itself is asserted to exist by the playbook pre_tasks.
+- name: Measure each share before the offsite sync  # noqa: risky-shell-pipe head closes the find pipe on purpose (capped count)
+  become: true
+  ansible.builtin.shell: >-
+    printf '%s %s\n'
+    "$(du -s -B1 -- '{{ backup_definitions.src_base_path }}{{ item }}' | cut -f1)"
+    "$(find '{{ backup_definitions.src_base_path }}{{ item }}' -mindepth 1 -maxdepth 3 2>/dev/null | head -n 1000 | wc -l)"
+  loop: "{{ backup_definitions.shares }}"
+  loop_control:
+    label: "{{ item }}"
+  register: _share_floor_raw
+  changed_when: false
+  check_mode: false
+
+- name: Collect the share measurements
+  ansible.builtin.set_fact:
+    _share_floor_stats: >-
+      {%- set out = {} -%}
+      {%- for r in _share_floor_raw.results -%}
+        {%- set parts = (r.stdout | default('') | trim).split() -%}
+        {%- if parts | length == 2 and parts[0] is match('^[0-9]+$') and parts[1] is match('^[0-9]+$') -%}
+          {%- set _ = out.update({r.item: {'bytes': parts[0] | int, 'entries': parts[1] | int}}) -%}
+        {%- else -%}
+          {%- set _ = out.update({r.item: {}}) -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: Compare the shares with their floors
+  ansible.builtin.set_fact:
+    _share_floor_violations: >-
+      {{ _share_floor_stats | share_floor_violations(backup_definitions.floors | default({}),
+                                                     offsite_floor_skip | default('')) }}
+
+- name: Show the share measurements
+  ansible.builtin.debug:
+    msg: "{{ _share_floor_stats }}"
+
+- name: Refuse the offsite sync when a share is below its floor
+  ansible.builtin.assert:
+    that: _share_floor_violations | length == 0
+    fail_msg: >-
+      Share(s) below their floor, offsite sync and retention skipped: {{ _share_floor_violations | join('; ') }}.
+      Check the share is mounted and intact. If it shrank on purpose, lower its floor in
+      vars/definitions/backup_definitions.yaml (or pass -e offsite_floor_skip=<share> for one run).
+    quiet: true
