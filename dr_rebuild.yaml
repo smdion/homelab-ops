@@ -9,11 +9,21 @@
 # afterwards, each one individually controlled: Restore — Database [Primary MariaDB | Primary PostgreSQL |
 # Secondary PostgreSQL] (templates 55, 54, 56), or Restore — App [Production] (74) for one app.
 # Every stack of the role must have an archive (tasks/restore/discover_archives.yaml); -e allow_missing=<csv>
-# goes on without the named ones. NEVER schedule the DR — Rebuild templates: they restore over the production VMs.
+# goes on without the named ones.
+#
+# !! PRODUCTION WARNING: NEVER schedule "DR — Rebuild [Core|Apps|Dev]" (templates 89/107/108). Without vm_name they
+# !! reuse and restore over the PRODUCTION VMs: right for a real disaster, wrong for a test. CI refuses a schedule on
+# !! them (scripts/check_semaphore_templates.py). Rehearse with "Test — DR Rebuild [Core]" (vm_name=test-vm).
+#
+# DR rehearsal (plan §6 / B-DR): with vm_name=test-vm the rebuild runs on a test-pool slot, logs its restores row as
+# operation "dr_rehearsal" (a production rebuild logs "dr_rebuild"; Needs Attention stale_proof watches the
+# rehearsal), and destroys the slot on success (Play 4; -e keep_test_vm=yes keeps it for inspection). A failed
+# rehearsal only stops the slot, so the evidence stays.
 #
 # Play 1 (localhost): Validate inputs, discover backup archives, provision/resolve VM.
 # Play 2 (new VM):    Bootstrap (Docker, keepalived, security hardening).
 # Play 3 (new VM):    Restore appdata, deploy stacks, health check.
+# Play 4 (localhost): Rehearsal only (test-pool slot): destroy the slot after a successful rebuild.
 #
 # Usage:
 #   # Production DR rebuild (vm_name derived from role)
@@ -31,6 +41,7 @@
 #   allow_missing — comma-separated stack names that may have no archive (default: every stack must have one)
 #   restore_app  — single app name to selectively extract from archive
 #   vm_index=N   — test-vm slot 0..9; auto-detected if omitted (only for test-pool VMs)
+#   keep_test_vm=yes — keep the test-pool slot after a successful rehearsal (default: destroyed)
 #   debug_no_log=yes — show template output in logs
 
 # ═══════════════════════════════════════════════════════════════════
@@ -384,6 +395,13 @@
     - block:
         - name: Run restore-deploy-verify pipeline
           ansible.builtin.include_tasks: tasks/restore/restore_and_deploy.yaml
+          vars:
+            # A rehearsal on a test-pool slot deploys in test mode (owner D30): services labelled
+            # homelab.test.skip_start (cloudflareddns, SWAG) are not started, and homelab.test.skip_health applies.
+            # A production rebuild deploys exactly as production.
+            _test_mode: >-
+              {{ (hostvars['localhost']._vm.vm_id | int) >= (vm_test_slot_base | int) and
+                 (hostvars['localhost']._vm.vm_id | int) <= ((vm_test_slot_base + vm_test_slot_count - 1) | int) }}
 
       rescue:
         - name: Set restore failed flag
@@ -439,7 +457,12 @@
             restore_source_file: "{{ hostvars['localhost']._archive_files | map('basename') | join(', ') }}"
             restore_type: "{{ maintenance_type }}"
             restore_subtype: "Appdata"
-            restore_operation: "dr_rebuild"
+            # A rebuild on a test-pool slot is a rehearsal (stale_proof watches it); a production one is a real DR.
+            restore_operation: >-
+              {{ 'dr_rehearsal'
+                 if ((hostvars['localhost']._vm.vm_id | int) >= (vm_test_slot_base | int) and
+                     (hostvars['localhost']._vm.vm_id | int) <= ((vm_test_slot_base + vm_test_slot_count - 1) | int))
+                 else 'dr_rebuild' }}
             restore_status: "{{ 'failed' if _restore_test_failed else 'success' }}"
             restore_detail: "{{ _restore_test_detail | default('check Semaphore logs') }}"
 
@@ -474,6 +497,41 @@
               (owner decision D3). Now run, as needed: Restore — Database [Primary MariaDB] (55),
               Restore — Database [Primary PostgreSQL] (54), Restore — Database [Secondary PostgreSQL] (56), or
               Restore — App [Production] (74) for a single app.
+
+# ═══════════════════════════════════════════════════════════════════
+# Play 4 — Rehearsal cleanup: destroy the test-pool slot after a SUCCESSFUL rebuild (plan B-DR). A production VM is
+# never touched here, a failed rehearsal keeps its (stopped) slot for inspection, and keep_test_vm=yes keeps it too.
+# ═══════════════════════════════════════════════════════════════════
+- name: Destroy the test-pool slot after a successful rehearsal
+  hosts: localhost
+  gather_facts: false
+  vars:
+    _dr_is_test_slot: >-
+      {{ (_vm.vm_id | int) >= (vm_test_slot_base | int) and
+         (_vm.vm_id | int) <= ((vm_test_slot_base + vm_test_slot_count - 1) | int) }}
+    _dr_restore_ok: >-
+      {{ (groups['dr_target'] | default([]) | length > 0) and
+         not (hostvars[groups['dr_target'][0]]._restore_test_failed | default(true) | bool) }}
+  tasks:
+    - name: Destroy the rehearsal VM (test-pool slot)
+      ansible.builtin.include_tasks: tasks/vm/destroy_vm.yaml
+      vars:
+        _destroy_vmid: "{{ _vm.vm_id }}"
+        _destroy_node: "{{ _vm_actual_node | default(_vm_resolved_node) }}"
+        _destroy_name: "{{ _vm.vm_name }}"
+      when:
+        - _dr_is_test_slot | bool
+        - _dr_restore_ok | bool
+        - keep_test_vm | default('no') != 'yes'
+        - not ansible_check_mode
+
+    - name: Report what happened to the slot
+      ansible.builtin.debug:
+        msg: >-
+          {{ 'Not a test-pool slot: production VM left in place.' if not (_dr_is_test_slot | bool)
+             else 'Rehearsal failed: the slot is kept (stopped) for inspection.' if not (_dr_restore_ok | bool)
+             else 'keep_test_vm=yes: the slot is kept.' if keep_test_vm | default('no') == 'yes'
+             else 'Rehearsal slot destroyed.' }}
 
 # ═══════════════════════════════════════════════════════════════════
 # Post-build registration (tasks/vm/post_build.yaml): monitoring (Beszel + Dozzle), UniFi, Guacamole, known_hosts,

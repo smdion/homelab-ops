@@ -1,0 +1,36 @@
+---
+# Test VLAN egress allow-list (owner decision D30, plan §6 / B-DR): a restored PRODUCTION stack on a test VM must not
+# act on the outside world (Cloudflare DDNS, SWAG certbot with the real token, Authentik mail, *arr and Ledgr calls
+# with production tokens). Two layers:
+#   1. homelab.test.skip_start labels (container_definitions): cloudflareddns and SWAG, the two that write PUBLIC
+#      state, are never started on a test VM (templates/compose.j2 puts them in an inactive compose profile).
+#   2. This allow-list: the test VLAN reaches only the image registries and the Ansible controller; everything else
+#      outbound is blocked, which covers every container, present and future.
+#
+# REPORT-ONLY in code. UniFi Network in zone-based firewall mode has no write API for zone policies (see
+# setup_test_network.yaml), so the policies below are created BY HAND in the UniFi UI, in this order (top wins):
+#   1. Allow  Test -> External, destination = test_egress.allow_domains, TCP 443   ("Allow Test Egress Registries")
+#   2. Allow  Test -> Internal, destination = the controller (vault_semaphore_host_url host), any port
+#   3. Allow  Test -> Gateway, DNS (UDP/TCP 53) on the test VLAN gateway
+#   4. Block  Test -> External, everything else                                    ("Block Test Egress")
+# ("Block Test to Internal", which already exists, stays below these.)
+# verify_isolation.yaml (tasks/vm/test_egress_report.yaml) proves the effect from a test VM: every allow-listed
+# registry answers on 443, and test_egress.deny_probe does NOT. Until `enforced` is true the report only warns;
+# once the owner has created the policies and flips it, a reachable deny probe FAILS the run (an isolation breach).
+test_egress:
+  enforced: false
+  # Image registries a restore pulls from (compose image prefixes in container_definitions: Docker Hub, GHCR, LSCR,
+  # Quay). Domains, not IPs: their addresses rotate.
+  allow_domains:
+    - registry-1.docker.io
+    - auth.docker.io
+    - production.cloudflare.docker.com
+    - ghcr.io
+    - pkg-containers.githubusercontent.com
+    - lscr.io
+    - quay.io
+    - cdn01.quay.io
+  # A host that must be UNREACHABLE once the allow-list is enforced (any site outside it would do).
+  deny_probe: "example.com"
+  probe_port: 443
+  probe_timeout: 5

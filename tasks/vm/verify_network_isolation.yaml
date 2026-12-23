@@ -44,9 +44,13 @@
         _ping_blocked: "{{ _ping_pve.rc != 0 }}"
         _tcp_blocked: "{{ _tcp_pve.rc != 0 }}"
 
-    - name: Verify DNS resolution (public DNS must work)
+    # Public DNS until the D30 egress allow-list is enforced (vars/configs/test_network.yaml); after that only the
+    # test VLAN gateway resolver is allowed, so the check asks it instead.
+    - name: Verify DNS resolution (DNS must work)
       ansible.builtin.command:
-        cmd: dig +short +time=5 +tries=1 google.com @8.8.8.8
+        cmd: >-
+          dig +short +time=5 +tries=1 google.com
+          @{{ vault_test_vlan_gateway if (test_egress.enforced | default(false) | bool) else '8.8.8.8' }}
       register: _dns_check
       changed_when: false
       failed_when: _dns_check.rc != 0 or _dns_check.stdout | trim | length == 0

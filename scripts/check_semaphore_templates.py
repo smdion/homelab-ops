@@ -44,6 +44,22 @@ def unscheduled_not_exempt(templates):
     return problems
 
 
+def production_dr_scheduled(templates):
+    """A dr_rebuild.yaml template that does not pin vm_name=test-vm is a PRODUCTION DR entry point ("DR — Rebuild
+    [Core|Apps|Dev]": vm_name defaults to the role, so it reuses and restores over the production VM). It must never
+    carry a schedule, paused or not (plan §6 / B-DR). Rehearsals pin vm_name=test-vm (a test-pool slot)."""
+    problems = []
+    for t in templates:
+        if t["playbook"] != "dr_rebuild.yaml":
+            continue
+        if "vm_name=test-vm" in (t.get("arguments") or ""):
+            continue
+        if t.get("schedule"):
+            problems.append(f"{t['name']}: a production DR rebuild (restores over the production VM) must never "
+                            "have a schedule; rehearse with a vm_name=test-vm template instead")
+    return problems
+
+
 SCHEDULE_KEYS = {"cron", "name", "active", "paused_reason"}
 
 
@@ -93,6 +109,7 @@ def main():
             problems.append(f"{pb}: no template in the registry (add one, or exempt it with a reason in this script)")
     problems += unscheduled_not_exempt(templates)
     problems += schedule_problems(templates)
+    problems += production_dr_scheduled(templates)
     if problems:
         print("Semaphore template registry problems:")
         for p in problems:

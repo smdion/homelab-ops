@@ -1,0 +1,211 @@
+---
+# Category: Test & Verify
+# Schedule: quarterly, 15th of Jan/Apr/Jul/Oct (DR rehearsal, owner D31); registry-paused until the first hand runs pass
+# Verify the B2 offsite restic repository: integrity plus one real path round trip.
+# 1. restic check --read-data-subset=<q>/4: reads a quarter of the repository's data each run, the quarter of the
+#    year, so the four quarterly runs read all of it once a year (plan §6, owner D31).
+# 2. The offsite canary (backup_definitions.offsite_canary, rewritten by backup_offsite.yaml before every backup) is
+#    dumped from the LATEST snapshot and compared with the copy on disk: a real file restored from B2, to stdout
+#    only. Nothing is written back to a share and no production data is touched.
+# Writes a restores row (operation "offsite_verify") that Needs Attention stale_proof watches; a failure is a
+# failed_restore item and a Discord alert.
+#
+# Runs on the same host and with the same restic container as backup_offsite.yaml (the _restic_* vars below are
+# kept identical to that playbook's; tests/test_dr_rehearsal.py fails CI if they drift).
+#
+# Optional extra vars:
+#   verify_offsite_subset=<n>/<m>  — override the data subset (default: <quarter of the year>/4)
+#   skip_canary=yes                — integrity check only
+#
+# Usage:
+#   ansible-playbook verify_offsite.yaml
+#   ansible-playbook verify_offsite.yaml -e verify_offsite_subset=1/12
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Play 1 — Resolve offsite target host
+# ═══════════════════════════════════════════════════════════════════════════
+- name: Resolve offsite target host
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Assert vault_offsite_host is defined
+      ansible.builtin.assert:
+        that:
+          - vault_offsite_host is defined and vault_offsite_host | length > 0
+        fail_msg: "vault_offsite_host not set — define in vault (vars/secrets.yaml)"
+
+    - name: Add offsite target to in-memory inventory
+      ansible.builtin.add_host:
+        name: "{{ vault_offsite_host }}"
+        groups: offsite_target
+      changed_when: false
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Play 2 — Check the repository and round-trip the canary
+# ═══════════════════════════════════════════════════════════════════════════
+- name: Verify the B2 offsite repository
+  hosts: offsite_target
+  gather_facts: true
+  gather_subset: ['!all', 'date_time']
+  vars:
+    maintenance_name: "B2"
+    maintenance_type: "Servers"
+    maintenance_subtype: "Offsite Verify"
+    _restic_check_timeout: 10800  # seconds (3h): a quarter of the repository
+    # ── Kept identical to backup_offsite.yaml (tests/test_dr_rehearsal.py) ──
+    _restic_mounts: "{% for s in backup_definitions.shares %}-v {{ backup_definitions.src_base_path }}{{ s }}:/data/{{ s }}:ro {% endfor %}"
+    _cache_dir: "{{ offsite_restic_cache_dir | default(restic_cache_dir | default('/opt/restic-cache')) }}"
+    _restic_image: "restic/restic:latest"
+    _no_log: "{{ not (debug_no_log | default(false) | bool) and (ansible_verbosity | default(0) | int < 3) }}"
+    _restic_env:
+      AWS_ACCESS_KEY_ID: "{{ vault_b2_account_id }}"
+      AWS_SECRET_ACCESS_KEY: "{{ vault_b2_application_key }}"
+      RESTIC_REPOSITORY: "{{ vault_restic_repository }}"
+      RESTIC_PASSWORD: "{{ vault_restic_password }}"
+    # A distinct container name and hostname: a check must never collide with a running backup's container.
+    _restic_run: >-
+      docker run --rm --name restic-verify --hostname restic-offsite
+      {{ _restic_mounts }}
+      -v {{ _cache_dir }}:/root/.cache/restic
+      -e AWS_ACCESS_KEY_ID
+      -e AWS_SECRET_ACCESS_KEY
+      -e RESTIC_REPOSITORY
+      -e RESTIC_PASSWORD
+      {{ _restic_image }}
+    _quarter: "{{ ((ansible_facts.date_time.month | int - 1) // 3) + 1 }}"
+    _subset: "{{ verify_offsite_subset | default(_quarter ~ '/4') }}"
+
+  pre_tasks:
+    - name: Load docker_run vars for docker_run hosts
+      ansible.builtin.include_vars: vars/configs/docker_run.yaml
+      when: inventory_hostname in groups['docker_run'] | default([])
+
+    - name: Load docker_stacks vars for docker_stacks hosts
+      ansible.builtin.include_vars: vars/configs/docker_stacks.yaml
+      when: inventory_hostname not in groups['docker_run'] | default([])
+
+    - name: Run standard pre-flight assertions for verify_offsite
+      ansible.builtin.include_tasks: tasks/common/pre_task_assertions.yaml
+      vars:
+        pre_playbook: "verify_offsite.yaml"
+        pre_hostname: "{{ inventory_hostname }}"
+
+    - name: Assert Restic credentials are configured in vault
+      ansible.builtin.assert:
+        that:
+          - vault_restic_repository is defined and vault_restic_repository | length > 0
+          - vault_restic_password is defined and vault_restic_password | length > 0
+          - vault_b2_account_id is defined and vault_b2_account_id | length > 0
+          - vault_b2_application_key is defined and vault_b2_application_key | length > 0
+        fail_msg: "Restic credentials missing from vault"
+
+  tasks:
+    - name: Initialize verify state
+      ansible.builtin.set_fact:
+        _verify_failed: false
+        _verify_detail: ""
+        _canary_state: "skipped"
+
+    - block:
+        - name: Check the repository (data subset {{ _subset }})
+          become: true
+          ansible.builtin.command: >-
+            timeout --kill-after=120 {{ _restic_check_timeout }}
+            {{ _restic_run }}
+            check --read-data-subset={{ _subset }}
+          environment: "{{ _restic_env }}"
+          register: _restic_check
+          changed_when: false
+          timeout: "{{ (_restic_check_timeout | int) + 300 }}"
+          no_log: "{{ _no_log }}"
+
+        - name: Read the canary on disk
+          become: true
+          ansible.builtin.slurp:
+            src: "{{ backup_definitions.src_base_path }}{{ backup_definitions.offsite_canary }}"
+          register: _canary_disk
+          when: skip_canary | default('no') != 'yes'
+
+        - name: Dump the canary from the latest snapshot
+          become: true
+          ansible.builtin.command: >-
+            {{ _restic_run }}
+            dump latest /data/{{ backup_definitions.offsite_canary }}
+          environment: "{{ _restic_env }}"
+          register: _canary_b2
+          changed_when: false
+          no_log: "{{ _no_log }}"
+          when: skip_canary | default('no') != 'yes'
+
+        # The disk copy is rewritten right before each backup, so it equals the latest snapshot's copy unless a backup
+        # is running now or the last one failed after writing it (both show here, which is the point).
+        - name: Compare the canary
+          ansible.builtin.set_fact:
+            _canary_state: >-
+              {{ 'skipped' if skip_canary | default('no') == 'yes'
+                 else 'match' if (_canary_disk.content | b64decode | trim) == (_canary_b2.stdout | trim)
+                 else 'MISMATCH' }}
+
+        - name: Fail on a canary mismatch
+          ansible.builtin.fail:
+            msg: "Offsite canary mismatch: the latest snapshot does not hold the current canary"
+          when: _canary_state == 'MISMATCH'
+
+        - name: Record verify detail
+          ansible.builtin.set_fact:
+            _verify_detail: "restic check ({{ _subset }}) OK; canary {{ _canary_state }}"
+
+      rescue:
+        - name: Set verify failed flag
+          ansible.builtin.set_fact:
+            _verify_failed: true
+            _verify_detail: >-
+              {{ (ansible_failed_result.msg | default('check Semaphore logs'))
+                 ~ ((' | ' ~ (ansible_failed_result.stderr | default('') | trim | truncate(300)))
+                    if ansible_failed_result.stderr | default('') | trim | length > 0 else '') }}
+
+      always:
+        - name: Log the offsite proof to the restores table
+          ansible.builtin.include_tasks: tasks/restore/log_restore.yaml
+          vars:
+            log_hostname: "{{ inventory_hostname }}"
+            restore_application: "B2"
+            restore_source_file: "{{ backup_definitions.offsite_canary }}"
+            restore_type: "{{ maintenance_type }}"
+            restore_subtype: "Offsite"
+            restore_operation: "offsite_verify"
+            restore_status: "{{ 'failed' if _verify_failed | bool else 'success' }}"
+            restore_detail: "{{ _verify_detail | truncate(250) }}"
+
+        - name: Log the offsite verify to the maintenance table
+          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
+          vars:
+            log_table: maintenance
+            log_application: "{{ maintenance_name }}"
+            log_hostname: "{{ inventory_hostname }}"
+            log_type: "{{ maintenance_type }}"
+            log_subtype: "{{ maintenance_subtype }}"
+            log_status: "{{ 'failed' if _verify_failed | bool else 'success' }}"
+
+        - name: Send offsite verify notification
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
+          vars:
+            discord_name: "{{ maintenance_name }}"
+            discord_operation: "Offsite Verify"
+            discord_status: "{{ 'failed' if _verify_failed | bool else 'successful' }}"
+            discord_detail: "{{ _verify_detail }}"
+            discord_color: "{{ discord_color_failure if _verify_failed | bool else discord_color_success }}"
+            discord_url: "{{ semaphore_ext_url }}"
+            discord_author: "{{ inventory_hostname }}"
+            discord_fields:
+              - name: "{{ '❌' if _verify_failed | bool else '✅' }} restic check"
+                value: "data subset {{ _subset }}"
+                inline: true
+              - name: "Canary"
+                value: "{{ _canary_state }}"
+                inline: true
+
+        - name: Fail play if the offsite verify failed
+          ansible.builtin.fail:
+            msg: "Offsite verify failed: {{ _verify_detail }}"
+          when: _verify_failed | bool

@@ -63,6 +63,10 @@ DROP TABLE IF EXISTS container_watch;
 --                 so the B2 and Synology syncs (both "offline" on redemption) are judged separately.
 --   stale_schedule  an active Semaphore schedule whose template has not run within its interval: monthly
 --                 (day-of-month set) 32 days, weekly (day-of-week set) 8 days, otherwise 36 hours
+--   stale_proof   the latest SUCCESS of a DR rehearsal proof (restores rows of attention_proof_operations, per
+--                 application + operation) is older than attention_proof_stale_days (plan §6 / B-DR, owner D31).
+--                 Catches a rehearsal that silently stopped; a proof that never succeeded is not listed.
+--                 Twin: filter_plugins/dr_rehearsal.py stale_proofs (tests/test_dr_rehearsal.py).
 -- The failed_* and maintenance sources only look back attention_recent_days, so a job that stopped existing ages out.
 -- Only hosts in estate_hosts, minus active holds (host = short name or *).
 -- Output text columns carry an EXPLICIT collation: some values are literals (source, severity, the controller
@@ -198,6 +202,19 @@ FROM (
   GROUP BY b.hostname, b.backup_level, b.application
   HAVING MAX(b.timestamp) < UTC_TIMESTAMP() - INTERVAL {{ health_backup_stale_days | int }} DAY
      AND MAX(b.timestamp) > UTC_TIMESTAMP() - INTERVAL {{ attention_backup_retired_days | int }} DAY
+  UNION ALL
+  SELECT
+    'warning', 'stale_proof', '{{ controller_fqdn }}', CONCAT(r.application, ' ', r.operation),
+    CONCAT(TIMESTAMPDIFF(DAY, MAX(r.timestamp), UTC_TIMESTAMP()), 'd'),
+    CONCAT('last successful ', r.operation, ' of ', r.application, ' on ', DATE(MAX(r.timestamp)),
+           ' UTC: the DR rehearsal has not proven it for over {{ attention_proof_stale_days | int }} days',
+           ' (schedule paused, deleted or failing?)'),
+    MAX(r.timestamp)
+  FROM restores r
+  WHERE r.status = 'success'
+    AND r.operation IN ({% for op in attention_proof_operations %}'{{ op }}'{{ ', ' if not loop.last else '' }}{% endfor %})
+  GROUP BY r.application, r.operation
+  HAVING MAX(r.timestamp) < UTC_TIMESTAMP() - INTERVAL {{ attention_proof_stale_days | int }} DAY
   UNION ALL
   SELECT
     'warning', 'stale_schedule', '{{ controller_fqdn }}', tp.name,

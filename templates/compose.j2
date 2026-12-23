@@ -194,8 +194,14 @@ services:
     command: {{ c.command | to_json }}
 {% endif %}
 {% endif %}
-{% if c.profiles | default([]) | length > 0 %}
-    profiles: {{ c.profiles | to_json }}
+{# Test mode (a restore onto a test VM, plan B-DR / owner D30): a service labelled homelab.test.skip_start=true goes
+   into an inactive profile, so `docker compose up` never starts it (cloudflareddns, SWAG: they write public state).
+   Production renders are unchanged. #}
+{% set _profiles = c.profiles | default([]) + (['homelab-test-skip-start']
+     if (_test_mode | default(false) | bool) and (c.labels | default({})).get('homelab.test.skip_start', '') | string | lower == 'true'
+     else []) %}
+{% if _profiles | length > 0 %}
+    profiles: {{ _profiles | to_json }}
 {% endif %}
 {% if c.privileged | default(false) %}
     privileged: true
