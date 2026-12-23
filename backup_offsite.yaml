@@ -22,7 +22,11 @@
 # be the unRAID box where those shares live.
 #   restic: one snapshot covering /data/<share> for each share (each mounted read-only)
 #   rclone: one sync per share into <bucket>/<share>/
-# backup_definitions.exclude (same file) is skipped by both methods.
+# backup_definitions.exclude (same file) is skipped by both methods, and so is the restic cache when it sits
+# inside a share (docker_run hosts: Backup/.restic-cache).
+# Guards (plan B2): every share must reach its backup_definitions.floors entry before restic or rclone runs;
+# below it the run fails and restic retention (forget --prune) is skipped. restic init runs only when the
+# repository does not exist (exit 10), never after another error.
 #
 # Prerequisites:
 #   restic: Docker installed on target host, B2 S3-compatible bucket,
@@ -35,6 +39,7 @@
 #   offsite_method=restic|rclone  — sync method (default: restic)
 #   dry_run=yes                   — show what would sync without transferring
 #   bwlimit=<rate>                — bandwidth limit for rclone (e.g. 10M)
+#   offsite_floor_skip=<csv>      — shares to let through the floor check for one run (shrank on purpose)
 #
 # Usage:
 #   ansible-playbook backup_offsite.yaml
@@ -76,9 +81,16 @@
     # One read-only bind mount + one backup path per shared share (trailing space is harmless)
     _restic_mounts: "{% for s in backup_definitions.shares %}-v {{ backup_definitions.src_base_path }}{{ s }}:/data/{{ s }}:ro {% endfor %}"
     _restic_paths: "{% for s in backup_definitions.shares %}/data/{{ s }} {% endfor %}"
-    # backup_definitions.exclude entries are share-relative (Backup/tmp) -> /data/Backup/tmp
-    _restic_excludes: "{% for e in backup_definitions.exclude | default([]) %}--exclude /data/{{ e }} {% endfor %}"
     _cache_dir: "{{ offsite_restic_cache_dir | default(restic_cache_dir | default('/opt/restic-cache')) }}"
+    # Remediation #16: on docker_run hosts the restic cache lives inside a backed-up share
+    # (docker_run.yaml offsite_restic_cache_dir, under Backup/), so it is excluded from both methods,
+    # derived from the cache path rather than listed a second time.
+    _cache_exclude: >-
+      {{ [_cache_dir | regex_replace('/+$', '') | regex_replace('^' ~ (backup_definitions.src_base_path | regex_escape), '')]
+         if _cache_dir.startswith(backup_definitions.src_base_path) else [] }}
+    _offsite_excludes: "{{ (backup_definitions.exclude | default([])) + _cache_exclude }}"
+    # Excludes are share-relative (Backup/tmp) -> /data/Backup/tmp
+    _restic_excludes: "{% for e in _offsite_excludes %}--exclude /data/{{ e }} {% endfor %}"
     _restic_image: "restic/restic:latest"
     _rclone_image: "rclone/rclone:latest"
     _rclone_env:
@@ -189,6 +201,13 @@
 
     - block:
         # ═════════════════════════════════════════════════════════════════════
+        # Share floors — both methods (plan B2 / LR-S20c). A share below its floor fails the run here,
+        # before any backup, sync or retention step, so the rescue below records it and nothing is pruned.
+        # ═════════════════════════════════════════════════════════════════════
+        - name: Check every share against its floor
+          ansible.builtin.include_tasks: tasks/backup/offsite_share_floor.yaml
+
+        # ═════════════════════════════════════════════════════════════════════
         # Restic path — docker run on all hosts
         # ═════════════════════════════════════════════════════════════════════
         - name: Back up with Restic
@@ -212,13 +231,22 @@
               changed_when: false
               no_log: "{{ _no_log }}"
 
+            # restic exits 10 when the repository does not exist (restic 0.17+); only then is init run.
+            # Any other failure (credentials, network, a lock) used to fall through to init as well.
+            - name: Fail on a Restic repository error other than a missing repository
+              ansible.builtin.fail:
+                msg: >-
+                  Restic could not open the repository (exit {{ _restic_check.rc }}), and it is not a
+                  missing repository (exit 10): not initializing. Check credentials, network and locks.
+              when: _restic_check.rc not in [0, 10]
+
             - name: Initialize Restic repository
               become: true
               ansible.builtin.command: >-
                 {{ _restic_run }}
                 init
               environment: "{{ _restic_env }}"
-              when: _restic_check.rc != 0
+              when: _restic_check.rc == 10
               no_log: "{{ _no_log }}"
 
             # The time limit is enforced by coreutils timeout, not by Ansible: Ansible's
@@ -285,7 +313,7 @@
                 rclone sync
                 {{ backup_definitions.src_base_path }}{{ item }}
                 :b2:{{ vault_b2_bucket_name }}/{{ item }}
-                {% for e in backup_definitions.exclude | default([]) if e.startswith(item ~ '/') %}--exclude /{{ e[(item | length) + 1:] }}/** {% endfor %}
+                {% for e in _offsite_excludes if e.startswith(item ~ '/') %}--exclude /{{ e[(item | length) + 1:] }}/** {% endfor %}
                 --fast-list
                 --size-only
                 --transfers {{ b2_transfers | default(4) }}
@@ -380,6 +408,8 @@
             discord_fields: >-
               {{
                 [{'name': ('❌ ' if sync_failed else '✅ ') ~ offsite_method, 'value': 'docker run', 'inline': true}]
+                + ([{'name': '⛔ Below floor, sync and retention skipped', 'value': _share_floor_violations | join('\n') | truncate(1000)}]
+                   if _share_floor_violations | default([]) | length > 0 else [])
                 + ([{'name': 'Bucket', 'value': vault_b2_bucket_name}] if offsite_method == 'rclone' else [])
                 + ([{'name': 'Repository', 'value': vault_restic_repository}] if offsite_method == 'restic' else [])
                 + ([{'name': 'Changed', 'value': ((_restic_summary.data_added | default(0) | int) / 1048576) | round(1) | string ~ ' MiB', 'inline': true}] if _restic_summary | default({}) else [])
