@@ -17,7 +17,7 @@ maintenance, deployment, and provisioning — orchestrated via
 | **Verify** | Restores each database to a temp instance and validates config archives |
 | **Restore** | Safety-gated database and appdata restore with pre-restore snapshots |
 | **Rollback** | Revert Docker containers to previous image versions |
-| **Health** | 38 scheduled checks — disk, memory, CPU, Docker, SSL, ZFS, BTRFS, SMART, NTP, DNS, plus platform-specific |
+| **Health** | 39 scheduled checks — disk, memory, CPU, Docker, SSL, ZFS, BTRFS, SMART, NTP, DNS, plus platform-specific |
 | **Updates** | OS package and Docker container updates with version tracking |
 | **Maintenance** | Docker pruning, cache clearing, Semaphore cleanup, service restarts |
 | **Deploy** | Docker stacks from Git — `.env` templating, compose validation, dependency-ordered start |
@@ -88,7 +88,7 @@ for platforms you don't have are automatically skipped.
 | `opt_orphan_entries` | `[docker_stacks]` only | Unexpected files/directories in `/opt` |
 | `reboot_required` | All SSH hosts | A reboot is pending (Ubuntu and Proxmox hosts only) |
 | `hardware_resilience` | Bare-metal hosts | Bare-metal hosts only (detected): hardware watchdog active and crash capture (pstore, lockup panics) in place; `not applicable` on VMs, `report only` on unRAID. See [Hardware resilience](#hardware_resilience--crash_records) |
-| `crash_records` | Bare-metal hosts | Bare-metal hosts only: a saved kernel crash record (pstore) or a watchdog reset that is not yet acknowledged |
+| `crash_records` | Bare-metal hosts | Bare-metal hosts only: a saved kernel crash record (pstore), a watchdog reset, or an unclean boot (journal ends without a shutdown: a hard freeze or power loss) that is not yet acknowledged |
 | Docker image updates | All SSH hosts | A version-pinned container has a newer release upstream (see below) |
 | `pve_cluster` | `[pve]` only | Proxmox cluster quorum |
 | `ceph_health` | `[pve]` only | Ceph cluster status |
@@ -98,10 +98,10 @@ for platforms you don't have are automatically skipped.
 | `stale_backup` | localhost | Inventory hosts with no backup in 10+ days |
 | `backup_size_anomaly` | localhost | Backups significantly smaller than 30-day average (offline NAS syncs excluded) |
 | `failed_maintenance` | localhost | Failed maintenance runs since last check |
-| `stale_maintenance` | localhost | Inventory hosts with no maintenance in 3+ days |
+| `stale_maintenance` | localhost | Inventory hosts with no maintenance in 8+ days |
 | `mariadb_health` | localhost | Connection count + crashed tables |
 | `wan_connectivity` | localhost | Outbound internet check |
-| `appliance_reachable` | localhost | TCP connectivity to network appliances (PiKVM, UDMP, UNVR) |
+| `appliance_reachable` | localhost | TCP connectivity to network appliances (PiKVM, UDMP, UNVR). Since plan O5 (#198) the targets are core's Beszel `tcp 443` monitors and the hub pages; this check only records the row for Needs Attention. Delete it on or after 2027-01-22 (30 days of parity) |
 | `schedule_coverage` | localhost | Templates missing active Semaphore schedules |
 | `unifi_device_health` | localhost | UniFi device status (disconnected/upgradable) via API |
 | `beszel_monitoring` | localhost | Beszel hub vs the definitions: missing / orphaned / renamed systems, alerts, long-down systems, far-behind agents |
@@ -109,6 +109,7 @@ for platforms you don't have are automatically skipped.
 | `semaphore_templates` | localhost | Live Semaphore templates vs the git registry: created outside IaC, missing, or drifted |
 | `inventory_coverage` | localhost | Each VM definition's `inventory_groups` / `unmanaged` vs the live inventory, plus inventory hosts with no definition |
 | `runner_dependencies` | localhost | Semaphore runner collections and Python packages vs the pins in `galaxy-requirements.yaml` / `requirements.txt` (Maintain — Ansible [Health] installs them) |
+| `pbs_backup_age` | localhost | Every guest a Proxmox backup job to PBS covers has a snapshot newer than its schedule allows (36 h daily, 7.5 d weekly), via the PVE API |
 | `host_reachable` | Aggregated | Detects hosts unreachable during SSH checks |
 <!-- END AUTO-GENERATED: readme-health-checks -->
 
