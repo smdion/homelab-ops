@@ -1,0 +1,43 @@
+---
+# Docker daemon defaults (plan O7, audit #75): log-driver and log-opts in /etc/docker/daemon.json, merged into
+# whatever the file already holds, validated with `dockerd --validate` before it replaces the file.
+#
+# NEVER restarts dockerd. Docker reads log-driver and log-opts only when the daemon starts, so this file takes
+# effect at the next dockerd start (the next host reboot, e.g. the weekly OS update), and then only for
+# containers created after it. Compose services already get rotation sooner, at their next recreate, from
+# docker_logging_default in compose.j2. This file covers containers made outside compose (ad-hoc docker run,
+# CI jobs) and new hosts. Restarting dockerd on dev would stop code-server and every session (and prod Ledgr):
+# never add a handler here.
+#
+# Reads: docker_logging_default (vars/configs/docker_stacks.yaml)
+# Sets:  _docker_daemon_json (the written result)
+
+- name: Read the current Docker daemon config
+  ansible.builtin.slurp:
+    src: /etc/docker/daemon.json
+  register: _docker_daemon_current
+  failed_when: false  # absent today on every host; treated as {}
+  become: true
+
+- name: Merge the log defaults into the daemon config
+  ansible.builtin.set_fact:
+    _docker_daemon_json: >-
+      {{ ((_docker_daemon_current.content | b64decode | from_json)
+          if _docker_daemon_current.content is defined else {})
+         | combine({'log-driver': docker_logging_default.driver,
+                    'log-opts': docker_logging_default.options}) }}
+
+- name: Ensure /etc/docker exists
+  ansible.builtin.file:
+    path: /etc/docker
+    state: directory
+    mode: "0755"
+  become: true
+
+- name: Write the Docker daemon config (no restart; applies at the next dockerd start)
+  ansible.builtin.copy:
+    content: "{{ _docker_daemon_json | to_nice_json }}\n"
+    dest: /etc/docker/daemon.json
+    mode: "0644"
+    validate: dockerd --validate --config-file %s
+  become: true
