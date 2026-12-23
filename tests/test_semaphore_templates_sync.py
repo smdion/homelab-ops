@@ -295,8 +295,9 @@ def test_paused_schedule_still_flags_cron_name_missing_and_extra():
     renamed = sync.plan_schedules(PAUSED_REG, _live(False, name='Old'), TID)
     assert [u['diff'] for u in renamed['updates']] == [{'name': ('Old', 'Sun')}]
     moved = sync.plan_schedules(PAUSED_REG, _live(False, cron='0 2 * * 0'), TID)
-    assert [(c['cron'], c['active']) for c in moved['creates']] == [('0 1 * * 0', False)]
-    assert [x['cron'] for x in moved['extras']] == ['0 2 * * 0']
+    # a changed cron is an in-place update (still drift), never a create beside an extra
+    assert [(u['diff'], u['active']) for u in moved['updates']] == [({'cron': ('0 2 * * 0', '0 1 * * 0')}, False)]
+    assert (moved['creates'], moved['extras']) == ([], [])
     missing = sync.plan_schedules(PAUSED_REG, [], TID)
     assert [(c['cron'], c['active']) for c in missing['creates']] == [('0 1 * * 0', False)]
 
@@ -336,6 +337,67 @@ def test_apply_creates_a_missing_paused_schedule_inactive(run):
     rc, res, fake, _ = run([LIVE_TEMPLATE], reg, '--apply', derived={PLAYBOOK: OLD_DESC}, schedules=[])
     posts = [b for m, p, b in fake.writes() if m == 'POST' and p == '/schedules']
     assert [(b['cron_format'], b['active']) for b in posts] == [('0 1 * * 0', False)]
+
+
+# ── in-place schedule updates: a changed cron/name rewrites the live schedule ──
+# (before, a changed cron created a second schedule and left the old one for a prune run: #204, 2026-12-23)
+
+def test_cron_change_updates_in_place_no_create_no_delete(run):
+    reg = _with_schedule([{'cron': '0 6 * * 1', 'name': 'Sun'}])
+    rc, res, fake, err = run([LIVE_TEMPLATE], reg, derived={PLAYBOOK: OLD_DESC}, schedules=_live(True))
+    assert (rc, res['drift']) == (2, True)
+    assert res['details']['schedules_changed'] == ['Maintain — Example @ 0 6 * * 1 (cron)']
+    assert (res['details']['schedules_missing'], res['details']['schedules_extra']) == ([], [])
+    assert "cron: '0 1 * * 0' -> '0 6 * * 1'" in err
+    rc, res, fake, _ = run([LIVE_TEMPLATE], reg, '--apply', '--prune', derived={PLAYBOOK: OLD_DESC},
+                           schedules=_live(True))
+    w = fake.writes()
+    assert [(m, p) for m, p, b in w if 'schedules' in p] == [('PUT', '/schedules/5')]
+    assert [(b['cron_format'], b['name'], b['active']) for m, p, b in w if p == '/schedules/5'] == [
+        ('0 6 * * 1', 'Sun', True)]
+
+
+def test_name_change_updates_in_place():
+    sp = sync.plan_schedules(ACTIVE_REG, _live(True, name='Old name'), TID)
+    assert [(u['id'], u['diff']) for u in sp['updates']] == [(5, {'name': ('Old name', 'Sun')})]
+    assert (sp['creates'], sp['extras']) == ([], [])
+
+
+def test_two_schedules_only_the_changed_one_is_updated():
+    reg = [{'name': 'Maintain — Example', 'schedule': [
+        {'cron': '0 1 * * 0', 'name': 'Sun'}, {'cron': '0 7 * * 3', 'name': 'Wed'}]}]
+    live = [{'id': 5, 'template_id': 11, 'cron_format': '0 1 * * 0', 'name': 'Sun', 'active': True},
+            {'id': 6, 'template_id': 11, 'cron_format': '0 4 * * 3', 'name': 'Wed', 'active': True}]
+    sp = sync.plan_schedules(reg, live, TID)
+    assert [(u['id'], u['diff']) for u in sp['updates']] == [(6, {'cron': ('0 4 * * 3', '0 7 * * 3')})]
+    assert (sp['creates'], sp['extras']) == ([], [])
+
+
+def test_name_match_wins_over_position_for_leftovers():
+    reg = [{'name': 'Maintain — Example', 'schedule': [
+        {'cron': '0 2 * * 0', 'name': 'B'}, {'cron': '0 3 * * 0', 'name': 'A'}]}]
+    live = [{'id': 5, 'template_id': 11, 'cron_format': '0 8 * * 0', 'name': 'A', 'active': True},
+            {'id': 6, 'template_id': 11, 'cron_format': '0 9 * * 0', 'name': 'B', 'active': True}]
+    sp = sync.plan_schedules(reg, live, TID)
+    assert sorted((u['id'], u['cron']) for u in sp['updates']) == [(5, '0 3 * * 0'), (6, '0 2 * * 0')]
+
+
+def test_count_changes_still_create_or_extra():
+    more = [{'name': 'Maintain — Example', 'schedule': [
+        {'cron': '0 1 * * 0', 'name': 'Sun'}, {'cron': '0 7 * * 3', 'name': 'Wed'}]}]
+    sp = sync.plan_schedules(more, _live(True), TID)
+    assert ([c['cron'] for c in sp['creates']], sp['updates'], sp['extras']) == (['0 7 * * 3'], [], [])
+    fewer = sync.plan_schedules(ACTIVE_REG, _live(True) + [
+        {'id': 6, 'template_id': 11, 'cron_format': '0 4 * * 3', 'name': 'Wed', 'active': True}], TID)
+    assert ([x['id'] for x in fewer['extras']], fewer['creates'], fewer['updates']) == ([6], [], [])
+
+
+def test_paused_schedule_changing_cron_stays_paused(run):
+    reg = _with_schedule([{'cron': '0 6 * * 1', 'name': 'Sun', 'active': False, 'paused_reason': 'owner pause'}])
+    rc, res, fake, _ = run([LIVE_TEMPLATE], reg, '--apply', derived={PLAYBOOK: OLD_DESC}, schedules=_live(False))
+    puts = [b for m, p, b in fake.writes() if m == 'PUT' and p == '/schedules/5']
+    assert [(b['cron_format'], b['active']) for b in puts] == [('0 6 * * 1', False)]
+    assert [r for r in fake.writes() if r[1] == '/schedules' or r[0] == 'DELETE'] == []
 
 
 # ── B3: schedule-delete floor (LR-S5) and JSON on every error (LR-S6) ─────────

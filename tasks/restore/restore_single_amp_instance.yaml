@@ -2,65 +2,40 @@
 # Restore a single AMP game server instance from backup.
 # Called in a loop from restore_amp.yaml with loop_var: _amp_instance.
 #
-# Stops the instance (if running), removes existing data dir, extracts archive,
-# restarts instance (if it was running before), and records the result.
-# On failure the instance is restarted and the failure recorded
-# (not re-raised — caller checks _amp_restore_results).
-# Instances that were offline before restore are not started afterward.
+# Order (plan B1, LR-S17): nothing on the instance is touched until the archive is known to be good.
+#   1. copy the archive to a staging dir and test it: it must list cleanly (tar -t) and hold the instance directory
+#      at its top level. A corrupt or wrong archive fails here, with the instance still as it was (still running if it
+#      was running).
+#   2. stop the instance (if it was running) and MOVE its data dir to
+#      <amp_home>/.ampdata/.pre-restore/<instance>.pre-restore-<ts> (a rename, not a delete: same filesystem);
+#   3. extract the archive into the instances dir and check the instance dir is back.
+#   A failure in 2 or 3 removes the partial extract and moves the pre-restore copy back.
+#   The copy is kept after a successful extract: restore_amp.yaml (tasks/restore/amp_restore_finish.yaml) deletes it
+#   only once the instance has started and the AMP panel port answers, and moves it back if that check fails.
+# The copy lives outside the instances dir, so a backup run in the meantime does not mistake it for an instance.
 #
 # Required (from caller scope):
 #   _amp_instance          — instance name (e.g. 'ADS01', 'Minecraft01')
 #   _restore_archive_map   — dict: instance → archive path on controller
+#   _amp_running_before    — instances running before the restore (tasks/restore/amp_running_instances.yaml)
 #   amp_home               — AMP user home dir (e.g. /home/amp)
 #   amp_user               — AMP unix user (e.g. amp)
 #   _amp_restore_results   — list to append results to (caller initializes to [])
-# Notification: caller (caller's always: block sends notification based on results list)
+# Each result: {instance, archive, failed, reason, was_running, pre_restore} (pre_restore = path of the kept copy,
+# '' when the instance had no data before). Failures are recorded, not re-raised: the caller checks the list.
 
 - name: Set restore paths for {{ _amp_instance }}
   ansible.builtin.set_fact:
     _amp_restore_archive: "{{ _restore_archive_map[_amp_instance] }}"
     _amp_restore_tmp: "/tmp/restore_amp_{{ _amp_instance }}"
-
-- name: Check if AMP instance is running before restore — {{ _amp_instance }}
-  become: true
-  ansible.builtin.shell: |
-    sudo -u {{ amp_user }} ampinstmgr list 2>/dev/null \
-      | awk -v inst="{{ _amp_instance }}" '$0 ~ inst {found=1} found && /Running/{print; exit}' \
-      | grep -q "Yes"
-  args:
-    executable: /bin/bash
-  register: _amp_was_running_check
-  changed_when: false
-  failed_when: false  # pre-flight probe — optional state check; downstream handles missing case
-
-- name: Record pre-restore running state for {{ _amp_instance }}
-  ansible.builtin.set_fact:
-    _amp_was_running: "{{ _amp_was_running_check.rc == 0 }}"
+    _amp_instance_dir: "{{ amp_home }}/.ampdata/instances/{{ _amp_instance }}"
+    _amp_pre_restore: >-
+      {{ amp_home }}/.ampdata/.pre-restore/{{ _amp_instance }}.pre-restore-{{ now().strftime('%Y%m%d%H%M%S') }}
+    _amp_was_running: "{{ _amp_instance in (_amp_running_before | default([])) }}"
+    _amp_moved_aside: false
+    _amp_fail_reason: ""
 
 - block:
-    - name: Stop AMP instance {{ _amp_instance }}
-      become: true
-      ansible.builtin.shell: sudo -u {{ amp_user }} ampinstmgr StopInstance {{ _amp_instance }}
-      args:
-        executable: /bin/bash
-      changed_when: true
-      when: _amp_was_running
-
-    - name: Wait for AMP instance to fully stop — {{ _amp_instance }}
-      become: true
-      ansible.builtin.shell: |
-        sudo -u {{ amp_user }} ampinstmgr list 2>/dev/null \
-          | awk -v inst="{{ _amp_instance }}" '$0 ~ inst {found=1} found && /Running/{print; exit}' \
-          | grep -q "No"
-      args:
-        executable: /bin/bash
-      register: _amp_stop_status
-      until: _amp_stop_status.rc == 0
-      retries: 30
-      delay: 5
-      changed_when: false
-      when: _amp_was_running
-
     - name: Create temp restore staging dir for {{ _amp_instance }}
       become: true
       ansible.builtin.file:
@@ -76,11 +51,69 @@
         rsync_opts:
           - "--timeout={{ rsync_timeout_amp }}"
 
-    - name: Remove existing instance data for {{ _amp_instance }}
+    # tar -t reads the whole archive, so a truncated or corrupt one fails here; the first entry must be the
+    # instance dir, or the extract would land somewhere else and the instance would be left empty.
+    - name: Test the archive before touching the instance — {{ _amp_instance }}
+      become: true
+      ansible.builtin.shell: |
+        set -o pipefail
+        {{ _gz_detect }}
+        a="{{ _amp_restore_tmp }}/{{ _amp_restore_archive | basename }}"
+        tar -I "$_gz" -tf "$a" > "{{ _amp_restore_tmp }}/listing" || { echo "archive does not list cleanly (corrupt or truncated)" >&2; exit 1; }
+        first=$(head -1 "{{ _amp_restore_tmp }}/listing"); first=${first#./}; top=${first%%/*}
+        [ "$top" = "{{ _amp_instance }}" ] || { echo "archive top-level entry is [$top], expected [{{ _amp_instance }}]" >&2; exit 1; }
+      args:
+        executable: /bin/bash
+      changed_when: false
+      check_mode: false
+
+    - name: Stop AMP instance {{ _amp_instance }}
+      become: true
+      ansible.builtin.shell: sudo -u {{ amp_user }} ampinstmgr StopInstance {{ _amp_instance }}
+      args:
+        executable: /bin/bash
+      changed_when: true
+      when: _amp_was_running | bool
+
+    - name: Wait for AMP instance to fully stop — {{ _amp_instance }}
+      become: true
+      ansible.builtin.shell: |
+        set -o pipefail
+        sudo -u {{ amp_user }} ampinstmgr list 2>/dev/null \
+          | awk -v inst="{{ _amp_instance }}" '$0 ~ inst {found=1} found && /Running/{print; exit}' \
+          | grep -q "No"
+      args:
+        executable: /bin/bash
+      register: _amp_stop_status
+      until: _amp_stop_status.rc == 0
+      retries: "{{ amp_restore_stop_retries | default(30) }}"
+      delay: "{{ amp_restore_stop_delay | default(5) }}"
+      changed_when: false
+      when: _amp_was_running | bool
+
+    - name: Check for existing instance data — {{ _amp_instance }}
+      ansible.builtin.stat:
+        path: "{{ _amp_instance_dir }}"
+      register: _amp_existing_dir
+
+    - name: Create the pre-restore dir
       become: true
       ansible.builtin.file:
-        path: "{{ amp_home }}/.ampdata/instances/{{ _amp_instance }}"
-        state: absent
+        path: "{{ amp_home }}/.ampdata/.pre-restore"
+        state: directory
+        mode: "0750"
+      when: _amp_existing_dir.stat.exists
+
+    - name: Move the current instance data aside (kept until the instance runs) — {{ _amp_instance }}
+      become: true
+      ansible.builtin.command:
+        argv: [mv, "{{ _amp_instance_dir }}", "{{ _amp_pre_restore }}"]
+      changed_when: true
+      when: _amp_existing_dir.stat.exists
+
+    - name: Remember that the data was moved aside — {{ _amp_instance }}
+      ansible.builtin.set_fact:
+        _amp_moved_aside: "{{ _amp_existing_dir.stat.exists }}"
 
     - name: Extract archive for {{ _amp_instance }}
       become: true
@@ -88,6 +121,7 @@
         {{ _gz_detect }}
         tar -I "$_gz" -xf "{{ _amp_restore_tmp }}/{{ _amp_restore_archive | basename }}" \
             -C "{{ amp_home }}/.ampdata/instances"
+        test -d "{{ _amp_instance_dir }}"
       args:
         executable: /bin/bash
       changed_when: true
@@ -97,15 +131,40 @@
         _amp_restore_results: >-
           {{ _amp_restore_results + [{'instance': _amp_instance,
              'archive': _amp_restore_archive | basename,
-             'failed': false}] }}
+             'failed': false, 'reason': '',
+             'was_running': _amp_was_running | bool,
+             'pre_restore': _amp_pre_restore if _amp_moved_aside | bool else ''}] }}
 
   rescue:
+    - name: Keep the failure reason — {{ _amp_instance }}
+      ansible.builtin.set_fact:
+        _amp_fail_reason: >-
+          {{ (ansible_failed_result.stderr | default('') | trim)
+             or (ansible_failed_result.msg | default('restore step failed')) }}
+
+    # Only if the data was moved aside: drop whatever the extract left and put the original back.
+    - name: Remove the partial extract — {{ _amp_instance }}
+      become: true
+      ansible.builtin.file:
+        path: "{{ _amp_instance_dir }}"
+        state: absent
+      when: _amp_moved_aside | bool
+
+    - name: Move the original instance data back — {{ _amp_instance }}
+      become: true
+      ansible.builtin.command:
+        argv: [mv, "{{ _amp_pre_restore }}", "{{ _amp_instance_dir }}"]
+      changed_when: true
+      when: _amp_moved_aside | bool
+
     - name: Record failure for {{ _amp_instance }}
       ansible.builtin.set_fact:
         _amp_restore_results: >-
           {{ _amp_restore_results + [{'instance': _amp_instance,
              'archive': _amp_restore_archive | basename,
-             'failed': true}] }}
+             'failed': true, 'reason': _amp_fail_reason | truncate(300),
+             'was_running': _amp_was_running | bool,
+             'pre_restore': ''}] }}
 
   always:
     - name: Delete temp restore staging dir for {{ _amp_instance }}

@@ -13,7 +13,9 @@
 #   EXTRA    live but not in the registry — i.e. created outside IaC ("bypassed"). Reported; never deleted unless --prune
 #
 # Schedules are managed the same way: a template's `schedule: [{cron, name}]` in the registry is the ONLY set of
-# schedules it should have (SCHED+ missing, SCHED~ wrong name/active state, SCHED-EXTRA not in the registry). A schedule
+# schedules it should have (SCHED+ missing, SCHED~ wrong cron/name/active state, SCHED-EXTRA not in the registry). A
+# changed cron or name is updated IN PLACE (live schedules pair with registry ones on cron, then name, then position),
+# so a registry change never leaves the old schedule behind for a prune run to clean up. A schedule
 # the registry marks `active: false` (with `paused_reason`) is a deliberate pause: kept inactive by --apply and reported
 # as PAUSED (JSON details.schedules_paused), which is not drift.
 #
@@ -205,7 +207,13 @@ def plan_schedules(desired, live_schedules, template_ids):
 
     A registry schedule with `active: false` (and its required `paused_reason`) is a deliberate pause: wanted inactive.
     When live matches, it is listed under "paused" (informational, not drift); a live schedule that is active although
-    the registry pauses it is an update to inactive, and vice versa."""
+    the registry pauses it is an update to inactive, and vice versa.
+
+    Matching, per template: registry schedules pair with live ones on an exact cron first; the leftovers then pair
+    by name, then by position. A pair whose cron or name differs is an UPDATE IN PLACE (diff["cron"] / diff["name"]),
+    so changing a schedule in the registry rewrites the live one instead of creating a second schedule next to the
+    old one (which then needed a prune run). Only unpaired registry schedules are creates and only unpaired live
+    ones are extras (deleted under --prune, within the schedule floor)."""
     by_tid = {}
     for sch in live_schedules:
         by_tid.setdefault(sch["template_id"], []).append(sch)
@@ -213,15 +221,34 @@ def plan_schedules(desired, live_schedules, template_ids):
     for d in desired:
         want = d.get("schedule") or []
         tid = template_ids.get(d["name"])
-        live = by_tid.get(tid, []) if tid else []
-        for w in want:
-            want_active = w.get("active", True) is not False
-            match = next((x for x in live if x["cron_format"] == w["cron"]), None)
-            if match is None:
+        live = list(by_tid.get(tid, []) if tid else [])
+        pairs, free_want, free_live = [], [], list(live)
+        for w in want:  # 1. exact cron
+            m = next((x for x in free_live if x["cron_format"] == w["cron"]), None)
+            if m is None:
+                free_want.append(w)
+            else:
+                free_live.remove(m)
+                pairs.append((w, m))
+        still_want = []
+        for w in free_want:  # 2. same name
+            m = next((x for x in free_live if w.get("name") and x.get("name") == w["name"]), None)
+            if m is None:
+                still_want.append(w)
+            else:
+                free_live.remove(m)
+                pairs.append((w, m))
+        for w in still_want:  # 3. by position
+            if free_live:
+                pairs.append((w, free_live.pop(0)))
+            else:
                 creates.append({"template": d["name"], "cron": w["cron"], "name": w.get("name") or w["cron"],
-                                "active": want_active})
-                continue
+                                "active": w.get("active", True) is not False})
+        for w, match in pairs:
+            want_active = w.get("active", True) is not False
             diff = {}
+            if match["cron_format"] != w["cron"]:
+                diff["cron"] = (match["cron_format"], w["cron"])
             if w.get("name") and match.get("name") != w["name"]:
                 diff["name"] = (match.get("name"), w["name"])
             if bool(match.get("active")) != want_active:
@@ -231,9 +258,7 @@ def plan_schedules(desired, live_schedules, template_ids):
                                 "active": want_active})
             elif not want_active:
                 paused.append({"template": d["name"], "cron": w["cron"], "reason": w.get("paused_reason", "")})
-        wanted_crons = {w["cron"] for w in want}
-        extras += [{"id": x["id"], "template": d["name"], "cron": x["cron_format"]} for x in live
-                   if x["cron_format"] not in wanted_crons]
+        extras += [{"id": x["id"], "template": d["name"], "cron": x["cron_format"]} for x in free_live]
     # schedules of templates that are not in the registry at all disappear with the extra template (reported there)
     return {"creates": creates, "updates": updates, "extras": extras, "paused": paused}
 
@@ -432,7 +457,8 @@ def main():
                     result["errors"].append(f"schedule {c['template']} @ {c['cron']}: HTTP {st} {res}")
             for u in sp["updates"]:
                 body = dict(u["live"])
-                body.update({"name": u["diff"].get("name", (None, u["live"].get("name")))[1], "active": u["active"]})
+                body.update({"name": u["diff"].get("name", (None, u["live"].get("name")))[1], "active": u["active"],
+                             "cron_format": u["cron"]})
                 st, res = api.call("PUT", f"/schedules/{u['id']}", body)
                 if st not in (200, 204):
                     result["errors"].append(f"schedule update {u['template']} @ {u['cron']}: HTTP {st} {res}")

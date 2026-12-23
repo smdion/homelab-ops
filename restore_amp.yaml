@@ -2,7 +2,10 @@
 # Category: Restore
 # Schedule: none
 # Restore AMP game server instance(s) from backup.
-# Stops instance(s), removes existing data, extracts archive, restarts.
+# Per instance: tests the archive first (nothing is touched if it is corrupt), stops the instance, moves its data
+# to a pre-restore copy, extracts. Then starts only the instances that were running before plus the restored ones,
+# and keeps each pre-restore copy until its instance runs and the AMP panel port answers; otherwise it puts the copy
+# back. (Plan B1: LR-S17, LR-S20b; tasks/restore/restore_single_amp_instance.yaml, amp_restore_finish.yaml.)
 #
 # Required extra vars:
 #   restore_target      — inventory_hostname of the AMP host
@@ -106,6 +109,9 @@
         _amp_restore_results: []
         _restore_failed: false
 
+    - name: Record which instances are running before the restore
+      ansible.builtin.include_tasks: tasks/restore/amp_running_instances.yaml
+
     - name: Restore AMP instance
       ansible.builtin.include_tasks: tasks/restore/restore_single_amp_instance.yaml
       loop: "{{ _restore_instances }}"
@@ -113,40 +119,8 @@
         loop_var: _amp_instance
         label: "{{ item }}"
 
-    - name: Upgrade all AMP instances to current version
-      become: true
-      ansible.builtin.shell: sudo su -l {{ amp_user }} -c 'ampinstmgr upgradeall'
-      args:
-        executable: /bin/bash
-      async: 300
-      poll: 10
-      changed_when: true
-
-    - name: Kill stale AMP tmux sessions before restart
-      become: true
-      ansible.builtin.shell: sudo su -l {{ amp_user }} -c 'tmux kill-server' || true
-      args:
-        executable: /bin/bash
-      changed_when: false
-      failed_when: false  # best-effort — stale tmux sessions may not exist
-
-    - name: Start all AMP instances after restore
-      become: true
-      ansible.builtin.shell: sudo su -l {{ amp_user }} -c 'ampinstmgr startall'
-      args:
-        executable: /bin/bash
-      async: 300
-      poll: 10
-      changed_when: true
-      failed_when: false  # best-effort — AMP restart after restore; notification covers status
-
-    - name: Wait for AMP web panel
-      ansible.builtin.wait_for:
-        port: "{{ amp_web_port }}"
-        host: 0.0.0.0
-        timeout: 120
-        state: started
-      failed_when: false  # best-effort — AMP web panel may take longer than timeout
+    - name: Start, verify, and clean up or roll back
+      ansible.builtin.include_tasks: tasks/restore/amp_restore_finish.yaml
 
     - name: Set failed flag from restore results
       ansible.builtin.set_fact:
@@ -157,7 +131,9 @@
         _amp_restore_discord_fields: >-
           {{ (_amp_restore_discord_fields | default([])) +
              [{'name': ('❌ ' if item.failed else '✅ ') + item.instance,
-               'value': 'FAILED' if item.failed else (item.archive | basename | regex_replace('^.*_(\\d{4}-\\d{2}-\\d{2})\\.tar\\.gz$', '\\1')),
+               'value': ('FAILED: ' ~ (item.reason | default('see Semaphore log', true)) | truncate(200))
+                        if item.failed
+                        else (item.archive | basename | regex_replace('^.*_(\\d{4}-\\d{2}-\\d{2})\\.tar\\.gz$', '\\1')),
                'inline': true}] }}
       loop: "{{ _amp_restore_results }}"
 

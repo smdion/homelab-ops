@@ -2,7 +2,9 @@
 # Category: Restore
 # Schedule: none
 # Restore a single app (stack appdata + databases) to a production host.
-# Stops the stack, restores each DB, restores appdata inplace, restarts, verifies health.
+# Stops the stack, restores each DB, restores the app's own appdata paths in place (its homelab.backup.paths labels,
+# not the rest of the stack: plan B1, LR-S18), restarts, verifies health.
+# -e restore_whole_stack=yes extracts the whole stack archive instead (rewinds the sibling apps too).
 # DB-only apps (app_definitions appdata_dir: none, e.g. the dev-stack Ledgr apps) restore only their databases, on
 # their db_host, and stop/start only their own containers: the rest of the stack is never stopped or extracted.
 #
@@ -10,6 +12,9 @@
 #   restore_app    — key in app_definitions dict (e.g., 'authentik', 'seerr')
 #   restore_target — inventory_hostname of the production host to restore on
 #   confirm=yes    — required safety gate (intentional: prevents accidental production runs)
+#
+# Optional extra vars:
+#   restore_whole_stack=yes — extract the whole stack archive (every app of the stack), not just this app's paths
 #
 # Semaphore templates:
 #   Restore — App [Production]  (Maintenance view) — pass restore_app, restore_target, confirm=yes
@@ -240,12 +245,43 @@
             - hostvars['localhost']._app_cfg.db_names | default([]) | length > 0
             - not ansible_check_mode
 
+        # Plan B1, LR-S18: extract only this app's own paths, not the whole stack archive, which used to rewind every
+        # sibling app of the stack to the backup too. The paths are the homelab.backup.paths labels of the app's
+        # containers (the same labels the stack backup archives); an app without them falls back to
+        # <docker_appsdir>/<appdata_dir or app key>. -e restore_whole_stack=yes restores the whole stack, as before.
+        - name: Discover the app's backup paths from its container labels — {{ restore_app }}
+          become: true
+          ansible.builtin.shell: |
+            ids=$(docker ps -a -q --filter "label=homelab.restore.app={{ restore_app }}" \
+              --filter "label=homelab.backup.paths")
+            [ -z "$ids" ] && exit 0
+            echo "$ids" | xargs docker inspect \
+              --format '{% raw %}{{index .Config.Labels "homelab.backup.paths"}}{% endraw %}' \
+              | tr ',' '\n' | sed '/^$/d' | sort -u
+          register: _app_backup_paths_raw
+          changed_when: false
+          check_mode: false
+          when:
+            - not _app_db_only
+            - restore_whole_stack | default('no') != 'yes'
+
+        - name: Set the app paths to restore — {{ restore_app }}
+          ansible.builtin.set_fact:
+            _app_extract_paths: >-
+              {{ (_app_backup_paths_raw.stdout_lines | default([]) | reject('equalto', '') | list)
+                 or [docker_appsdir ~ '/' ~ (hostvars['localhost']._app_cfg.appdata_dir | default(restore_app))] }}
+          when:
+            - not _app_db_only
+            - restore_whole_stack | default('no') != 'yes'
+
         - name: Restore appdata
           ansible.builtin.include_tasks: tasks/restore/restore_appdata.yaml
           vars:
             backup_tmp_dir: "{{ _app_restore_tmp }}"
             _restore_archive_path: "{{ hostvars['localhost']._stack_archive_path }}"
             _restore_app_name: "{{ restore_app }}"
+            _restore_extract_paths: >-
+              {{ [] if restore_whole_stack | default('no') == 'yes' else _app_extract_paths | default([]) }}
           when: not _app_db_only
 
         - name: Start stack — {{ hostvars['localhost']._app_cfg.stack }}
