@@ -151,6 +151,31 @@
         - not ansible_check_mode
         - _db_rsync_result is failed
 
+    # Roles first (tasks/db/db_restore_pg_roles.yaml): idempotent, so the second app on the same server is a no-op
+    - name: Copy the PostgreSQL roles file to test VM staging — {{ _test_app }}
+      ansible.builtin.copy:
+        src: "{{ _db_pg_roles_map[db_container_name] }}"
+        dest: "/tmp/restore_{{ _test_app }}/{{ _db_pg_roles_map[db_container_name] | basename }}"
+        mode: "0600"
+      become: true
+      when:
+        - _cur_db_names | default([]) | length > 0
+        - is_postgres | default(false) | bool
+        - db_container_name | default('') in (_db_pg_roles_map | default({}))
+        - not ansible_check_mode
+
+    - name: Restore PostgreSQL roles on test VM — {{ _test_app }}
+      ansible.builtin.include_tasks: tasks/db/db_restore_pg_roles.yaml
+      vars:
+        _db_container: "{{ db_container_name }}"
+        _db_username: "{{ db_username }}"
+        _db_source_file: "/tmp/restore_{{ _test_app }}/{{ _db_pg_roles_map[db_container_name] | basename }}"
+      when:
+        - _cur_db_names | default([]) | length > 0
+        - is_postgres | default(false) | bool
+        - db_container_name | default('') in (_db_pg_roles_map | default({}))
+        - not ansible_check_mode
+
     - name: Restore DB on test VM — {{ _db_name_item }}
       ansible.builtin.include_tasks: tasks/db/db_restore.yaml
       loop: "{{ _cur_db_names | default([]) }}"

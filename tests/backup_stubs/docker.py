@@ -8,6 +8,8 @@ Plays the database containers the backup / restore tasks talk to and logs every 
   READY_FAIL        container name whose pg_isready / mysqladmin ping fails
   RESTORE_FAIL      1: psql -f / the mysql import reports an SQL error and exits non-zero
   DOCKER_EXEC_FAIL  container name for which every `docker exec` fails
+  PG_ROLES_JSON     the JSON the roles query (db_dump_pg_roles.yaml) prints (default [])
+  ROLES_FAIL        1: the roles query fails
 """
 
 import json
@@ -104,6 +106,12 @@ def main(argv):
                 sys.stderr.write('psql:/tmp/x.sql:42: ERROR:  relation "missing" does not exist\n')
                 return 3
             print('SET\nCREATE TABLE\nALTER TABLE\nCOMMIT')
+            return 0
+        if '-c' in cmd and 'pg_authid' in cmd[cmd.index('-c') + 1]:     # db_dump_pg_roles.yaml role query
+            if os.environ.get('ROLES_FAIL'):
+                sys.stderr.write('psql: error: permission denied for table pg_authid\n')
+                return 1
+            print(os.environ.get('PG_ROLES_JSON', '[]'))
             return 0
         if '-tAc' in cmd:
             print('1')

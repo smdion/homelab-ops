@@ -139,6 +139,30 @@
     - hostvars['localhost']._db_archive_map | default({}) | length > 0
     - _db_rsync_result is failed
 
+# Roles first, per PostgreSQL server (tasks/db/db_restore_pg_roles.yaml): the dumps carry none, so a database owned
+# by its own role (zipline) fails on this fresh server without them. Idempotent; never touches the superuser.
+- name: Copy PostgreSQL roles files to staging
+  ansible.builtin.copy:
+    src: "{{ item.value }}"
+    dest: "/tmp/db_restore_staging/{{ item.value | basename }}"
+    mode: "0600"
+  become: true
+  loop: "{{ hostvars['localhost']._db_pg_roles_map | default({}) | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+
+- name: Restore PostgreSQL roles — primary
+  ansible.builtin.include_tasks: tasks/db/db_restore_pg_roles.yaml
+  vars:
+    _db_container: "{{ hostvars['localhost']._db_postgres_container }}"
+    _db_username: "{{ hostvars['localhost']._db_postgres_username }}"
+    _db_source_file: >-
+      /tmp/db_restore_staging/{{ hostvars['localhost']._db_pg_roles_map[hostvars['localhost']._db_postgres_container]
+                                 | basename }}
+  when:
+    - hostvars['localhost']._db_postgres_names | default([]) | length > 0
+    - hostvars['localhost']._db_postgres_container | default('') in (hostvars['localhost']._db_pg_roles_map | default({}))
+
 - name: Restore postgres database — {{ _db_item }}
   ansible.builtin.include_tasks: tasks/db/db_restore.yaml
   loop: "{{ hostvars['localhost']._db_postgres_names | default([]) }}"
@@ -168,6 +192,18 @@
     _db_is_postgres: false
     _db_is_mariadb: true
   when: hostvars['localhost']._db_mariadb_names | default([]) | length > 0
+
+- name: Restore PostgreSQL roles — secondary
+  ansible.builtin.include_tasks: tasks/db/db_restore_pg_roles.yaml
+  vars:
+    _db_container: "{{ hostvars['localhost']._db_secondary_postgres_container }}"
+    _db_username: "{{ hostvars['localhost']._db_secondary_postgres_username }}"
+    _db_source_file: >-
+      /tmp/db_restore_staging/{{ hostvars['localhost']._db_pg_roles_map[hostvars['localhost']._db_secondary_postgres_container]
+                                 | basename }}
+  when:
+    - hostvars['localhost']._db_secondary_postgres_names | default([]) | length > 0
+    - hostvars['localhost']._db_secondary_postgres_container | default('') in (hostvars['localhost']._db_pg_roles_map | default({}))
 
 - name: Restore secondary postgres database — {{ _db_item }}
   ansible.builtin.include_tasks: tasks/db/db_restore.yaml

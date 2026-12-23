@@ -21,14 +21,19 @@
 #   discover_db_dir      - directory holding backup_<db>_*.<ext> (default backup_base_dir + /databases)
 #   discover_db_exts     - dump extensions to accept (default [sql, sql.gz])
 #   restore_date         - YYYY-MM-DD: only archives of that date (default: newest)
-#   allow_missing        - comma-separated stack / database names that may have no archive (default none)
+#   discover_pg_roles_containers - PostgreSQL containers whose roles file (pg_roles_<container>_<date>.sql.gz, from
+#                          tasks/db/db_dump_pg_roles.yaml) is needed; the PostgreSQL entries of the database scope are
+#                          added. A database owned by its own role (zipline) does not restore without it.
+#   allow_missing        - comma-separated stack / database names that may have no archive (default none); a roles
+#                          file is named pg_roles_<container> here
 #   skip_dbs             - comma-separated database names left out of the database scope
 #
 # Sets:
 #   _archive_files  - picked stack archives, in discover_stacks order (the name the callers already use)
 #   _da_stack_map   - {stack: archive path}
 #   _da_db_map      - {database: dump path}
-#   _da_db_scope    - [{config, container, username, names}] for each in-scope discover_db_configs entry
+#   _da_db_scope    - [{config, container, username, names, is_postgres}] for each in-scope discover_db_configs entry
+#   _da_pg_roles_map - {postgres container: roles file path}
 #   _da_summary     - the one-line report
 
 - name: Initialize archive discovery
@@ -74,15 +79,42 @@
   become: false
   check_mode: false
 
+# A caller may build discover_pg_roles_containers with a multi-line template, which can arrive as the text of a list
+- name: Collect the PostgreSQL roles files to discover
+  ansible.builtin.set_fact:
+    _da_pg_roles_names: >-
+      {{ (((_da_pg_in | from_yaml) if _da_pg_in is string else _da_pg_in) | default([], true)
+          + (_da_db_scope | selectattr('is_postgres', 'defined') | selectattr('is_postgres')
+             | map(attribute='container') | list))
+         | select | unique | map('regex_replace', '^', 'pg_roles_') | list }}
+  vars:
+    _da_pg_in: "{{ discover_pg_roles_containers | default([]) }}"
+
+- name: Find PostgreSQL roles files (controller)
+  ansible.builtin.find:
+    paths: "{{ discover_db_dir | default(backup_base_dir ~ '/databases') }}"
+    patterns: "{{ [item ~ '_' ~ (_da_date ~ '*' if _da_date else '*') ~ '.sql.gz'] }}"
+    file_type: file
+  loop: "{{ _da_pg_roles_names }}"
+  register: _da_roles_found
+  delegate_to: localhost
+  become: false
+  check_mode: false
+
 - name: Pick the newest archive per stack and per database
   ansible.builtin.set_fact:
     _da_stack_pick: "{{ _da_stack_found.results | default([]) | archive_pick(allow_missing | default('')) }}"
     _da_db_pick: "{{ _da_db_found.results | default([]) | archive_pick(allow_missing | default('')) }}"
+    _da_roles_pick: "{{ _da_roles_found.results | default([]) | archive_pick(allow_missing | default('')) }}"
 
 - name: Record the discovered archives
   ansible.builtin.set_fact:
     _da_stack_map: "{{ _da_stack_pick.picked }}"
     _da_db_map: "{{ _da_db_pick.picked }}"
+    _da_pg_roles_map: >-
+      {{ dict(_da_roles_pick.picked | dict2items
+              | map(attribute='key') | map('regex_replace', '^pg_roles_', '') | list
+              | zip(_da_roles_pick.picked | dict2items | map(attribute='value') | list)) }}
     _archive_files: >-
       {{ discover_stacks | default([]) | select('in', _da_stack_pick.picked) | map('extract', _da_stack_pick.picked) | list }}
     _da_summary: >-
@@ -90,6 +122,10 @@
       {%- if _da_stack_pick.allowed -%}{%- set s = s ~ ' (allowed missing: ' ~ _da_stack_pick.allowed | join(', ') ~ ')' -%}{%- endif -%}
       {%- set s = s ~ (', DBs %d/%d' | format(_da_db_pick.picked | length, _da_db_names | length)) -%}
       {%- if _da_db_pick.allowed -%}{%- set s = s ~ ' (allowed missing: ' ~ _da_db_pick.allowed | join(', ') ~ ')' -%}{%- endif -%}
+      {%- if _da_pg_roles_names -%}
+      {%- set s = s ~ (', roles %d/%d' | format(_da_roles_pick.picked | length, _da_pg_roles_names | length)) -%}
+      {%- if _da_roles_pick.allowed -%}{%- set s = s ~ ' (allowed missing: ' ~ _da_roles_pick.allowed | join(', ') ~ ')' -%}{%- endif -%}
+      {%- endif -%}
       {%- if _da_date -%}{%- set s = s ~ ' (date ' ~ _da_date ~ ')' -%}{%- endif -%}
       {{ s }}
 
@@ -99,6 +135,7 @@
       {%- set lines = [_da_summary] -%}
       {%- for k, v in _da_stack_pick.picked.items() -%}{%- set _ = lines.append('stack ' ~ k ~ ': ' ~ (v | basename)) -%}{%- endfor -%}
       {%- for k, v in _da_db_pick.picked.items() -%}{%- set _ = lines.append('db ' ~ k ~ ': ' ~ (v | basename)) -%}{%- endfor -%}
+      {%- for k, v in _da_roles_pick.picked.items() -%}{%- set _ = lines.append('roles ' ~ k ~ ': ' ~ (v | basename)) -%}{%- endfor -%}
       {{ lines }}
 
 - name: Fail on a stack or database without an archive
@@ -106,11 +143,16 @@
     that:
       - _da_stack_pick.missing | length == 0
       - _da_db_pick.missing | length == 0
+      - _da_roles_pick.missing | length == 0
     fail_msg: >-
       No backup archive for
       {{ ((['stack ' ~ (_da_stack_pick.missing | join(', '))] if _da_stack_pick.missing else [])
-          + (['database ' ~ (_da_db_pick.missing | join(', '))] if _da_db_pick.missing else [])) | join('; ') }}
+          + (['database ' ~ (_da_db_pick.missing | join(', '))] if _da_db_pick.missing else [])
+          + (['roles file ' ~ (_da_roles_pick.missing | join(', '))] if _da_roles_pick.missing else [])) | join('; ') }}
       {{- ' dated ' ~ _da_date if _da_date else '' }}
       under {{ discover_stack_root | default(backup_base_dir) }}. ({{ _da_summary }})
-      To go on without them, pass -e allow_missing={{ (_da_stack_pick.missing + _da_db_pick.missing) | join(',') }}.
+      {{- ' A roles file exists only for backups taken after 2026-12-23 (tasks/db/db_dump_pg_roles.yaml); without it a
+      database owned by its own role (zipline) fails to restore onto a fresh server.' if _da_roles_pick.missing else '' }}
+      To go on without them, pass -e allow_missing={{ (_da_stack_pick.missing + _da_db_pick.missing
+                                                         + _da_roles_pick.missing) | join(',') }}.
     quiet: true
