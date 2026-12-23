@@ -139,11 +139,13 @@
           cp /boot/config/ssh/ansible_sudoers /etc/sudoers.d/ansible
           chmod 440 /etc/sudoers.d/ansible
 
+    # Every sshd_config edit below is validated with sshd -t before it replaces the file (plan B4, LR-S9).
     - name: Ensure AllowUsers includes ansible in live sshd_config
       ansible.builtin.lineinfile:
         path: /etc/ssh/sshd_config
         regexp: '^AllowUsers'
         line: 'AllowUsers root ansible'
+        validate: "{{ sshd_bin | default('/usr/sbin/sshd') }} -t -f %s"
 
     - name: Persist AllowUsers in boot sshd_config
       ansible.builtin.lineinfile:  # noqa: risky-file-permissions unRAID /boot is FAT; permissions come from the mount, not chmod
@@ -151,6 +153,7 @@
         regexp: '^AllowUsers'
         line: 'AllowUsers root ansible'
         create: true
+        validate: "{{ sshd_bin | default('/usr/sbin/sshd') }} -t -f %s"
 
     - name: Harden SSH in live sshd_config
       ansible.builtin.lineinfile:
@@ -158,6 +161,7 @@
         regexp: "{{ item.regexp }}"
         line: "{{ item.line }}"
         state: present
+        validate: "{{ sshd_bin | default('/usr/sbin/sshd') }} -t -f %s"
       loop:
         - { regexp: '^#?PermitRootLogin', line: 'PermitRootLogin prohibit-password' }
         - { regexp: '^#?PasswordAuthentication', line: 'PasswordAuthentication no' }
@@ -172,14 +176,21 @@
         line: "{{ item.line }}"
         create: true
         state: present
+        validate: "{{ sshd_bin | default('/usr/sbin/sshd') }} -t -f %s"
       loop:
         - { regexp: '^#?PermitRootLogin', line: 'PermitRootLogin prohibit-password' }
         - { regexp: '^#?PasswordAuthentication', line: 'PasswordAuthentication no' }
         # Required for Apache Guacamole — see comment in standard hosts section.
         - { regexp: '^#?PubkeyAcceptedAlgorithms', line: 'PubkeyAcceptedAlgorithms +ssh-rsa' }
 
-    - name: Reload sshd
+    - name: Reload sshd (one host at a time)
       ansible.builtin.shell: kill -HUP $(cat /var/run/sshd.pid)
+      throttle: 1
+
+    - name: Wait for SSH after the sshd reload
+      ansible.builtin.wait_for_connection:
+        delay: 2
+        timeout: 60
 
     - name: Validate unRAID setup — gather state
       ansible.builtin.stat:

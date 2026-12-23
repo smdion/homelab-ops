@@ -8,6 +8,8 @@
 # Optional:
 #   _ssh_service_name   — SSH service name (default: 'ssh' for Ubuntu Noble;
 #                         pass 'sshd' for PVE/PBS/Debian)
+#   sshd_bin            — the sshd used to validate edits (default /usr/sbin/sshd; tests point it at a stub)
+#   sshd_config_path    — the file hardened (default /etc/ssh/sshd_config; tests point it at a scratch copy)
 #
 # Also forwards this host's SSH auth log to CrowdSec's existing syslog listener
 # (same UDP:514 listener Authentik already uses, see crowdsec_definitions.yaml)
@@ -28,10 +30,13 @@
 
 - name: Harden SSH configuration
   ansible.builtin.lineinfile:
-    path: /etc/ssh/sshd_config
+    path: "{{ sshd_config_path | default('/etc/ssh/sshd_config') }}"
     regexp: "{{ item.regexp }}"
     line: "{{ item.line }}"
     state: present
+    # Validated (plan B4, LR-S9): each edit is checked with sshd -t against the edited copy before it replaces
+    # the live file, so a broken sshd_config never lands and sshd is never restarted onto it.
+    validate: "{{ sshd_bin | default('/usr/sbin/sshd') }} -t -f %s"
   loop:
     - { regexp: '^#?PermitRootLogin', line: 'PermitRootLogin prohibit-password' }
     - { regexp: '^#?PasswordAuthentication', line: 'PasswordAuthentication no' }
@@ -41,11 +46,20 @@
     - { regexp: '^#?PubkeyAcceptedAlgorithms', line: 'PubkeyAcceptedAlgorithms +ssh-rsa' }
   register: _ssh_config
 
-- name: "Restart {{ _ssh_service_name | default('ssh') }}"
+- name: "Restart SSH, one host at a time — {{ _ssh_service_name | default('ssh') }}"
   ansible.builtin.systemd:
     name: "{{ _ssh_service_name | default('ssh') }}"
     state: restarted
+  throttle: 1
   when: _ssh_config is changed  # noqa: no-handler must run right away, before the next task; a handler would defer it
+
+# The next task runs over SSH again: wait until the restarted sshd answers instead of failing on a refused
+# connection (plan B4).
+- name: "Wait for SSH after the restart — {{ _ssh_service_name | default('ssh') }}"
+  ansible.builtin.wait_for_connection:
+    delay: 2
+    timeout: 60
+  when: _ssh_config is changed  # noqa: no-handler must run right after the restart, before the next SSH task
 
 - name: Ensure rsyslog is installed
   ansible.builtin.package:
