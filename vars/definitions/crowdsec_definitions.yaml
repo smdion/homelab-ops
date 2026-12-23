@@ -92,5 +92,49 @@ crowdsec:
   # (home WAN etc.). Sensitive (reveals location) → vault.
   whitelist_ips: "{{ vault_crowdsec_whitelist_ips }}"
 
+  # ── Owner app traffic (owner decision 2026-12-23) ───────────────────────────
+  # The owner was banned by crowdsecurity/http-crawl-non_statics while using these apps from a
+  # network outside the whitelisted IPs (Actual sync, Ledgr tRPC, Guacamole sessions, the HA
+  # Android app, Plex). Rendered to parsers/s02-enrich/homelab-owner-apps.yaml
+  # (templates/crowdsec/owner-apps-whitelist.yaml.j2). Matching needs the host in the log line:
+  # SWAG writes crowdsec.log in the `crowdsec` log_format ($host first; deploy_crowdsec_configs).
+  #
+  # An event is exempt only when ALL of these hold, so scanners stay detected:
+  #   - verb GET or HEAD (the crawl scenario counts only these; brute-force POSTs never match);
+  #   - status in owner_app_ok_statuses: a successful, authorized response. Unauthenticated
+  #     clients get 401/403/404 or the forward-auth 302 on these apps, so they still count for
+  #     crawl, probing and every other scenario;
+  #   - host = <subdomain>.<vault_domain_ext>, and
+  #   - path starts with one of `paths` (`forward_auth: true` hosts need no path list: a success
+  #     there means the Authentik outpost accepted the session), or the user agent starts with
+  #     one of `user_agents`.
+  # Login endpoints (Guacamole /api/tokens, HA /auth/, Authentik itself) are deliberately absent.
+  # The subdomains are checked against the definitions by tests/test_crowdsec_owner_apps.py.
+  owner_app_ok_statuses: ["200", "204", "206", "101", "304"]
+  owner_app_traffic:
+    - app: actual_budget          # Actual Budget (forward auth)
+      subdomain: budget
+      forward_auth: true
+    - app: dev                    # Ledgr on dev (forward auth): /api/trpc, /_next/
+      subdomain: financial
+      forward_auth: true
+    - app: ledgr                  # Ledgr (own NextAuth login, no forward auth)
+      subdomain: ledgr
+      paths: ["/api/trpc", "/_next/"]
+    - app: homepage               # Homepage widgets
+      subdomain: dashboard
+      paths: ["/api/"]
+    - app: plex_host              # Plex clients (token-authorized; 401 without one)
+      subdomain: plex
+      paths: ["/video/", "/:/", "/photo/", "/library/", "/status/", "/media/", "/hubs/",
+              "/playQueues/", "/identity", "/transcode/"]
+    - app: guacamole              # Guacamole session traffic (not /api/tokens, the login)
+      subdomain: remote
+      paths: ["/websocket-tunnel", "/api/session", "/api/languages", "/api/patches"]
+    - app: homeassistant          # HA (401 on /api without a token); its Android/iOS app
+      subdomain: home
+      paths: ["/api/"]
+      user_agents: ["Home Assistant/"]
+
   # ── Discord alerting ────────────────────────────────────────────────────────
   discord_webhook: "{{ vault_docker_crowdsec_discord_webhook }}"

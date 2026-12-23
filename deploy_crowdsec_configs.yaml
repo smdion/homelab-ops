@@ -5,8 +5,9 @@
 # CrowdSec container (auth stack host) and the SWAG nginx bouncer.
 #
 # Renders: acquis.yaml, profiles.yaml, notifications/discord.yaml,
-# parsers/s02-enrich/mywhitelists.yaml, config.yaml.local (Postgres db_config
-# override), custom scenarios, and the swag crowdsec-nginx-bouncer.conf.
+# parsers/s02-enrich/mywhitelists.yaml, parsers/s02-enrich/homelab-owner-apps.yaml (the
+# owner app-traffic whitelist), config.yaml.local (Postgres db_config override), custom
+# scenarios, the swag crowdsec-nginx-bouncer.conf, and the crowdsec log_format in nginx.conf.
 # Removes stale config left over from old topology (dead VictoriaMetrics
 # notifier, unused MariaDB alt-configs).
 # Every file it writes or removes is saved first; nginx reloads and CrowdSec / the firewall bouncer restart only
@@ -66,6 +67,7 @@
     # Every path on the auth-stack host this play writes or removes (the templates, scenarios, stale files below)
     _cs_backup_paths: >-
       {{ (['acquis.yaml', 'profiles.yaml', 'notifications/discord.yaml', 'parsers/s02-enrich/mywhitelists.yaml',
+           'parsers/s02-enrich/homelab-owner-apps.yaml',
            'config.yaml.local', 'scenarios/http-wp-files.yaml', 'scenarios/http-wp-message.yaml']
           + _cs_stale_files) | map('regex_replace', '^', _cs_dir ~ '/') | list
          + [_swag_bouncer_conf, _swag_nginx_conf] }}
@@ -168,6 +170,7 @@
             - { src: profiles.yaml.j2, dest: profiles.yaml }
             - { src: discord.yaml.j2, dest: notifications/discord.yaml, mode: "0600" }
             - { src: mywhitelists.yaml.j2, dest: parsers/s02-enrich/mywhitelists.yaml }
+            - { src: owner-apps-whitelist.yaml.j2, dest: parsers/s02-enrich/homelab-owner-apps.yaml }
             - { src: config.yaml.local.j2, dest: config.yaml.local, mode: "0600" }
           loop_control:
             label: "{{ item.dest }}"
@@ -240,14 +243,36 @@
             ansible_connection: ssh
             ansible_user: "{{ vm_user }}"
 
-        # SWAG feeds CrowdSec via file acquisition of a dedicated combined-format log.
-        # Anchored on the always-present default access.log line, so it self-heals even if
-        # SWAG resets nginx.conf to its sample. Idempotent.
-        - name: SWAG nginx.conf — ensure dedicated CrowdSec file access_log exists
+        # SWAG feeds CrowdSec via file acquisition of a dedicated log in the `crowdsec` format:
+        # nginx combined with $host first, which crowdsecurity/nginx-logs parses into
+        # evt.Meta.target_fqdn (the owner-app whitelist matches on it, owner decision 2026-12-23).
+        # The log_format line must come before the access_log that uses it. Both are anchored on
+        # the always-present default access.log line, so they self-heal even if SWAG resets
+        # nginx.conf to its sample. Idempotent.
+        - name: SWAG nginx.conf — ensure the crowdsec log_format exists
           ansible.builtin.lineinfile:
             path: "{{ _swag_nginx_conf }}"
+            regexp: '^\s*log_format crowdsec '
+            insertbefore: '^\s*access_log /config/log/nginx/access\.log;\s*$'
+            line: >-
+              {{ "    log_format crowdsec '$host $remote_addr - $remote_user [$time_local] "
+                 ~ '"$request" $status $body_bytes_sent "$http_referer" "$http_user_agent"' ~ "';" }}
+            firstmatch: true
+            state: present
+          register: _swag_csfmt
+          delegate_to: "{{ _cs_host }}"
+          become: true
+          vars:
+            ansible_connection: ssh
+            ansible_user: "{{ vm_user }}"
+          when: not (dry_run | default(false) | bool)
+
+        - name: SWAG nginx.conf — ensure dedicated CrowdSec file access_log exists (crowdsec format)
+          ansible.builtin.lineinfile:
+            path: "{{ _swag_nginx_conf }}"
+            regexp: '^\s*access_log /config/log/nginx/crowdsec\.log'
             insertafter: '^\s*access_log /config/log/nginx/access\.log;\s*$'
-            line: '    access_log /config/log/nginx/crowdsec.log;'
+            line: '    access_log /config/log/nginx/crowdsec.log crowdsec;'
             firstmatch: true
             state: present
           register: _swag_cslog
@@ -314,6 +339,7 @@
             _fw_bouncer_changed: "{{ _fw_bouncer is changed }}"
             _swag_nginx_changed: >-
               {{ (_swag_cslog is defined and _swag_cslog is changed)
+                 or (_swag_csfmt is defined and _swag_csfmt is changed)
                  or (_swag_stdout is defined and _swag_stdout is changed) }}
 
         # Validate everything that changed before anything reloads or restarts.
