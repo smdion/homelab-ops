@@ -1,0 +1,1461 @@
+---
+# Host model v2 — THE place every machine is defined (plan Phase 1, PR 5; docs infrastructure/host-model.md).
+# One entry per machine: identity (hostname, domain, ip, mac, platform), the roles it gets, one settings block per
+# role, and its registrations (beszel, dozzle, guacamole, unifi, proxy, backup). Schema:
+# scripts/schemas/host_model_v2.schema.json.
+#
+# vm_definitions.yaml, host_definitions.yaml and pve_definitions.yaml are GENERATED from this file by
+# scripts/gen_definitions.py (playbooks keep reading those names). Edit here, then run
+#   python3 scripts/gen_definitions.py
+# CI (scripts/check_definitions.py) fails when the generated files are stale or this file breaks the schema.
+#
+# Rules carried from the old files:
+#   - ip: the one literal for a host (D2). Proxy entries of non-Proxmox hosts take it as upstream_ip unless they
+#     set their own; PVE nodes' node_ip is this ip.
+#   - D9: one Guacamole connection per node (the guacamole registration below; pve_definitions has none).
+#   - profiles: shared settings a host takes with `profile: <name>`; the host's own fields win, per role block.
+#   - unmanaged: hosts never built by IaC (builds and syncs skip them) say why.
+host_model:
+  profiles:
+    # ledgr_runner — shared build for the Ledgr test runners (ledgr-test, ledgr-test2, ledgr-test3, ledgr-test4 below).
+    # Each takes it with `profile: ledgr_runner` and adds only its per-VM fields (id, name, MAC, hostname, IP, disk,
+    # storage, node, beszel); its own fields win, per role block. (Was the `<<: *ledgr_runner` YAML merge.)
+    # `beszel:` is per VM, not here: each runner needs its own hub name.
+    # Node pinned to Ledgr's .nvmrc (ledgr_node_version in vars/definitions/definition_views.yaml), pnpm to
+    # package.json.
+    ledgr_runner:
+      pve_guest:
+        cores: 8
+        memory_mb: 12288  # owner 2026-11-12: matches the running ledgr-test VM (12 GB); 4 parallel test slots
+        cpu_type: host # Proxmox default (kvm64) lacks SSE4.2/AVX: vite 8 native binaries (rolldown, lightningcss, oxc) die with SIGILL
+      base:
+        deploy_ssh_key: false  # owner 2026-12-01: runners hold no secrets by design; this key is the estate master key
+        install_docker: false
+        install_desktop: false
+        # Performance baseline: Playwright 1.64 Chromium's Ubuntu 24.04 libraries and fonts, and PostgreSQL 16 binaries
+        # (matches compose postgres:16). The baseline script runs its own throwaway server (port 54391, data dir in its work
+        # dir, socket in /tmp), so it never touches the system cluster below.
+        extra_packages:
+        - libasound2t64
+        - libatk-bridge2.0-0t64
+        - libatk1.0-0t64
+        - libatspi2.0-0t64
+        - libcairo2
+        - libcups2t64
+        - libdbus-1-3
+        - libdrm2
+        - libgbm1
+        - libglib2.0-0t64
+        - libnspr4
+        - libnss3
+        - libpango-1.0-0
+        - libx11-6
+        - libxcb1
+        - libxcomposite1
+        - libxdamage1
+        - libxext6
+        - libxfixes3
+        - libxkbcommon0
+        - libxrandr2
+        - fonts-liberation
+        - fonts-noto-color-emoji
+        - fonts-unifont
+        - fonts-ipafont-gothic
+        - fonts-wqy-zenhei
+        - fonts-tlwg-loma-otf
+        - fonts-freefont-ttf
+        - libfontconfig1
+        - libfreetype6
+        - xfonts-scalable
+        - xfonts-cyrillic
+        - postgresql-16
+      node_runtime:
+        node_version: "{{ ledgr_node_version }}"  # Ledgr's .nvmrc; set once, at the top of this file
+        pnpm_version: "{{ ledgr_pnpm_version }}" # Ledgr's package.json packageManager; set once, at the top of this file
+      postgres_test:
+        # Owner decision Q-PG-ON-RUNNER (2026-12-02): the system PostgreSQL 16 cluster runs, so Ledgr's PostgreSQL suites
+        # (router suite included) run on the runners before a push instead of only in CI. It matches the postgres service
+        # in Ledgr's CI (.github/workflows/ci.yml, job postgres-suites): same role, database, password and port, and the
+        # role is a superuser there too. The password is CI's fixed placeholder, NOT a secret: the cluster listens on
+        # localhost only and UFW denies inbound. Applied by tasks/vm/bootstrap_vm.yaml (postgres_test_db), idempotent.
+        db:
+          role: ledgr
+          db: ledgr_test
+          password: ledgr-ci-placeholder  # = CI's POSTGRES_PASSWORD; keep the two equal
+          port: 5432
+  hosts:
+    vps:
+      hostname: vps
+      domain: ext
+      platform: cloud
+      roles:
+      - base
+      - docker_host
+      - docker_stacks
+      dozzle: {role: agent, address: "10.253.100.1"}  # vpn_dozzle_agent runs in the wireguard netns: reached at the WG server IP via the UDM WG client
+      beszel: {agent: container, address: "127.0.0.1"} # vpn stack (vpn_beszel_agent) + the hub itself; the agent shares the hub's WireGuard network namespace
+      docker_stacks:
+        stacks: [vpn]
+      guacamole: {name: VPS, group: Docker}
+      base:
+        # Native CrowdSec firewall-bouncer (IP-level enforcement only — detection stays
+        # centralized on core's CrowdSec engine; this just enforces decisions already
+        # made there). No official Docker image exists for this component (confirmed
+        # 2026-07-28) — CrowdSec's own docs only document the native apt package.
+        apt_repos:
+        - key_name: crowdsec.gpg
+          key_url: "https://packagecloud.io/crowdsec/crowdsec/gpgkey"
+          entry: "deb [signed-by=/etc/apt/keyrings/crowdsec.gpg] https://packagecloud.io/crowdsec/crowdsec/any any main"
+        packages:
+        - crowdsec-firewall-bouncer-iptables
+        # WireGuard runs as a container here, not a host interface — the tunnel to
+        # core's LAN only exists inside its netns. Route through its pinned static IP
+        # (container_definitions.yaml wireguard.compose.static_ip) so this native,
+        # host-netns bouncer can still reach core's LAPI. ip_forward is already enabled
+        # inside that container and its peer AllowedIPs already covers 10.0.0.0/8.
+        routes:
+        - to: "10.10.10.40/32"
+          via: "172.21.0.2"
+        # WireGuard's default NAT only masquerades traffic exiting via eth+ (the docker
+        # bridge side) — nothing masquerades bridge-sourced traffic exiting via wg0 (the
+        # tunnel side), so the host's route above reached core but replies had no path
+        # back (the UDMP only recognizes wg0's own tunnel identity as a valid source,
+        # not the host's raw bridge IP). Scoped narrowly (host's exact bridge IP, and
+        # only to core) rather than the whole bridge subnet, to avoid granting any
+        # future container on that bridge broader tunnel/LAN reach. Edited in both the
+        # live generated conf and the template (LinuxServer's documented mechanism for
+        # this image — see docs.linuxserver.io/images/docker-wireguard, "Custom
+        # Configuration Template") so it survives a future wg0.conf regeneration too.
+        # Keys are persisted separately (/opt/wireguard/server/privatekey-server,
+        # peer1/2/3/), so editing/regenerating this does not rotate them.
+        file_edits:
+        - path: "/opt/wireguard/wg_confs/wg0.conf"
+          regexp: '^PostUp = '
+          line: "PostUp = iptables -A FORWARD -i %i -j ACCEPT; iptables -A FORWARD -o %i -j ACCEPT; iptables -t nat -A POSTROUTING -o eth+ -j MASQUERADE; iptables -t nat -A POSTROUTING -o %i -s 172.21.0.1/32 -d 10.10.10.40/32 -j MASQUERADE"
+        - path: "/opt/wireguard/wg_confs/wg0.conf"
+          regexp: '^PostDown = '
+          line: "PostDown = iptables -D FORWARD -i %i -j ACCEPT; iptables -D FORWARD -o %i -j ACCEPT; iptables -t nat -D POSTROUTING -o eth+ -j MASQUERADE; iptables -t nat -D POSTROUTING -o %i -s 172.21.0.1/32 -d 10.10.10.40/32 -j MASQUERADE"
+        - path: "/opt/wireguard/templates/server.conf"
+          regexp: '^PostUp = '
+          line: "PostUp = iptables -A FORWARD -i %i -j ACCEPT; iptables -A FORWARD -o %i -j ACCEPT; iptables -t nat -A POSTROUTING -o eth+ -j MASQUERADE; iptables -t nat -A POSTROUTING -o %i -s 172.21.0.1/32 -d 10.10.10.40/32 -j MASQUERADE"
+        - path: "/opt/wireguard/templates/server.conf"
+          regexp: '^PostDown = '
+          line: "PostDown = iptables -D FORWARD -i %i -j ACCEPT; iptables -D FORWARD -o %i -j ACCEPT; iptables -t nat -D POSTROUTING -o eth+ -j MASQUERADE; iptables -t nat -D POSTROUTING -o %i -s 172.21.0.1/32 -d 10.10.10.40/32 -j MASQUERADE"
+    # unRAID servers (docker_run — no stacks, managed via docker_run inventory group)
+    redemption:
+      hostname: redemption
+      domain: local
+      ip: "10.10.10.17"
+      platform: bare_metal
+      roles:
+      - unraid_host
+      dozzle: {role: agent}  # unRAID dockerman container, kept current by update_systems
+      # Temperature off: the board's nct6798 auxtin0/auxtin3 inputs read a constant 86/80 C (unconnected
+      # aux sensors; the CPU itself is ~56). The agent is a hand-managed unRAID container, so SENSORS can't
+      # filter them from IaC. Drive temps are covered by maintain_health CHECK 15 and Scrutiny.
+      beszel: {agent: container, alerts: {Temperature: false}} # unRAID dockerman container, kept current by update_systems
+      guacamole: {name: Redemption, group: unRAID}
+      unraid_host:
+        # Containers unRAID runs here that have a web UI. unRAID manages them (they are not in
+        # container_definitions), so nothing else notices when one is removed or a new UI
+        # appears — deploy_homepage_config.yaml compares this list with `docker ps -a` daily
+        # and alerts on drift. It never changes the dashboard: the tiles come from the proxy
+        # entries below. Containers without a UI (redis, exporters, ...) need no entry.
+        containers:
+        - immich
+        - pingvin-share
+        - Zipline
+        - FileRun
+        - OnlyOfficeDocumentServer
+        - binhex-urbackup
+        - semaphore
+        - scrutiny
+        - dozzle-agent
+        - beszel-agent
+      proxy:
+      - subdomain: redemption
+        external: false
+        dashboard:
+          group: Storage
+          name: Redemption
+          icon: unraid.svg
+          description: unRAID
+          widget:
+            type: unraid
+            secrets: [key]
+        locations:
+        - path: /
+          port: 80
+          auth: true
+          includes: [proxy]
+        - path: /wss
+          port: 80
+          auth: false
+          includes: [proxy]
+          buffering: "off"
+          websocket: true
+          directives:
+          - "proxy_ssl_verify off"
+      - subdomain: photos
+        aliases: [immich]
+        auth: true
+        dashboard:
+          group: Sharing
+          name: Immich
+          icon: immich.png
+          description: photo storage
+          widget:
+            type: immich
+            version: 2
+            secrets: [key]
+        locations:
+        - path: /
+          port: 8081
+          auth: true
+          includes: [proxy]
+        - path: "~ (/immich)?/api"
+          port: 8081
+          auth: false
+          includes: [proxy]
+        -
+              # Mobile app server-discovery/OAuth-config endpoint, hit before login —
+              # must bypass Authentik same as /api or mobile login fails (confirmed
+              # 2026-09-15: Immich's mobile client now requires this in addition to
+              # /api, which alone used to be sufficient).
+          path: "= /.well-known/immich"
+          port: 8081
+          auth: false
+          includes: [proxy]
+      -
+          # nextcloud removed 2026-09-19 — replaced by FileRun (files.*); its :446 upstream no
+          # longer answers. Re-add from git history if it ever comes back.
+        subdomain: files
+        auth: false
+        dashboard:
+          group: Sharing
+          name: FileRun
+          icon: filerun.png
+          description: file storage
+        locations:
+        - path: /
+          port: 7940
+          auth: false
+              # NOT using includes: [proxy] here. FileRun's url_root is locked to
+              # https://files.<domain> (no port, see System > Settings > "Lock the
+              # URL" in FileRun's own admin panel), and it refuses any request whose
+              # detected port doesn't match. proxy.conf sets X-Forwarded-Port to
+              # $server_port (8081, the internal NPM->SWAG hop, not the real
+              # public-facing port 443). A same-block proxy_set_header override does
+              # NOT replace it — nginx sends both as separate header lines and
+              # FileRun folds the duplicate into "8081, 443", which is worse. So
+              # proxy.conf's contents are reproduced directly below with a single,
+              # correct X-Forwarded-Port line instead.
+          includes: []
+          directives:
+          - "proxy_next_upstream error timeout invalid_header http_500 http_502 http_503"
+          - "proxy_buffers 32 4k"
+          - "proxy_connect_timeout 240"
+          - "proxy_headers_hash_bucket_size 128"
+          - "proxy_headers_hash_max_size 1024"
+          - "proxy_http_version 1.1"
+          - "proxy_read_timeout 240"
+          - "proxy_redirect http:// $scheme://"
+          - "proxy_send_timeout 240"
+          - "proxy_cache_bypass $cookie_session"
+          - "proxy_no_cache $cookie_session"
+          - "proxy_set_header Connection $connection_upgrade"
+          - "proxy_set_header Early-Data $ssl_early_data"
+          - "proxy_set_header Host $host"
+          - 'proxy_set_header Proxy ""'
+          - "proxy_set_header Upgrade $http_upgrade"
+          - 'proxy_set_header Forwarded "for=$remote_addr;proto=$scheme"'
+          - "proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for"
+          - "proxy_set_header X-Forwarded-Host $host"
+          - "proxy_set_header X-Forwarded-Method $request_method"
+          - "proxy_set_header X-Forwarded-Port 443"
+          - "proxy_set_header X-Forwarded-Proto $scheme"
+          - "proxy_set_header X-Forwarded-Server $host"
+          - "proxy_set_header X-Forwarded-Ssl on"
+          - "proxy_set_header X-Forwarded-Uri $request_uri"
+          - "proxy_set_header X-Original-Method $request_method"
+          - "proxy_set_header X-Original-URL $scheme://$http_host$request_uri"
+          - "proxy_set_header X-Real-IP $remote_addr"
+      - subdomain: share
+        error_pages: true
+        dashboard:
+          group: Sharing
+          name: PingVin
+          icon: pingvin.png
+          description: file drop
+        locations:
+        - path: /
+          port: 3000
+          auth: true
+          includes: [proxy]
+      - subdomain: img
+          # Zipline (manual unRAID container "Zipline", host 8092 -> container 3000) — replaced xBackbone here
+          # (2026-09-21). Own login, so no Authentik; public like xBackbone was.
+        aliases: [images, image, i]
+        auth: false
+        dashboard:
+          group: Sharing
+          name: Zipline
+          icon: zipline.png
+          description: image hosting
+        locations:
+        - path: /
+          port: 8092
+          auth: false
+          includes: [proxy]
+          add_headers:
+            Strict-Transport-Security: '"max-age=15768000; includeSubDomains; preload;"'
+          headers:
+            X-Content-Type-Options: "nosniff"
+            X-Frame-Options: '"SAMEORIGIN"'
+          directives:
+          - "proxy_max_temp_file_size 5096m"
+      - subdomain: office
+        auth: false
+        error_pages: true
+        dashboard:
+          hide: true  # ONLYOFFICE backend for FileRun, not a user-facing service
+        locations:
+        - path: /
+          port: 9980
+          auth: false
+          includes: [proxy]
+      - subdomain: urbackup
+        external: false
+        dashboard:
+          group: Backup
+          name: urBackup
+          icon: urbackup.png
+          description: urBackup for Desktops
+          widget:
+            type: urbackup
+            maxDays: 5
+        locations:
+        - path: /
+          port: 55414
+          auth: true
+          includes: [proxy]
+      - subdomain: ansible
+        dashboard:
+          group: Automation
+          name: Ansible Semaphore
+          icon: ansible.png
+          description: ansible automation
+        server_directives:
+        - "proxy_redirect off"
+        - "chunked_transfer_encoding on"
+        locations:
+        - path: /
+          port: 3001
+          auth: true
+          includes: []
+          buffering: "off"
+          request_buffering: "off"
+          headers:
+            Host: "$http_host"
+            X-Real-IP: "$remote_addr"
+            X-Forwarded-For: "$proxy_add_x_forwarded_for"
+            X-Forwarded-Proto: "$scheme"
+        - path: /api/ws
+          port: 3001
+          auth: false
+          includes: []
+          websocket: true
+          headers:
+            Origin: '""'
+          proxy_pass_suffix: "$request_uri"
+      - subdomain: disks1  # Scrutiny (redemption disks)
+        external: false
+        error_pages: true
+        dashboard:
+          group: Monitoring
+          name: Scrutiny1
+          icon: scrutiny.png
+          href: "https://disks1.{{ vault_domain_ext }}/web/dashboard"
+          description: redemption disk monitoring
+          widget:
+            type: scrutiny
+            fields: ["passed", "failed"]
+        locations:
+        - path: /
+          port: 8089
+          auth: true
+          includes: [proxy]
+    liberty:
+      hostname: liberty
+      domain: local
+      ip: "10.10.10.18"
+      platform: bare_metal
+      roles:
+      - unraid_host
+      dozzle: {role: agent}  # unRAID dockerman container, kept current by update_systems
+      beszel: {agent: container} # unRAID dockerman container, kept current by update_systems
+      guacamole: {name: Liberty, group: unRAID}
+      unraid_host:
+        containers:  # see redemption
+        - jellyfin
+        - plex
+        - metube
+        - radarr
+        - sonarr
+        - prowlarr
+        - sabnzbd
+        - transmission
+        - scrutiny
+        - dozzle-agent
+        - beszel-agent
+      proxy:
+      - subdomain: liberty
+        external: false
+        dashboard:
+          group: Storage
+          name: Liberty
+          icon: unraid.svg
+          description: unRAID
+          widget:
+            type: unraid
+            secrets: [key]
+        locations:
+        - path: /
+          port: 80
+          auth: true
+          includes: [proxy]
+        - path: /wss
+          port: 80
+          auth: false
+          includes: [proxy]
+          buffering: "off"
+          websocket: true
+          directives:
+          - "proxy_ssl_verify off"
+      - subdomain: video
+        auth: true
+        dashboard:
+          group: Media
+          name: Jellyfin
+          icon: jellyfin.svg
+          description: media server
+          widget:
+            type: jellyfin
+              # Jellyfin 12 removed the legacy /emby/* routes the widget's v1 mode uses;
+              # v2 calls the native endpoints with header auth (gethomepage #7113).
+            version: 2
+            secrets: [key]
+        locations:
+        - path: /
+          port: 8096
+          auth: true
+          includes: [proxy]
+          headers:
+            Range: "$http_range"
+            If-Range: "$http_if_range"
+          add_headers:
+            Access-Control-Allow-Origin: '"luna://com.webos.service.config" always'
+        - path: "~ (/jellyfin)?/socket"
+          port: 8096
+          auth: false
+          includes: [proxy]
+          add_headers:
+            Access-Control-Allow-Origin: '"luna://com.webos.service.config" always'
+        - path: /metrics
+          port: 8096
+          auth: false
+          includes: [proxy]
+          ip_allow: ["192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12", "127.0.0.0/8"]
+      - subdomain: media
+        auth: true
+        locations:
+        - path: "^~ /tautulli"
+          upstream_app: tautulli
+          port: 8181
+          auth: true
+          includes: [proxy]
+          dashboard:
+            group: Media
+            name: Tautulli
+            icon: tautulli.svg
+            description: plex stats
+            widget:
+              type: tautulli
+              secrets: [key]
+        - path: "^~ /radarr"
+          upstream_app: "10.10.10.18"
+          port: 7878
+          auth: true
+          includes: [proxy]
+          dashboard:
+            group: Content
+            name: Radarr
+            icon: radarr.png
+            description: movie indexer
+            widget:
+              type: radarr
+              secrets: [key]
+              enableQueue: true
+        - path: "^~ /sonarr"
+          upstream_app: "10.10.10.18"
+          port: 8989
+          auth: true
+          includes: [proxy]
+          dashboard:
+            group: Content
+            name: Sonarr
+            icon: sonarr.png
+            description: tv indexer
+            widget:
+              type: sonarr
+              secrets: [key]
+              enableQueue: true
+        - path: "^~ /sabnzbd"
+          upstream_app: "192.168.11.19"
+          port: 8080
+          auth: true
+          includes: [proxy]
+          dashboard:
+            group: Downloaders
+            name: SABnzbd
+            icon: sabnzbd.png
+            description: usenet downloader
+            widget:
+              type: sabnzbd
+              url: "http://192.168.11.19:8080"  # root works too; matches the hand-written config
+              secrets: [key]
+        - path: "^~ /sabnzbd/api"
+          upstream_app: "192.168.11.19"
+          port: 8080
+          auth: false
+          includes: [proxy]
+        - path: "^~ /prowlarr"
+          upstream_app: "10.10.10.18"
+          port: 9696
+          auth: true
+          includes: [proxy]
+          dashboard:
+            group: Content
+            name: Prowlarr
+            icon: prowlarr.png
+            description: index manager
+            widget:
+              type: prowlarr
+              secrets: [key]
+              fields: ["numberOfGrabs", "numberOfQueries"]
+        - path: "^~ /transmission"
+          upstream_app: "192.168.11.18"
+          port: 9091
+          auth: true
+          includes: [proxy]
+          dashboard:
+            group: Downloaders
+            name: Transmission
+            icon: transmission.png
+            description: torrent downloader
+            widget:
+              type: transmission
+                  # Bare host:port — the widget appends /transmission/rpc itself
+              url: "http://192.168.11.18:9091"
+              secrets: [key]
+      - subdomain: disks2  # Scrutiny (liberty disks)
+        external: false
+        error_pages: true
+        dashboard:
+          group: Monitoring
+          name: Scrutiny2
+          icon: scrutiny.png
+          href: "https://disks2.{{ vault_domain_ext }}/web/dashboard"
+          description: liberty disk monitoring
+          widget:
+            type: scrutiny
+            fields: ["passed", "failed"]
+        locations:
+        - path: /
+          port: 8089
+          auth: true
+          includes: [proxy]
+    # Proxmox Backup Server
+    backup:
+      hostname: backup
+      domain: local
+      ip: "10.10.10.60"
+      platform: bare_metal
+      roles: []
+      beszel: {agent: binary, name: PBS}
+      guacamole: {name: Backup, group: Proxmox}
+      proxy:
+        subdomain: backup
+        aliases: [backups]
+        external: false
+        dashboard:
+          group: Backup
+          name: Proxmox Backup
+          icon: proxmox.svg
+          description: Backup
+          widget:
+            type: proxmoxbackupserver
+            username: "root@pam!homepage"
+            secrets: [password]
+            fields: ["datastore_usage", "failed_tasks_24h"]
+        locations:
+        - path: /
+          port: 8007
+          proto: https
+          auth: true
+          includes: [proxy]
+    # PiKVM — IP-KVM appliance (read-only root filesystem)
+    pikvm:
+      hostname: pikvm
+      domain: local
+      ip: "10.10.10.30"
+      platform: appliance
+      roles: []
+      beszel: {agent: none, reason: "appliance, not monitored"}
+      guacamole: {name: PiKVM, group: Appliances}
+      proxy:
+        subdomain: pikvm
+        external: false
+        dashboard:
+          group: Remote Access
+          name: PiKVM
+          icon: https://avatars.githubusercontent.com/u/41749659?s=200&v=4
+          href: "https://pikvm.{{ vault_domain_ext }}/kvm/"
+          description: remote kvm
+        locations:
+        - path: /
+          port: 443
+          proto: https
+          auth: true
+          includes: [proxy]
+    # Synology NAS
+    synology:
+      hostname: synology
+      domain: local
+      ip: "10.10.10.31"
+      platform: appliance
+      roles: []
+      beszel: {agent: none, reason: "offline by design"}
+      guacamole: {name: Synology, group: NAS}
+      proxy:
+        subdomain: synology
+        external: false
+        dashboard:
+          group: Storage
+          name: Synology
+          icon: synology.svg
+          description: Synology
+          widget:
+            type: diskstation
+            username: smdion
+            secrets: [password]
+            volume: volume_1
+        locations:
+        - path: /
+          port: 5001
+          proto: https
+          auth: true
+          includes: [proxy]
+    # --- Proxmox VE hypervisors ---
+    homeone:
+      hostname: homeone
+      domain: local
+      ip: "10.10.10.10"
+      platform: bare_metal
+      roles:
+      - pve_node
+      beszel: {agent: binary}
+      guacamole: {name: HomeOne, group: Proxmox}
+      proxy:
+        subdomain: homeone
+        external: false
+        dashboard:
+          group: Hypervisor
+          name: HomeOne
+          icon: proxmox.svg
+          description: Proxmox
+          secret_prefix: proxmox  # one API token shared by all PVE node tiles
+          widget:
+            type: proxmox
+            url: "https://{{ vault_pve_vip }}:8006"
+            username: "api@pam!homepage"
+            node: homeone
+            secrets: [password]
+        server_directives:
+        - "proxy_redirect off"
+        locations:
+        - path: /
+          port: 8006
+          proto: https
+          auth: true
+          includes: [proxmox]
+      pve_node: {}
+    defiance:
+      hostname: defiance
+      domain: local
+      ip: "10.10.10.11"
+      platform: bare_metal
+      roles:
+      - pve_node
+      beszel: {agent: binary}
+      guacamole: {name: Defiance, group: Proxmox}
+      proxy:
+        subdomain: defiance
+        external: false
+        dashboard:
+          group: Hypervisor
+          name: Defiance
+          icon: proxmox.svg
+          description: Proxmox
+          secret_prefix: proxmox  # one API token shared by all PVE node tiles
+          widget:
+            type: proxmox
+            url: "https://{{ vault_pve_vip }}:8006"
+            username: "api@pam!homepage"
+            node: defiance
+            secrets: [password]
+        server_directives:
+        - "proxy_redirect off"
+        locations:
+        - path: /
+          port: 8006
+          proto: https
+          auth: true
+          includes: [proxmox]
+      pve_node: {}
+    independence:
+      hostname: independence
+      domain: local
+      ip: "10.10.10.12"
+      platform: bare_metal
+      roles:
+      - pve_node
+      beszel: {agent: binary}
+      guacamole: {name: Independence, group: Proxmox}
+      proxy:
+        subdomain: independence
+        external: false
+        dashboard:
+          group: Hypervisor
+          name: Independence
+          icon: proxmox.svg
+          description: Proxmox
+          secret_prefix: proxmox  # one API token shared by all PVE node tiles
+          widget:
+            type: proxmox
+            url: "https://{{ vault_pve_vip }}:8006"
+            username: "api@pam!homepage"
+            node: independence
+            secrets: [password]
+        server_directives:
+        - "proxy_redirect off"
+        locations:
+        - path: /
+          port: 8006
+          proto: https
+          auth: true
+          includes: [proxmox]
+      pve_node: {}
+    sentinel:
+      hostname: sentinel
+      domain: local
+      ip: "10.10.10.13"
+      platform: bare_metal
+      roles:
+      - pve_node
+      # Temperature 95 (owner, 2026-12-02): a Ryzen 5 5600H (laptop chip, Tjmax 105) that holds Tctl at a flat ~91 C
+      # whenever ledgr-test works (20-50% CPU), so 90 fired on normal load. 95 fires only if cooling actually fails.
+      # Memory 95 (owner, 2026-12-05): ledgr-test + sandbox + iventoy hold it at ~90%, so 90 flapped all evening.
+      beszel: {agent: binary, alerts: {Temperature: 95, Memory: 95}}
+      guacamole: {name: Sentinel, group: Proxmox}
+      proxy:
+      - subdomain: sentinel
+        external: false
+        dashboard:
+          group: Hypervisor
+          name: Sentinel
+          icon: proxmox.svg
+          description: Proxmox
+            # Standalone node (pve_definitions.yaml) — not in the cluster, so it isn't
+            # reachable via the cluster VIP or the shared homepage cluster token; use
+            # its own node IP and the standalone API token instead.
+          secret_prefix: sentinel_proxmox
+          widget:
+            type: proxmox
+            url: "https://10.10.10.13:8006"
+            username: "{{ vault_pve_standalone_api_user }}!{{ vault_pve_standalone_api_token_id }}"
+            node: sentinel
+            secrets: [password]
+        server_directives:
+        - "proxy_redirect off"
+        locations:
+        - path: /
+          port: 8006
+          proto: https
+          auth: true
+          includes: [proxmox]
+      pve_node:
+        standalone: true
+        api_host: "{{ vault_pve_nodes.sentinel }}"
+        api_user: "{{ vault_pve_standalone_api_user }}"
+        api_token_id: "{{ vault_pve_standalone_api_token_id }}"
+        api_token_secret: "{{ vault_pve_standalone_api_token_secret }}"
+        storage: "local-lvm"  # no CEPH on standalone nodes
+    bgw_syslog:
+      # LXC CT 601 on sentinel — the BGW syslog collector (see homelab-docs infrastructure/bgw-syslog.md). Built by
+      # build_bgw_syslog.yaml (template 134), NOT apply_role: it bootstraps the ansible user with pct exec, then
+      # configures the CT over SSH like any host.
+      hostname: bgw-syslog
+      domain: local
+      platform: pve_lxc
+      # On demand (owner, 2026-12-01: "bgw-syslog is now off and on-demand", replacing parked): CT 601 is normally
+      # stopped but maintained, like sandbox. The Wednesday update starts it, updates it and shuts it down again
+      # (tasks/pve/on_demand_power.yaml, LXC or VM); health reports it "powered off (on demand)" (CHECK 37); Beszel keeps its
+      # history with no Status ("down") alert; build_bgw_syslog.yaml (134) starts it, builds, and stops it again.
+      # Inventory groups (tasks/monitoring/inventory_coverage.yaml): Debian 12, so `debian` (the Wednesday "Update — Ubuntu [OS]"
+      # run targets ubuntu:debian), plus `on_demand`.
+      groups: [debian, on_demand]
+      roles:
+      - pve_lxc
+      # The CT itself: its PVE node and the vars/configs file + variable that hold its `pct config` (bgw_ct_config).
+      # firewall_var: the Proxmox firewall for the CT (applied by the build, drift in 148)
+      pve_lxc: {node: sentinel, config: bgw_syslog, spec_var: bgw_ct_config, firewall_var: bgw_ct_firewall}
+      # Backup: a weekly PBS snapshot by Sentinel's own vzdump job (Sentinel is standalone, so the cluster's pool jobs
+      # never see it). The owner created the job by hand after the 2026-09-11 reinstall lost the CT with no backup; it
+      # has run every Sunday since (8 snapshots on 2026-12-01). It keeps the 8 weeks of BGW logs and 60 days of UDMP
+      # CSVs recoverable; retention is the PBS datastore prune job. build_bgw_syslog.yaml recreates the job if it is
+      # missing (never changes an existing one); template 148 reports a missing or different job.
+      backup: {pbs: {schedule: "sun 01:00", storage: pbs}}
+      # address: no proxy/upstream entry to derive it from.
+      # Temperature off (owner, 2026-12-02): an LXC guest's agent reads Sentinel's own sensors, so its Temperature alert
+      # only duplicated Sentinel's (same 86 C at the same minute on 2026-12-02).
+      beszel: {agent: binary, name: bgw-syslog, address: "10.10.10.61", alerts: {Temperature: false}}
+      # UniFi client record (tasks/monitoring/unifi_client_sync.yaml): MAC and IP are read from build_bgw_syslog's own config, never
+      # written twice. Parked or not, the stopped CT keeps its fixed IP + DNS record.
+      unifi: {name: Inf-BGW-Syslog, config: bgw_syslog, mac_var: bgw_ct_mgmt_mac, ip_var: bgw_ct_mgmt_ip}
+    # Proxmox Datacenter Manager — VM 602, central view over the PVE cluster, sentinel and PBS.
+    # Installed from the Proxmox ISO (interactive), so it is not built by a playbook.
+    pdm:
+      hostname: pdm
+      domain: local
+      ip: "10.10.10.62"
+      platform: pve_vm
+      roles:
+      - pve_hardware
+      beszel: {agent: binary, name: PDM}
+      # Recorded from the running VM 602 on 2026-09-21 (installed from the PDM ISO, not cloud-init). A `vm_hardware` block, not vm_id:
+      # apply_role treats a top-level vm_id as "provisioned VM role". Reconciled by maintain_vm_hardware.yaml.
+      pve_hardware: {vmid: 602, cores: 2, sockets: 2, memory_mb: 4096, cpu_type: x86-64-v2-AES}  # cpu_type as running
+      proxy:
+      - subdomain: pdm
+        external: false
+        dashboard:
+          group: Hypervisor
+          name: PDM
+          icon: proxmox.svg
+          description: Datacenter Manager
+          # No gethomepage widget for PDM as of this writing — plain link tile.
+        server_directives:
+        - "proxy_redirect off"
+        locations:
+        - path: /
+          port: 8443  # PDM web UI (HTTPS)
+          proto: https
+          auth: true
+          includes: [proxmox]  # same upgrade/websocket handling as the PVE UIs
+    plex_host:
+      hostname: plex
+      domain: local
+      ip: "10.10.10.19"
+      platform: external
+      roles: []
+      beszel: {agent: none, reason: "container IP on liberty, not a host"}
+      proxy:
+        subdomain: plex
+        auth: false
+        dashboard:
+          group: Media
+          name: Plex
+          icon: plex.svg
+          description: media server
+          href: "https://app.plex.tv"  # user preference — not the plex.<domain> subdomain
+          widget:
+            type: plex
+            url: "https://10.10.10.19:32400"
+            secrets: [key]
+        server_directives:
+        - "proxy_redirect off"
+        - "proxy_buffering off"
+        locations:
+        - path: /
+          port: 32400
+          auth: false
+          includes: [proxy]
+          headers:
+            X-Plex-Client-Identifier: "$http_x_plex_client_identifier"
+            X-Plex-Device: "$http_x_plex_device"
+            X-Plex-Device-Name: "$http_x_plex_device_name"
+            X-Plex-Platform: "$http_x_plex_platform"
+            X-Plex-Platform-Version: "$http_x_plex_platform_version"
+            X-Plex-Product: "$http_x_plex_product"
+            X-Plex-Token: "$http_x_plex_token"
+            X-Plex-Version: "$http_x_plex_version"
+            X-Plex-Nocache: "$http_x_plex_nocache"
+            X-Plex-Provides: "$http_x_plex_provides"
+            X-Plex-Device-Vendor: "$http_x_plex_device_vendor"
+            X-Plex-Model: "$http_x_plex_model"
+        - path: /library/streams/
+          port: 32400
+          auth: false
+          includes: []
+          directives:
+          - "proxy_pass_request_headers off"
+    testunraid:
+      hostname: testunraid
+      domain: local
+      ip: "10.10.10.245"
+      platform: bare_metal
+      roles: []
+      beszel: {agent: none, reason: "test rig"}
+      proxy:
+        subdomain: testunraid
+        external: false
+        dashboard:
+          hide: true  # ephemeral test VM, not a dashboard tile
+        locations:
+        - path: /
+          port: 443
+          proto: https
+          auth: true
+          includes: [proxy]
+        - path: /wss
+          port: 443
+          proto: https
+          auth: false
+          includes: [proxy]
+          buffering: false
+          websocket: true
+          directives:
+          - "proxy_ssl_verify off"
+    metube_host:
+      hostname: metube
+      domain: local
+      ip: "10.10.10.18"
+      platform: external
+      roles: []
+      beszel: {agent: none, reason: "alias of liberty"}
+      proxy:
+        subdomain: metube
+        dashboard:
+          group: Downloaders
+          name: MeTube
+          icon: metube.png
+          description: yt-dlp
+        locations:
+        - path: /
+          port: 8081
+          auth: true
+          includes: [proxy]
+          websocket: true
+    coffee_host:
+      hostname: coffee
+      domain: local
+      ip: "10.10.13.232"
+      platform: appliance
+      roles: []
+      beszel: {agent: none, reason: "ESP device"}
+      proxy:
+        subdomain: coffee
+        auth: true
+        error_pages: true
+        dashboard:
+          group: Home
+          name: Coffee
+          icon: mdi-coffee-maker
+          description: espresso machine controller
+        locations:
+        - path: /
+          port: 80
+          auth: true
+          includes: [proxy]
+        - path: /ws
+          port: 80
+          auth: false
+          includes: [proxy]
+          buffering: false
+          websocket: true
+          directives:
+          - "proxy_ssl_verify off"
+    core:
+      hostname: core
+      domain: local
+      ip: "{{ vault_vm_core_ip | default('') }}"
+      # Exception to the MAC-encodes-VMID pattern: core, apps and dev keep their pre-re-scheme MACs (03:00/03:01/03:02,
+      # from the old 3xx VMIDs). The UniFi fixed-IP + local DNS records are keyed by MAC, so a rebuild must reuse these.
+      mac: "02:00:00:00:03:00"  # as running (verified 2026-12-01) — stable UniFi client identity across rebuilds
+      platform: pve_vm
+      groups: [core, ubuntu, docker_stacks]
+      roles:
+      - pve_guest
+      - base
+      - docker_host
+      - nfs
+      - docker_stacks
+      dozzle: {role: agent}  # log-viewer agent (infra stack); the hub on apps lists it — see dozzle_remote_agent_env
+      pve_guest:
+        vmid: 400
+        name: core
+        cores: 4
+        # 16 GB (was 24, owner 2026-12-02): month avg 5.3 GB, peak 10.7 GB; the right-size check flagged 24 GB (avg 22%)
+        memory_mb: 16384
+        disk_gb: 64
+        node: "{{ vault_vm_core_node | default('') }}"
+        protection: true  # production: Proxmox refuses removal; only retire_vm.yaml clears it
+      backup: {pbs: pool}  # the cluster's `production` pool job (PBS, nightly)
+      beszel: {agent: container} # infra-stack beszel-agent; UFW opens the agent port to the hub (bootstrap_vm)
+      base:
+        deploy_ssh_key: true
+      nfs:
+        exports:  # export /opt to LAN subnet (prod or test VLAN)
+        - path: /opt
+          clients: "{{ vault_prod_lan_subnet }}(rw,no_subtree_check,all_squash,anonuid=1000,anongid=1000)"
+      docker_stacks:
+        stacks: [infra, databases, auth, media]
+      guacamole: {name: Core, group: Docker}
+      unifi: {name: "Inf-Core+VIP"} # live UniFi client name (the host also carries the core VIP)
+    apps:
+      hostname: apps
+      domain: local
+      ip: "{{ vault_vm_apps_ip | default('') }}"
+      mac: "02:00:00:00:03:01"  # pre-re-scheme MAC kept on purpose (see core) — UniFi records are keyed by it
+      platform: pve_vm
+      groups: [apps, ubuntu, docker_stacks]
+      roles:
+      - pve_guest
+      - base
+      - docker_host
+      - nfs
+      - docker_stacks
+      dozzle: {role: hub}  # the central Dozzle log viewer (infra stack, profile hub); reads its own docker socket
+      pve_guest:
+        vmid: 401
+        name: apps
+        cores: 4
+        memory_mb: 24576
+        disk_gb: 64
+        node: "{{ vault_vm_apps_node | default('') }}"
+        protection: true  # production: Proxmox refuses removal; only retire_vm.yaml clears it
+        args: "-cpu host" # host CPU passthrough — required for AVX2 (numpy/mealie)
+      backup: {pbs: pool}  # the cluster's `production` pool job (PBS, nightly)
+      beszel: {agent: container} # infra-stack beszel-agent; UFW opens the agent port to the hub (bootstrap_vm)
+      base:
+        deploy_ssh_key: true
+      nfs:
+        exports:  # export /opt to LAN subnet (prod or test VLAN)
+        - path: /opt
+          clients: "{{ vault_prod_lan_subnet }}(rw,no_subtree_check,all_squash,anonuid=1000,anongid=1000)"
+      docker_stacks:
+        stacks: [infra, apps, monitoring]
+      guacamole: {name: Apps, group: Docker}
+      unifi: {name: "Inf-Apps+VIP"} # live UniFi client name
+    dev:
+      hostname: dev
+      domain: local
+      ip: "{{ vault_vm_dev_ip | default('') }}"
+      mac: "02:00:00:00:03:02"  # pre-re-scheme MAC kept on purpose (see core) — UniFi records are keyed by it
+      platform: pve_vm
+      groups: [dev, ubuntu, docker_stacks]
+      roles:
+      - pve_guest
+      - base
+      - firewall
+      - docker_host
+      - nfs
+      - docker_stacks
+      dozzle: {role: agent}
+      pve_guest:
+        vmid: 402
+        name: dev
+        cores: 2
+        sockets: 4  # as running: 4 sockets x 2 cores = 8 vCPUs (resized by hand 2026-12-09, Ledgr v0.11.3 window)
+        memory_mb: 24576 # as running since the same resize (was 16384)
+        cpu_type: host # as running (Proxmox cpu=host)
+        disk_gb: 64
+        node: "{{ vault_vm_dev_node | default('') }}"
+        protection: true  # production: Proxmox refuses removal; only retire_vm.yaml clears it
+        args: "-cpu host" # host CPU passthrough — required for Claude Code (AVX2)
+      backup: {pbs: pool}  # the cluster's `production` pool job (PBS, nightly)
+      beszel: {agent: container} # infra-stack beszel-agent; UFW opens the agent port to the hub (bootstrap_vm)
+      base:
+        deploy_ssh_key: true
+      nfs:
+        mounts:  # NFS mounts from core/apps VIPs (test VIP in DR, prod VIP in prod)
+        - src: "{{ vault_core_vip }}:/opt"
+          path: "/mnt/nfs/core"
+        - src: "{{ vault_apps_vip }}:/opt"
+          path: "/mnt/nfs/apps"
+      firewall:
+        rules:  # netboot_proxy runs network_mode: host, so UFW filters it (published ports bypass UFW)
+        - port: "67"  # no src: PXE DHCPDISCOVER arrives from 0.0.0.0
+          proto: "udp"
+          comment: "netboot_proxy proxyDHCP"
+        - port: "4011"
+          proto: "udp"
+          src: "{{ vault_prod_lan_subnet }}"
+          comment: "netboot_proxy PXE boot server"
+        - port: "69"  # TFTP is served by netboot_proxy (host network) so replies come from the IP asked
+          proto: "udp"
+          src: "{{ vault_prod_lan_subnet }}"
+          comment: "netboot_proxy TFTP"
+      docker_stacks:
+        stacks: [infra, dev]
+      guacamole: {name: Dev, group: Docker}
+      unifi: {name: "Inf-Dev+VIP"} # live UniFi client name
+      proxy:
+        subdomain: financial
+        external: true
+        auth: true
+        dashboard:
+          hide: true  # personal-finance dev server's domain, not a service tile
+        locations:
+        - path: /
+          port: 3001
+          auth: true
+          includes: [proxy]
+          websocket: true
+    amp:
+      hostname: amp
+      domain: local
+      ip: "{{ vault_vm_amp_ip | default('') }}"
+      mac: "02:00:00:00:07:00"  # static MAC — stable Unifi device identity across rebuilds
+      platform: pve_vm
+      groups: [amp, ubuntu]
+      roles:
+      - pve_guest
+      - base
+      - firewall
+      beszel: {agent: binary}
+      pve_guest:
+        vmid: 700
+        name: amp
+        cores: 8
+        sockets: 1  # optional (default 1); sockets x cores = vCPUs. Applied by maintain_vm_hardware.yaml / provision_vm.yaml
+        memory_mb: 16384
+        cpu_type: host  # as running (Proxmox cpu=host)
+        disk_gb: 128
+        node: "{{ vault_vm_amp_node | default('') }}"
+        protection: true  # production: Proxmox refuses removal; only retire_vm.yaml clears it
+      backup: {pbs: pool}  # the cluster's `production` pool job (PBS, nightly)
+      base:
+        install_docker: false  # AMP installs Docker via its own installer
+      firewall:
+        rules:
+        - port: "8080"  # AMP web panel
+      guacamole: {name: AMP, group: Game Server, command: "sudo su -l amp"}
+      proxy:
+        subdomain: amp
+        external: false
+        error_pages: true
+        dashboard:
+          group: Games
+          name: AMP
+          order: 1  # first in Games, then the Online card (homepage_externals), then the servers
+          icon: amp.png
+          description: games server
+          # Summary from the amp-feed container (files/amp_feed.py, served by attention-feed on the homepage host).
+          widget:
+            type: customapi
+            url: "http://attention-feed/amp.json"
+            refreshInterval: 60000
+            mappings:
+            - {field: summary.running, label: Running}
+            - {field: summary.players, label: Players}
+            - {field: summary.memory, label: Game RAM}
+            - {field: summary.uptime, label: Uptime}
+        server_directives:
+        - "proxy_redirect off"
+        locations:
+        - path: /
+          port: 8080
+          auth: true
+          includes: [proxy]
+          websocket: true
+          buffering: "off"
+    # Native graphical desktop VM — ubuntu-desktop-minimal installed during bootstrap.
+    # Access via Proxmox VNC (pve_args) through Guacamole + Authentik groups.
+    # No stacks — basic VM (OS + Network layers only via apply_role).
+    # Uses local hosted desktop pool addressing (vm_hosted_slot_base + offset 0).
+    desktop:
+      hostname: desktop
+      domain: local
+      ip: "{{ vault_hosted_vm_ip_prefix }}{{ (vault_hosted_vm_ip_offset | int) + 0 }}"
+      mac: "02:00:00:00:08:00"  # static MAC — stable Unifi device identity; encodes VMID 800
+      platform: pve_vm
+      unmanaged: "never built; the owner keeps the definition for when it is wanted (2026-12-01)"
+      roles:
+      - pve_guest
+      - base
+      beszel: {agent: none, reason: "often off on purpose"}
+      pve_guest:
+        vmid: "{{ (vm_hosted_slot_base + 0) | int }}"
+        name: desktop
+        cores: 4
+        memory_mb: 8192
+        disk_gb: 64
+        node: "{{ vault_hosted_vm_node | default(pve_template_node) }}"
+        vnc_display: 78  # display :78 = port 5978 — merged into QEMU args by provision_vm.yaml
+      backup: {pbs: pool}  # the cluster's `hosted` pool job once it is built (VMID 800-899)
+      base:
+        deploy_ssh_key: true
+        install_docker: false  # desktop VM — no Docker needed
+        install_desktop: true
+      guacamole: {name: Desktop, group: Hosted Desktops, protocol: vnc}
+      unifi: {manage: false} # owner 2026-12-01: defined but not built — no UniFi reservation (reported as SKIP, not drift)
+    sandbox:
+      hostname: sandbox
+      domain: local
+      ip: "10.10.10.90"  # management VLAN — derived from VMID scheme (900 → .90)
+      mac: "02:00:00:00:03:84" # static MAC — stable Unifi device identity; encodes VMID 900 (0x384)
+      platform: pve_vm
+      # Normally stopped: the update run starts it, updates it and shuts it down again; health reports it off as ok
+      # (group_vars/on_demand.yaml; owner 2026-12-01: on-demand VMs get updates like the rest)
+      groups: [ubuntu, on_demand]
+      roles:
+      - pve_guest
+      - base
+      # Agent on (owner 2026-12-01): graphs while it runs; as an on_demand host it has no Status ("down") alert and is
+      # never "down too long" (tasks/monitoring/beszel_sync.yaml)
+      beszel: {agent: binary, name: Sandbox}
+      pve_guest:
+        vmid: 900
+        name: sandbox
+        cores: 4
+        memory_mb: 4096  # was 8192; 4 GB to make room for ledgr-test on Sentinel (12 GB host)
+        disk_gb: 30
+        storage: "local-lvm"  # sentinel local storage — not replicated
+        node: "sentinel"
+        vnc_display: 80 # display :80 = port 5980
+      backup: {none: "rebuilt from IaC (build template 128); Sentinel guests are outside the cluster's PBS pool jobs (owner, 2026-12-01)"}
+      base:
+        deploy_ssh_key: true
+        install_docker: false
+        install_desktop: true
+      guacamole: {name: Sandbox, group: Hosted Desktops, protocol: vnc, user_groups: [Guac-Sandbox]}
+    # iVentoy — PXE ISO boot server (build_iventoy.yaml), reached from netboot.xyz's
+    # "Custom URL Menu". External DHCP mode only: it never answers DHCP on this LAN.
+    iventoy:
+      hostname: iventoy
+      domain: local
+      ip: "10.10.10.91"  # Sentinel host VMs (.9x) — derived from VMID scheme (901 → .91)
+      mac: "02:00:00:00:03:85" # static MAC — stable Unifi device identity; encodes VMID 901 (0x385)
+      platform: pve_vm
+      groups: [ubuntu]
+      roles:
+      - pve_guest
+      - base
+      - firewall
+      beszel: {agent: binary, name: iVentoy}
+      unifi: {name: "Inf-iVentoy"} # the product's own capitalisation (the default would be Inf-Iventoy)
+      pve_guest:
+        vmid: 901
+        name: iventoy
+        cores: 2
+        memory_mb: 2048
+        disk_gb: 64  # the ISO library lives on this disk (/opt/iventoy/iso)
+        storage: "local-lvm" # sentinel local storage — not replicated
+        node: "sentinel"
+      backup: {none: "rebuilt from IaC (build_iventoy.yaml); Sentinel guests are outside the cluster's PBS pool jobs (owner, 2026-12-01)"}
+      base:
+        install_docker: false
+        install_desktop: false
+      firewall:
+        rules:  # iVentoy default ports (vars/configs/iventoy.yaml)
+        - {port: "67", proto: "udp", comment: "iVentoy DHCP snooping (listen only; DISCOVER comes from 0.0.0.0)"}
+        - {port: "69", proto: "udp", src: "{{ vault_prod_lan_subnet }}", comment: "iVentoy TFTP loaders"}
+        - {port: "16000", proto: "tcp", src: "{{ vault_prod_lan_subnet }}", comment: "iVentoy HTTP boot + ISO data"}
+        - {port: "26000", proto: "tcp", src: "{{ vault_prod_lan_subnet }}", comment: "iVentoy web UI + API"}
+        - {port: "3260", proto: "tcp", src: "{{ vault_prod_lan_subnet }}", comment: "iVentoy iSCSI (ISO as a disk)"}
+        - {port: "10809", proto: "tcp", src: "{{ vault_prod_lan_subnet }}", comment: "iVentoy NBD"}
+        - {port: "12049", proto: "tcp", src: "{{ vault_prod_lan_subnet }}", comment: "iVentoy NFS"}
+        - {port: "10445", proto: "tcp", src: "{{ vault_prod_lan_subnet }}", comment: "iVentoy SMB"}
+    # ledgr-test — Ledgr test runner (full test suites, mutation audits, the performance
+    # baseline), so heavy runs stay off dev, which also runs prod Ledgr. No desktop, no Docker,
+    # no secrets: the repo and its private .scratch docs are synced from dev. Disposable —
+    # rebuild from this definition. The shared build (hardware, CPU type, Node/pnpm, apt packages, test PostgreSQL)
+    # is the hidden top-level _ledgr_runner mapping at the top of this file; both runners merge it
+    # and add only their per-VM fields, so the two cannot drift.
+    ledgr-test:
+      hostname: ledgr-test
+      domain: local
+      ip: "10.10.10.92"  # Sentinel host VMs (.9x) — derived from VMID scheme (902 → .92)
+      mac: "02:00:00:00:03:86" # static MAC — stable Unifi device identity; encodes VMID 902 (0x386)
+      platform: pve_vm
+      groups: [ledgr_runners]
+      profile: ledgr_runner
+      roles:
+      - pve_guest
+      - base
+      - node_runtime
+      - postgres_test
+      # Binary agent (no Docker here). CPU alert off: four parallel test slots keep all 8 vCPUs near 100 % for
+      # an hour or more by design; Status, Memory and Disk alerts stay on (beszel_alert_defaults).
+      beszel: {agent: binary, name: Ledgr-Test, alerts: {CPU: false}}
+      pve_guest:
+        vmid: 902
+        name: ledgr-test
+        disk_gb: 40  # a few repo clones with node_modules (~2–3 GB each)
+        storage: "local-lvm" # sentinel local storage — not replicated
+        node: "sentinel"
+      backup: {none: "disposable test runner rebuilt from IaC (template 152); Sentinel guests are outside the cluster's PBS pool jobs (owner, 2026-12-01)"}
+    # ledgr-test2 — second Ledgr test runner on the main cluster (owner 2026-12-01). Same build as
+    # ledgr-test via the shared _ledgr_runner merge; only the per-VM fields differ. VMID/IP from the reserved
+    # expansion range (VMID 2xx -> 10.10.10.2x). Disk on Ceph (replicated), but NOT an HA resource
+    # (owner 2026-12-01; no ha_definitions entry), so it stays on its node: onboot brings it back
+    # after the Monday node reboot, and low cpu units let HA guests win under contention.
+    # Built on defiance; it runs on homeone since 2026-12-07 (owner: record it there; ledgr-test4 took defiance).
+    # Excluded from the production pool / PBS via pve_pool_exclude_vmids (disposable, rebuilt from IaC).
+    ledgr-test2:
+      hostname: ledgr-test2
+      domain: local
+      ip: "10.10.10.20"  # expansion range (.2x) — derived from VMID scheme (200 → .20)
+      mac: "02:00:00:00:02:00" # static MAC — stable Unifi device identity; encodes VMID 200
+      platform: pve_vm
+      groups: [ledgr_runners]
+      profile: ledgr_runner
+      roles:
+      - pve_guest
+      - base
+      - node_runtime
+      - postgres_test
+      beszel: {agent: binary, name: Ledgr-Test2, alerts: {CPU: false}}  # as ledgr-test (CPU saturated by design)
+      pve_guest:
+        vmid: 200
+        name: ledgr-test2
+        disk_gb: 40  # owner 2026-12-01: 40 GB keeps Ceph under ~80 % if it fills (ledgr-test uses ~30 GB); thin RBD (x3 raw)
+        storage: "replicated" # Ceph RBD, the cluster default (ledgr-test is on sentinel local-lvm)
+        node: "homeone" # where it runs (moved from defiance, 2026-12-07)
+        onboot: true # not HA: restart after the Monday node reboot
+        cpu_units: 50 # below the default 100, so HA guests on its node win under contention
+      backup: {none: "disposable test runner rebuilt from IaC (template 153); kept out of the production pool by pve_pool_exclude_vmids"}
+    # ledgr-test3 — third Ledgr test runner (owner 2026-12-02), on independence, the cluster node with the
+    # most idle CPU. Same build via the shared _ledgr_runner merge. Disk on Ceph `replicated` (owner
+    # 2026-12-02): the template clone can't target another node's local-lvm (non-shared storage). Not HA,
+    # like ledgr-test2, so it stays on independence.
+    ledgr-test3:
+      hostname: ledgr-test3
+      domain: local
+      ip: "10.10.10.21"  # expansion range (.2x) — derived from VMID scheme (201 → .21)
+      mac: "02:00:00:00:02:01" # static MAC — stable Unifi device identity; encodes VMID 201
+      platform: pve_vm
+      groups: [ledgr_runners]
+      profile: ledgr_runner
+      roles:
+      - pve_guest
+      - base
+      - node_runtime
+      - postgres_test
+      beszel: {agent: binary, name: Ledgr-Test3, alerts: {CPU: false}}  # as ledgr-test (CPU saturated by design)
+      pve_guest:
+        vmid: 201
+        name: ledgr-test3
+        disk_gb: 40  # as the other runners (ledgr-test uses ~30 GB)
+        storage: "replicated" # Ceph RBD, the cluster default (owner 2026-12-02)
+        node: "independence"
+        onboot: true  # not HA: restart after the Monday node reboot
+        cpu_units: 50 # below the default 100, so HA guests on independence win under contention
+      backup: {none: "disposable test runner rebuilt from IaC (Build — Ubuntu [Ledgr test 3]); kept out of the production pool by pve_pool_exclude_vmids"}
+    # ledgr-test4 — fourth Ledgr test runner (owner-approved, Ledgr decision Q-RUNNER4), on defiance. Dedicated:
+    # Ledgr routes only perf timing and batch checks/re-records here (nothing on the VM side). Same build via the
+    # shared _ledgr_runner merge. Disk on Ceph `replicated` (owner 2026-12-07) at 20 GB, not 40: Ceph was at 84.6 %
+    # raw, and a dedicated runner needs only the seeded base (~2.5 GB) and a few work trees. Not HA, like the others.
+    ledgr-test4:
+      hostname: ledgr-test4
+      domain: local
+      ip: "10.10.10.22"  # expansion range (.2x) — derived from VMID scheme (202 → .22)
+      mac: "02:00:00:00:02:02" # static MAC — stable Unifi device identity; encodes VMID 202
+      platform: pve_vm
+      groups: [ledgr_runners]
+      profile: ledgr_runner
+      roles:
+      - pve_guest
+      - base
+      - node_runtime
+      - postgres_test
+      beszel: {agent: binary, name: Ledgr-Test4, alerts: {CPU: false}}  # as ledgr-test (CPU saturated by design)
+      pve_guest:
+        vmid: 202
+        name: ledgr-test4
+        disk_gb: 20  # owner 2026-12-07: smaller disk while Ceph is near full; thin RBD (x3 raw)
+        storage: "replicated" # Ceph RBD, the cluster default (owner 2026-12-07)
+        node: "defiance"
+        onboot: true  # not HA: restart after the Monday node reboot
+        cpu_units: 50 # below the default 100, so HA guests on defiance win under contention
+      backup: {none: "disposable test runner rebuilt from IaC (Build — Ubuntu [Ledgr test 4]); kept out of the production pool by pve_pool_exclude_vmids"}
+    # Hosted desktop VMs — VNC-only access through Guacamole + Authentik groups.
+    # Not provisioned via build_ubuntu.yaml (manually created in Proxmox).
+    # vm_id + vnc_display are the minimum fields needed for VNC connection resolution.
+    freshjams:
+      hostname: freshjams
+      domain: local
+      mac: "BC:24:11:87:7A:87"  # auto-generated MAC, as running
+      platform: pve_vm
+      unmanaged: "hand-built VM outside IaC; no changes until the owner says (homelab-docs tasks/freshjams-iac.md)"
+      roles:
+      - pve_guest
+      dozzle: {role: none}  # hand-managed Docker host outside IaC for now (see homelab-docs tasks/freshjams-iac.md)
+      beszel: {agent: container, name: Fresh-Jams} # hand-managed container, not covered by update_systems (agent is 0.10.2); name = the hub's existing entry
+      pve_guest:
+        vmid: 1212
+        # Hardware recorded from the running VM on 2026-09-21 (hand-built, NOT cloud-init). Used by maintain_vm_hardware.yaml.
+        # Do not run build_ubuntu against it: provisioning would rewrite cloud-init/network on a hand-managed VM.
+        cores: 1
+        sockets: 4 # as running (4 sockets x 1 core = 4 vCPUs)
+        memory_mb: 12288
+        cpu_type: x86-64-v2-AES  # as running (Proxmox cpu=x86-64-v2-AES)
+        disk_gb: 32
+        vlan_tag: 1682  # public hosted VLAN
+        vnc_display: 77
+      backup: {pbs: pool}  # the cluster's `public_hosted` pool job (VLAN 1682)
+      guacamole:
+        name: FreshJams
+        group: Hosted Desktops
+        protocol: vnc
+        user_groups: [Guac-FreshJams]
+      proxy:
+        subdomain: freshjams
+        upstream_ip: "192.168.12.12"
+        dashboard:
+          group: Web
+          name: Fresh-Jams
+          icon: https://raw.githubusercontent.com/linuxserver/docker-templates/master/linuxserver.io/img/linuxserver-ls-logo.png
+          description: nginx - fresh-jams.com
+          widget:
+            # Its own nginx admin panel, not the port 8080 app the "freshjams" subdomain
+            # proxies to below — same port (81) as the SWAG tile's own dashboard mod.
+            type: swagdashboard
+            url: "http://192.168.12.12:81/"
+            fields: ["proxied", "auth", "outdated"]
+        locations:
+        - path: /
+          port: 8080
+          auth: true
+          includes: [proxy]
+    test-vm:
+      fqdn: "test-vm{{ vm_index | default(0) | int }}.{{ vault_vm_search_domain | default('') }}"
+      ip: "{{ vault_test_vm_ip_prefix | default('') }}{{ (vault_test_vm_ip_offset | default(0) | int) + (vm_index | default(0) | int) }}"
+      mac: "02:00:00:00:13:{{ '%02d' | format(vm_index | default(0) | int) }}"
+      platform: pve_vm
+      unmanaged: "ephemeral test pool; created and destroyed per run"
+      roles:
+      - pve_guest
+      beszel: {agent: none, reason: "ephemeral test VM, never registered"}
+      backup: {none: "ephemeral test VMs; the `test` pool has no PBS job"}
+      pve_guest:
+        vmid: "{{ (vm_test_slot_base + (vm_index | default(0) | int)) | int }}"
+        name: "test-vm{{ vm_index | default(0) | int }}"
+        cores: 2
+        memory_mb: 4096
+        disk_gb: 20
+        node: "{{ vm_node | default('auto') }}"
+        gateway: "{{ vault_test_vlan_gateway | default('') }}"  # isolated VLAN gateway (overrides global vm_gateway)
+        vlan_tag: "{{ vault_test_vlan_id | default('') }}" # triggers VLAN tag on net0 in provision_vm.yaml
