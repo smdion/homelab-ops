@@ -143,7 +143,7 @@ class DB:
         if target == 'tasks/restore/log_restore.yaml':
             # the positional args log_restore.yaml sends, in its order (application, hostname, source_file,
             # restore_type, restore_subtype, operation, status, detail)
-            args = [str(render(a, v, tv)) for a in RESTORE_TASK['ansible.mysql.mysql_query']['positional_args']]
+            args = [str(render(a, v, tv)) for a in RESTORE_TASK['ansible.mariadb.mariadb_query']['positional_args']]
             self.con.execute('INSERT INTO restores (application, hostname, source_file, restore_type, restore_subtype,'
                              ' operation, status, detail, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
                              list(args) + [now])
@@ -420,10 +420,10 @@ def test_image_updates_closed_when_running_latest(db):
                   {'_ciu_open': {'query_result': [open_rows]}, '_ciu_ps': {'stdout_lines': ps}})
     assert done == [{'container': 'grafana', 'tag': '11.2.0'}]
     close = task('tasks/docker/clear_image_updates.yaml', 'Close the image updates that are done')
-    query = close['ansible.mysql.mysql_query']['query'].replace('%s', '?')
+    query = close['ansible.mariadb.mariadb_query']['query'].replace('%s', '?')
     for item in done:
         args = [render(a, {'item': item, 'inventory_hostname': 'core.lan'})
-                for a in close['ansible.mysql.mysql_query']['positional_args']]
+                for a in close['ansible.mariadb.mariadb_query']['positional_args']]
         db.con.execute(query, args)
     assert db.open('image_updates') == [('apps.lan', 'grafana'), ('core.lan', 'postgres'), ('core.lan', 'redis')]
     # the dedup memory is untouched, and the row reads as the next health run would write it

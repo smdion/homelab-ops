@@ -116,7 +116,7 @@ def test_notify_delivered(variables, expected):
     assert render(DELIVERED, variables) is expected
 
 
-ALERT_DETAIL = _notify_task('Record the alert in the logging DB')['ansible.mysql.mysql_query']['positional_args'][4]
+ALERT_DETAIL = _notify_task('Record the alert in the logging DB')['ansible.mariadb.mariadb_query']['positional_args'][4]
 
 
 def test_alert_log_marks_undelivered():
@@ -134,7 +134,7 @@ def test_alert_log_detail_unchanged_when_delivered():
 
 def test_db_log_value_cut_to_255():
     task = yaml.safe_load((ROOT / 'tasks' / 'health' / 'report_db_log.yaml').read_text())[0]
-    args_expr = task['ansible.mysql.mysql_query']['positional_args']
+    args_expr = task['ansible.mariadb.mariadb_query']['positional_args']
     rows = [{'hostname': 'h', 'check_name': 'c', 'status': 'ok', 'value': 'v' * 300, 'detail': 'd' * 300},
             {'hostname': 'h', 'check_name': 'c2', 'status': 'ok', 'value': 'short', 'detail': ''},
             {'hostname': 'h', 'check_name': 'c3', 'status': 'ok', 'value': 'w' * 258, 'detail': ''}]

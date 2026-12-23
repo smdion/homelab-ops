@@ -439,7 +439,7 @@ def _yaml_tasks(path):
 def _notify_stored_fields(fields):
     """alert_log.fields as tasks/common/notify.yaml writes it for these discord_fields."""
     task = _yaml_tasks('tasks/common/notify.yaml')['Record the alert in the logging DB']
-    return render(task['ansible.mysql.mysql_query']['positional_args'][5], {'discord_fields': fields},
+    return render(task['ansible.mariadb.mariadb_query']['positional_args'][5], {'discord_fields': fields},
                   {'_alert_fields': task['vars']['_alert_fields']})
 
 
@@ -541,7 +541,7 @@ def test_drift_alerts_record_matches_notify():
     item = _da_run(left, [])['apps']
     fields = _da_fields(item)
     task = _yaml_tasks('tasks/pve/drift_alerts.yaml')['Record unchanged drift for Needs Attention (no Discord)']
-    stored = render(task['ansible.mysql.mysql_query']['positional_args'][5], {'_da_fields': fields})
+    stored = render(task['ansible.mariadb.mariadb_query']['positional_args'][5], {'_da_fields': fields})
     assert stored == _notify_stored_fields(fields)
     assert stored.startswith(PREFIX + item['alert_text'] + ' | Fix: ')
 
