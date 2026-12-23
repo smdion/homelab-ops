@@ -60,50 +60,22 @@
         fail_msg: "'{{ restore_app }}' is DB-only (appdata_dir: none) but lists no db_names: nothing to restore."
       when: _app_db_only | bool
 
-    - name: Find latest stack archive
-      ansible.builtin.shell: >
-        ls -t {{ backup_base_dir }}/{{ _app_cfg.stack }}/backup_{{ _app_cfg.stack }}_*.tar.gz 2>/dev/null | head -1
-      register: _stack_archive
-      become: false
-      changed_when: false
-      check_mode: false
-      when: not _app_db_only | bool
-
-    - name: Assert stack archive found
-      ansible.builtin.assert:
-        that: _stack_archive.stdout | length > 0
-        fail_msg: >-
-          No stack archive found for stack '{{ _app_cfg.stack }}'.
-          Expected: {{ backup_base_dir }}/{{ _app_cfg.stack }}/backup_{{ _app_cfg.stack }}_*.tar.gz
-      when: not _app_db_only | bool
-
-    - name: Find latest DB backup
-      ansible.builtin.shell: >
-        ls -t {{ backup_base_dir }}/{{ _app_cfg.db_stack }}/backup_{{ item }}_*.sql.gz 2>/dev/null | head -1
-      loop: "{{ _app_cfg.db_names | default([]) }}"
-      register: _db_archive_results
-      become: false
-      changed_when: false
-      check_mode: false
-      loop_control:
-        label: "{{ item }}"
-      when: _app_cfg.db_names | default([]) | length > 0
-
-    - name: Assert DB backup found
-      ansible.builtin.assert:
-        that: item.stdout | length > 0
-        fail_msg: "No DB backup found for '{{ item.item }}' in {{ _app_cfg.db_stack }} stack"
-      loop: "{{ _db_archive_results.results | default([]) }}"
-      loop_control:
-        label: "{{ item.item }}"
-      when: _app_cfg.db_names | default([]) | length > 0
+    # Shared discovery (tasks/restore/discover_archives.yaml, plan PR 2): the app's stack archive and its database
+    # dumps, newest first; fails clearly when any is missing. (allow_missing is not offered here: an app restore needs
+    # all of its parts.) A DB-only app (appdata_dir: none, PR 3) needs no stack archive, so none is asked for.
+    - name: Discover the app's stack archive and database dumps
+      ansible.builtin.include_tasks: tasks/restore/discover_archives.yaml
+      vars:
+        discover_stacks: "{{ [] if _app_db_only | bool else [_app_cfg.stack] }}"
+        discover_db_names: "{{ _app_cfg.db_names | default([]) }}"
+        discover_db_dir: "{{ backup_base_dir }}/{{ _app_cfg.db_stack | default('databases') }}"
+        discover_db_exts: ["sql.gz"]
+        allow_missing: ""
 
     - name: Set backup path facts
       ansible.builtin.set_fact:
-        _stack_archive_path: "{{ '' if _app_db_only | bool else _stack_archive.stdout }}"
-        _db_archive_map: >-
-          {{ dict(_app_cfg.db_names | default([]) | zip(
-               _db_archive_results.results | default([]) | map(attribute='stdout') | list)) }}
+        _stack_archive_path: "{{ '' if _app_db_only | bool else _da_stack_map[_app_cfg.stack] }}"
+        _db_archive_map: "{{ _da_db_map }}"
 
 # ═══════════════════════════════════════════════════════════════════
 # Play 2 — Restore app on target host
