@@ -203,6 +203,20 @@
             - inventory_hostname in groups["docker_stacks"] | default([]) or
               inventory_hostname in groups["docker_run"] | default([])
 
+        # Run with the command module (stdout = the JSON results, stderr = the log, never mixed).
+        - name: Deploy the Docker update script (update_stack.sh or update_unraid.sh)
+          ansible.builtin.copy:
+            src: "files/{{ _update_script }}"
+            dest: "/tmp/{{ _update_script }}"
+            mode: "0700"
+          vars:
+            _update_script: >-
+              {{ 'update_stack.sh' if inventory_hostname in groups['docker_stacks'] | default([]) else 'update_unraid.sh' }}
+          when:
+            - _version_scope == 'docker'
+            - inventory_hostname in groups["docker_stacks"] | default([]) or
+              inventory_hostname in groups["docker_run"] | default([])
+
         - name: Assert unRAID update_container script exists
           ansible.builtin.stat:
             path: /usr/local/emhttp/plugins/dynamix.docker.manager/scripts/update_container
@@ -675,9 +689,13 @@
                 if [ -z "$version" ]; then
                   case "$img" in *:*) version="${img##*:}" ;; *) version="latest" ;; esac
                 fi
+                # repo_digest (plan B5, LR-S14): what a rollback pulls when this image has been pruned. The tag
+                # cannot be used, it now names the new image. Empty for a local-only image.
+                digest=$(docker image inspect --format {% raw %}'{{index .RepoDigests 0}}'{% endraw %} "$iid" 2>/dev/null)
                 $first || echo ','
                 first=false
-                printf '    "%s": {"image": "%s", "image_id": "%s", "version": "%s"}' "$svc" "$img" "$iid" "$version"
+                printf '    "%s": {"image": "%s", "image_id": "%s", "repo_digest": "%s", "version": "%s"}' \
+                  "$svc" "$img" "$iid" "$digest" "$version"
               fi
             done
             echo ''
@@ -707,112 +725,15 @@
             - inventory_hostname in (stack_assignments | default({}))
 
         # Stack mode: per-stack pull/recreate
+        # files/update_stack.sh (plan B5): pull, hold the services update_delay_days keeps back (their tag is put back on
+        # the running image, LR-S13), recreate the approved ones with --no-deps, print the JSON results.
+        # rc 3 = the results are valid but docker compose up failed (judged after the results are kept).
         - name: Pull, recreate, and compare compose containers (stack mode)
           become: true
-          ansible.builtin.shell: |
-            [ -f /tmp/get_push_epoch.sh ] && . /tmp/get_push_epoch.sh
-            [ -f /tmp/pull_with_retry.sh ] && . /tmp/pull_with_retry.sh
-            if ! docker info >/dev/null 2>&1; then
-              echo "[update] Docker daemon not reachable, aborting." >&2
-              echo '[]'
-              exit 1
-            fi
-            before_file=$(mktemp)
-            trap 'rm -f "$before_file"' EXIT
-            delay_days={{ update_delay_days | default(0) }}
-            if [ "$delay_days" -gt 0 ]; then
-              threshold_epoch=$(date -d "-${delay_days} days" +%s)
-            fi
-            target_services="{{ (_stack_service_map[item] | default([])) | difference(update_exclude_services | default([])) | join(' ') }}"
-            for svc in $target_services; do
-              cid=$(docker compose ps -aq "$svc" 2>/dev/null | head -n1)
-              if [ -n "$cid" ]; then
-                iid=$(docker inspect --format {% raw %}'{{.Image}}'{% endraw %} "$cid" | cut -c8-19)
-                echo "${svc}|${iid}" >> "$before_file"
-              fi
-            done
-            failed_services=""
-            timeout 600 docker compose pull --ignore-buildable $target_services >/dev/null 2>&1
-            _batch_rc=$?
-            if [ "$_batch_rc" -ne 0 ]; then
-              echo "[update] Batch pull exited $_batch_rc; retrying failed services individually." >&2
-              for svc in $target_services; do
-                if ! pull_with_retry "$svc" "compose"; then
-                  # Only mark as failed if the image has RepoDigests (was ever
-                  # pulled from a registry). Empty RepoDigests means local-only.
-                  _svc_cid=$(docker compose ps -q "$svc" 2>/dev/null)
-                  _svc_img=$(docker inspect "$_svc_cid" --format {% raw %}'{{.Config.Image}}'{% endraw %} 2>/dev/null)
-                  if [ -n "$_svc_img" ] && docker image inspect "$_svc_img" 2>/dev/null | grep '"RepoDigests"' | grep -q '\[\]'; then
-                    echo "[update] $svc has no RepoDigests; treating as local-only." >&2
-                  else
-                    failed_services="$failed_services $svc"
-                  fi
-                fi
-              done
-            fi
-            approved=""
-            for svc in $target_services; do
-              case " $failed_services " in *" $svc "*) continue ;; esac
-              if [ "$delay_days" -le 0 ]; then
-                approved="$approved $svc"
-              else
-                cid=$(docker compose ps -q "$svc" 2>/dev/null)
-                old_iid=$(docker inspect --format {% raw %}'{{.Image}}'{% endraw %} "$cid" 2>/dev/null)
-                img=$(docker inspect --format {% raw %}'{{.Config.Image}}'{% endraw %} "$cid" 2>/dev/null)
-                new_iid=$(docker image inspect --format {% raw %}'{{.Id}}'{% endraw %} "$img" 2>/dev/null)
-                if [ "$old_iid" = "$new_iid" ]; then
-                  approved="$approved $svc"
-                else
-                  push_epoch=$(get_push_epoch "$img")
-                  if [ "$push_epoch" -le "$threshold_epoch" ]; then
-                    approved="$approved $svc"
-                  fi
-                fi
-              fi
-            done
-            # A failed or timed-out up marks every approved service up_failed; the task after the results fails the host.
-            up_rc=0
-            if [ -n "$approved" ]; then
-              timeout 300 docker compose up -d $approved >&2 || up_rc=$?
-              [ "$up_rc" -ne 0 ] && echo "[update] docker compose up exited $up_rc for:$approved" >&2
-            fi
-            echo '['
-            first=true
-            for svc in $target_services; do
-              # -a: a container that exited after the recreate is still listed, with its state
-              cid=$(docker compose ps -aq "$svc" 2>/dev/null | head -n1)
-              if [ -n "$cid" ]; then
-                img=$(docker inspect --format {% raw %}'{{.Config.Image}}'{% endraw %} "$cid")
-                new_id=$(docker inspect --format {% raw %}'{{.Image}}'{% endraw %} "$cid" | cut -c8-19)
-                state=$(docker inspect --format {% raw %}'{{.State.Status}}'{% endraw %} "$cid" 2>/dev/null)
-                old_id=$(grep "^${svc}|" "$before_file" | cut -d'|' -f2)
-                version=""
-                for label in "org.opencontainers.image.version" "org.label-schema.version" "version"; do
-                  version=$(docker inspect --format {% raw %}'{{index .Config.Labels "'{% endraw %}${label}{% raw %}'"}}'{% endraw %} "$cid" 2>/dev/null)
-                  [ -n "$version" ] && [ "$version" != "<no value>" ] && break
-                  version=""
-                done
-                if [ -z "$version" ]; then
-                  case "$img" in *:*) version="${img##*:}" ;; *) version="latest" ;; esac
-                fi
-                updated=false
-                [ -n "$old_id" ] && [ "$old_id" != "$new_id" ] && updated=true
-                svc_pull_failed=false
-                case " $failed_services " in *" $svc "*) svc_pull_failed=true ;; esac
-                svc_up_failed=false
-                if [ "$up_rc" -ne 0 ]; then
-                  case " $approved " in *" $svc "*) svc_up_failed=true ;; esac
-                fi
-                $first || echo ','
-                first=false
-                printf '{"name":"%s","image":"%s","old_id":"%s","new_id":"%s","tag":"%s","updated":%s,"pull_failed":%s,"up_failed":%s,"state":"%s"}' \
-                  "$svc" "$img" "$old_id" "$new_id" "$version" "$updated" "$svc_pull_failed" "$svc_up_failed" "${state:-unknown}"
-              fi
-            done
-            echo ']'
-            # rc 3 = the results above are valid but docker compose up failed (judged after the results are kept)
-            [ "$up_rc" -eq 0 ] || exit 3
-          args:
+          ansible.builtin.command:
+            argv: >-
+              {{ ['/bin/bash', '/tmp/update_stack.sh', update_delay_days | default(0) | int | string]
+                 + ((_stack_service_map[item] | default([])) | difference(update_exclude_services | default([]))) }}
             chdir: "{{ stacks_base_path }}/{{ item }}"
           register: _compose_update_stacks
           changed_when: true
@@ -887,82 +808,14 @@
             - _version_scope == 'docker'
             - inventory_hostname in groups["docker_run"] | default([])
 
+        # files/update_unraid.sh (plan B5): pull each image once, update through unRAID update_container, hold what
+        # update_delay_days keeps back (tag put back on the running image, LR-S13), print the JSON results.
         - name: Pull, update, and compare unRAID containers
           become: true
-          ansible.builtin.shell: |
-            [ -f /tmp/get_push_epoch.sh ] && . /tmp/get_push_epoch.sh
-            [ -f /tmp/pull_with_retry.sh ] && . /tmp/pull_with_retry.sh
-            if ! docker info >/dev/null 2>&1; then
-              echo "[update] Docker daemon not reachable, aborting." >&2
-              echo '[]'
-              exit 1
-            fi
-            delay_days={{ update_delay_days | default(0) }}
-            if [ "$delay_days" -gt 0 ]; then
-              threshold_epoch=$(date -d "-${delay_days} days" +%s)
-            fi
-            failed_images=""
-            images=""
-            for name in {{ _docker_target_containers | join(' ') }}; do
-              images="$images $(docker inspect --format {% raw %}'{{.Config.Image}}'{% endraw %} "$name")"
-            done
-            for img in $(printf '%s\n' $images | sort -u); do
-              [ -z "$img" ] && continue
-              if ! pull_with_retry "$img" "run"; then
-                # Only mark as failed if the image has RepoDigests (was ever
-                # pulled from a registry). Empty RepoDigests means local-only.
-                if docker image inspect "$img" 2>/dev/null | grep '"RepoDigests"' | grep -q '\[\]'; then
-                  echo "[update] $img has no RepoDigests; treating as local-only." >&2
-                else
-                  failed_images="$failed_images $img"
-                fi
-              fi
-            done
-            echo '['
-            first=true
-            for name in {{ _docker_target_containers | join(' ') }}; do
-              img=$(docker inspect --format {% raw %}'{{.Config.Image}}'{% endraw %} "$name")
-              old_id=$(docker inspect --format {% raw %}'{{.Image}}'{% endraw %} "$name" | cut -c8-19)
-              new_img_id=$(docker image inspect --format {% raw %}'{{.Id}}'{% endraw %} "$img" 2>/dev/null | cut -c8-19)
-              if [ "$old_id" != "$new_img_id" ]; then
-                apply_update=true
-                if [ "$delay_days" -gt 0 ]; then
-                  push_epoch=$(get_push_epoch "$img")
-                  [ "$push_epoch" -gt "$threshold_epoch" ] && apply_update=false
-                fi
-                if $apply_update; then
-                  if /usr/bin/php -q /usr/local/emhttp/plugins/dynamix.docker.manager/scripts/update_container "$name" >&2; then
-                    new_id=$(docker inspect --format {% raw %}'{{.Image}}'{% endraw %} "$name" | cut -c8-19)
-                    updated=true
-                  else
-                    new_id="$old_id"
-                    updated=false
-                  fi
-                else
-                  new_id="$old_id"
-                  updated=false
-                fi
-              else
-                new_id="$old_id"
-                updated=false
-              fi
-              version=""
-              for label in "org.opencontainers.image.version" "org.label-schema.version" "version"; do
-                version=$(docker inspect --format {% raw %}'{{index .Config.Labels "'{% endraw %}${label}{% raw %}'"}}'{% endraw %} "$name" 2>/dev/null)
-                [ -n "$version" ] && [ "$version" != "<no value>" ] && break
-                version=""
-              done
-              if [ -z "$version" ]; then
-                case "$img" in *:*) version="${img##*:}" ;; *) version="latest" ;; esac
-              fi
-              img_pull_failed=false
-              case " $failed_images " in *" $img "*) img_pull_failed=true ;; esac
-              $first || echo ','
-              first=false
-              printf '{"name":"%s","image":"%s","old_id":"%s","new_id":"%s","tag":"%s","updated":%s,"pull_failed":%s}' \
-                "$name" "$img" "$old_id" "$new_id" "$version" "$updated" "$img_pull_failed"
-            done
-            echo ']'
+          ansible.builtin.command:
+            argv: >-
+              {{ ['/bin/bash', '/tmp/update_unraid.sh', update_delay_days | default(0) | int | string]
+                 + _docker_target_containers }}
           register: _unraid_update_raw
           changed_when: true
           when:
@@ -1159,6 +1012,13 @@
           ansible.builtin.file:
             path: /tmp/pull_with_retry.sh
             state: absent
+          when: _version_scope == 'docker'
+
+        - name: Clean up the Docker update scripts
+          ansible.builtin.file:
+            path: "/tmp/{{ item }}"
+            state: absent
+          loop: [update_stack.sh, update_unraid.sh]
           when: _version_scope == 'docker'
 
         - name: Send notification
