@@ -3,6 +3,8 @@
 # Schedule: none
 # Restore a single app (stack appdata + databases) to a production host.
 # Stops the stack, restores each DB, restores appdata inplace, restarts, verifies health.
+# DB-only apps (app_definitions appdata_dir: none, e.g. the dev-stack Ledgr apps) restore only their databases, on
+# their db_host, and stop/start only their own containers: the rest of the stack is never stopped or extracted.
 #
 # Required extra vars:
 #   restore_app    — key in app_definitions dict (e.g., 'authentik', 'seerr')
@@ -50,6 +52,13 @@
     - name: Set app config
       ansible.builtin.set_fact:
         _app_cfg: "{{ app_definitions[restore_app] }}"
+        _app_db_only: "{{ (app_definitions[restore_app].appdata_dir | default('')) == 'none' }}"
+
+    - name: Assert a DB-only app has databases to restore
+      ansible.builtin.assert:
+        that: _app_cfg.db_names | default([]) | length > 0
+        fail_msg: "'{{ restore_app }}' is DB-only (appdata_dir: none) but lists no db_names: nothing to restore."
+      when: _app_db_only | bool
 
     - name: Find latest stack archive
       ansible.builtin.shell: >
@@ -58,6 +67,7 @@
       become: false
       changed_when: false
       check_mode: false
+      when: not _app_db_only | bool
 
     - name: Assert stack archive found
       ansible.builtin.assert:
@@ -65,6 +75,7 @@
         fail_msg: >-
           No stack archive found for stack '{{ _app_cfg.stack }}'.
           Expected: {{ backup_base_dir }}/{{ _app_cfg.stack }}/backup_{{ _app_cfg.stack }}_*.tar.gz
+      when: not _app_db_only | bool
 
     - name: Find latest DB backup
       ansible.builtin.shell: >
@@ -89,7 +100,7 @@
 
     - name: Set backup path facts
       ansible.builtin.set_fact:
-        _stack_archive_path: "{{ _stack_archive.stdout }}"
+        _stack_archive_path: "{{ '' if _app_db_only | bool else _stack_archive.stdout }}"
         _db_archive_map: >-
           {{ dict(_app_cfg.db_names | default([]) | zip(
                _db_archive_results.results | default([]) | map(attribute='stdout') | list)) }}
@@ -106,6 +117,12 @@
   vars:
     maintenance_name: "Docker"
     _app_restore_tmp: "/tmp/restore_{{ restore_app }}"
+    _app_db_only: "{{ hostvars['localhost']._app_db_only | bool }}"
+    # The database work runs where the DB container is: the app's db_host (the Ledgr apps on dev use Postgres on
+    # core), else this host, as before for the stacks that run beside their databases.
+    _db_exec_host: "{{ hostvars['localhost']._app_cfg.db_host | default(inventory_hostname) }}"
+    # DB-only apps stop and start just their own containers; every other app its whole stack, as before.
+    _stop_containers: "{{ hostvars['localhost']._app_cfg.containers | default([]) }}"
 
   tasks:
     - name: Resolve Semaphore task URL for notifications
@@ -130,20 +147,25 @@
 
         - name: Parse label config — {{ restore_app }}
           ansible.builtin.set_fact:
-            _r_db_config: "{{ _app_label_raw.stdout.split('|')[0] }}"
-            _r_health_url: "{{ _app_label_raw.stdout.split('|')[1] }}"
-            _r_health_status: "{{ _app_label_raw.stdout.split('|')[2] | default('200') }}"
+            # Padded so an app with no labelled container (dev_ledgr) parses to empty values, not an index error;
+            # stdout is absent in --check (shell does not run in check mode).
+            _r_db_config: "{{ (_app_label_raw.stdout | default('') ~ '||').split('|')[0] }}"
+            _r_health_url: "{{ (_app_label_raw.stdout | default('') ~ '||').split('|')[1] }}"
+            _r_health_status: "{{ (_app_label_raw.stdout | default('') ~ '||').split('|')[2] | default('200', true) }}"
 
+        # The label names the DB config; an app with no container (dev_ledgr) falls back to app_definitions.
         - name: Load DB engine config — {{ restore_app }}
           ansible.builtin.include_vars:
-            file: "vars/configs/{{ _r_db_config }}.yaml"
-          when: _r_db_config | default('') | length > 0
+            file: "vars/configs/{{ _r_db_config | default('', true) or hostvars['localhost']._app_cfg.db_config }}.yaml"
+          when: (_r_db_config | default('', true) or hostvars['localhost']._app_cfg.db_config | default('')) | length > 0
 
         - name: Ensure staging dir exists
           ansible.builtin.file:
             path: "{{ _app_restore_tmp }}"
             state: directory
             mode: "0755"
+          delegate_to: "{{ item }}"
+          loop: "{{ (([] if _app_db_only else [inventory_hostname]) + [_db_exec_host]) | unique }}"
           when: not ansible_check_mode
 
         - name: Copy DB backup to staging
@@ -151,6 +173,7 @@
             mode: "0644"
             src: "{{ hostvars['localhost']._db_archive_map[item] }}"
             dest: "{{ _app_restore_tmp }}/{{ item }}.sql.gz"
+          delegate_to: "{{ _db_exec_host }}"
           loop: "{{ hostvars['localhost']._app_cfg.db_names | default([]) }}"
           loop_control:
             label: "{{ item }}"
@@ -162,6 +185,15 @@
           ansible.builtin.include_tasks: tasks/docker/docker_stop.yaml
           vars:
             _docker_selective_stacks: ["{{ hostvars['localhost']._app_cfg.stack }}"]
+          when: not _app_db_only
+
+        - name: Stop the app containers (DB-only app) — {{ restore_app }}
+          ansible.builtin.include_tasks: tasks/docker/docker_stop.yaml
+          vars:
+            _docker_selective_containers: "{{ _stop_containers }}"
+          when:
+            - _app_db_only
+            - _stop_containers | length > 0
 
         - name: Create pre-restore safety backup
           ansible.builtin.include_tasks: tasks/restore/pre_restore_safety_dump.yaml
@@ -176,13 +208,17 @@
             _safety_ext: "sql.gz"
             _safety_is_postgres: "{{ is_postgres | default(false) }}"
             _safety_is_mariadb: "{{ is_mariadb | default(false) }}"
+            _safety_delegate_host: "{{ _db_exec_host }}"
           when:
             - hostvars['localhost']._app_cfg.db_names | default([]) | length > 0
             - not (skip_pre_backup | default(false) | bool)
             - not ansible_check_mode
 
         - name: Restore DB — {{ _restore_db_item }}
-          ansible.builtin.include_tasks: tasks/db/db_restore.yaml
+          ansible.builtin.include_tasks:
+            file: tasks/db/db_restore.yaml
+            apply:
+              delegate_to: "{{ _db_exec_host }}"
           loop: "{{ hostvars['localhost']._app_cfg.db_names | default([]) }}"
           loop_control:
             loop_var: _restore_db_item
@@ -204,11 +240,21 @@
             backup_tmp_dir: "{{ _app_restore_tmp }}"
             _restore_archive_path: "{{ hostvars['localhost']._stack_archive_path }}"
             _restore_app_name: "{{ restore_app }}"
+          when: not _app_db_only
 
         - name: Start stack — {{ hostvars['localhost']._app_cfg.stack }}
           ansible.builtin.include_tasks: tasks/docker/docker_start.yaml
           vars:
             _docker_selective_stacks: ["{{ hostvars['localhost']._app_cfg.stack }}"]
+          when: not _app_db_only
+
+        - name: Start the app containers (DB-only app) — {{ restore_app }}
+          ansible.builtin.include_tasks: tasks/docker/docker_start.yaml
+          vars:
+            _docker_selective_containers: "{{ _stop_containers }}"
+          when:
+            - _app_db_only
+            - _stop_containers | length > 0
 
         - name: Verify container health
           ansible.builtin.include_tasks: tasks/docker/verify_docker_health.yaml
@@ -227,7 +273,9 @@
         - name: Set success detail
           ansible.builtin.set_fact:
             _restore_detail: >-
-              {{ restore_app }} restored — {{ hostvars['localhost']._app_cfg.stack }} stack healthy
+              {{ (restore_app ~ ' restored (databases only: ' ~ (hostvars['localhost']._app_cfg.db_names | join(', ')) ~ ')')
+                 if _app_db_only else
+                 (restore_app ~ ' restored — ' ~ hostvars['localhost']._app_cfg.stack ~ ' stack healthy') }}
 
       rescue:
         - name: Set failure state
@@ -240,12 +288,24 @@
           vars:
             _docker_selective_stacks: ["{{ hostvars['localhost']._app_cfg.stack }}"]
             _docker_ignore_errors: true
+          when: not _app_db_only
+
+        - name: Restart the app containers after failure (best effort, DB-only app)
+          ansible.builtin.include_tasks: tasks/docker/docker_start.yaml
+          vars:
+            _docker_selective_containers: "{{ _stop_containers }}"
+            _docker_ignore_errors: true
+          when:
+            - _app_db_only
+            - _stop_containers | length > 0
 
       always:
         - name: Cleanup staging dir
           ansible.builtin.file:
             path: "{{ _app_restore_tmp }}"
             state: absent
+          delegate_to: "{{ item }}"
+          loop: "{{ (([] if _app_db_only else [inventory_hostname]) + [_db_exec_host]) | unique }}"
           when: not ansible_check_mode
 
         - name: Send notification
@@ -267,9 +327,11 @@
           vars:
             log_hostname: "{{ restore_target }}"
             restore_application: "{{ restore_app }}"
-            restore_source_file: "{{ hostvars['localhost']._stack_archive_path | basename }}"
+            restore_source_file: >-
+              {{ (hostvars['localhost']._db_archive_map.values() | map('basename') | join(', '))
+                 if _app_db_only else (hostvars['localhost']._stack_archive_path | basename) }}
             restore_type: "{{ backup_type }}"
-            restore_subtype: "Appdata"
+            restore_subtype: "{{ 'Database' if _app_db_only else 'Appdata' }}"
             restore_operation: "restore"
             restore_status: "{{ 'failed' if _restore_failed else 'success' }}"
             restore_detail: "{{ _restore_detail | default('check Semaphore logs') }}"
