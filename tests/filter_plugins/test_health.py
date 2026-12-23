@@ -76,7 +76,7 @@ def _plan(row, previous, host=CTRL):
      ['device stats unreadable: /', 'device stats unreadable: /data']),
     ('oom_kills', '2 OOM kills — processes: java, node', ['java', 'node']),
     ('oom_kills', '1 OOM kills — process names unavailable', ['process names unavailable']),
-    ('docker_http', 'radarr, sonarr', ['radarr', 'sonarr']),
+    ('known_hosts', 'radarr, sonarr', ['radarr', 'sonarr']),
     ('known_hosts', 'a.lan, a', ['a', 'a.lan']),
     ('ssl_cert', 'one.example 12d, two.example -3d', ['one.example', 'two.example']),
     # CHECK 38: one item per gap / per crash record; parentheses keep "(watchdog-mux loads it at boot)" whole
@@ -88,8 +88,8 @@ def _plan(row, previous, host=CTRL):
     ('crash_records', 'pstore: dmesg-efi_pstore-173375000001; archived: 173370000; watchdog reset: boot abc',
      ['archived: 173370000', 'pstore: dmesg-efi_pstore-173375000001', 'watchdog reset: boot abc']),
     # empty / missing detail
-    ('docker_http', '', []),
-    ('docker_http', None, []),
+    ('known_hosts', '', []),
+    ('known_hosts', None, []),
 ])
 def test_health_items(check, detail, want):
     assert health.health_items(detail, check) == want
@@ -130,7 +130,7 @@ def test_health_items_no_rule():
     (_row('disk_space', 'critical', '95% used'), [_prev('disk_space', 'warning', '84.9% used')], 'alert', []),
     (_row('disk_space', 'warning', '85% used'), [_prev('disk_space', 'critical', '95% used')], 'alert', []),
     # a previous row without a detail (NULL): everything is new
-    (_row('docker_http', 'critical', 'radarr'), [_prev('docker_http', 'critical', None)], 'alert', ['radarr']),
+    (_row('known_hosts', 'critical', 'radarr'), [_prev('known_hosts', 'critical', None)], 'alert', ['radarr']),
     # another host's state is not used
     (_row('appliance_reachable', 'critical', 'a'), [_prev('appliance_reachable', 'critical', 'a', host='x.lan')],
      'alert', []),
@@ -179,13 +179,13 @@ def test_health_alert_plan(row, previous, action, new):
 
 
 def test_health_alert_plan_keeps_order_and_host():
-    rows = [_row('docker_http', 'critical', 'a, b'), _row('disk_space', 'ok', '10%'),
+    rows = [_row('known_hosts', 'critical', 'a, b'), _row('disk_space', 'ok', '10%'),
             _row('smart_health', 'critical', 'sda')]
-    prev = [_prev('docker_http', 'critical', 'a', host='h1.lan'), _prev('smart_health', 'critical', 'sda',
+    prev = [_prev('known_hosts', 'critical', 'a', host='h1.lan'), _prev('smart_health', 'critical', 'sda',
                                                                          host='h1.lan')]
     plan = health.health_alert_plan(rows, prev, 'h1.lan')
     assert [(p['check_name'], p['action'], p['new_items']) for p in plan] == [
-        ('docker_http', 'alert', ['b']), ('disk_space', 'ok', []), ('smart_health', 'open', [])]
+        ('known_hosts', 'alert', ['b']), ('disk_space', 'ok', []), ('smart_health', 'open', [])]
 
 
 # ── the real call sites ───────────────────────────────────────────────────────
@@ -245,11 +245,12 @@ def _host_alert_vars():
     return task['vars']
 
 
-def _render_host(issues, prev, beszel=()):
+def _render_host(issues, prev, beszel=(), owners=None, ctx=None):
     v = _host_alert_vars()
     variables = {'item': 'h1.lan', 'hostvars': {'h1.lan': {'host_health_issues': issues}},
-                 '_prev_health': prev, '_beszel_hosts': list(beszel),
-                 'health_beszel_owned_checks': ['disk_space', 'memory']}
+                 '_prev_health': prev,
+                 'health_alert_owners': owners if owners is not None else {'disk_space': 'beszel', 'memory': 'beszel'},
+                 '_alert_owner_ctx': ctx if ctx is not None else {'beszel': list(beszel)}}
     new = as_data(render('{{ _new_issues }}', variables, {'_new_issues': v['_new_issues']}))
     fields = as_data(render(v['discord_fields'], variables, {'_new_issues': v['_new_issues']})) if new else []
     return new, fields
@@ -276,6 +277,133 @@ def test_host_alerts_call_site():
     # Beszel-owned metrics on a Beszel host are left to Beszel
     new, _ = _render_host(issues, [], beszel=['h1'])
     assert [i['check_name'] for i in new] == ['docker_health', 'smart_health']
+
+
+# ── O4: one pager per signal (health_alert_owners) ────────────────────────────
+
+OWNERS = yaml.safe_load((ROOT / 'vars/configs/health.yaml').read_text())['health_alert_owners']
+
+
+def _docker_row(stopped=(), unhealthy=()):
+    """The docker_health row CHECK 14 writes, with its parts (tasks/health/14_docker_health.yaml)."""
+    s, u = list(stopped), list(unhealthy)
+    parts = [{'part': 'stopped', 'status': 'critical' if s else 'ok', 'value': (', '.join(s) + ' not running') if s else '',
+              'detail': ('%d not running: %s' % (len(s), ', '.join(s))) if s else ''},
+             {'part': 'unhealthy', 'status': 'critical' if u else 'ok', 'value': (', '.join(u) + ' unhealthy') if u else '',
+              'detail': ('%d unhealthy: %s' % (len(u), ', '.join(u))) if u else ''}]
+    detail = ' | '.join(p['detail'] for p in parts if p['detail'])
+    value = ', '.join(p['value'] for p in parts if p['value'])
+    return {'check_name': 'docker_health', 'status': 'critical' if s or u else 'ok', 'value': value or 'ok',
+            'detail': detail, 'parts': parts}
+
+
+def test_owner_map_has_the_owner_decisions():
+    """health_alert_owners as planned (O4) and decided (D20, D21): every owner is one setup_state knows."""
+    assert OWNERS['docker_health'] == {'unhealthy': 'beszel'}
+    assert OWNERS['oom_kills'] == {'cgroup': 'dozzle'}                       # D21
+    assert OWNERS['unraid_array'] == 'unraid' and OWNERS['smart_health'] == 'unraid'   # D20
+    assert OWNERS['wan_connectivity'] == 'beszel_hub'
+    assert OWNERS['appliance_reachable'] == 'beszel_hub'                     # O5
+    known = {'beszel', 'dozzle', 'unraid', 'beszel_hub'}
+    for owner in OWNERS.values():
+        assert (set(owner.values()) if isinstance(owner, dict) else {owner}) <= known
+
+
+def test_real_liberty_privoxy_row_is_beszels():
+    """The real row of 2026-12-09 / 12-17 (liberty, Beszel agent): no page from health, still a row for Needs
+    Attention (the caller logs every row; only the paged list loses it)."""
+    row = _docker_row(unhealthy=['privoxy'])
+    assert (row['value'], row['detail']) == ('privoxy unhealthy', '1 unhealthy: privoxy')   # the stored row, unchanged
+    ctx = {'beszel': ['liberty'], 'unraid': ['liberty']}
+    assert health.health_paged_issues([row], 'liberty.lan', OWNERS, ctx) == []
+    # without a Beszel agent health still pages it
+    assert health.health_paged_issues([row], 'nobeszel.lan', OWNERS, ctx) == [row]
+
+
+def test_docker_health_keeps_not_running_for_health():
+    row = _docker_row(stopped=['web'], unhealthy=['privoxy'])
+    paged = health.health_paged_issues([row], 'liberty.lan', OWNERS, {'beszel': ['liberty']})
+    assert len(paged) == 1
+    assert (paged[0]['status'], paged[0]['value'], paged[0]['detail']) == (
+        'critical', 'web not running', '1 not running: web')
+    # the trimmed detail still reads as the same items, so alert on change works on it
+    assert health.health_items(paged[0]['detail'], 'docker_health') == ['not running: web']
+
+
+def test_oom_split_d21():
+    parts = [{'part': 'system', 'status': 'critical', 'value': '1 kills', 'detail': '1 OOM kills — processes: java'},
+             {'part': 'cgroup', 'status': 'critical', 'value': '1 kills', 'detail': '1 OOM kills — processes: node'}]
+    row = {'check_name': 'oom_kills', 'status': 'critical', 'value': '2 kills',
+           'detail': '2 OOM kills — processes: java, node', 'parts_sep': ', ', 'parts': parts}
+    ctx = {'dozzle': ['core']}
+    # Dozzle host: only the system kill pages from health
+    paged = health.health_paged_issues([row], 'core.lan', OWNERS, ctx)
+    assert [p['detail'] for p in paged] == ['1 OOM kills — processes: java']
+    # cgroup kills only: nothing for health to send
+    only_cg = dict(row, parts=[dict(parts[0], status='ok'), parts[1]])
+    assert health.health_paged_issues([only_cg], 'core.lan', OWNERS, ctx) == []
+    # PVE node (no Dozzle): health pages the whole row
+    assert health.health_paged_issues([row], 'defiance.lan', OWNERS, ctx) == [row]
+
+
+def test_unraid_native_owns_array_and_smart_d20():
+    rows = [_row('unraid_array', 'critical', 'disk3 disabled'), _row('smart_health', 'critical', 'failing: sdb')]
+    ctx = {'unraid': ['liberty']}
+    assert health.health_paged_issues(rows, 'liberty.lan', OWNERS, ctx) == []
+    assert [r['check_name'] for r in health.health_paged_issues(rows, 'defiance.lan', OWNERS, ctx)] == [
+        'unraid_array', 'smart_health']
+    assert health.health_owned_checks('liberty.lan', OWNERS, ctx) == ['smart_health', 'unraid_array']
+
+
+def test_owned_checks_and_unknown_owner():
+    ctx = {'beszel': ['h1'], 'beszel_hub': '*'}
+    owned = health.health_owned_checks('h1.lan', OWNERS, ctx)
+    assert {'disk_space', 'memory', 'cpu_load', 'wan_connectivity', 'appliance_reachable'} <= set(owned)
+    assert 'docker_health' not in owned                       # owned only in part: recoveries still report it
+    # an owner the context does not know never silences health
+    assert health.health_paged_issues([_row('disk_space', 'warning', '85%')], 'h1.lan', {'disk_space': 'nobody'},
+                                      ctx) == [_row('disk_space', 'warning', '85%')]
+    # a dict owner on a row without parts: sent unchanged
+    plain = _row('docker_health', 'critical', '1 unhealthy: x')
+    assert health.health_paged_issues([plain], 'h1.lan', OWNERS, ctx) == [plain]
+
+
+def test_host_alerts_call_site_owner_parts():
+    """report_host_alerts.yaml with the real owner map: the not-running part alerts, the unhealthy part doesn't."""
+    issues = [_docker_row(stopped=['web'], unhealthy=['privoxy'])]
+    new, fields = _render_host(issues, [], owners=OWNERS, ctx={'beszel': ['h1']})
+    assert [(i['check_name'], i['detail']) for i in new] == [('docker_health', '1 not running: web')]
+    assert 'privoxy' not in fields[0]['value']
+
+
+def test_recoveries_call_site_skips_owned():
+    task = next(t for t in _tasks('tasks/health/report_recoveries.yaml')
+                if t.get('name') == 'Find what recovered since the last run')
+    expr = task['ansible.builtin.set_fact']['_recovered']
+    variables = {'_prev_open': ['h1.lan|disk_space|warning', 'h1.lan|docker_health|critical',
+                                'controller.lan|appliance_reachable|critical'],
+                 '_all_results': [dict(_row('disk_space', 'ok', ''), hostname='h1.lan'),
+                                  dict(_row('docker_health', 'ok', ''), hostname='h1.lan'),
+                                  dict(_row('appliance_reachable', 'ok', ''), hostname='controller.lan')],
+                 'health_alert_owners': OWNERS,
+                 '_alert_owner_ctx': {'beszel': ['h1'], 'beszel_hub': '*'}}
+    assert as_data(render(expr, variables)) == ['h1 · docker health']
+
+
+def test_appliance_check_reads_beszel_monitors():
+    """O5: CHECK 8's targets are the core tcp 443 monitors (defined once), and it doesn't page while owned."""
+    beszel = yaml.safe_load((ROOT / 'vars/configs/beszel.yaml').read_text())
+    hc = yaml.safe_load((ROOT / 'vars/configs/health.yaml').read_text())
+    targets = as_data(render(hc['appliance_check_hosts'], {'beszel_network_monitors': beszel['beszel_network_monitors']}))
+    # (the YAML strings stay unrendered here; Ansible renders vault_domain_local where they are used)
+    assert targets == ['udmp.{{ vault_domain_local }}', 'unvr.{{ vault_domain_local }}',
+                       'pikvm.{{ vault_domain_local }}']
+    notify = next(t for t in _tasks('tasks/health/08_appliance_reachability.yaml')
+                  if t.get('name') == 'Send alert for unreachable appliances')
+    gate = [w for w in notify['when'] if 'health_owned_checks' in w]
+    assert len(gate) == 1
+    assert as_data(render('{{ ' + gate[0] + ' }}', {'controller_fqdn': CTRL, 'health_alert_owners': OWNERS,
+                                                    '_alert_owner_ctx': {'beszel_hub': '*'}})) is False
 
 
 def test_round_trip_play1_rows():

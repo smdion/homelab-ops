@@ -95,7 +95,6 @@ ITEM_RULES = {
     # "2 OOM kills — processes: java, node" -> "java", "node": a process not killed last run is new. The count is
     # not; journal_errors (a count only) keeps its status key.
     'oom_kills': {'mode': 'list', 'sep': ', ', 'seg_subs': [(r'^\d+ OOM kills — (processes: )?', '')]},
-    'docker_http': {'mode': 'list', 'sep': ', '},
     'known_hosts': {'mode': 'list', 'sep': ', '},
     'ssl_cert': {'mode': 'list', 'sep': ', ', 'item_subs': [(r' -?\d+d$', '')]},   # "name 12d" -> "name"
     # CHECK 38 (filter_plugins/hardware_resilience.py): "watchdog: set WATCHDOG_MODULE=sp5100_tco; sysctl: kernel.panic=10"
@@ -335,6 +334,66 @@ def schedule_coverage_split(uncovered, registry_templates):
     return {'missing': missing, 'paused': paused}
 
 
+def _short(hostname):
+    return str(hostname or '').split('.')[0]
+
+
+def _owner_live(owner, hostname, ctx):
+    """True when `owner` (a key of ctx) pages for this host: ctx[owner] is '*' (every host, e.g. the Beszel hub's
+    network monitors) or a list of inventory short names. An owner ctx does not know never silences health."""
+    hosts = (ctx or {}).get(owner)
+    if hosts is None:
+        return False
+    return hosts == '*' or _short(hostname) in hosts
+
+
+def health_owned_checks(hostname, owners, ctx):
+    """Checks another pager owns WHOLE on this host (O4, health_alert_owners): health records them but does not send
+    them to Discord, nor their recovery. A check owned only in parts (a dict owner) is not listed here."""
+    return sorted(check for check, owner in (owners or {}).items()
+                  if isinstance(owner, str) and _owner_live(owner, hostname, ctx))
+
+
+def health_paged_issues(issues, hostname, owners, ctx):
+    """O4 'one pager per signal': the issues health itself sends to Discord for one host.
+
+    owners (vars/configs/health.yaml health_alert_owners) maps a check to the pager that owns it:
+      "<owner>"               the whole check (disk_space: beszel)
+      {"<part>": "<owner>"}   only that part of the row (docker_health: {unhealthy: beszel})
+    ctx maps each owner to the hosts it covers (see _owner_live). A row of a whole-owned check is dropped. A row with
+    `parts` (a list of {part, status, value, detail}, written by the check) loses the owned parts: dropped when no
+    non-ok part is left, else re-built from what is left (status = worst left, value and detail joined with
+    `parts_sep`). A row without `parts` whose owner is a dict is sent unchanged (never silence what can't be split).
+    Every row is still written to the logging DB / Needs Attention by the caller; this only decides who pages."""
+    out = []
+    for row in issues or []:
+        if not isinstance(row, Mapping):
+            continue
+        owner = (owners or {}).get(row.get('check_name'))
+        if isinstance(owner, str):
+            if _owner_live(owner, hostname, ctx):
+                continue
+            out.append(row)
+            continue
+        if not isinstance(owner, Mapping) or not row.get('parts'):
+            out.append(row)
+            continue
+        left = [p for p in row['parts'] if not (p.get('part') in owner and _owner_live(owner[p['part']], hostname, ctx))]
+        bad = [p for p in left if p.get('status', 'ok') != 'ok']
+        if not bad:
+            continue
+        if len(left) == len(row['parts']):
+            out.append(row)
+            continue
+        sep = row.get('parts_sep', ' | ')
+        trimmed = dict(row)
+        trimmed['status'] = max((p['status'] for p in bad), key=_rank)
+        trimmed['value'] = ', '.join(p.get('value', '') for p in bad if p.get('value'))
+        trimmed['detail'] = sep.join(p.get('detail', '') for p in bad if p.get('detail'))
+        out.append(trimmed)
+    return out
+
+
 class FilterModule(object):
     def filters(self):
         return {
@@ -343,4 +402,6 @@ class FilterModule(object):
             'unsuperseded_failures': unsuperseded_failures,
             'failures_health_row': failures_health_row,
             'schedule_coverage_split': schedule_coverage_split,
+            'health_owned_checks': health_owned_checks,
+            'health_paged_issues': health_paged_issues,
         }

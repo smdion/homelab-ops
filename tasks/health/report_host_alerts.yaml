@@ -1,19 +1,20 @@
 ---
 # Send the per-host Discord alerts. Play 3 (localhost) of maintain_health.yaml, which includes this file and sets the
 # run order.
-# Checks: One Discord alert per reachable host with new or worse issues (Beszel-owned checks left to Beszel).
-# Reads:  ssh_hosts, hostvars[*].host_health_issues / host_reachable, health_beszel_owned_checks, _beszel_hosts,
+# Checks: One Discord alert per reachable host with new or worse issues (checks another pager owns left to it).
+# Reads:  ssh_hosts, hostvars[*].host_health_issues / host_reachable, health_alert_owners, _alert_owner_ctx,
 #         _prev_health
 # Sets:   nothing (sends alerts only)
 
 # ── PER-HOST DISCORD ALERTS ────────────────────────────────────────────────
 # Alert on change (filter_plugins/health.py health_alert_plan): an issue is sent when its check was not open on
 # the last run, when its status is worse, or, for checks that list items (docker_health containers, smart_health
-# disks, zfs_pool pools, btrfs_health mounts, oom_kills processes, docker_http endpoints, known_hosts hosts,
-# ssl_cert certificates, hardware_resilience gaps, crash_records records), when it names an item the last run did not;
-# the new items are named in the field.
-# Numeric checks (disk %, memory, load, journal_errors) compare their status. On hosts with a Beszel agent, the live metrics in health_beszel_owned_checks are Beszel's to alert on,
-# so they are left out here (they still reach Needs Attention via health_checks).
+# disks, zfs_pool pools, btrfs_health mounts, oom_kills processes, known_hosts hosts, ssl_cert certificates,
+# hardware_resilience gaps, crash_records records), when it names an item the last run did not; the new items are
+# named in the field. Numeric checks (disk %, memory, load, journal_errors) compare their status.
+# One pager per signal (plan O4, owner decisions D20/D21): health_alert_owners (vars/configs/health.yaml) names the
+# pager that owns a check, whole or in part, on the hosts it covers (_alert_owner_ctx, tasks/health/setup_state.yaml);
+# filter_plugins/health.py health_paged_issues leaves those out here. They still reach Needs Attention via health_checks.
 - name: Send alert for hosts with issues
   ansible.builtin.include_tasks: tasks/common/notify.yaml
   loop: "{{ ssh_hosts | unique }}"
@@ -24,10 +25,8 @@
     - _new_issues | length > 0
   vars:
     _new_issues: >-
-      {%- set owned = (health_beszel_owned_checks | default([]))
-                      if (item | regex_replace('[.].*$', '')) in (_beszel_hosts | default([])) else [] -%}
-      {{ hostvars[item]['host_health_issues'] | default([]) | selectattr('status', 'ne', 'ok')
-         | rejectattr('check_name', 'in', owned) | list
+      {{ hostvars[item]['host_health_issues'] | default([]) | selectattr('status', 'ne', 'ok') | list
+         | health_paged_issues(item, health_alert_owners | default({}), _alert_owner_ctx | default({}))
          | health_alert_plan(_prev_health | default([]), item) | selectattr('action', 'equalto', 'alert') | list }}
     discord_name: "System"
     discord_operation: "Health"

@@ -23,7 +23,9 @@
         log=$(journalctl -k --since "{{ hostvars['localhost']['last_check'] | string | replace('T', ' ') | replace('Z', '') }} UTC" --no-pager -q) || exit 1
         if [ -z "$log" ]; then echo "count|0"; exit 0; fi
         echo "count|$(printf '%s\n' "$log" | grep -ci 'out of memory')"
+        echo "cgroup|$(printf '%s\n' "$log" | grep -ci 'memory cgroup out of memory')"
         printf '%s\n' "$log" | sed -n 's/.*[Kk]illed process [0-9]* (\([^)]*\)).*/proc|\1/p' | sort -u | head -5
+        printf '%s\n' "$log" | grep -i 'memory cgroup out of memory' | sed -n 's/.*[Kk]illed process [0-9]* (\([^)]*\)).*/cproc|\1/p' | sort -u | head -5
       register: _oom_raw
       changed_when: false
       failed_when: false  # observational — OOM event count; failure recorded in host_health_issues
@@ -43,6 +45,10 @@
             else 'check_error')
           }}
         _oom_procs: "{{ _oom_lines | select('match', 'proc[|]') | map('replace', 'proc|', '', 1) | list }}"
+        # Memory-cgroup (container) kills: Dozzle pages those where it runs (plan O4, D21); system kills stay here.
+        _oom_cgroup: >-
+          {{ (_oom_lines | select('match', 'cgroup[|][0-9]+$') | first | default('cgroup|0')) | replace('cgroup|', '', 1) | int }}
+        _oom_cprocs: "{{ _oom_lines | select('match', 'cproc[|]') | map('replace', 'cproc|', '', 1) | list }}"
 
     - name: Record OOM kill result
       ansible.builtin.set_fact:
@@ -70,8 +76,24 @@
                        ~ ('processes: ' ~ (_oom_procs | join(', ')) if _oom_procs | length > 0 else 'process names unavailable'))
                       if _oom_count | int >= health_oom_kills_max else ''))
               )
-            }]
+            } | combine(_oom_parts)]
           }}
+      vars:
+        # Who pages (filter_plugins/health.py health_paged_issues): the row as split into system (kernel) and
+        # memory-cgroup kills. Each part takes the row status when it has kills; the stored row stays as above.
+        _oom_sys_n: "{{ (_oom_count | int - _oom_cgroup | int) if _oom_count is match('^[0-9]+$') else 0 }}"
+        _oom_sys_procs: "{{ _oom_procs | reject('in', _oom_cprocs) | list }}"
+        _oom_row_bad: "{{ _oom_count is match('^[0-9]+$') and _oom_count | int >= health_oom_kills_max }}"
+        _oom_parts: >-
+          {{ {} if not (_oom_row_bad | bool) else {'parts_sep': ', ', 'parts': [
+               {'part': 'system', 'status': 'critical' if _oom_sys_n | int > 0 else 'ok',
+                'value': _oom_sys_n ~ ' kills',
+                'detail': (_oom_sys_n ~ ' OOM kills — processes: ' ~ (_oom_sys_procs | join(', ')))
+                          if _oom_sys_procs | length > 0 else (_oom_sys_n ~ ' OOM kills — process names unavailable')},
+               {'part': 'cgroup', 'status': 'critical' if _oom_cgroup | int > 0 else 'ok',
+                'value': _oom_cgroup ~ ' kills',
+                'detail': (_oom_cgroup ~ ' OOM kills — processes: ' ~ (_oom_cprocs | join(', ')))
+                          if _oom_cprocs | length > 0 else (_oom_cgroup ~ ' OOM kills — process names unavailable')}]} }}
 
   rescue:
     - name: Record OOM check error
