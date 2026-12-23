@@ -19,7 +19,14 @@
 #
 #   default   report only — nothing is written
 #   --apply   create and update
-#   --prune   with --apply, ALSO delete EXTRA templates (refuses if the registry is suspiciously small)
+#   --prune   with --apply, ALSO delete EXTRA templates (refuses if the registry is suspiciously small) and SCHED-EXTRA
+#             schedules. Schedule deletes have their own floor (plan B3, logic review LR-S5): none at all when the
+#             registry holds fewer than MIN_SCHEDULES schedules (an empty or broken render deletes nothing), and never
+#             the last schedule(s) of a template the registry lists without schedules, unless that entry says
+#             `schedule: []` explicitly (a deliberate "this template has none"). A refused delete is an error (exit 1).
+#
+# Errors: every exit, an early one (API unreachable, bad registry) or one during --apply, prints the one JSON document
+# (same keys, `errors` filled) and exits 1, so callers never parse an empty stdout (plan B3, LR-S6).
 #   --apply-descriptions-only
 #             write ONLY drifted descriptions (maintain_health CHECK 34), even when other drift exists, and report
 #             everything else exactly as report mode does. Each PUT is the live template as Semaphore returned it with
@@ -43,6 +50,38 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 MIN_TEMPLATES = 20  # refuse to prune when the registry is smaller than this (a bad render must not wipe Semaphore)
+MIN_SCHEDULES = 10  # refuse every schedule delete when the registry holds fewer schedules than this (same reason)
+
+
+def empty_result(errors=()):
+    """The JSON document with every key callers read (maintain_health CHECK 34 reads details.*), nothing found."""
+    return {"drift": False, "applied": False, "errors": list(errors), "deleted": [], "descriptions_synced": [],
+            "counts": {},
+            "details": {"missing": [], "changed": [], "extra": [], "duplicates": [], "problems": [],
+                        "schedules_missing": [], "schedules_changed": [], "schedules_extra": [], "schedules_paused": []}}
+
+
+def schedule_deletes(desired, extras, min_schedules=None):
+    """Pure function: split the SCHED-EXTRA list into (deletable, refused) under the schedule floor.
+
+    refused is a list of (extra, reason). Nothing is deletable when the registry holds fewer than `min_schedules`
+    schedules in total (an empty or broken render). Otherwise an extra of a template whose registry entry wants no
+    schedule is refused unless the entry says `schedule: []` explicitly: deleting it would remove every schedule the
+    template has, which a lost `schedule:` key must never cause."""
+    floor = MIN_SCHEDULES if min_schedules is None else min_schedules
+    total = sum(len(d.get("schedule") or []) for d in desired)
+    by_name = {d["name"]: d for d in desired}
+    deletable, refused = [], []
+    for x in extras:
+        d = by_name.get(x["template"], {})
+        if total < floor:
+            refused.append((x, f"the registry holds {total} schedule(s), below the floor of {floor}"))
+        elif not (d.get("schedule") or []) and d.get("schedule") != []:
+            refused.append((x, "would delete every schedule of a template the registry lists without schedule: "
+                               "say `schedule: []` to mean none"))
+        else:
+            deletable.append(x)
+    return deletable, refused
 
 
 class Api:
@@ -271,8 +310,18 @@ def main():
     def say(m):
         print(m, file=sys.stderr)
 
-    reg = json.load(open(args.desired))
-    desired, defaults = reg["templates"], reg.get("defaults", {})
+    def fail(msg):
+        """Early error: the message on stderr (callers surface the ERROR line) and the full JSON shape on stdout."""
+        say(f"ERROR: {msg}")
+        print(json.dumps(empty_result([msg])))
+        return 1
+
+    try:
+        with open(args.desired) as fh:
+            reg = json.load(fh)
+        desired, defaults = reg["templates"], reg.get("defaults", {})
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        return fail(f"cannot read the registry {args.desired}: {e!r}")
     api = Api(args.url, os.environ.get("SEMAPHORE_TOKEN", ""), args.project)
     try:
         def get(path):
@@ -290,12 +339,10 @@ def main():
             "environments": {e["name"]: e["id"] for e in get("/environment")},
             "vault": next((k["id"] for k in get("/keys") if k["name"] == defaults.get("vault_key", "ansible-vault")), None),
         }
-    except (RuntimeError, OSError) as e:
-        say(f"ERROR: {e}")
-        return 1
+    except (RuntimeError, OSError, ValueError, KeyError, TypeError) as e:
+        return fail(str(e))
     if ids["vault"] is None:
-        say(f"ERROR: vault key {defaults.get('vault_key')!r} not found in Semaphore")
-        return 1
+        return fail(f"vault key {defaults.get('vault_key')!r} not found in Semaphore")
 
     names = [t["name"] for t in live_full]
     dups = sorted({n for n in names if names.count(n) > 1})
@@ -303,10 +350,12 @@ def main():
     try:
         derived = derive_descriptions(args.repo_root)
     except (RuntimeError, OSError, ValueError) as e:
-        say(f"ERROR: {e}")
-        return 1
-    p = plan(desired, defaults, live_by_name, ids, derived)
-    sp = plan_schedules(desired, live_sched, {n: t["id"] for n, t in live_by_name.items()})
+        return fail(str(e))
+    try:
+        p = plan(desired, defaults, live_by_name, ids, derived)
+        sp = plan_schedules(desired, live_sched, {n: t["id"] for n, t in live_by_name.items()})
+    except (KeyError, TypeError, ValueError) as e:
+        return fail(f"the registry has a malformed entry: {e!r}")
     synced, desc_errors = [], []
     if args.apply_descriptions_only:
         synced, desc_errors, p["updates"] = apply_descriptions(api, p["updates"], live_by_name, skip=dups)
@@ -351,55 +400,64 @@ def main():
         say("REFUSING to apply: the registry references unknown views/inventories/environments")
         result["errors"].append("registry has unresolved references")
     elif args.apply:
-        for c in p["creates"]:
-            st, res = api.call("POST", "/templates", body_from(c["want"]) | {"name": c["name"]})
-            if st not in (200, 201) or not isinstance(res, dict):
-                result["errors"].append(f"create {c['name']}: HTTP {st} {res}")
-                continue
-            full = get(f"/templates/{res['id']}")
-            st, res2 = api.call("PUT", f"/templates/{res['id']}",
-                                body_from(c["want"], full) | {"vaults": [{"vault_key_id": ids["vault"], "type": "password"}]})
-            if st not in (200, 204):
-                result["errors"].append(f"create {c['name']} (attach vault): HTTP {st} {res2}")
-        for u in p["updates"]:
-            live = live_by_name[u["name"]]
-            body = body_from(u["want"], live)
-            body["vaults"] = [{"vault_key_id": ids["vault"], "type": "password"}]
-            st, res = api.call("PUT", f"/templates/{u['id']}", body)
-            if st not in (200, 204):
-                result["errors"].append(f"update {u['name']}: HTTP {st} {res}")
-        # schedules (templates now exist; resolve ids fresh so newly created templates are included)
-        tids = {t["name"]: t["id"] for t in get("/templates")}
-        for c in sp["creates"]:
-            tid = tids.get(c["template"])
-            if not tid:
-                result["errors"].append(f"schedule {c['template']} @ {c['cron']}: template not found")
-                continue
-            st, res = api.call("POST", "/schedules", {"project_id": args.project, "template_id": tid,
-                                                      "cron_format": c["cron"], "name": c["name"], "active": c["active"],
-                                                      "type": "", "delete_after_run": False})
-            if st not in (200, 201):
-                result["errors"].append(f"schedule {c['template']} @ {c['cron']}: HTTP {st} {res}")
-        for u in sp["updates"]:
-            body = dict(u["live"])
-            body.update({"name": u["diff"].get("name", (None, u["live"].get("name")))[1], "active": u["active"]})
-            st, res = api.call("PUT", f"/schedules/{u['id']}", body)
-            if st not in (200, 204):
-                result["errors"].append(f"schedule update {u['template']} @ {u['cron']}: HTTP {st} {res}")
-        if args.prune:
-            for x in sp["extras"]:
-                st, res = api.call("DELETE", f"/schedules/{x['id']}")
+        def apply_all():
+            for c in p["creates"]:
+                st, res = api.call("POST", "/templates", body_from(c["want"]) | {"name": c["name"]})
+                if st not in (200, 201) or not isinstance(res, dict):
+                    result["errors"].append(f"create {c['name']}: HTTP {st} {res}")
+                    continue
+                full = get(f"/templates/{res['id']}")
+                st, res2 = api.call("PUT", f"/templates/{res['id']}",
+                                    body_from(c["want"], full) | {"vaults": [{"vault_key_id": ids["vault"], "type": "password"}]})
                 if st not in (200, 204):
-                    result["errors"].append(f"schedule delete {x['template']} @ {x['cron']}: HTTP {st} {res}")
-        if args.prune:
-            if len(desired) < MIN_TEMPLATES:
-                say(f"REFUSING to prune: only {len(desired)} template(s) in the registry (minimum {MIN_TEMPLATES})")
-                result["errors"].append("prune refused: registry too small")
-            else:
-                for n in p["extras"]:
-                    st, res = api.call("DELETE", f"/templates/{live_by_name[n]['id']}")
-                    (result["deleted"] if st in (200, 204) else result["errors"]).append(
-                        n if st in (200, 204) else f"delete {n}: HTTP {st} {res}")
+                    result["errors"].append(f"create {c['name']} (attach vault): HTTP {st} {res2}")
+            for u in p["updates"]:
+                live = live_by_name[u["name"]]
+                body = body_from(u["want"], live)
+                body["vaults"] = [{"vault_key_id": ids["vault"], "type": "password"}]
+                st, res = api.call("PUT", f"/templates/{u['id']}", body)
+                if st not in (200, 204):
+                    result["errors"].append(f"update {u['name']}: HTTP {st} {res}")
+            # schedules (templates now exist; resolve ids fresh so newly created templates are included)
+            tids = {t["name"]: t["id"] for t in get("/templates")}
+            for c in sp["creates"]:
+                tid = tids.get(c["template"])
+                if not tid:
+                    result["errors"].append(f"schedule {c['template']} @ {c['cron']}: template not found")
+                    continue
+                st, res = api.call("POST", "/schedules", {"project_id": args.project, "template_id": tid,
+                                                          "cron_format": c["cron"], "name": c["name"],
+                                                          "active": c["active"], "type": "", "delete_after_run": False})
+                if st not in (200, 201):
+                    result["errors"].append(f"schedule {c['template']} @ {c['cron']}: HTTP {st} {res}")
+            for u in sp["updates"]:
+                body = dict(u["live"])
+                body.update({"name": u["diff"].get("name", (None, u["live"].get("name")))[1], "active": u["active"]})
+                st, res = api.call("PUT", f"/schedules/{u['id']}", body)
+                if st not in (200, 204):
+                    result["errors"].append(f"schedule update {u['template']} @ {u['cron']}: HTTP {st} {res}")
+            if args.prune:
+                deletable, refused = schedule_deletes(desired, sp["extras"])
+                for x, why in refused:
+                    say(f"REFUSING to delete schedule {x['template']} @ {x['cron']}: {why}")
+                    result["errors"].append(f"schedule delete refused {x['template']} @ {x['cron']}: {why}")
+                for x in deletable:
+                    st, res = api.call("DELETE", f"/schedules/{x['id']}")
+                    if st not in (200, 204):
+                        result["errors"].append(f"schedule delete {x['template']} @ {x['cron']}: HTTP {st} {res}")
+                if len(desired) < MIN_TEMPLATES:
+                    say(f"REFUSING to prune: only {len(desired)} template(s) in the registry (minimum {MIN_TEMPLATES})")
+                    result["errors"].append("prune refused: registry too small")
+                else:
+                    for n in p["extras"]:
+                        st, res = api.call("DELETE", f"/templates/{live_by_name[n]['id']}")
+                        (result["deleted"] if st in (200, 204) else result["errors"]).append(
+                            n if st in (200, 204) else f"delete {n}: HTTP {st} {res}")
+
+        try:
+            apply_all()
+        except Exception as e:  # noqa: BLE001 — any failure mid-apply must still end in the JSON result and exit 1
+            result["errors"].append(f"apply aborted: {type(e).__name__}: {e}")
         result["applied"] = True
         for e in result["errors"]:
             say(f"  ERROR {e}")
