@@ -14,10 +14,12 @@ bgw_ct_cores: 1
 bgw_ct_memory_mb: 512
 bgw_ct_swap_mb: 256
 bgw_ct_rootfs: "local-lvm:8"                       # sentinel local storage (no CEPH)
-bgw_ct_mgmt_ip: "10.10.10.61/24"                   # VMID 601 → .61
-bgw_ct_mgmt_gw: "10.10.10.1"
-bgw_ct_nameserver: "10.10.10.1"
-bgw_ct_bgw_ip: "192.168.1.50/24"                   # the BGW sends syslog here (set on the BGW)
+# Addresses come from their single definition (owner decision D2): the CT mgmt IP from host_definitions.bgw_syslog
+# (VMID 601 → .61), the networks from vars/definitions/network_definitions.yaml.
+bgw_ct_mgmt_ip: "{{ host_definitions.bgw_syslog.beszel.address }}/{{ network_definitions.mgmt.subnet.split('/')[1] }}"
+bgw_ct_mgmt_gw: "{{ network_definitions.mgmt.gateway }}"
+bgw_ct_nameserver: "{{ network_definitions.mgmt.dns }}"
+bgw_ct_bgw_ip: "{{ network_definitions.att_bgw.syslog_ct_ip }}/{{ network_definitions.att_bgw.prefix }}"   # the BGW sends syslog here (set on the BGW)
 # Pinned MACs — the BGW and UniFi know the CT by MAC; keep it stable across rebuilds
 bgw_ct_mgmt_mac: "BC:24:11:3D:84:1B"
 bgw_ct_bgw_mac: "BC:24:11:C0:F0:17"
@@ -32,7 +34,7 @@ bgw_ct_net1: "name=eth1,bridge={{ bgw_bridge }},firewall=1,hwaddr={{ bgw_ct_bgw_
 # needs no rule). The firewall lives on the host, so it can never lock the CT out of `pct exec` / the console.
 # Turn it off: Proxmox UI → CT 601 → Firewall → Options → Firewall: No, or `pvesh set
 # /nodes/sentinel/lxc/601/firewall/options --enable 0` (set enable: 0 here too, or the next build turns it on again).
-bgw_ct_mgmt_net: "10.10.10.0/24"                   # management LAN (vmbr0): Semaphore, dev, Guacamole, PDM
+bgw_ct_mgmt_net: "{{ network_definitions.mgmt.subnet }}"   # management LAN (vmbr0): Semaphore, dev, Guacamole, PDM
 bgw_ct_firewall:
   enable: 1
   policy_in: DROP
@@ -67,14 +69,14 @@ bgw_ct_config:
 # ── Host bridge onto the BGW LAN side ──
 bgw_bridge: "vmbr_bgw"
 bgw_bridge_port: "enx6c1ff7c6f657"                 # USB NIC (r8152) — MAC-based name, not pinned as nicN
-bgw_bridge_host_ip: "192.168.1.48/24"              # no gateway: sentinel keeps routing via vmbr0
+bgw_bridge_host_ip: "{{ network_definitions.att_bgw.sentinel_bridge_ip }}/{{ network_definitions.att_bgw.prefix }}"   # no gateway: sentinel keeps routing via vmbr0
 
 # ── BGW syslog ──
-bgw_source_ip: "192.168.1.254"                     # only file syslog from the BGW itself
+bgw_source_ip: "{{ network_definitions.att_bgw.bgw_ip }}"   # only file syslog from the BGW itself
 bgw_log_rotate_weeks: 8
 
 # ── udmp-monitor ──
-udmp_ip: "10.10.0.1"
+udmp_ip: "{{ network_definitions.udmp.poll_ip }}"
 udmp_poll_interval_secs: 10
 udmp_wg_stale_secs: 200                            # wgclt2 handshake older than this → re-resolve endpoint
 udmp_csv_retention_days: 60

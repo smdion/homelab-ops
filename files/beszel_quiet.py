@@ -6,8 +6,8 @@
 # one run: `open` creates a window from now to now + --minutes for each system; `close` deletes the windows this
 # script opened for those systems. A run that dies between the two leaves the window to expire on its own.
 #
-#   beszel_quiet.py --hub-url URL --action open  --minutes 30 --address 10.10.10.10 [--address ...]
-#   beszel_quiet.py --hub-url URL --action close              --address 10.10.10.10 [--address ...]
+#   beszel_quiet.py --hub-url URL --action open  --minutes 30 --address 10.0.0.10 [--address ...]
+#   beszel_quiet.py --hub-url URL --action close              --address 10.0.0.10 [--address ...]
 #
 # Systems are matched by ADDRESS (the same identity beszel_sync.py uses). Only one-time windows owned by the sync
 # user are ever deleted, and only those still open; daily windows and anyone else's are left alone.
