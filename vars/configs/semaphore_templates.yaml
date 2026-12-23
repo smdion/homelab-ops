@@ -236,6 +236,10 @@ semaphore_templates:
     view: Deploy
     inventory: ansible-user-ssh
     environment: docker_stacks
+  # ── DR — Rebuild [Apps|Core|Dev]: the REAL disaster-recovery entry points ──
+  # NEVER give these a schedule: vm_name defaults to the role, so they reuse and restore over the PRODUCTION VMs.
+  # scripts/check_semaphore_templates.py fails CI if any of them gains one. Rehearsals use "Test — DR Rebuild [Core]"
+  # (vm_name=test-vm, a test-pool slot) below, plan §6 / B-DR.
   - name: "DR — Rebuild [Apps]"
     playbook: dr_rebuild.yaml
     view: Deploy
@@ -459,12 +463,36 @@ semaphore_templates:
     environment: docker_stacks
     arguments: "[\"-e\", \"confirm=yes\"]"
     suppress_success_alerts: true
+  # ── DR rehearsal (plan §6 / B-DR, owner D31: QUARTERLY, the 10th-15th of Jan/Apr/Jul/Oct at 10:00, one template a day).
+  # Every rehearsal schedule is registry-PAUSED until the first runs pass by hand (D31); resume = delete the active +
+  # paused_reason lines of each, then run Deploy — Semaphore [Templates] with semaphore_apply=true. The rehearsals run
+  # on test-pool slots only (vm_name=test-vm), never on production VMs.
   - name: "Test — Backup Restore [VM]"
     playbook: test_backup_restore.yaml
     view: Restore
     inventory: ansible-user-ssh
     environment: test_app_restore
+    # Short name: test_backup_restore.yaml appends the local domain (no FQDN in this public file).
+    arguments: "[\"-e\", \"source_host=core\"]"
     suppress_success_alerts: true
+    schedule:
+      - cron: "0 10 14 1,4,7,10 *"
+        name: "DR rehearsal (quarterly, 14th): per-app restores"
+        active: false
+        paused_reason: "D31 (owner 2026-12-22): schedule only after the first hand-run rehearsals pass; resume = remove active + paused_reason"
+  - name: "Test — DR Rebuild [Core]"
+    playbook: dr_rebuild.yaml
+    view: Restore
+    inventory: ansible-user-ssh
+    environment: blank
+    # The real DR entry point on a TEST-POOL slot (vm_name=test-vm), appdata only (D3); the slot is destroyed on success.
+    arguments: "[\"-e\", \"vm_name=test-vm\", \"-e\", \"role=core\", \"-e\", \"confirm=yes\", \"-e\", \"deploy_ssh_key=yes\"]"
+    suppress_success_alerts: true
+    schedule:
+      - cron: "0 10 11 1,4,7,10 *"
+        name: "DR rehearsal (quarterly, 11th): Core DR rebuild on a test slot"
+        active: false
+        paused_reason: "D31 (owner 2026-12-22): schedule only after the first hand-run rehearsals pass; resume = remove active + paused_reason"
   # One-off playbook (header line "# One-off:", CONTRIBUTING.md): manual, no schedule, stays in the repo root.
   - name: "Test — Cleanup [VMs]"
     playbook: cleanup_test_vms.yaml
@@ -478,6 +506,11 @@ semaphore_templates:
     inventory: ansible-user-ssh
     environment: vm_definitions
     arguments: "[\"-e\", \"vm_name=test-vm\", \"-e\", \"role=apps\", \"-e\", \"deploy_ssh_key=yes\"]"
+    schedule:
+      - cron: "0 10 12 1,4,7,10 *"
+        name: "DR rehearsal (quarterly, 12th): Apps restore"
+        active: false
+        paused_reason: "D31 (owner 2026-12-22): schedule only after the first hand-run rehearsals pass; resume = remove active + paused_reason"
   - name: "Test — Restore [Core]"
     playbook: build_ubuntu.yaml
     view: Restore
@@ -491,6 +524,11 @@ semaphore_templates:
     inventory: ansible-user-ssh
     environment: vm_definitions
     arguments: "[\"-e\", \"vm_name=test-vm\", \"-e\", \"role=dev\", \"-e\", \"deploy_ssh_key=yes\"]"
+    schedule:
+      - cron: "0 10 13 1,4,7,10 *"
+        name: "DR rehearsal (quarterly, 13th): Dev restore"
+        active: false
+        paused_reason: "D31 (owner 2026-12-22): schedule only after the first hand-run rehearsals pass; resume = remove active + paused_reason"
 
   # ── Verify ──────────────────────────────────────────────────────
   - name: "Verify — AMP [Backup]"
@@ -556,6 +594,22 @@ semaphore_templates:
     environment: verify_isolation
     arguments: "[\"-e vm_name=test-vm\"]"
     suppress_success_alerts: true
+    schedule:
+      - cron: "0 10 10 1,4,7,10 *"
+        name: "DR rehearsal (quarterly, 10th): test VLAN isolation canary"
+        active: false
+        paused_reason: "D31 (owner 2026-12-22): schedule only after the first hand-run rehearsals pass; resume = remove active + paused_reason"
+  - name: "Verify — B2 [Offsite]"
+    playbook: verify_offsite.yaml
+    view: Verify
+    inventory: ansible-user-ssh
+    environment: backup_offsite
+    suppress_success_alerts: true
+    schedule:
+      - cron: "0 10 15 1,4,7,10 *"
+        name: "DR rehearsal (quarterly, 15th): offsite restic check + canary"
+        active: false
+        paused_reason: "D31 (owner 2026-12-22): schedule only after the first hand-run rehearsals pass; resume = remove active + paused_reason"
 
   # ── Updates ─────────────────────────────────────────────────────
   - name: "Update — AMP [Instances]"

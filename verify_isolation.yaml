@@ -1,6 +1,6 @@
 ---
 # Category: Test & Verify
-# Schedule: none
+# Schedule: quarterly, 10th of Jan/Apr/Jul/Oct (DR rehearsal, owner D31); registry-paused until the first hand runs pass
 # Lightweight test VLAN isolation verification.
 # Provisions a bare test VM (no stacks, no restore, no VIPs), runs network
 # isolation checks, then destroys the VM.
@@ -8,6 +8,11 @@
 # Proves the Unifi "Block Test to Internal" zone policy prevents test VMs
 # from reaching production hosts (gateway, PVE, DNS) while allowing
 # public internet.
+#
+# DR rehearsal (plan §6 / B-DR): the isolation canary that runs first each quarter. It also reports the test VLAN
+# egress allow-list (owner D30, vars/configs/test_network.yaml, tasks/vm/test_egress_report.yaml): report-only (a
+# maintenance warning) until test_egress.enforced is true, then a breach fails the run. Writes a restores row
+# (operation "isolation_verify") that Needs Attention stale_proof watches.
 #
 # Usage:
 #   ansible-playbook verify_isolation.yaml -e vm_name=test-vm
@@ -101,6 +106,8 @@
   hosts: test_target
   become: true
   gather_facts: false
+  vars_files:
+    - vars/configs/test_network.yaml
 
   tasks:
     - name: Initialize verify state
@@ -114,13 +121,23 @@
           vars:
             _vm: "{{ hostvars['localhost']._vm }}"
 
+        # D30: what the test VLAN can reach outbound (report-only until test_egress.enforced is true)
+        - name: Report the test VLAN egress allow-list
+          ansible.builtin.include_tasks: tasks/vm/test_egress_report.yaml
+
         - name: Record verify detail
           ansible.builtin.set_fact:
-            _verify_detail: "{{ _network_isolation_summary }}"
+            _verify_detail: "{{ _network_isolation_summary }}; {{ _egress_summary }}"
+            _egress_warnings: "{{ _egress_findings.warnings }}"
 
         - name: Display summary
           ansible.builtin.debug:
-            msg: "Network isolation: {{ _network_isolation_summary }}"
+            msg: "Network isolation: {{ _verify_detail }}"
+
+        - name: Fail on an egress breach (allow-list enforced)
+          ansible.builtin.fail:
+            msg: "Egress allow-list breach: {{ _egress_findings.errors | join('; ') }}"
+          when: not (_egress_ok | bool)
 
       rescue:
         - name: Set verify failed flag
@@ -164,8 +181,25 @@
         log_hostname: "{{ controller_fqdn }}"
         log_type: "Local"
         log_subtype: "Verify"
-        log_status: "{{ 'failed' if (_vf | bool) else 'success' }}"
+        # Egress warnings (D30 allow-list not enforced yet) keep the run green but show on Needs Attention
+        log_status: >-
+          {{ 'failed' if (_vf | bool)
+             else 'warning' if (hostvars[groups['test_target'][0]]._egress_warnings | default([]) | length > 0)
+             else 'success' }}
       when: not ansible_check_mode
+
+    # The DR rehearsal proof row (plan B-DR): Needs Attention stale_proof watches its latest success.
+    - name: Log the isolation proof to the restores table
+      ansible.builtin.include_tasks: tasks/restore/log_restore.yaml
+      vars:
+        log_hostname: "{{ controller_fqdn }}"
+        restore_application: "Test VLAN"
+        restore_source_file: ""
+        restore_type: "Local"
+        restore_subtype: "Network"
+        restore_operation: "isolation_verify"
+        restore_status: "{{ 'failed' if (_vf | bool) else 'success' }}"
+        restore_detail: "{{ _vd | truncate(250) }}"
 
     - name: Send alert on failure
       ansible.builtin.include_tasks: tasks/common/notify.yaml

@@ -1,0 +1,42 @@
+---
+# Test VLAN egress report (owner decision D30, plan §6 / B-DR). Runs ON a test VM. Probes what the allow-list in
+# vars/configs/test_network.yaml should allow (each registry on 443) and what it should block (deny_probe).
+# Report-only until test_egress.enforced is true: then a reachable deny probe FAILS the run (an isolation breach)
+# and an unreachable registry fails too (a restore could not pull its images).
+#
+# Requires: vars/configs/test_network.yaml loaded (test_egress)
+# Sets:     _egress_summary (one line), _egress_ok (bool), _egress_findings (list of strings)
+
+- name: Probe the allow-listed registries (expect reachable)
+  ansible.builtin.shell:
+    cmd: timeout {{ test_egress.probe_timeout }} bash -c 'echo > /dev/tcp/{{ item }}/{{ test_egress.probe_port }}' 2>/dev/null
+    executable: /bin/bash
+  loop: "{{ test_egress.allow_domains }}"
+  register: _egress_allow
+  failed_when: false  # a probe; the result is judged below
+  changed_when: false
+
+- name: Probe the deny host (expect blocked once enforced)
+  ansible.builtin.shell:
+    cmd: timeout {{ test_egress.probe_timeout }} bash -c 'echo > /dev/tcp/{{ test_egress.deny_probe }}/{{ test_egress.probe_port }}' 2>/dev/null
+    executable: /bin/bash
+  register: _egress_deny
+  failed_when: false  # a probe; the result is judged below
+  changed_when: false
+
+- name: Judge the egress probes
+  ansible.builtin.set_fact:
+    _egress_findings: >-
+      {{ test_egress.enforced | bool
+         | test_egress_findings(_egress_allow.results | map(attribute='item') | list,
+                                _egress_allow.results | map(attribute='rc') | list,
+                                test_egress.deny_probe, _egress_deny.rc) }}
+
+- name: Summarise the egress state
+  ansible.builtin.set_fact:
+    _egress_ok: "{{ _egress_findings.errors | length == 0 }}"
+    _egress_summary: "{{ _egress_findings.summary }}"
+
+- name: Show the egress report
+  ansible.builtin.debug:
+    msg: "{{ [_egress_summary] + _egress_findings.errors + _egress_findings.warnings }}"

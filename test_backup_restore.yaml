@@ -1,6 +1,6 @@
 ---
 # Category: Test & Verify
-# Schedule: none
+# Schedule: quarterly, 14th of Jan/Apr/Jul/Oct (DR rehearsal, owner D31); registry-paused until the first hand runs pass
 # Test all app restores on a disposable VM.
 # Provisions VM, restores each app from production backups, verifies health, reverts.
 #
@@ -12,7 +12,11 @@
 #   ansible-playbook test_backup_restore.yaml -e source_host=<fqdn> -e test_apps=authentik,seerr
 #
 # Required extra vars:
-#   source_host  — inventory_hostname of source host whose stacks to test
+#   source_host  — inventory_hostname of source host whose stacks to test (a short name like core works too)
+#
+# DR rehearsal (plan §6 / B-DR): every app writes a restores row (operation "backup_restore_test"; Needs Attention
+# stale_proof watches it), and a test-pool slot is destroyed after a fully successful run (-e keep_test_vm=yes keeps
+# it). A failed run reverts the slot to its pre-test snapshot and keeps it, as before.
 #
 # Optional extra vars:
 #   vm_name          — key in vm_definitions (default: test-vm)
@@ -326,6 +330,21 @@
         log_subtype: "{{ maintenance_subtype }}"
         log_status: "{{ 'failed' if _any_failed else 'success' }}"
 
+    - name: Log each app restore to the restores table
+      ansible.builtin.include_tasks: tasks/restore/log_restore.yaml
+      vars:
+        log_hostname: "{{ controller_fqdn }}"
+        restore_application: "{{ item.app }}"
+        restore_source_file: "{{ item.source_file | default('') }}"
+        restore_type: "{{ maintenance_type }}"
+        restore_subtype: "Appdata"
+        restore_operation: "backup_restore_test"
+        restore_status: "{{ 'success' if item.passed else 'failed' }}"
+        restore_detail: "{{ item.detail | default('OK' if item.passed else 'failed') | truncate(250) }}"
+      loop: "{{ _all_results }}"
+      loop_control:
+        label: "{{ item.app }}"
+
     - name: Revert test VM to pre-test snapshot
       block:
         - name: Stop test VM
@@ -363,6 +382,20 @@
               Authorization: "{{ _pve.auth }}"
             validate_certs: false
           no_log: "{{ _no_log }}"
+
+    - name: Destroy the test-pool slot after a fully successful run
+      ansible.builtin.include_tasks: tasks/vm/destroy_vm.yaml
+      vars:
+        _destroy_vmid: "{{ hostvars['localhost']._vm.vm_id }}"
+        _destroy_node: "{{ hostvars['localhost']._vm_actual_node }}"
+        _destroy_name: "{{ hostvars['localhost']._vm.vm_name }}"
+      when:
+        - not (_any_failed | bool)
+        - _all_results | length > 0
+        - keep_test_vm | default('no') != 'yes'
+        - (hostvars['localhost']._vm.vm_id | int) >= (vm_test_slot_base | int)
+        - (hostvars['localhost']._vm.vm_id | int) <= ((vm_test_slot_base + vm_test_slot_count - 1) | int)
+        - not ansible_check_mode
 
     - name: Fail if any app restore failed
       ansible.builtin.fail:
