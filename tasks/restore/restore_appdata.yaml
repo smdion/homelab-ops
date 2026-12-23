@@ -6,6 +6,11 @@
 #   backup_tmp_dir         — temp directory on target host
 # Optional:
 #   _restore_extract_path  — relative path within archive (selective extract)
+#   _restore_extract_paths — list of ABSOLUTE host paths to extract (e.g. ["/opt/authentik_worker"]); only those
+#                            members are extracted (plan B1, LR-S18: restore_app restores one app, not its stack's
+#                            siblings). Each is turned into its archive member for the detected root ("/" -> opt/x,
+#                            legacy "/opt" -> x), and each must exist in the archive, or the restore fails before
+#                            anything is extracted.
 #   _restore_app_name      — app name (for detail fact)
 #   _restore_extract_root  — directory to extract into. Callers that know the layout pass it:
 #                            monolithic and selective restores pass "/" (their archives are always built
@@ -90,6 +95,55 @@
     - _restore_extract_path | default('') | length > 0
     - not ansible_check_mode
 
+- name: Map the app paths to archive members
+  ansible.builtin.set_fact:
+    _restore_members: >-
+      {%- set root = _archive_extract_root | trim -%}
+      {%- set out = [] -%}
+      {%- for p in _restore_extract_paths | default([]) -%}
+      {%-   set rel = p | regex_replace('^/+', '') | regex_replace('/+$', '') -%}
+      {%-   if root not in ['/', ''] -%}
+      {%-     set prefix = (root | regex_replace('^/+', '') | regex_replace('/+$', '')) ~ '/' -%}
+      {%-     set rel = rel[prefix | length:] if rel.startswith(prefix) else rel -%}
+      {%-   endif -%}
+      {%-   set _ = out.append(rel) -%}
+      {%- endfor -%}
+      {{ out | unique | list }}
+  when:
+    - _restore_extract_paths | default([]) | length > 0
+    - not ansible_check_mode
+
+- name: Check every app path is in the archive
+  ansible.builtin.shell: |
+    set -o pipefail
+    {{ _gz_detect }}
+    tar -I "$_gz" -tf {{ backup_tmp_dir }}/restore.tar.gz | sed 's|^\./||' > {{ backup_tmp_dir }}/restore.listing
+    missing=""
+    for m in {{ _restore_members | map('quote') | join(' ') }}; do
+      grep -q -E "^${m//./\\.}(/|$)" {{ backup_tmp_dir }}/restore.listing || missing="$missing $m"
+    done
+    rm -f {{ backup_tmp_dir }}/restore.listing
+    [ -z "$missing" ] || { echo "not in the archive:$missing (restore_whole_stack=yes extracts everything)" >&2; exit 1; }
+  args:
+    executable: /bin/bash
+  become: true
+  changed_when: false
+  when:
+    - _restore_extract_paths | default([]) | length > 0
+    - not ansible_check_mode
+
+- name: Extract only the app paths — {{ _restore_app_name | default('') }}
+  ansible.builtin.shell: |
+    {{ _gz_detect }}
+    tar -I "$_gz" -xf {{ backup_tmp_dir }}/restore.tar.gz -C {{ _archive_extract_root }} \
+      {{ _restore_members | map('quote') | join(' ') }}
+  args:
+    executable: /bin/bash
+  become: true
+  when:
+    - _restore_extract_paths | default([]) | length > 0
+    - not ansible_check_mode
+
 - name: Extract full appdata archive
   ansible.builtin.shell: |
     {{ _gz_detect }}
@@ -97,6 +151,7 @@
   become: true
   when:
     - _restore_extract_path | default('') | length == 0
+    - _restore_extract_paths | default([]) | length == 0
     - not ansible_check_mode
 
 - name: Record appdata restore completion detail

@@ -1,0 +1,155 @@
+---
+# After the per-instance restores (tasks/restore/restore_single_amp_instance.yaml): start, verify, clean up or roll
+# back. Plan B1:
+#   LR-S20b  start only the instances that were running before the restore plus the ones restored. The old
+#            `ampinstmgr startall` also started instances that had been stopped on purpose.
+#   LR-S17   a restored instance counts as good only once it runs and the AMP panel port answers. Then its
+#            pre-restore copy is deleted. Otherwise the restored data is moved to <name>.failed-restore-<ts> and the
+#            copy is moved back (and started again if it was running), and the result is marked failed.
+#
+# Required (from caller scope): amp_home, amp_user, amp_web_port, _amp_running_before, _amp_restore_results
+# Optional: amp_restore_port_timeout (default 120), amp_restore_start_retries / _delay (default 12 / 5)
+# Sets: _amp_restore_results (updated), _amp_started (what was started)
+
+- name: Work out which instances to start
+  ansible.builtin.set_fact:
+    _amp_restored_ok: "{{ _amp_restore_results | rejectattr('failed') | map(attribute='instance') | list }}"
+    _amp_started: >-
+      {{ ((_amp_running_before | default([]))
+          + (_amp_restore_results | rejectattr('failed') | map(attribute='instance') | list)) | unique | list }}
+
+- name: Upgrade all AMP instances to current version
+  become: true
+  ansible.builtin.shell: sudo su -l {{ amp_user }} -c 'ampinstmgr upgradeall'
+  args:
+    executable: /bin/bash
+  async: 300
+  poll: 10
+  changed_when: true
+
+- name: Kill stale AMP tmux sessions before restart
+  become: true
+  ansible.builtin.shell: sudo su -l {{ amp_user }} -c 'tmux kill-server' || true
+  args:
+    executable: /bin/bash
+  changed_when: false
+  failed_when: false  # best-effort: stale tmux sessions may not exist
+
+- name: Start the instances that were running or were restored
+  become: true
+  ansible.builtin.shell: sudo su -l {{ amp_user }} -c 'ampinstmgr StartInstance {{ item }}'
+  args:
+    executable: /bin/bash
+  loop: "{{ _amp_started }}"
+  changed_when: true
+  failed_when: false  # judged below, per restored instance; a non-restored instance that fails shows in AMP itself
+
+# A closed port fails the restored instances (judged below). A rescue, not failed_when: false, because the
+# latter hides the timeout from the registered result.
+- name: Check the AMP panel port
+  when: _amp_started | length > 0
+  block:
+    - name: Wait for the AMP panel port
+      ansible.builtin.wait_for:
+        port: "{{ amp_web_port }}"
+        host: 0.0.0.0
+        timeout: "{{ amp_restore_port_timeout | default(120) }}"
+        state: started
+  rescue:
+    - name: Record that the AMP panel port did not answer
+      ansible.builtin.set_fact:
+        _amp_port_failed: true
+
+- name: Check each restored instance is running
+  become: true
+  ansible.builtin.shell: |
+    set -o pipefail
+    sudo -u {{ amp_user }} ampinstmgr list 2>/dev/null \
+      | awk -v inst="{{ item }}" '$0 ~ inst {found=1} found && /Running/{print; exit}' | grep -q "Yes"
+  args:
+    executable: /bin/bash
+  loop: "{{ _amp_restored_ok }}"
+  register: _amp_running_check
+  until: _amp_running_check.rc == 0
+  retries: "{{ amp_restore_start_retries | default(12) }}"
+  delay: "{{ amp_restore_start_delay | default(5) }}"
+  changed_when: false
+  failed_when: false  # judged below
+
+- name: Decide which restored instances passed
+  ansible.builtin.set_fact:
+    _amp_port_ok: "{{ not (_amp_port_failed | default(false) | bool) }}"
+    _amp_not_running: >-
+      {{ _amp_running_check.results | default([]) | rejectattr('rc', 'equalto', 0) | map(attribute='item') | list }}
+
+- name: Instances that need their pre-restore data back
+  ansible.builtin.set_fact:
+    _amp_rollback: >-
+      {{ _amp_restored_ok if not (_amp_port_ok | bool) else _amp_not_running }}
+
+# ── Good: delete the kept copies ──────────────────────────────────────────────
+- name: Delete the pre-restore copy of each verified instance
+  become: true
+  ansible.builtin.file:
+    path: "{{ item.pre_restore }}"
+    state: absent
+  loop: >-
+    {{ _amp_restore_results | rejectattr('failed') | rejectattr('instance', 'in', _amp_rollback)
+       | selectattr('pre_restore') | list }}
+  loop_control:
+    label: "{{ item.instance }}"
+
+# ── Bad: put the previous data back ───────────────────────────────────────────
+- name: Stop each instance that failed its check
+  become: true
+  ansible.builtin.shell: sudo -u {{ amp_user }} ampinstmgr StopInstance {{ item }}
+  args:
+    executable: /bin/bash
+  loop: "{{ _amp_rollback }}"
+  changed_when: true
+  failed_when: false  # it may not be running at all
+
+- name: Move the failed restore aside
+  become: true
+  ansible.builtin.command:
+    argv:
+      - mv
+      - "{{ amp_home }}/.ampdata/instances/{{ item }}"
+      - "{{ amp_home }}/.ampdata/.pre-restore/{{ item }}.failed-restore-{{ now().strftime('%Y%m%d%H%M%S') }}"
+  loop: "{{ _amp_rollback }}"
+  changed_when: true
+
+- name: Move the pre-restore copy back
+  become: true
+  ansible.builtin.command:
+    argv: [mv, "{{ item.pre_restore }}", "{{ amp_home }}/.ampdata/instances/{{ item.instance }}"]
+  loop: "{{ _amp_restore_results | selectattr('instance', 'in', _amp_rollback) | selectattr('pre_restore') | list }}"
+  loop_control:
+    label: "{{ item.instance }}"
+  changed_when: true
+
+- name: Start the rolled-back instances that were running before
+  become: true
+  ansible.builtin.shell: sudo su -l {{ amp_user }} -c 'ampinstmgr StartInstance {{ item.instance }}'
+  args:
+    executable: /bin/bash
+  loop: "{{ _amp_restore_results | selectattr('instance', 'in', _amp_rollback) | selectattr('was_running') | list }}"
+  loop_control:
+    label: "{{ item.instance }}"
+  changed_when: true
+  failed_when: false  # best effort: the previous data is back either way
+
+- name: Mark the rolled-back instances failed
+  ansible.builtin.set_fact:
+    _amp_restore_results: >-
+      {%- set out = [] -%}
+      {%- for r in _amp_restore_results -%}
+      {%-   if r.instance in _amp_rollback -%}
+      {%-     set _ = out.append(r | combine({'failed': true, 'pre_restore': '',
+                'reason': ('the AMP panel port did not answer' if not (_amp_port_ok | bool)
+                           else 'the instance did not start') ~ '; the previous data was put back'})) -%}
+      {%-   else -%}
+      {%-     set _ = out.append(r) -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {{ out }}
