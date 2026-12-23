@@ -1,0 +1,27 @@
+#jinja2: trim_blocks: True, lstrip_blocks: True
+{#- Auto-generated CrowdSec whitelist parser (s02-enrich): the owner's own app traffic.
+    Source: crowdsec_definitions.yaml (crowdsec.owner_app_traffic, crowdsec.owner_app_ok_statuses),
+    owner decision 2026-12-23. Do not edit manually — changes are overwritten on next deploy.
+    Needs evt.Meta.target_fqdn, i.e. SWAG's crowdsec.log in the `crowdsec` log_format ($host first). -#}
+{%- set _ok = crowdsec.owner_app_ok_statuses -%}
+name: homelab/owner-app-traffic
+description: "Owner app traffic: successful GET/HEAD responses on the owner's app endpoints (no crawl/probing bans)"
+filter: "evt.Meta.service == 'http' && evt.Meta.log_type in ['http_access-log', 'http_error-log'] && evt.Meta.http_verb in ['GET', 'HEAD'] && evt.Meta.http_status in {{ _ok | to_json | replace('"', "'") }}"
+whitelist:
+  reason: "owner app traffic (owner decision 2026-12-23)"
+  expression:
+{% for a in crowdsec.owner_app_traffic %}
+{%   set _host = a.subdomain ~ '.' ~ vault_domain_ext %}
+{%   if a.forward_auth | default(false) %}
+    # {{ a.app }}: forward-auth host, a success means Authentik accepted the session
+    - "evt.Meta.target_fqdn == '{{ _host }}'"
+{%   endif %}
+{%   if a.paths | default([]) | length > 0 %}
+    # {{ a.app }}: app endpoints
+    - "evt.Meta.target_fqdn == '{{ _host }}' && ({% for p in a.paths %}evt.Meta.http_path startsWith '{{ p }}'{{ ' || ' if not loop.last else '' }}{% endfor %})"
+{%   endif %}
+{%   if a.user_agents | default([]) | length > 0 %}
+    # {{ a.app }}: its own client app
+    - "evt.Meta.target_fqdn == '{{ _host }}' && ({% for u in a.user_agents %}evt.Meta.http_user_agent startsWith '{{ u }}'{{ ' || ' if not loop.last else '' }}{% endfor %})"
+{%   endif %}
+{% endfor %}

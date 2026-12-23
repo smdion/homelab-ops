@@ -11,7 +11,7 @@ Account: a local AMP user whose role grants only Core.Special (needed to log in 
 instance) — no in-instance permissions, so it can't start, stop or change anything (verified 2026-11-30). AMP's API
 only takes AMP's own logins, not OIDC tokens, so this can't be an Authentik service account.
 
-Env: AMP_URL (e.g. http://10.10.10.70:8080), AMP_USERNAME, AMP_PASSWORD, INTERVAL (default 60), OUT (default
+Env: AMP_URL (e.g. http://10.0.0.70:8080), AMP_USERNAME, AMP_PASSWORD, INTERVAL (default 60), OUT (default
 /data/amp.json). Standard library only (runs on the stock python image).
 """
 import datetime

@@ -173,7 +173,7 @@ nfs_mounts:
 
 # Bad — internal subnet even in a comment
 nfs_mounts:
-  - src: "10.10.10.10:/mnt/share"
+  - src: "10.0.0.10:/mnt/share"   # 10.0.0.0/24 is the docs placeholder range; real IPs never appear here
 ```
 
 ### Accidentally committed sensitive data
