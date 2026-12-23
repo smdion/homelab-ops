@@ -1,0 +1,60 @@
+---
+# CHECK 40 — Generated inventory vs the live inventory. Play 1 (localhost) of maintain_health.yaml, which includes this
+# file and sets the run order.
+# Checks: the inventory rendered from vars/definitions/hosts.yaml (filter_plugins/inventory_model.py, the core of
+#         scripts/gen_inventory.py) against the inventory this run loaded: the same groups (role_* groups excluded),
+#         members and ansible_host / ansible_connection. Report only.
+# Reads:  vars/definitions/hosts.yaml, vault_vm_search_domain, vault_domain_ext, groups, hostvars, _prev_health
+# Sets:   _inv_eq, _inv_eq_findings; the inventory_equality row in play1_health_results; maintenance_failed on a check
+#         error
+
+# ── CHECK 40: Generated inventory vs the live inventory ─────────────────────
+# Plan Phase 1 PR 7 / D6: the inventory plugin (PR 8) replaces the hand-edited, vault-encrypted inventory.yaml once
+# this check has been ok for a week. A warning means one side changed without the other: edit hosts.yaml (groups,
+# ip, inventory.ansible_host, or host_model.inventory) or the inventory until they agree. Compared in memory, so
+# the inventory file is never read or decrypted here. Each difference is an item, so a new one alerts once.
+- name: Check the generated inventory against the live inventory
+  block:
+    - name: Render the inventory from the host model
+      ansible.builtin.set_fact:
+        _inv_eq: >-
+          {{ (lookup('ansible.builtin.file', playbook_dir ~ '/vars/definitions/hosts.yaml') | from_yaml).host_model
+             | homelab_inventory(vault_vm_search_domain, vault_domain_ext) }}
+
+    - name: Compare it with the live inventory
+      ansible.builtin.set_fact:
+        _inv_eq_findings: "{{ _inv_eq | homelab_inventory_drift(groups, hostvars) }}"
+
+    - name: Record the inventory_equality result
+      ansible.builtin.set_fact:
+        play1_health_results: "{{ play1_health_results + [_inv_eq_findings | inventory_equality_row(_inv_eq)] }}"
+
+    - name: Send alert for inventory drift
+      ansible.builtin.include_tasks: tasks/common/notify.yaml
+      when:
+        - _inv_eq_findings | length > 0
+        - _hc.action == 'alert'
+      vars:
+        _hc: "{{ [play1_health_results | last] | health_alert_plan(_prev_health | default([]), controller_fqdn) | first }}"
+        discord_name: "Inventory"
+        discord_operation: "Generated vs live"
+        discord_status: "warning"
+        discord_detail: >-
+          {{ _inv_eq_findings | length }} difference(s) between the inventory generated from hosts.yaml and the
+          live inventory{{ (' — new: ' ~ _hc.new_items | join(', ')) | truncate(500, true) if _hc.new_items else '' }}
+        discord_color: "{{ discord_color_warning }}"
+        discord_author: "{{ controller_fqdn }}"
+        discord_fields:
+          - name: "Differences"
+            value: "{{ _inv_eq_findings | join('\n') | truncate(1000) }}"
+        discord_footer:
+          text: "Health Check"
+        discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+
+  rescue:
+    - name: Set maintenance failed (inventory equality check error)
+      ansible.builtin.set_fact:
+        maintenance_failed: true
+    - name: Log debug check results
+      ansible.builtin.debug:
+        msg: "CHECK 40 FAILED: inventory equality check error — skipping"

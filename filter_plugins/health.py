@@ -78,6 +78,9 @@ ITEM_RULES = {
     # CHECK 39 (filter_plugins/runner_deps.py): "ansible.mysql: missing, pinned 5.2.1; PyMySQL (pip): 1.1.0, pinned
     # 1.2.3" -> one item per finding; a new pin of the same package is a new item (worth one alert).
     'runner_dependencies': {'mode': 'list', 'sep': '; '},
+    # CHECK 40 (filter_plugins/inventory_model.py): "group pve: x only in the live inventory; host y: ansible_host
+    # differs" -> one item per difference.
+    'inventory_equality': {'mode': 'list', 'sep': '; '},
     # ── Play 2 (per host) ──
     # "2 not running: a (missing), b (exited) | 1 unhealthy: c" -> "not running: a", "not running: b", "unhealthy: c"
     'docker_health': {'mode': 'findings', 'sep': ' | ', 'seg_subs': [(r'^\d+ ', '')],
