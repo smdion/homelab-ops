@@ -2,13 +2,16 @@
 
 archive_pick is the newest-archive choice of tasks/restore/discover_archives.yaml (plan PR 2; it replaced
 db_archive_map and the discovery blocks copied in dr_rebuild, build_ubuntu, test_backup_restore and restore_app).
-backup_prune_candidates is new logic (offline retention, backup_offline.yaml). Both have direct unit tests.
+backup_prune_candidates is new logic (offline retention, backup_offline.yaml). db_container_deps derives the
+restore stop list of each database server config (plan Phase 1 PR 6). All have direct unit tests.
 
 Pure Python with no Ansible imports.
 
 Usage (Ansible):
     {{ _da_stack_found.results | archive_pick(allow_missing) }}
     {{ _old_files.files | backup_prune_candidates(_all_files.files, 4) }}
+    {{ app_definitions | db_container_deps('db_primary_postgres', db_container_name, container_definitions,
+                                            stack_roles, host_definitions) }}
 """
 
 import os
@@ -115,10 +118,60 @@ def share_floor_violations(stats, floors, skip=''):
     return out
 
 
+def _app_containers(name, app, container_definitions):
+    """An app's containers: its `containers` list when it has one, else the containers whose compose labels carry
+    homelab.restore.app=<name> (the label restore_app.yaml finds them by)."""
+    if isinstance(app.get('containers'), list):
+        return list(app['containers'])
+    out = []
+    for c, d in (container_definitions or {}).items():
+        labels = ((d.get('compose') or {}).get('labels') or {}) if isinstance(d, dict) else {}
+        if isinstance(labels, dict) and str(labels.get('homelab.restore.app', '')) == name:
+            out.append(c)
+    return out
+
+
+def _hosts_of(stack, containers, stack_roles, host_definitions):
+    """The host keys a stack or set of unRAID containers runs on: every host whose stacks hold the stack, else every
+    host whose unraid_containers name one of the containers."""
+    if stack:
+        return {h for h, stacks in (stack_roles or {}).items() if stack in (stacks or [])}
+    return {h for h, d in (host_definitions or {}).items()
+            if isinstance(d, dict) and set(d.get('unraid_containers') or []) & set(containers)}
+
+
+def db_container_deps(app_definitions, db_config, db_container_name, container_definitions, stack_roles,
+                      host_definitions, db_on=None):
+    """{db name: [containers to stop around its restore]} for one database server (restore_databases.yaml).
+
+    Plan Phase 1, PR 6: derived instead of hand-kept. Every db_name of every app whose db_config is `db_config` maps to
+    the app's containers when the app runs on the same host as the database container, else to [] (a cross-host app
+    is handled by restore_hosts.yaml -e with_databases=yes). The database container's host comes from its stack
+    (container_definitions + stack_roles), or from `db_on` (a host key) for a container with no definition
+    (postgres-immich, a hand-made unRAID template).
+    """
+    if db_on:
+        db_hosts = {db_on}
+    else:
+        stack = ((container_definitions or {}).get(db_container_name) or {}).get('stack')
+        db_hosts = _hosts_of(stack, [db_container_name], stack_roles, host_definitions)
+    out = {}
+    for name, app in (app_definitions or {}).items():
+        if not isinstance(app, dict) or app.get('db_config') != db_config:
+            continue
+        containers = _app_containers(name, app, container_definitions)
+        local = bool(containers) and bool(db_hosts & _hosts_of(app.get('stack'), containers, stack_roles,
+                                                                host_definitions))
+        for db in app.get('db_names') or []:
+            out[db] = containers if local else []
+    return dict(sorted(out.items()))
+
+
 class FilterModule(object):
     def filters(self):
         return {
             'archive_pick': archive_pick,
             'backup_prune_candidates': backup_prune_candidates,
             'share_floor_violations': share_floor_violations,
+            'db_container_deps': db_container_deps,
         }

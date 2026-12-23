@@ -80,3 +80,73 @@ def test_share_floor_violations_ok_skip_and_unmeasured():
     assert backup.share_floor_violations({'Backup': {'bytes': 1, 'entries': 5}}, floors, 'Backup, Data') == []
     assert backup.share_floor_violations({'Data': {}}, floors) == ['Data: not measured']
     assert backup.share_floor_violations({'Data': {'bytes': 1, 'entries': 1}}, None) == []
+
+
+# ── db_container_deps (plan Phase 1 PR 6) ────────────────────────────────────────────────────────────────────────
+
+_ROLES = {'core': ['infra', 'databases', 'auth'], 'apps': ['infra', 'apps']}
+_HOSTS = {'nas': {'unraid_containers': ['Zipline', 'immich']}, 'other': {'unraid_containers': ['sonarr']}}
+_CONTAINERS = {
+    'postgres': {'stack': 'databases'},
+    'web': {'stack': 'auth', 'compose': {'labels': {'homelab.restore.app': 'web'}}},
+    'mealie': {'stack': 'apps', 'compose': {'labels': {'homelab.restore.app': 'mealie'}}},
+}
+
+
+def _deps(apps, db_on=None, container='postgres'):
+    return backup.db_container_deps(apps, 'pg', container, _CONTAINERS, _ROLES, _HOSTS, db_on)
+
+
+def test_db_container_deps_same_stack_host_by_label_or_list():
+    apps = {'web': {'stack': 'auth', 'db_config': 'pg', 'db_names': ['web']},
+            'two': {'stack': 'auth', 'db_config': 'pg', 'db_names': ['two_a', 'two_b'], 'containers': ['a', 'b']}}
+    assert _deps(apps) == {'two_a': ['a', 'b'], 'two_b': ['a', 'b'], 'web': ['web']}
+
+
+def test_db_container_deps_cross_host_and_other_configs_and_no_containers():
+    apps = {'mealie': {'stack': 'apps', 'db_config': 'pg', 'db_names': ['mealie']},            # other VM
+            'zip': {'db_config': 'pg', 'db_names': ['zipline'], 'containers': ['Zipline']},    # unRAID
+            'none': {'db_config': 'pg', 'db_names': ['solo']},                                 # no containers
+            'dbonly': {'stack': 'auth', 'db_config': 'pg', 'db_names': ['d'], 'containers': []},
+            'mysql': {'stack': 'auth', 'db_config': 'my', 'db_names': ['x'], 'containers': ['x']}}
+    assert _deps(apps) == {'d': [], 'mealie': [], 'solo': [], 'zipline': []}
+
+
+def test_db_container_deps_db_on_for_an_undefined_db_container():
+    apps = {'immich': {'db_config': 'pg', 'db_names': ['immich'], 'containers': ['immich', 'immich-ml']},
+            'sonarr': {'db_config': 'pg', 'db_names': ['sonarr-main'], 'containers': ['sonarr']}}
+    assert _deps(apps, db_on='nas', container='pg-immich') == {'immich': ['immich', 'immich-ml'], 'sonarr-main': []}
+    assert _deps(apps, container='pg-immich') == {'immich': [], 'sonarr-main': []}, 'unknown host: never stop'
+
+
+def _repo_config_deps(cfg):
+    """The repo's own db_container_deps expression, rendered with Ansible's templar over the real definitions."""
+    import definitions_views as dv
+    import yaml
+    from conftest import ROOT, as_data, render
+
+    config = yaml.safe_load((ROOT / 'vars/configs/{}.yaml'.format(cfg)).read_text())
+    model = yaml.safe_load((ROOT / 'vars/definitions/hosts.yaml').read_text())['host_model']
+    views = dv.definitions_views(dv.resolve_profiles(model), 'l', 'e')
+    variables = {
+        'app_definitions': yaml.safe_load((ROOT / 'vars/definitions/app_definitions.yaml').read_text())[
+            'app_definitions'],
+        'container_definitions': yaml.safe_load((ROOT / 'vars/definitions/container_definitions.yaml').read_text())[
+            'container_definitions'],
+        'stack_roles': views['stack_roles'], 'host_definitions': views['host_definitions'],
+        'db_container_name': config['db_container_name'],
+    }
+    return as_data(render(config['db_container_deps'], variables))
+
+
+def test_repo_db_container_deps():
+    """Today's restore stop lists. Against the hand lists PR 6 replaced, two entries changed on purpose: jellyseerr
+    stops seerr and crowdsec stops crowdsec (both share core with postgres, as authentik does); airtrail and mealie
+    are listed as [] (their apps run on the apps VM)."""
+    assert _repo_config_deps('db_primary_postgres') == {
+        'airtrail': [], 'authentik': ['authentik', 'authentik_worker'], 'crowdsec': ['crowdsec'], 'dev_ledgr': [],
+        'jellyseerr': ['seerr'], 'ledgr': [], 'ledgrdemo': [], 'mealie': [],
+        'prowlarr-log': [], 'prowlarr-main': [], 'radarr-log': [], 'radarr-main': [], 'sonarr-log': [],
+        'sonarr-main': [], 'zipline': []}
+    assert _repo_config_deps('db_primary_mariadb') == {'ansible_logging': [], 'filerun': [], 'semaphore': []}
+    assert _repo_config_deps('db_secondary_postgres') == {'immich': ['immich', 'immich-machine-learning']}

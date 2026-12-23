@@ -206,7 +206,7 @@ SMBIOS UUID (`hardware/system-uuid.txt`). Full steps: `unraid-system/RESTORE.txt
 | `vars/example.yaml` | All vars file keys with descriptions |
 | `vars/configs/health.yaml` | Health check thresholds (all tunable, also per group/host in `group_vars/<group>.yaml` or inventory vars) |
 | `vars/configs/health_groups.yaml` | `health_check_groups`, the SSH groups the health run covers: the only file the plays with a templated `hosts:` list in `vars_files` |
-| `vars/definitions/hosts.yaml` | **Every machine, defined once** (host model v2: identity, roles, settings, registrations). `vm_definitions.yaml`, `host_definitions.yaml` and `pve_definitions.yaml` are generated from it: edit `hosts.yaml`, then `python3 scripts/gen_definitions.py` (CI fails on a stale generated file) |
+| `vars/definitions/hosts.yaml` | **Every machine, defined once** (host model v2: identity, roles, settings, registrations). `vm_definitions.yaml`, `host_definitions.yaml` and `derived_definitions.yaml` (pve/vip definitions, HA resources, pool exclusions, test VIP offsets) are generated from it: edit `hosts.yaml`, then `python3 scripts/gen_definitions.py` (CI fails on a stale generated file) |
 | `vars/definitions/definition_views.yaml` | Derived views over the definitions (`stack_roles`, `host_roles`, `all_definitions`, Dozzle agents) and the Ledgr Node/pnpm pins, as `group_vars/all/25_views.yaml` |
 | `vars/configs/pve_platform.yaml` | Proxmox platform settings (API, template, pools, disk flags) |
 | `vars/configs/hardware_resilience.yaml` | Hardware watchdog drivers, crash-capture sysctls and pstore settings for bare-metal hosts (`maintain_hardware_resilience.yaml`, health CHECK 38) |

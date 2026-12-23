@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """Fail if the host model v2 breaks its schema, or the generated definition files are stale. Static: no vault.
 
-Plan Phase 1, PR 5 (homelab-docs tasks/repo-structure-proposal.md §3.2). vars/definitions/hosts.yaml is the source;
-scripts/gen_definitions.py writes vm_definitions.yaml, host_definitions.yaml and pve_definitions.yaml from it. This
-check:
+Plan Phase 1, PR 5 + PR 6 (homelab-docs tasks/repo-structure-proposal.md §3.2). vars/definitions/hosts.yaml is the
+source; scripts/gen_definitions.py writes vm_definitions.yaml, host_definitions.yaml and derived_definitions.yaml from
+it. This check:
 
   1. applies the profiles, then validates every host against scripts/schemas/host_model_v2.schema.json (roles <->
      settings blocks, field types); profiles may only hold role settings blocks
   2. fails when a generated file differs from what gen_definitions.py would write now (edit hosts.yaml, not them)
-  3. keeps the files that PR 6 folds in consistent with the model: vip_definitions keys are hosts, every ha_resources
-     entry names a host with that vmid, and pve_pool_exclude_vmids equals the rule derived from the hosts
+  3. checks the derived views the schema cannot: VRRP router ids and instances are unique, every vip block has a
+     test offset, every ha block's guest has a vmid and no vmid is HA twice, and no hand-kept copy of a derived
+     variable is left in a group_vars file that loads later (pve_platform.yaml once held pve_pool_exclude_vmids)
   4. renders the Jinja views in vars/definitions/definition_views.yaml (stack_roles, host_roles, all_definitions)
      from the generated data with placeholder domains and compares them with the Python views
 
@@ -91,21 +92,24 @@ def run(root=ROOT):
 
     hosts = resolved['hosts']
     views = dv.definitions_views(resolved, DOMAIN_LOCAL, DOMAIN_EXT)
-    vip = _file('vars/definitions/vip_definitions.yaml').get('vip_definitions') or {}
-    for key in vip:
-        if key not in hosts:
-            problems.append('vip_definitions.%s: no such host in hosts.yaml' % key)
-    for res in _file('vars/definitions/ha_definitions.yaml').get('ha_resources') or []:
-        e = hosts.get(res['name'], {})
-        block = e.get('pve_guest') or e.get('pve_hardware')
-        if block is None:
-            problems.append('ha_resources: %s is not a Proxmox guest in hosts.yaml' % res['name'])
-        elif str(block.get('vmid')) != str(res['vmid']):
-            problems.append('ha_resources: %s vmid %s != hosts.yaml %s' % (res['name'], res['vmid'], block.get('vmid')))
-    want_excl = _file('vars/configs/pve_platform.yaml').get('pve_pool_exclude_vmids')
-    if views['pve_pool_exclude_vmids'] != want_excl:
-        problems.append('pve_pool_exclude_vmids: derived %s != pve_platform.yaml %s'
-                        % (views['pve_pool_exclude_vmids'], want_excl))
+    for field in ('vrrp_router_id', 'vrrp_instance'):
+        seen = {}
+        for key, v in views['vip_definitions'].items():
+            if v[field] in seen:
+                problems.append('vip: %s and %s share %s %s' % (seen[v[field]], key, field, v[field]))
+            seen[v[field]] = key
+    if sorted(views['docker_test_vip_offsets']) != sorted(views['vip_definitions']):
+        problems.append('vip: every vip block needs a test_offset (keepalived-docker.conf.j2 reads it on test VMs)')
+    vmids = [r['vmid'] for r in views['ha_resources']]
+    for r in views['ha_resources']:
+        if r['vmid'] is None:
+            problems.append('ha: %s has an ha block but no vmid' % r['name'])
+        elif vmids.count(r['vmid']) > 1:
+            problems.append('ha: vmid %s is in more than one ha block' % r['vmid'])
+    for key in ('pve_pool_exclude_vmids',):
+        if key in _file('vars/configs/pve_platform.yaml'):
+            problems.append('%s is derived since PR 6: remove it from vars/configs/pve_platform.yaml (it would '
+                            'override the generated value)' % key)
 
     rendered = _render_views(views['vm_definitions'], views['host_definitions'])
     for name in ('stack_roles', 'host_roles', 'all_definitions'):

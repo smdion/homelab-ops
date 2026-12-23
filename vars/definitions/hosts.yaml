@@ -4,8 +4,9 @@
 # role, and its registrations (beszel, dozzle, guacamole, unifi, proxy, backup). Schema:
 # scripts/schemas/host_model_v2.schema.json.
 #
-# vm_definitions.yaml, host_definitions.yaml and pve_definitions.yaml are GENERATED from this file by
-# scripts/gen_definitions.py (playbooks keep reading those names). Edit here, then run
+# vm_definitions.yaml, host_definitions.yaml and derived_definitions.yaml (pve_definitions, vip_definitions,
+# docker_test_vip_offsets, ha_resources, pve_pool_exclude_vmids) are GENERATED from this file by
+# scripts/gen_definitions.py (playbooks keep reading those variable names). Edit here, then run
 #   python3 scripts/gen_definitions.py
 # CI (scripts/check_definitions.py) fails when the generated files are stale or this file breaks the schema.
 #
@@ -776,7 +777,7 @@ host_model:
           name: Sentinel
           icon: proxmox.svg
           description: Proxmox
-            # Standalone node (pve_definitions.yaml) — not in the cluster, so it isn't
+            # Standalone node (pve_definitions) — not in the cluster, so it isn't
             # reachable via the cluster VIP or the shared homepage cluster token; use
             # its own node IP and the standalone API token instead.
           secret_prefix: sentinel_proxmox
@@ -845,7 +846,8 @@ host_model:
       beszel: {agent: binary, name: PDM}
       # Recorded from the running VM 602 on 2026-09-21 (installed from the PDM ISO, not cloud-init). A `vm_hardware` block, not vm_id:
       # apply_role treats a top-level vm_id as "provisioned VM role". Reconciled by maintain_vm_hardware.yaml.
-      pve_hardware: {vmid: 602, cores: 2, sockets: 2, memory_mb: 4096, cpu_type: x86-64-v2-AES}  # cpu_type as running
+      # ha: the HA pilot guest (2026-09-21). maintain_pve_ha.yaml derives ha_resources from every ha: block.
+      pve_hardware: {vmid: 602, cores: 2, sockets: 2, memory_mb: 4096, cpu_type: x86-64-v2-AES, ha: {state: started}}  # cpu_type as running
       proxy:
       - subdomain: pdm
         external: false
@@ -1000,6 +1002,7 @@ host_model:
       - base
       - docker_host
       - nfs
+      - vip
       - docker_stacks
       dozzle: {role: agent}  # log-viewer agent (infra stack); the hub on apps lists it — see dozzle_remote_agent_env
       pve_guest:
@@ -1011,6 +1014,10 @@ host_model:
         disk_gb: 64
         node: "{{ vault_vm_core_node | default('') }}"
         protection: true  # production: Proxmox refuses removal; only retire_vm.yaml clears it
+        ha: {state: started}  # HA-managed (maintain_pve_ha.yaml): a node reboot migrates it away and back
+      # Keepalived VRRP VIP for the role (tasks/vm/bootstrap_vm.yaml). test_offset: the last octet the VIP takes on a
+      # test VM's subnet (keepalived-docker.conf.j2, verify_vip.yaml, the dev stack's DOZZLE_REMOTE_AGENT).
+      vip: {router_id: 52, instance: DOCKER_CORE, address: "{{ vault_core_vip }}", test_offset: "50"}
       backup: {pbs: pool}  # the cluster's `production` pool job (PBS, nightly)
       beszel: {agent: container} # infra-stack beszel-agent; UFW opens the agent port to the hub (bootstrap_vm)
       base:
@@ -1035,6 +1042,7 @@ host_model:
       - base
       - docker_host
       - nfs
+      - vip
       - docker_stacks
       dozzle: {role: hub}  # the central Dozzle log viewer (infra stack, profile hub); reads its own docker socket
       pve_guest:
@@ -1046,6 +1054,8 @@ host_model:
         node: "{{ vault_vm_apps_node | default('') }}"
         protection: true  # production: Proxmox refuses removal; only retire_vm.yaml clears it
         args: "-cpu host" # host CPU passthrough — required for AVX2 (numpy/mealie)
+        ha: {state: started}
+      vip: {router_id: 53, instance: DOCKER_APPS, address: "{{ vault_apps_vip }}", test_offset: "51"}
       backup: {pbs: pool}  # the cluster's `production` pool job (PBS, nightly)
       beszel: {agent: container} # infra-stack beszel-agent; UFW opens the agent port to the hub (bootstrap_vm)
       base:
@@ -1071,6 +1081,7 @@ host_model:
       - firewall
       - docker_host
       - nfs
+      - vip
       - docker_stacks
       dozzle: {role: agent}
       pve_guest:
@@ -1084,6 +1095,8 @@ host_model:
         node: "{{ vault_vm_dev_node | default('') }}"
         protection: true  # production: Proxmox refuses removal; only retire_vm.yaml clears it
         args: "-cpu host" # host CPU passthrough — required for Claude Code (AVX2)
+        ha: {state: started}  # the Claude/dev session host: an HA restart or migration drops the session
+      vip: {router_id: 54, instance: DOCKER_DEV, address: "{{ vault_dev_vip }}", test_offset: "52"}
       backup: {pbs: pool}  # the cluster's `production` pool job (PBS, nightly)
       beszel: {agent: container} # infra-stack beszel-agent; UFW opens the agent port to the hub (bootstrap_vm)
       base:
@@ -1145,6 +1158,7 @@ host_model:
         disk_gb: 128
         node: "{{ vault_vm_amp_node | default('') }}"
         protection: true  # production: Proxmox refuses removal; only retire_vm.yaml clears it
+        ha: {state: started}
       backup: {pbs: pool}  # the cluster's `production` pool job (PBS, nightly)
       base:
         install_docker: false  # AMP installs Docker via its own installer
@@ -1310,7 +1324,7 @@ host_model:
     # ledgr-test2 — second Ledgr test runner on the main cluster (owner 2026-12-01). Same build as
     # ledgr-test via the shared _ledgr_runner merge; only the per-VM fields differ. VMID/IP from the reserved
     # expansion range (VMID 2xx -> 10.10.10.2x). Disk on Ceph (replicated), but NOT an HA resource
-    # (owner 2026-12-01; no ha_definitions entry), so it stays on its node: onboot brings it back
+    # (owner 2026-12-01; no ha block), so it stays on its node: onboot brings it back
     # after the Monday node reboot, and low cpu units let HA guests win under contention.
     # Built on defiance; it runs on homeone since 2026-12-07 (owner: record it there; ledgr-test4 took defiance).
     # Excluded from the production pool / PBS via pve_pool_exclude_vmids (disposable, rebuilt from IaC).
@@ -1415,6 +1429,7 @@ host_model:
         disk_gb: 32
         vlan_tag: 1682  # public hosted VLAN
         vnc_display: 77
+        ha: {state: started}  # added 2026-09-21 at the owner's request (it was stopped by a defiance reboot while non-HA)
       backup: {pbs: pool}  # the cluster's `public_hosted` pool job (VLAN 1682)
       guacamole:
         name: FreshJams
