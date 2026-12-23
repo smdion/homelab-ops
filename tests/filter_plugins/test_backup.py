@@ -62,3 +62,21 @@ def test_backup_prune_candidates_keeps_newest_per_group():
         '/b/old/backup_old_2026-01-01.tar.gz', '/b/old/backup_old_2026-01-02.tar.gz']
     assert backup.backup_prune_candidates(old, active + stopped, 0) == old
     assert backup.backup_prune_candidates([], active, 4) == []
+
+
+GIB = 1024 ** 3
+
+
+def test_share_floor_violations_inherits_default_and_reports_each_breach():
+    floors = {'default': {'min_entries': 1, 'min_gib': 0}, 'Backup': {'min_gib': 60}, 'Photos': {'min_entries': 0}}
+    stats = {'Backup': {'bytes': 10 * GIB, 'entries': 300}, 'Data': {'bytes': 5, 'entries': 0},
+             'Photos': {'bytes': 0, 'entries': 0}}
+    assert backup.share_floor_violations(stats, floors) == ['Backup: 10.0 GiB (< 60 GiB)', 'Data: 0 entries (< 1)']
+
+
+def test_share_floor_violations_ok_skip_and_unmeasured():
+    floors = {'default': {'min_entries': 1}, 'Backup': {'min_gib': 60}}
+    assert backup.share_floor_violations({'Backup': {'bytes': 70 * GIB, 'entries': 5}}, floors) == []
+    assert backup.share_floor_violations({'Backup': {'bytes': 1, 'entries': 5}}, floors, 'Backup, Data') == []
+    assert backup.share_floor_violations({'Data': {}}, floors) == ['Data: not measured']
+    assert backup.share_floor_violations({'Data': {'bytes': 1, 'entries': 1}}, None) == []

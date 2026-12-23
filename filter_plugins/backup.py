@@ -84,9 +84,41 @@ def backup_prune_candidates(old_files, all_files, keep=4):
     return [f for f in old_files if f['path'] not in protected]
 
 
+def share_floor_violations(stats, floors, skip=''):
+    """Shares whose live size or entry count is below their floor (offsite sync guard, plan B2 / LR-S20c).
+
+    stats  -- {share: {'bytes': int, 'entries': int}} measured on the host just before the sync
+    floors -- backup_definitions.floors: {'default': {...}, <share>: {...}} with min_gib (float, GiB) and
+              min_entries (int); a share inherits every key it does not set from 'default'
+    skip   -- csv of share names to let through anyway (a share that shrank on purpose, for one run)
+
+    A share with no stats (it could not be measured) is a violation too. Returns a sorted list of
+    "<share>: <what> (<live> < <floor>)" strings; empty means every share may be synced.
+    """
+    skipped = {s.strip() for s in str(skip or '').split(',') if s.strip()}
+    default = dict((floors or {}).get('default') or {})
+    out = []
+    for share in sorted(stats or {}):
+        if share in skipped:
+            continue
+        floor = dict(default, **((floors or {}).get(share) or {}))
+        live = (stats or {}).get(share) or {}
+        if 'bytes' not in live or 'entries' not in live:
+            out.append('%s: not measured' % share)
+            continue
+        min_entries = int(floor.get('min_entries', 0))
+        min_bytes = int(float(floor.get('min_gib', 0)) * 1024 ** 3)
+        if int(live['entries']) < min_entries:
+            out.append('%s: %d entries (< %d)' % (share, int(live['entries']), min_entries))
+        if int(live['bytes']) < min_bytes:
+            out.append('%s: %.1f GiB (< %s GiB)' % (share, int(live['bytes']) / 1024 ** 3, floor.get('min_gib')))
+    return out
+
+
 class FilterModule(object):
     def filters(self):
         return {
             'archive_pick': archive_pick,
             'backup_prune_candidates': backup_prune_candidates,
+            'share_floor_violations': share_floor_violations,
         }
