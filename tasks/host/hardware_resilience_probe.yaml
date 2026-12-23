@@ -16,7 +16,8 @@
 #   wd|<dev>|<identity>|<state>|<bootstatus>|<timeout>|<driver module>   per /sys/class/watchdog/watchdog*
 #   mod|<module>|<shipped 0/1>|<loaded 0/1>|<blacklisted 0/1>|<hardware present 0/1>   per configured module
 #   sysctl|<key>|<value or absent>, sysctlfile|<key>|<value> (our sysctl.d file), pstore|<file>, archived|<record>,
-#   ack|<name>, unusable|<module>, end
+#   ack|<name>, unusable|<module>, journal_persistent=<0/1> and boot|<boot_id>|<last entry epoch>|<clean 0/1>
+#   per previous boot that ended within hw_resilience_boot_window_days (only where journalctl exists), end
 
 - name: Probe watchdog, pstore and lockup settings
   become: true
@@ -122,6 +123,23 @@
     for f in "$R$HWR_ACK_DIR"/*; do
       [ -e "$f" ] && echo "ack|${f##*/}"
     done
+    # Unclean boots: a previous boot whose journal ends without a shutdown marker ended in a hard freeze (a
+    # hardware watchdog reset leaves no pstore record), a crash that could not log, or a power loss. Needs a
+    # persistent journal; the volatile one forgets every earlier boot.
+    if [ "$virt" = none ] && [ "$platform" != unraid ] && command -v journalctl >/dev/null 2>&1; then
+      if [ -d "$R/var/log/journal" ]; then echo "journal_persistent=1"; else echo "journal_persistent=0"; fi
+      now=${HWR_NOW:-$(date +%s)}
+      since=$((now - HWR_BOOT_WINDOW_DAYS * 86400))
+      journalctl --list-boots --no-pager -q 2>/dev/null | while read -r idx bid rest; do
+        case "$idx" in -[0-9]*) ;; *) continue ;; esac
+        last=$(journalctl -b "$bid" -n 1 --no-pager -q -o short-unix 2>/dev/null | cut -d' ' -f1 | cut -d. -f1)
+        case "$last" in ''|*[!0-9]*) continue ;; esac
+        [ "$last" -ge "$since" ] || continue
+        clean=0
+        journalctl -b "$bid" -n "$HWR_BOOT_TAIL" --no-pager -q -o short 2>/dev/null | grep -q -E "$HWR_BOOT_CLEAN_RE" && clean=1
+        echo "boot|$bid|$last|$clean"
+      done
+    fi
     for k in $HWR_SYSCTLS; do
       p="$R/proc/sys/$(printf '%s' "$k" | tr . /)"
       if [ -f "$p" ]; then echo "sysctl|$k|$(head -n 1 "$p")"; else echo "sysctl|$k|absent"; fi
@@ -142,6 +160,9 @@
     HWR_STATE_DIR: "{{ hw_resilience_state_dir }}"
     HWR_PSTORE_ARCHIVE: "{{ hw_resilience_pstore_archive }}"
     HWR_ACK_DIR: "{{ hw_resilience_ack_dir }}"
+    HWR_BOOT_WINDOW_DAYS: "{{ hw_resilience_boot_window_days }}"
+    HWR_BOOT_TAIL: "{{ hw_resilience_boot_tail_lines }}"
+    HWR_BOOT_CLEAN_RE: "{{ hw_resilience_boot_clean_markers }}"
   register: _hwr_probe_raw
   changed_when: false
   failed_when: false  # observational — a failed probe is parsed as check_error by hw_resilience_parse

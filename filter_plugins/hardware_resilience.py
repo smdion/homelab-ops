@@ -19,6 +19,7 @@ Usage (Ansible):
 """
 
 from collections.abc import Mapping
+from datetime import datetime, timezone
 
 # systemctl is-enabled answers that mean the unit runs at boot
 _ENABLED = ('enabled', 'enabled-runtime', 'static', 'alias')
@@ -34,6 +35,11 @@ def _int(value, default=0):
         return default
 
 
+def _utc(epoch):
+    """'2026-12-19 17:41 UTC' for an epoch (a stable item text: no seconds, always UTC)."""
+    return datetime.fromtimestamp(int(epoch), tz=timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
+
+
 def hw_resilience_parse(result):
     """Parse the probe's registered shell result (or its stdout text) into a dict."""
     if isinstance(result, Mapping):
@@ -46,7 +52,7 @@ def hw_resilience_parse(result):
         lines, rc, err = str(result or '').splitlines(), 0, ''
     lines = [line.rstrip('\r') for line in lines if line.strip()]
     out = {'state': 'ok', 'error': '', 'facts': {}, 'watchdogs': [], 'modules': [], 'sysctl': {}, 'sysctl_file': {},
-           'pstore': [], 'archived': [], 'acks': [], 'unusable': []}
+           'pstore': [], 'archived': [], 'acks': [], 'unusable': [], 'boots': []}
     if rc != 0 or not lines or lines[-1].strip() != 'end':
         tail = err or (lines[-1] if lines else 'no output')
         out.update(state='check_error', error=('probe exit %s: %s' % (rc, tail))[:200])
@@ -69,6 +75,8 @@ def hw_resilience_parse(result):
                 out[kind].append(parts[0])
             elif kind == 'ack' and parts[0]:
                 out['acks'].append(parts[0])
+            elif kind == 'boot' and len(parts) >= 3 and parts[0]:
+                out['boots'].append({'boot_id': parts[0], 'ended': _int(parts[1]), 'clean': parts[2] == '1'})
         elif '=' in line:
             key, _, value = line.partition('=')
             out['facts'][key.strip()] = value.strip()
@@ -238,11 +246,21 @@ def hw_resilience_plan(probe, settings=None):
     boot_id = facts.get('boot_id', '')
     if any(d['bootstatus'] & _CARDRESET for d in devices) and 'watchdog-reset-%s' % boot_id not in probe.get('acks', []):
         records.append('watchdog reset: boot %s' % boot_id)
+    # A previous boot that ended without a shutdown marker in its journal (probe: boot|...|clean 0). The watchdog
+    # resets a hard freeze without writing pstore, so this is the only trace of one.
+    acks = set(probe.get('acks', []))
+    unclean = [b for b in probe.get('boots', []) if not b['clean'] and 'unclean-boot-%s' % b['boot_id'] not in acks]
+    for b in sorted(unclean, key=lambda b: b['ended']):
+        records.append('unclean boot: ended %s (boot %s)' % (_utc(b['ended']), b['boot_id']))
     plan['records'] = records
+    plan['unclean_boots'] = len(unclean)
+    if facts.get('journal_persistent') == '0':
+        notes.append('journal: not persistent (no /var/log/journal), so unclean boots cannot be detected')
 
     parts = ['watchdog %s %s' % (wd['module'] or wd['identity'] or 'none', wd['status'].replace('_', ' ')),
              'pstore %s' % (backend or 'none'),
              'lockup panic %s' % ('on' if want and not drift else 'off')]
+    plan['journal_volatile'] = facts.get('journal_persistent') == '0'
     plan['summary'] = '; '.join(parts)
     return plan
 
@@ -262,11 +280,19 @@ def hw_resilience_health(plan):
         row = {'status': 'warning', 'value': '%d gap(s)' % len(gaps), 'detail': '; '.join(gaps)}
     else:
         row = {'status': 'ok', 'value': plan.get('summary', ''), 'detail': ''}
+    if plan.get('journal_volatile'):
+        row['value'] += '; unclean-boot detection off (volatile journal)'
     rows = [dict(check_name='hardware_resilience', **row)]
     records = plan.get('records', [])
+    value = ('%d crash record(s)' % len(records)) if records else 'none'
+    unclean = plan.get('unclean_boots', 0)
+    if unclean:
+        has_pstore = any(r.startswith(('pstore: ', 'archived: ')) for r in records)
+        value += ', %d unclean boot(s) %s' % (
+            unclean, 'with a pstore record present' if has_pstore
+            else 'with no pstore record (hard freeze, watchdog reset or power loss)')
     rows.append({'check_name': 'crash_records', 'status': 'critical' if records else 'ok',
-                 'value': ('%d crash record(s)' % len(records)) if records else 'none',
-                 'detail': '; '.join(records)})
+                 'value': value, 'detail': '; '.join(records)})
     return rows
 
 
