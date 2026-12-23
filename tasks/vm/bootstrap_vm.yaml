@@ -382,6 +382,17 @@
             name: keepalived
             state: present
 
+        # Validated restart (plan B4, LR-S10): keepalived -t checks the render before it replaces the live config,
+        # through the same wrapper as the PVE nodes (files/keepalived_config_test.sh, which passes only the known
+        # harmless warnings).
+        - name: Install the keepalived config test
+          ansible.builtin.copy:
+            src: files/keepalived_config_test.sh
+            dest: /usr/local/sbin/keepalived-config-test
+            owner: root
+            group: root
+            mode: "0755"
+
         - name: Template keepalived config
           ansible.builtin.template:
             src: templates/keepalived-docker.conf.j2
@@ -389,6 +400,7 @@
             owner: root
             group: root
             mode: "0640"
+            validate: /usr/local/sbin/keepalived-config-test %s
           register: _keepalived_config
 
         - name: Enable and start keepalived
@@ -397,11 +409,19 @@
             state: started
             enabled: true
 
-        - name: Restart keepalived if config changed
+        - name: Restart keepalived if config changed (one host at a time)
           ansible.builtin.service:
             name: keepalived
             state: restarted
+          throttle: 1
           when: _keepalived_config.changed | default(false)  # noqa: no-handler must run right away, before the next task; a handler would defer it
+
+        # VRRP needs a moment after a restart: the shared VIP check retries for up to 30 s here (only here).
+        - name: Check the VIP after the keepalived restart
+          ansible.builtin.include_tasks: tasks/docker/verify_vip.yaml
+          vars:
+            _vip_check_retries: 15
+          when: _keepalived_config.changed | default(false)  # noqa: no-handler checks right after the restart above
 
 - name: Harden SSH and configure passwordless sudo
   ansible.builtin.include_tasks: tasks/host/ssh_hardening.yaml

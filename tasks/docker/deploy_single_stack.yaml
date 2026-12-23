@@ -5,7 +5,11 @@
 # Atomic deploy: renders .env, compose and the compose override to *.new staging files, validates them together,
 # then moves them into place only on success. Originals are preserved on validation failure.
 #
-# Steps: mkdir -> template .env.new -> compose.new -> override.new -> validate -> move -> up -d -> wait (databases)
+# Steps: mkdir -> template .env.new -> compose.new -> override.new -> unmanaged-override guard -> validate -> move
+#        -> up -d -> wait (databases)
+#
+# remove_unmanaged_override=yes — move a live docker-compose.override.yaml that the repo does not render aside to
+#   docker-compose.override.yaml.unmanaged-<date> instead of failing (tasks/docker/guard_unmanaged_override.yaml)
 #
 # dry_run=true (Docker Stacks [Validate]) and pull_only=yes are stage-only: everything is rendered into a private
 # temp dir on the host, validated there (relative paths resolved against the live stack dir), compared with the live
@@ -176,6 +180,11 @@
           {{ ('-f ' ~ _stage_dir ~ '/docker-compose.override.yaml.new')
              if (_override_j2_stat.stat.exists or (_test_override_j2_stat.stat.exists | default(false))) else '' }}
           --env-file {{ _stage_dir }}/.env.new
+
+    # docker compose up reads <stack dir>/docker-compose.override.yaml by default: one the repo does not render
+    # fails the deploy here (or is moved aside with -e remove_unmanaged_override=yes) — plan E-PR1, audit #82.
+    - name: "Guard against an unmanaged compose override — {{ _current_stack }}"
+      ansible.builtin.include_tasks: tasks/docker/guard_unmanaged_override.yaml
 
     - name: "Validate compose config — {{ _current_stack }}"
       become: true

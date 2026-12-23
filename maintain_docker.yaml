@@ -1,7 +1,8 @@
 ---
 # Category: Maintain
+# Schedule: weekly (Monday 06:00, owner D29)
 # Docker prune + page cache maintenance.
-# Play 1: Prune unused Docker images and volumes across all Docker hosts.
+# Play 1: Prune unused Docker images and volumes across all Docker hosts (never containers: plan B5, LR-S15).
 #          Captures post-prune disk usage (images, volumes, containers) and logs
 #          metrics to the docker_sizes table for Grafana trend monitoring.
 # Play 2: Clear Linux page cache on Ubuntu and unRAID hosts.
@@ -50,9 +51,12 @@
             timeout: 300
           when: inventory_hostname in groups["docker_stacks"] | default([])
 
-        - name: Prune unused Docker images and volumes (shell fallback)
+        # Images and volumes only (plan B5, logic review LR-S15). `docker system prune` also deletes stopped
+        # containers, and on unRAID (docker_run) a stopped container is an installed app that is simply off: deleting
+        # it loses its dockerman container. Unused images are still pruned weekly (intended; old tags are not kept).
+        - name: Prune unused Docker images and volumes (shell, never containers)
           become: true
-          ansible.builtin.shell: docker system prune -af --volumes
+          ansible.builtin.shell: docker image prune -af && docker volume prune -f
           changed_when: true
           when: inventory_hostname not in groups["docker_stacks"] | default([])
 
