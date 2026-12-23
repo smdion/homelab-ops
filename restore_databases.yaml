@@ -14,6 +14,9 @@
 #   restore_db=<name>       — restore a single DB on a shared instance (default: all DBs)
 #   restore_date=YYYY-MM-DD — restore from a specific date's backup (default: latest)
 #   skip_pre_backup=yes     — skip pre-restore safety backup
+#   allow_missing=<csv>     — databases that may have no dump; they are left out (default: a missing dump fails)
+#
+# After a DR rebuild this is the separate second step (owner decision D3): dr_rebuild restores appdata only.
 #
 # Usage:
 #   ansible-playbook restore_databases.yaml -e hosts_variable=db_primary_postgres
@@ -78,23 +81,19 @@
         _restore_db_list: "{{ [restore_db] if restore_db | default('') | length > 0 else db_names }}"
 
     - block:
-        - name: Find backup files on controller
-          ansible.builtin.shell: >
-            ls -t {{ backup_base_dir }}/{{ backup_stack | default(inventory_hostname) }}/backup_{{ item }}_{{ restore_date | default('*') }}.{{ backup_ext | default('sql') }} 2>/dev/null | head -1
-          loop: "{{ _restore_db_list }}"
-          register: _backup_files
-          delegate_to: localhost
-          become: false
-          changed_when: false
-          check_mode: false
+        # Shared discovery (tasks/restore/discover_archives.yaml, plan PR 2): the newest dump per database (or the one
+        # of restore_date), "DBs n/n" with the file picked for each, and a clear failure for any database without a
+        # dump, unless -e allow_missing=<csv> names it (those are then left out of this restore).
+        - name: Discover the database dumps on the controller
+          ansible.builtin.include_tasks: tasks/restore/discover_archives.yaml
+          vars:
+            discover_db_names: "{{ _restore_db_list }}"
+            discover_db_dir: "{{ backup_base_dir }}/{{ backup_stack | default(inventory_hostname) }}"
+            discover_db_exts: ["{{ backup_ext | default('sql') }}"]
 
-        - name: Assert backup files exist
-          ansible.builtin.assert:
-            that: _backup_files.results[_idx].stdout | length > 0
-            fail_msg: "No backup found for database {{ item }} on controller{{ ' for date ' + restore_date if restore_date | default('') | length > 0 else '' }}"
-          loop: "{{ _restore_db_list }}"
-          loop_control:
-            index_var: _idx
+        - name: Restore only the databases that have a dump
+          ansible.builtin.set_fact:
+            _restore_db_list: "{{ _restore_db_list | select('in', _da_db_map) | list }}"
 
         - name: Create pre-restore safety backup
           ansible.builtin.include_tasks: tasks/restore/pre_restore_safety_dump.yaml
@@ -114,11 +113,9 @@
         - name: Copy backup files to target host
           ansible.builtin.copy:
             mode: "0600"
-            src: "{{ _backup_files.results[_idx].stdout }}"
+            src: "{{ _da_db_map[item] }}"
             dest: "{{ backup_tmp_dir }}/restore_{{ item }}.{{ backup_ext | default('sql') }}"
           loop: "{{ _restore_db_list }}"
-          loop_control:
-            index_var: _idx
           become: true
           when: not ansible_check_mode
 
@@ -183,7 +180,7 @@
               {{
                 combined_results + [{
                   'db_name': _restore_db_list[_idx],
-                  'source_file': _backup_files.results[_idx].stdout | basename,
+                  'source_file': _da_db_map[_restore_db_list[_idx]] | basename,
                   'table_count': _db_count_results[_restore_db_list[_idx]] | default('0'),
                   'status': 'success'
                 }]

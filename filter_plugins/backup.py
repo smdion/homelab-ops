@@ -1,14 +1,13 @@
 """Backup / restore filters.
 
-db_archive_map replaces an inline Jinja program (named in its docstring) and returns
-exactly what that program returned. tests/filter_plugins/ renders the original
-Jinja next to it on the same inputs and asserts equal results.
-backup_prune_candidates is new logic (offline retention, backup_offline.yaml) with direct unit tests.
+archive_pick is the newest-archive choice of tasks/restore/discover_archives.yaml (plan PR 2; it replaced
+db_archive_map and the discovery blocks copied in dr_rebuild, build_ubuntu, test_backup_restore and restore_app).
+backup_prune_candidates is new logic (offline retention, backup_offline.yaml). Both have direct unit tests.
 
 Pure Python with no Ansible imports.
 
 Usage (Ansible):
-    {{ _db_dump_results.results | default([]) | db_archive_map }}
+    {{ _da_stack_found.results | archive_pick(allow_missing) }}
     {{ _old_files.files | backup_prune_candidates(_all_files.files, 4) }}
 """
 
@@ -25,16 +24,33 @@ _STAMP_RE = re.compile(
 )
 
 
-def db_archive_map(results):
-    """{database name: newest dump path} from the "Find latest SQL dump per database" loop.
+def archive_pick(results, allow_missing=''):
+    """Newest archive per name from a looped `ansible.builtin.find` (tasks/restore/discover_archives.yaml).
 
-    results -- the registered loop results: [{item: <db name>, stdout: <path or ''>}]; skipped items have no
-               stdout. Databases without a dump (empty stdout) are left out; a name seen twice keeps its last path.
+    results       -- the registered loop results: [{item: <name>, files: [{path, mtime}, ...]}]; skipped items
+                     (no `files`) count as missing.
+    allow_missing -- comma-separated names (or a list) that may have no archive.
 
-    Replaces the dict(... | zip(...)) chain duplicated in dr_rebuild.yaml and build_ubuntu.yaml. Its keys, in
-    order, are the names with a dump, so ``map | list | intersect(names)`` gives the per-engine lists too.
+    Returns {'picked': {name: newest path}, 'missing': [names without an archive, not allowed],
+    'allowed': [names without an archive that allow_missing covers]}, names in loop order. Newest = highest mtime,
+    then the lexically last path, so the choice is stable when two files share an mtime.
     """
-    return {r['item']: r['stdout'] for r in results if 'stdout' in r and r['stdout'] != ''}
+    if isinstance(allow_missing, str):
+        allowed_set = {n.strip() for n in allow_missing.split(',') if n.strip()}
+    else:
+        allowed_set = {str(n).strip() for n in (allow_missing or []) if str(n).strip()}
+    picked, missing, allowed = {}, [], []
+    for r in results or []:
+        name = r.get('item')
+        files = r.get('files') or []
+        if files:
+            best = max(files, key=lambda f: (float(f.get('mtime', 0)), f.get('path', '')))
+            picked[name] = best['path']
+        elif name in allowed_set:
+            allowed.append(name)
+        else:
+            missing.append(name)
+    return {'picked': picked, 'missing': missing, 'allowed': allowed}
 
 
 def backup_retention_group(path):
@@ -71,6 +87,6 @@ def backup_prune_candidates(old_files, all_files, keep=4):
 class FilterModule(object):
     def filters(self):
         return {
-            'db_archive_map': db_archive_map,
+            'archive_pick': archive_pick,
             'backup_prune_candidates': backup_prune_candidates,
         }

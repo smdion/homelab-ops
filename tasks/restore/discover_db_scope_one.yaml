@@ -1,0 +1,20 @@
+---
+# One DB config for tasks/restore/discover_archives.yaml: in scope when its database container belongs to one of
+# discover_stacks, read from container_definitions (remediation #1; the old check grepped the generation stubs in
+# stacks/<s>/docker-compose.yaml and never matched). Loaded under its own name, so the caller's db_* vars stay as
+# they are.
+#
+# Reads: _da_config (the config file path), discover_stacks, container_definitions
+# Sets:  appends {config, container, username, names} to _da_db_scope when in scope
+
+- name: Load DB config {{ _da_config | basename }}
+  ansible.builtin.include_vars:
+    file: "{{ _da_config }}"
+    name: _da_cfg
+
+- name: Add the DB config to the database scope when its container is restored - {{ _da_config | basename }}
+  ansible.builtin.set_fact:
+    _da_db_scope: >-
+      {{ _da_db_scope + [{'config': _da_config, 'container': _da_cfg.db_container_name,
+                          'username': _da_cfg.db_username, 'names': _da_cfg.db_names}] }}
+  when: (container_definitions[_da_cfg.db_container_name] | default({})).stack | default('') in (discover_stacks | default([]))

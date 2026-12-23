@@ -633,48 +633,32 @@ def cmd_template_delete(args, config):
                        "id": args.template_id}))
 
 
+SCHEDULES_ARE_IAC = (
+    "Schedules are IaC: change the template's `schedule:` in vars/configs/semaphore_templates.yaml "
+    "(a pause is `active: false` + `paused_reason`), merge it, then run template 143 "
+    "(Deploy — Semaphore [Templates]) with [\"-e\",\"semaphore_apply=true\"]. A schedule written by hand is "
+    "reverted or reported as drift by that sync and maintain_health CHECK 34."
+)
+
+
+def refuse_schedule_write(action):
+    """Hand-written schedule writes bypass the registry (plan B3, remediation #24): refuse them, read-only stays."""
+    error(f"schedule {action} is not allowed from the CLI", SCHEDULES_ARE_IAC)
+
+
 def cmd_schedule_create(args, config):
-    """Create a schedule."""
-    base = f"/api/project/{args.project}/schedules"
-    payload = {
-        "project_id": args.project,
-        "template_id": args.template_id,
-        "cron_format": args.cron,
-        "name": args.name,
-        "active": not args.inactive,
-    }
-    result = api_post(base, config, payload)
-    output(result, args)
+    """Refused: schedules are created from the registry (template 143)."""
+    refuse_schedule_write("create")
 
 
 def cmd_schedule_update(args, config):
-    """Update a schedule."""
-    base = f"/api/project/{args.project}/schedules/{args.schedule_id}"
-    current = api_get(base, config)
-    if args.cron is not None:
-        current["cron_format"] = args.cron
-    if args.name is not None:
-        current["name"] = args.name
-    if args.active:
-        current["active"] = True
-    if args.inactive:
-        current["active"] = False
-    api_put(base, config, current)
-    updated = api_get(base, config)
-    output(updated, args)
+    """Refused: schedules are changed in the registry (template 143)."""
+    refuse_schedule_write("update")
 
 
 def cmd_schedule_delete(args, config):
-    """Delete a schedule (requires --confirm)."""
-    if not args.confirm:
-        base = f"/api/project/{args.project}/schedules/{args.schedule_id}"
-        s = api_get(base, config)
-        error("Delete requires --confirm flag",
-              f"Target: Schedule {args.schedule_id} \"{s.get('name', '?')}\"")
-    base = f"/api/project/{args.project}/schedules/{args.schedule_id}"
-    api_delete(base, config)
-    print(json.dumps({"status": "ok", "deleted": "schedule",
-                       "id": args.schedule_id}))
+    """Refused: schedules are removed from the registry (template 143)."""
+    refuse_schedule_write("delete")
 
 
 def cmd_env_create(args, config):
@@ -911,7 +895,7 @@ def build_parser():
     sched_get = sched_sub.add_parser("get", help="Get schedule details")
     sched_get.add_argument("schedule_id", type=int, help="Schedule ID")
 
-    sched_create = sched_sub.add_parser("create", help="Create schedule")
+    sched_create = sched_sub.add_parser("create", help="Refused: schedules are IaC (registry + template 143)")
     sched_create.add_argument("--template-id", dest="template_id", type=int,
                               required=True, help="Template ID")
     sched_create.add_argument("--cron", required=True,
@@ -920,7 +904,7 @@ def build_parser():
     sched_create.add_argument("--inactive", action="store_true",
                               help="Create as inactive")
 
-    sched_update = sched_sub.add_parser("update", help="Update schedule")
+    sched_update = sched_sub.add_parser("update", help="Refused: schedules are IaC (registry + template 143)")
     sched_update.add_argument("schedule_id", type=int, help="Schedule ID")
     sched_update.add_argument("--cron", help="New cron expression")
     sched_update.add_argument("--name", help="New name")
@@ -929,7 +913,7 @@ def build_parser():
     sched_update.add_argument("--inactive", action="store_true",
                               help="Disable schedule")
 
-    sched_delete = sched_sub.add_parser("delete", help="Delete schedule")
+    sched_delete = sched_sub.add_parser("delete", help="Refused: schedules are IaC (registry + template 143)")
     sched_delete.add_argument("schedule_id", type=int, help="Schedule ID")
     sched_delete.add_argument("--confirm", action="store_true",
                               help="Confirm deletion")

@@ -211,6 +211,7 @@ SMBIOS UUID (`hardware/system-uuid.txt`). Full steps: `unraid-system/RESTORE.txt
 | `group_vars/all/` | Loaded for every play: `00_main.yaml` plus symlinks to the secrets, every `vars/definitions` file, `pve_platform`, `health`, `beszel`, `health_groups` and `hardware_resilience` (numbered so a later file wins) |
 | `filter_plugins/` | Data transforms as tested Python filters (`tests/filter_plugins/`), instead of long inline Jinja |
 | `tasks/<area>/` | Shared task files by area (common, host, pve, vm, docker, db, backup, restore, monitoring, guacamole, health); include them by full path |
+| `roles/`, `inventory_plugins/` | Host roles and the derived inventory (allowed since 2026-12-22; filled by the structure plan's later PRs) |
 | `inventory.example.yaml` | Expected inventory group structure |
 
 ## Documentation

@@ -387,47 +387,6 @@ GUAC_RETIRE_PLAN = r"""{%- set own = _gr_def.guacamole | default({}) -%} {%- set
   {%- endfor -%}
 {%- endfor -%} {%- set mine = mine | unique | list -%} {%- set remove = mine | difference(used) | difference(guacamole_admin_groups | default([])) -%} {{ {'conns': conns, 'extras': extras, 'remove': remove, 'keep': mine | difference(remove)} | to_json }}"""
 
-# dr_rebuild.yaml: _db_archive_map
-DB_ARCHIVE_MAP = r"""{{ dict(_db_dump_results.results | default([])
-        | selectattr('stdout', 'defined')
-        | selectattr('stdout', 'ne', '')
-        | map(attribute='item') | list
-        | zip(_db_dump_results.results | default([])
-              | selectattr('stdout', 'defined')
-              | selectattr('stdout', 'ne', '')
-              | map(attribute='stdout') | list)) }}"""
-
-# dr_rebuild.yaml: _db_postgres_names
-DB_POSTGRES_NAMES = r"""{{ _db_dump_results.results | default([])
-   | selectattr('stdout', 'defined')
-   | selectattr('stdout', 'ne', '')
-   | map(attribute='item') | list
-   | intersect(_db_postgres_all_names) }}"""
-
-# dr_rebuild.yaml: _db_mariadb_names
-DB_MARIADB_NAMES = r"""{{ _db_dump_results.results | default([])
-   | selectattr('stdout', 'defined')
-   | selectattr('stdout', 'ne', '')
-   | map(attribute='item') | list
-   | intersect(_db_mariadb_all_names) }}"""
-
-# dr_rebuild.yaml: _db_secondary_postgres_names
-DB_SECONDARY_POSTGRES_NAMES = r"""{{ _db_dump_results.results | default([])
-   | selectattr('stdout', 'defined')
-   | selectattr('stdout', 'ne', '')
-   | map(attribute='item') | list
-   | intersect(_db_secondary_postgres_all_names) }}"""
-
-# build_ubuntu.yaml: _db_archive_map
-DB_ARCHIVE_MAP_BUILD_UBUNTU = r"""{{ dict(_db_dump_results.results | default([])
-        | selectattr('stdout', 'defined')
-        | selectattr('stdout', 'ne', '')
-        | map(attribute='item') | list
-        | zip(_db_dump_results.results | default([])
-              | selectattr('stdout', 'defined')
-              | selectattr('stdout', 'ne', '')
-              | map(attribute='stdout') | list)) }}"""
-
 # ── maintain_pve.yaml (Play 5, pool sync), copied verbatim at 5435b69 the same way ──
 
 # maintain_pve.yaml: _no_tag_vmids
