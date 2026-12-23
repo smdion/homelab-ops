@@ -1,11 +1,13 @@
 """Host model v2: one entry per machine, and the views that compute today's definitions from it.
 
-Plan Phase 1, PR 4 (homelab-docs tasks/repo-structure-proposal.md §1.1 and §3.2). No data moves in this PR: today's
-files stay the source, and this module only proves that a single v2 dict can reproduce all of them.
+Plan Phase 1, PR 4 + PR 5 (homelab-docs tasks/repo-structure-proposal.md §1.1 and §3.2). Since PR 5 the stored form
+is vars/definitions/hosts.yaml (`host_model:`); scripts/gen_definitions.py writes vm_definitions.yaml,
+host_definitions.yaml and pve_definitions.yaml from these views (not computed at run time: see that script for why).
 
-v2 shape (validated by scripts/schemas/host_model_v2.schema.json):
+v2 shape (validated by scripts/schemas/host_model_v2.schema.json, after resolve_profiles):
 
-    {"hosts": {<key>: {
+    {"profiles": {<name>: {<role block>: {...}}},   # shared settings; a host takes one with "profile": <name>
+     "hosts": {<key>: {
         # identity
         "hostname": "core",                  # short name; the FQDN is derived (see fqdn below)
         "domain": "local" | "ext",           # local -> vault_vm_search_domain, ext -> vault_domain_ext (default local)
@@ -32,12 +34,11 @@ Views (definitions_views):
   pve_pool_exclude_vmids  cluster guests (not on a standalone node) with backup.none and no VLAN tag
   stack_roles, all_definitions, host_roles (the last needs the two domain names)
 
-definitions_v2_from_legacy builds the v2 dict from today's files. It exists for the proof (tests and
-scripts/check_definitions.py); PR 5 replaces today's files with v2 data and drops it.
+PR 5 rules: a host-only entry's proxy entries take its `ip` as upstream_ip unless they set their own (D2); a PVE
+node's node_ip is its `ip`; pve_definitions carries no Guacamole entry (D9: the host's own registration is the one).
 """
 
 import copy
-import re
 
 ROLE_ORDER = [
     'pve_guest', 'pve_lxc', 'pve_hardware', 'pve_node', 'base', 'firewall', 'docker_host', 'nfs', 'vip',
@@ -83,16 +84,7 @@ PVE_FIELDS = {
 }
 VIP_FIELDS = {'vrrp_router_id': 'router_id', 'vrrp_instance': 'instance', 'vip': 'address'}
 
-# Platforms today's files don't say for the host-only entries (no role block implies one). The rest are proxy
-# targets that are not machines of their own (plex/metube: containers on liberty), platform "external".
-PLATFORM_HINTS = {
-    'backup': 'bare_metal',      # Proxmox Backup Server
-    'pikvm': 'appliance', 'synology': 'appliance', 'coffee_host': 'appliance',
-    'testunraid': 'bare_metal',  # test rig
-}
-
 DOMAIN_VARS = {'local': 'vault_vm_search_domain', 'ext': 'vault_domain_ext'}
-_FQDN_RE = re.compile(r'^([A-Za-z0-9-]+)\.\{\{ (vault_vm_search_domain|vault_domain_ext) \}\}$')
 
 
 def _derived_fqdn(entry):
@@ -100,132 +92,6 @@ def _derived_fqdn(entry):
     if 'fqdn' in entry:
         return entry['fqdn']
     return '%s.{{ %s }}' % (entry['hostname'], DOMAIN_VARS[entry.get('domain', 'local')])
-
-
-def _split_fqdn(fqdn):
-    m = _FQDN_RE.match(str(fqdn))
-    if not m:
-        return {'fqdn': fqdn}
-    return {'hostname': m.group(1), 'domain': 'local' if m.group(2) == 'vault_vm_search_domain' else 'ext'}
-
-
-def _put(entry, path, value):
-    if len(path) == 1:
-        if path[0] in entry and entry[path[0]] != value:
-            raise ValueError('conflicting values for %s' % path[0])
-        entry[path[0]] = copy.deepcopy(value)
-    else:
-        entry.setdefault(path[0], {})[path[1]] = copy.deepcopy(value)
-
-
-def _merge_order(*sequences):
-    """One key order consistent with every given sequence (a stable topological merge, earliest-first)."""
-    pref = []
-    for seq in sequences:
-        for k in seq:
-            if k not in pref:
-                pref.append(k)
-    before = {k: set() for k in pref}
-    for seq in sequences:
-        for a, b in zip(seq, seq[1:]):
-            if a != b:
-                before[b].add(a)
-    out, done = [], set()
-    while len(out) < len(pref):
-        ready = [k for k in pref if k not in done and before[k] <= done]
-        if not ready:
-            raise ValueError('the definition files order their keys inconsistently: %s' % [k for k in pref if k not in done])
-        out.append(ready[0])
-        done.add(ready[0])
-    return out
-
-
-def _roles_for(entry):
-    roles = [r for r in ROLE_BLOCKS if r in entry]
-    if 'docker_stacks' in entry:
-        roles.insert(roles.index('docker_stacks'), 'docker_host')
-    return [r for r in ROLE_ORDER if r in roles]
-
-
-def definitions_v2_from_legacy(vm_definitions, host_definitions, pve_definitions=None, vip_definitions=None,
-                               ha_resources=None):
-    """Build the v2 dict from today's files (the proof's input; PR 5 makes v2 the stored form)."""
-    pve_definitions = pve_definitions or {}
-    vip_definitions = vip_definitions or {}
-    ha_resources = ha_resources or []
-    overlap = set(vm_definitions) & set(host_definitions)
-    if overlap:
-        raise ValueError('keys in both vm_definitions and host_definitions: %s' % sorted(overlap))
-    hosts = {}
-
-    for key, src in vm_definitions.items():
-        e = dict(_split_fqdn(src['vm_hostname']), platform='pve_vm')
-        for f, v in src.items():
-            if f == 'vm_hostname':
-                continue
-            if f in REGISTRATIONS:
-                e[f] = copy.deepcopy(v)
-            elif f in VM_FIELDS:
-                _put(e, VM_FIELDS[f], v)
-            else:
-                raise ValueError('vm_definitions.%s: unmapped field %s' % (key, f))
-        e.setdefault('pve_guest', {})
-        hosts[key] = e
-
-    for key, src in host_definitions.items():
-        e = dict(_split_fqdn(src['vm_hostname']))
-        for f, v in src.items():
-            if f == 'vm_hostname':
-                continue
-            if f in REGISTRATIONS:
-                e[f] = copy.deepcopy(v)
-            elif f in HOST_FIELDS:
-                _put(e, HOST_FIELDS[f], v)
-            else:
-                raise ValueError('host_definitions.%s: unmapped field %s' % (key, f))
-        hosts[key] = e
-
-    for key, src in pve_definitions.items():
-        e = hosts.setdefault(key, {})
-        derived = dict(_split_fqdn(src['node_fqdn']))
-        for k, v in derived.items():
-            if k in e and e[k] != v:
-                raise ValueError('pve_definitions.%s: node_fqdn disagrees with host_definitions' % key)
-            e[k] = v
-        e.setdefault('pve_node', {})
-        for f, v in src.items():
-            if f == 'node_fqdn':
-                continue
-            if f not in PVE_FIELDS:
-                raise ValueError('pve_definitions.%s: unmapped field %s' % (key, f))
-            _put(e, PVE_FIELDS[f], v)
-
-    for key, src in vip_definitions.items():
-        if key not in hosts:
-            raise ValueError('vip_definitions.%s: no such host' % key)
-        hosts[key]['vip'] = {VIP_FIELDS[f]: copy.deepcopy(v) for f, v in src.items()}
-
-    for res in ha_resources:
-        key = res['name']
-        e = hosts.get(key)
-        block = None if e is None else ('pve_guest' if 'pve_guest' in e else 'pve_hardware' if 'pve_hardware' in e else None)
-        if block is None:
-            raise ValueError('ha_resources: %s is not a Proxmox guest in the definitions' % key)
-        if str(e[block].get('vmid')) != str(res['vmid']):
-            raise ValueError('ha_resources: %s vmid %s != definitions %s' % (key, res['vmid'], e[block].get('vmid')))
-        e[block]['ha'] = {'state': res['state']}
-
-    for key, e in hosts.items():
-        if 'platform' not in e:
-            e['platform'] = ('pve_lxc' if 'pve_lxc' in e else 'pve_vm' if 'pve_hardware' in e
-                             else 'bare_metal' if 'pve_node' in e or 'unraid_host' in e
-                             else 'cloud' if e.get('domain') == 'ext'
-                             else PLATFORM_HINTS.get(key, 'external'))
-        e['roles'] = _roles_for(e)
-
-    order = _merge_order(list(host_definitions), list(vm_definitions), list(pve_definitions), list(vip_definitions),
-                         [r['name'] for r in ha_resources])
-    return {'hosts': {k: hosts[k] for k in order}}
 
 
 # ── Views ────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -261,7 +127,31 @@ def _host_view(e):
     for r in REGISTRATIONS:
         if r in e:
             out[r] = copy.deepcopy(e[r])
+    # D2: a host's ip is stored once; its proxy entries take it as upstream_ip unless they set their own.
+    if 'proxy' in out and 'ip' in e:
+        for p in (out['proxy'] if isinstance(out['proxy'], list) else [out['proxy']]):
+            p.setdefault('upstream_ip', e['ip'])
     return out
+
+
+def resolve_profiles(model):
+    """The v2 model with every `profile:` applied: profile blocks first, the host's own fields win per block."""
+    model = copy.deepcopy(model or {})
+    profiles = model.pop('profiles', {}) or {}
+    for key, e in model.get('hosts', {}).items():
+        name = e.pop('profile', None)
+        if name is None:
+            continue
+        if name not in profiles:
+            raise ValueError('host %s: unknown profile %s' % (key, name))
+        for block, settings in profiles[name].items():
+            if isinstance(settings, dict):
+                merged = copy.deepcopy(settings)
+                merged.update(e.get(block) or {})
+                e[block] = merged
+            else:
+                e.setdefault(block, copy.deepcopy(settings))
+    return model
 
 
 def _pve_view(e):
@@ -323,5 +213,5 @@ class FilterModule:
     def filters(self):
         return {
             'definitions_views': definitions_views,
-            'definitions_v2_from_legacy': definitions_v2_from_legacy,
+            'resolve_profiles': resolve_profiles,
         }

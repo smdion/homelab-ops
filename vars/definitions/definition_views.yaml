@@ -1,0 +1,101 @@
+---
+# Derived views and shared values on top of the definitions (loaded for every play as group_vars/all/25_views.yaml).
+# Hand-maintained: unlike vm_definitions.yaml, host_definitions.yaml and pve_definitions.yaml, which are GENERATED
+# from vars/definitions/hosts.yaml (the host model v2) by scripts/gen_definitions.py. Moved here from the bottom and
+# top of vm_definitions.yaml in plan Phase 1 PR 5, unchanged.
+
+# ledgr_node_version — the ONE place the Node version for Ledgr work is set (owner decision Q-NODE-PIN, 2026-12-08:
+# every environment that runs Ledgr uses the version in Ledgr's .nvmrc; prod's image and GitHub CI already read it).
+# Read by the test runners (the ledgr_runner profile's node_runtime.node_version in vars/definitions/hosts.yaml,
+# installed by tasks/vm/bootstrap_vm.yaml) and by the dev container (code_server env CODESERVER_NODE_VERSION in
+# container_definitions.yaml, installed at container start by stacks/dev/custom-cont-init.d/01-install-packages). A
+# Node bump = change this line to the new .nvmrc value, then re-run the runners' build templates (idle window) and
+# redeploy the dev stack (recreates code-server). Loaded for every play (group_vars/all). Ledgr's node-drift.sh
+# reports any environment that differs from .nvmrc.
+ledgr_node_version: "26.15.1"
+# ledgr_pnpm_version — the same, for pnpm (owner 2026-12-08): Ledgr's package.json "packageManager". Read by the
+# runners (the ledgr_runner profile's node_runtime.pnpm_version) and the dev container (CODESERVER_PNPM_VERSION ->
+# PNPM_VERSION).
+ledgr_pnpm_version: "10.32.1"
+
+# Derived from vm_definitions + host_definitions — replaces static dicts that were
+# maintained separately. Evaluated lazily by Ansible when accessed.
+# host_definitions | default({}) allows playbooks that don't load host_definitions.yaml
+# to still use these derivations (they produce VM-only results).
+
+# stack_roles: role → ordered stack list.
+# Includes all entries with a stacks key from both vm_definitions and host_definitions.
+# Output shape: {"core": ["infra", "databases", "auth", "media"], "apps": ["infra", "apps", "monitoring"], ...}
+stack_roles: >-
+  {{ dict(
+    (vm_definitions | dict2items
+     | selectattr('value.stacks', 'defined') | list
+     + host_definitions | default({}) | dict2items
+     | selectattr('value.stacks', 'defined') | list)
+    | map(attribute='key')
+    | zip(
+      (vm_definitions | dict2items
+       | selectattr('value.stacks', 'defined') | list
+       + host_definitions | default({}) | dict2items
+       | selectattr('value.stacks', 'defined') | list)
+      | map(attribute='value.stacks')
+    )
+  ) }}
+
+# Helper: all host entries with stacks, excluding test VMs (vm_vlan_tag).
+# Used by host_roles below — avoids repeating the filter chain.
+# Output shape: [{"key": "core", "value": {vm_hostname: ..., stacks: [...]}}, {"key": "apps", ...}, ...]
+_host_entries: >-
+  {{ vm_definitions | dict2items
+     | rejectattr('value.vm_vlan_tag', 'defined')
+     | selectattr('value.stacks', 'defined') | list
+     + host_definitions | default({}) | dict2items
+     | selectattr('value.stacks', 'defined') | list }}
+
+# host_roles: hostname → role (replaces vault_vm_roles).
+# Maps both internal (vault_domain_local) and external (vault_domain_ext) FQDNs so hosts
+# work regardless of which domain is used in the inventory.
+# Merges vm_definitions (Proxmox VMs) + host_definitions (VPS, NAS, legacy hosts).
+# Output shape: {"core.home.local": "core", "core.example.com": "core", "apps.home.local": "apps", ...}
+host_roles: >-
+  {{ dict(
+    _host_entries | map(attribute='key')
+    | map('regex_replace', '$', '.' ~ vault_domain_local) | list
+    | zip(_host_entries | map(attribute='key') | list)
+  )
+  | combine(dict(
+    _host_entries | map(attribute='key')
+    | map('regex_replace', '$', '.' ~ vault_domain_ext) | list
+    | zip(_host_entries | map(attribute='key') | list)
+  )) }}
+
+# all_definitions: combined role → definition dict.
+# Merges all definition sources into a single lookup for playbooks that need
+# to resolve a role without knowing which file it came from.
+# Add new definition files here (e.g. cloud_definitions) to extend coverage.
+# Output shape: {"core": {vm_id: 400, vm_name: "core", ...}, "vps": {vm_hostname: ..., stacks: [...]}, ...}
+all_definitions: >-
+  {{ vm_definitions
+     | combine(host_definitions | default({})) }}
+
+# ── Dozzle (central log viewer) ──────────────────────────────────────────────────────────────
+# Every Docker host declares `dozzle: { role: hub | agent | none [, address, name] }`. The hub (apps) lists every
+# agent in DOZZLE_REMOTE_AGENT, generated below — so a new Docker host is picked up by adding its block, never by
+# editing a string. Address: dozzle.address, else the role's keepalived VIP (stable across reprovisions), else the
+# host's proxy upstream_ip (unRAID). Sorted by definition key so the value is stable between renders.
+# Name: every hub and agent shows (and alerts) as its inventory FQDN — DOZZLE_HOSTNAME, set by the infra/vpn stack .env
+# and, on unRAID, by tasks/monitoring/dozzle_sync.yaml in the agent's dockerman template. `dozzle.name` overrides it.
+# Needs vip_definitions loaded (deploy_stacks does); the docker-host coverage rule is in scripts/check_monitoring_definitions.py.
+dozzle_agent_port: 7007
+
+# Comma-joined "address:port" list, e.g. "10.10.10.50:7007,10.10.10.52:7007,..." (empty string when no agents)
+dozzle_remote_agent_env: >-
+  {%- set out = [] -%}
+  {%- for e in (all_definitions | dict2items | sort(attribute='key')) if e.value is mapping and (e.value.dozzle | default({})).role | default('none') == 'agent' -%}
+  {%- set vip = ((vip_definitions | default({})).get(e.key, {})).vip | default('', true) -%}
+  {%- set proxy = e.value.proxy | default([]) -%}
+  {%- set proxy = [proxy] if proxy is mapping else proxy -%}
+  {%- set up = proxy | selectattr('upstream_ip', 'defined') | map(attribute='upstream_ip') | list | first | default('', true) -%}
+  {%- set _ = out.append(((e.value.dozzle.address | default('', true)) or vip or up) ~ ':' ~ dozzle_agent_port) -%}
+  {%- endfor -%}
+  {{ out | join(',') }}
