@@ -1,0 +1,31 @@
+---
+# Record which AMP instances are running right now (plan B1, LR-S20b).
+# restore_amp.yaml reads this before it touches anything, so that afterwards it starts only the instances that were
+# running (plus the ones it restored), instead of `ampinstmgr startall`, which also started instances that had been
+# stopped on purpose.
+#
+# Required (from caller scope): amp_home, amp_user
+# Sets: _amp_running_before — list of instance names whose AMP status says Running: Yes
+
+- name: List AMP instances that are running before the restore
+  become: true
+  ansible.builtin.shell: |
+    set -o pipefail
+    shopt -s nullglob
+    status=$(sudo -u {{ amp_user }} ampinstmgr list 2>/dev/null || true)
+    for d in "{{ amp_home }}/.ampdata/instances"/*/; do
+      n=$(basename "$d")
+      if printf '%s\n' "$status" \
+          | awk -v inst="$n" '$0 ~ inst {found=1} found && /Running/{print; exit}' | grep -q "Yes"; then
+        echo "$n"
+      fi
+    done
+  args:
+    executable: /bin/bash
+  register: _amp_running_probe
+  changed_when: false
+  check_mode: false
+
+- name: Remember the running instances
+  ansible.builtin.set_fact:
+    _amp_running_before: "{{ _amp_running_probe.stdout_lines | default([]) | reject('equalto', '') | list }}"
