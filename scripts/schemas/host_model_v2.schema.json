@@ -1,0 +1,149 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "homelab-ops/host_model_v2",
+  "title": "homelab-ops host model v2 (one entry per machine)",
+  "description": "Plan Phase 1 (PR 4). Identity + roles + one settings block per role + registrations. Values may be Jinja strings ('{{ vault_... }}'), so numbers accept templated strings too. Validated by scripts/check_definitions.py.",
+  "type": "object",
+  "required": ["hosts"],
+  "additionalProperties": false,
+  "properties": {
+    "hosts": {
+      "type": "object",
+      "propertyNames": {"pattern": "^[a-z0-9][a-z0-9_-]*$"},
+      "additionalProperties": {"$ref": "#/$defs/host"}
+    }
+  },
+  "$defs": {
+    "templated_int": {"anyOf": [{"type": "integer"}, {"type": "string", "pattern": "\\{\\{"}]},
+    "templated_bool": {"anyOf": [{"type": "boolean"}, {"type": "string", "pattern": "\\{\\{"}]},
+    "str_list": {"type": "array", "items": {"type": "string"}},
+    "role": {"enum": ["pve_guest", "pve_lxc", "pve_hardware", "pve_node", "base", "firewall", "docker_host", "nfs",
+                      "vip", "node_runtime", "postgres_test", "docker_stacks", "unraid_host"]},
+    "ha": {
+      "type": "object", "additionalProperties": false, "required": ["state"],
+      "properties": {"state": {"enum": ["started", "stopped", "disabled", "ignored"]}}
+    },
+    "host": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["platform", "roles"],
+      "anyOf": [{"required": ["hostname"]}, {"required": ["fqdn"]}],
+      "properties": {
+        "hostname": {"type": "string", "pattern": "^[A-Za-z0-9-]+$"},
+        "domain": {"enum": ["local", "ext"]},
+        "fqdn": {"type": "string"},
+        "ip": {"type": "string"},
+        "mac": {"type": "string"},
+        "platform": {"enum": ["pve_vm", "pve_lxc", "bare_metal", "cloud", "appliance", "external"]},
+        "unmanaged": {"type": "string", "minLength": 1},
+        "groups": {"$ref": "#/$defs/str_list"},
+        "roles": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/role"}},
+
+        "pve_guest": {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "vmid": {"$ref": "#/$defs/templated_int"}, "name": {"type": "string"},
+            "cores": {"$ref": "#/$defs/templated_int"}, "sockets": {"$ref": "#/$defs/templated_int"},
+            "memory_mb": {"$ref": "#/$defs/templated_int"}, "disk_gb": {"$ref": "#/$defs/templated_int"},
+            "cpu_type": {"type": "string"}, "cpu_units": {"$ref": "#/$defs/templated_int"},
+            "protection": {"$ref": "#/$defs/templated_bool"}, "onboot": {"$ref": "#/$defs/templated_bool"},
+            "node": {"type": "string"}, "storage": {"type": "string"}, "args": {"type": "string"},
+            "vlan_tag": {"$ref": "#/$defs/templated_int"}, "gateway": {"type": "string"},
+            "vnc_display": {"$ref": "#/$defs/templated_int"},
+            "ha": {"$ref": "#/$defs/ha"}
+          }
+        },
+        "pve_lxc": {"type": "object", "required": ["node"], "properties": {"node": {"type": "string"}, "ha": {"$ref": "#/$defs/ha"}}},
+        "pve_hardware": {
+          "type": "object", "required": ["vmid"],
+          "properties": {"vmid": {"$ref": "#/$defs/templated_int"}, "ha": {"$ref": "#/$defs/ha"}}
+        },
+        "pve_node": {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "standalone": {"type": "boolean"}, "api_host": {"type": "string"}, "api_user": {"type": "string"},
+            "api_token_id": {"type": "string"}, "api_token_secret": {"type": "string"},
+            "storage": {"type": ["object", "array", "string"]},
+            "guacamole": {"type": "object"}
+          }
+        },
+        "base": {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "deploy_ssh_key": {"type": "boolean"}, "install_docker": {"type": "boolean"},
+            "install_desktop": {"type": "boolean"}, "extra_packages": {"$ref": "#/$defs/str_list"},
+            "packages": {"type": "array"}, "apt_repos": {"type": "array"}, "routes": {"type": "array"},
+            "file_edits": {"type": "array"}
+          }
+        },
+        "firewall": {
+          "type": "object", "additionalProperties": false, "required": ["rules"],
+          "properties": {"rules": {"type": "array", "items": {"type": "object", "required": ["port"]}}}
+        },
+        "nfs": {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "exports": {"type": "array", "items": {"type": "object", "required": ["path", "clients"]}},
+            "mounts": {"type": "array", "items": {"type": "object", "required": ["src", "path"]}}
+          }
+        },
+        "vip": {
+          "type": "object", "additionalProperties": false, "required": ["router_id", "instance", "address"],
+          "properties": {"router_id": {"$ref": "#/$defs/templated_int"}, "instance": {"type": "string"},
+                         "address": {"type": "string"}}
+        },
+        "node_runtime": {
+          "type": "object", "additionalProperties": false,
+          "properties": {"node_version": {"type": "string"}, "pnpm_version": {"type": "string"}}
+        },
+        "postgres_test": {
+          "type": "object", "additionalProperties": false, "required": ["db"],
+          "properties": {"db": {"type": "object", "required": ["role", "db", "port"]}}
+        },
+        "docker_stacks": {
+          "type": "object", "additionalProperties": false, "required": ["stacks"],
+          "properties": {"stacks": {"$ref": "#/$defs/str_list"}}
+        },
+        "unraid_host": {
+          "type": "object", "additionalProperties": false,
+          "properties": {"containers": {"type": "array"}}
+        },
+
+        "beszel": {"type": "object", "required": ["agent"]},
+        "dozzle": {"type": "object"},
+        "guacamole": {"type": "object"},
+        "unifi": {"type": "object"},
+        "proxy": {"type": ["object", "array"]},
+        "backup": {"type": "object", "minProperties": 1}
+      },
+      "allOf": [
+        {"if": {"properties": {"roles": {"contains": {"const": "pve_guest"}}}}, "then": {"required": ["pve_guest"]}},
+        {"if": {"properties": {"roles": {"contains": {"const": "pve_lxc"}}}}, "then": {"required": ["pve_lxc"]}},
+        {"if": {"properties": {"roles": {"contains": {"const": "pve_hardware"}}}}, "then": {"required": ["pve_hardware"]}},
+        {"if": {"properties": {"roles": {"contains": {"const": "pve_node"}}}}, "then": {"required": ["pve_node", "ip"]}},
+        {"if": {"properties": {"roles": {"contains": {"const": "base"}}}}, "then": {"required": ["base"]}},
+        {"if": {"properties": {"roles": {"contains": {"const": "firewall"}}}}, "then": {"required": ["firewall"]}},
+        {"if": {"properties": {"roles": {"contains": {"const": "nfs"}}}}, "then": {"required": ["nfs"]}},
+        {"if": {"properties": {"roles": {"contains": {"const": "vip"}}}}, "then": {"required": ["vip"]}},
+        {"if": {"properties": {"roles": {"contains": {"const": "node_runtime"}}}}, "then": {"required": ["node_runtime"]}},
+        {"if": {"properties": {"roles": {"contains": {"const": "postgres_test"}}}}, "then": {"required": ["postgres_test"]}},
+        {"if": {"properties": {"roles": {"contains": {"const": "docker_stacks"}}}}, "then": {"required": ["docker_stacks"]}},
+        {"if": {"properties": {"roles": {"contains": {"const": "unraid_host"}}}}, "then": {"required": ["unraid_host"]}}
+      ],
+      "dependentSchemas": {
+        "pve_guest": {"properties": {"roles": {"contains": {"const": "pve_guest"}}}},
+        "pve_lxc": {"properties": {"roles": {"contains": {"const": "pve_lxc"}}}},
+        "pve_hardware": {"properties": {"roles": {"contains": {"const": "pve_hardware"}}}},
+        "pve_node": {"properties": {"roles": {"contains": {"const": "pve_node"}}}},
+        "base": {"properties": {"roles": {"contains": {"const": "base"}}}},
+        "firewall": {"properties": {"roles": {"contains": {"const": "firewall"}}}},
+        "nfs": {"properties": {"roles": {"contains": {"const": "nfs"}}}},
+        "vip": {"properties": {"roles": {"contains": {"const": "vip"}}}},
+        "node_runtime": {"properties": {"roles": {"contains": {"const": "node_runtime"}}}},
+        "postgres_test": {"properties": {"roles": {"contains": {"const": "postgres_test"}}}},
+        "docker_stacks": {"properties": {"roles": {"contains": {"const": "docker_stacks"}}}},
+        "unraid_host": {"properties": {"roles": {"contains": {"const": "unraid_host"}}}}
+      }
+    }
+  }
+}
