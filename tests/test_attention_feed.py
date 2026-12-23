@@ -144,7 +144,7 @@ def test_truncate_matches_jinja():
 
 
 def test_same_query_as_the_health_task():
-    query = TASKS['Read the open Needs Attention items']['ansible.mysql.mysql_query']['query']
+    query = TASKS['Read the open Needs Attention items']['ansible.mariadb.mariadb_query']['query']
     assert ' '.join(query.split()) == ' '.join(feed.QUERY.split())
 
 

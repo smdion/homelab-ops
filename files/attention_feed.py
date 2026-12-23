@@ -16,7 +16,7 @@ On a DB error the last good file is left untouched (logged to stderr): its `gene
 and the container's healthcheck (file older than ~3 x INTERVAL) turns unhealthy.
 
 Env: DB_HOST, DB_PORT (default 3306), DB_USER, DB_PASSWORD, DB_NAME, INTERVAL (default 60), OUT (default
-/data/attention.json). Needs PyMySQL (the driver ansible.mysql.mysql_query uses for the health task), installed
+/data/attention.json). Needs PyMySQL (the driver ansible.mariadb.mariadb_query uses for the health task), installed
 hash-pinned at container start from files/attention_feed.requirements.txt.
 """
 import datetime
@@ -51,7 +51,7 @@ def truncate(s):
 
 
 def fetch_rows():
-    """v_attention as a list of dicts (column -> value), like mysql_query's query_result[0]."""
+    """v_attention as a list of dicts (column -> value), like mariadb_query's query_result[0]."""
     import pymysql                           # imported here so the build/write logic is testable without the driver
     import pymysql.cursors
     con = pymysql.connect(host=os.environ['DB_HOST'], port=int(os.environ.get('DB_PORT') or 3306),
