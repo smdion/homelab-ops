@@ -33,17 +33,19 @@ def test_immich_and_filerun_use_live_names():
     assert APPS['filerun']['containers'] == ['FileRun']
 
 
-def test_db_container_deps_match_app_containers():
-    """restore_databases.yaml stops db_container_deps by name: for an app that lists its `containers` (the unRAID
-    apps), the same names. Compose-stack apps (authentik) list none; their deps are their stack's services."""
+def test_db_container_deps_name_real_containers():
+    """restore_databases.yaml stops db_container_deps by name, and since plan PR 6 each DB config derives it from
+    app_definitions (filter_plugins/backup.py; the rendered values are pinned in tests/filter_plugins/test_backup.py).
+    Every app `containers` name it can produce must be a defined compose container or a live unRAID name."""
+    defined = set(yaml.safe_load((ROOT / 'vars' / 'definitions' / 'container_definitions.yaml').read_text())[
+        'container_definitions'])
     for cfg in ('db_primary_mariadb', 'db_primary_postgres', 'db_secondary_postgres'):
-        deps = yaml.safe_load((ROOT / 'vars' / 'configs' / f'{cfg}.yaml').read_text()).get('db_container_deps') or {}
-        for db, containers in deps.items():
-            for name, app in APPS.items():
-                if (db in (app.get('db_names') or []) and app.get('db_config') == cfg and containers
-                        and app.get('containers')):
-                    assert set(containers) <= set(app['containers']), (
-                        f"{cfg}.db_container_deps.{db} = {containers}: not the containers of app '{name}'")
+        text = yaml.safe_load((ROOT / 'vars' / 'configs' / f'{cfg}.yaml').read_text())['db_container_deps']
+        assert "db_container_deps('%s'" % cfg in text, f'{cfg}: db_container_deps is derived, not hand-kept'
+    for name, app in APPS.items():
+        for container in app.get('containers') or []:
+            assert container in defined | UNRAID | NOT_WEB_UI, (
+                f"app_definitions.{name}: container '{container}' is neither defined nor a live unRAID name")
 
 
 def test_dev_stack_apps_are_db_only():

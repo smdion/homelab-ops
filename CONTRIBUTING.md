@@ -39,7 +39,8 @@ Python match the production Semaphore image; bump them when Semaphore's change, 
    against stubs (probes, notify, backup/restore, VM lifecycle, attention feed). Never against live systems
 3. **shellcheck** on the shell scripts in `scripts/`, `files/` and the dev init scripts
 4. every **`scripts/check_*.py`**: definitions (`check_definitions.py`: `vars/definitions/hosts.yaml` against its
-   schema, and the generated `vm/host/pve_definitions.yaml` up to date: edit `hosts.yaml`, then run
+   schema, and the generated `vm_definitions.yaml`, `host_definitions.yaml` and `derived_definitions.yaml` up to
+   date: edit `hosts.yaml`, then run
    `python3 scripts/gen_definitions.py`), monitoring hooks, the Semaphore registry and schedule exemptions,
    task include paths, VM identity rules, and that every `${VAR}` a generated stack's compose uses is defined in
    that stack's `.env` (`check_stack_env_refs.py`: put the value in the container's `env:`), and that **every task

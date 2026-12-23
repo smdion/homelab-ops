@@ -1,8 +1,8 @@
 """Host model v2: one entry per machine, and the views that compute today's definitions from it.
 
-Plan Phase 1, PR 4 + PR 5 (homelab-docs tasks/repo-structure-proposal.md §1.1 and §3.2). Since PR 5 the stored form
-is vars/definitions/hosts.yaml (`host_model:`); scripts/gen_definitions.py writes vm_definitions.yaml,
-host_definitions.yaml and pve_definitions.yaml from these views (not computed at run time: see that script for why).
+Plan Phase 1, PR 4 + PR 5 + PR 6 (homelab-docs tasks/repo-structure-proposal.md §1.1 and §3.2). Since PR 5 the
+stored form is vars/definitions/hosts.yaml (`host_model:`); scripts/gen_definitions.py writes vm_definitions.yaml,
+host_definitions.yaml and derived_definitions.yaml from these views (not computed at run time: see that script).
 
 v2 shape (validated by scripts/schemas/host_model_v2.schema.json, after resolve_profiles):
 
@@ -30,6 +30,7 @@ Views (definitions_views):
   host_definitions        every host without pve_guest (bare metal, unRAID, VPS, appliances, adopted guests)
   pve_definitions         hosts with role pve_node
   vip_definitions         hosts with a vip block
+  docker_test_vip_offsets the same hosts' vip.test_offset (last octet of the VIP on a test VM's subnet)
   ha_resources            hosts whose pve_guest / pve_hardware block has ha
   pve_pool_exclude_vmids  cluster guests (not on a standalone node) with backup.none and no VLAN tag
   stack_roles, all_definitions, host_roles (the last needs the two domain names)
@@ -177,11 +178,15 @@ def definitions_views(v2, domain_local=None, domain_ext=None):
     pve = {k: _pve_view(e) for k, e in hosts.items() if 'pve_node' in e.get('roles', [])}
     vip = {k: {f: copy.deepcopy(e['vip'][v]) for f, v in VIP_FIELDS.items() if v in e['vip']}
            for k, e in hosts.items() if 'vip' in e}
+    test_offsets = {k: e['vip']['test_offset'] for k, e in hosts.items()
+                    if 'vip' in e and 'test_offset' in e['vip']}
     ha = []
     for k, e in hosts.items():
         b = _ha_block(e)
         if b is not None:
-            ha.append({'vmid': b['vmid'], 'name': k, 'state': b['ha']['state']})
+            # vmid, name, then the block as written (state + the optional max_relocate, max_restart, failback,
+            # auto-rebalance that maintain_pve_ha passes to pvesh). Host order = HA order (quirk 5).
+            ha.append(dict({'vmid': b.get('vmid'), 'name': k}, **b['ha']))
 
     standalone = {k for k, p in pve.items() if p.get('standalone')}
     cluster_nodes = set(pve) - standalone
@@ -197,8 +202,8 @@ def definitions_views(v2, domain_local=None, domain_ext=None):
 
     out = {
         'vm_definitions': vm, 'host_definitions': host, 'pve_definitions': pve, 'vip_definitions': vip,
-        'ha_resources': ha, 'pve_pool_exclude_vmids': exclude, 'stack_roles': stack_roles,
-        'all_definitions': all_defs,
+        'docker_test_vip_offsets': test_offsets, 'ha_resources': ha, 'pve_pool_exclude_vmids': exclude,
+        'stack_roles': stack_roles, 'all_definitions': all_defs,
     }
     if domain_local is not None and domain_ext is not None:
         entries = ([(k, v) for k, v in vm.items() if 'vm_vlan_tag' not in v and 'stacks' in v]

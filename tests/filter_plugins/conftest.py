@@ -73,8 +73,8 @@ def _load(rel):
 def repo_vars_cached():
     out = {}
     for rel in ('vars/definitions/vm_definitions.yaml', 'vars/definitions/host_definitions.yaml',
-                'vars/definitions/pve_definitions.yaml', 'vars/definitions/container_definitions.yaml',
-                'vars/definitions/ha_definitions.yaml', 'vars/configs/guacamole.yaml', 'vars/configs/beszel.yaml',
+                'vars/definitions/derived_definitions.yaml', 'vars/definitions/container_definitions.yaml',
+                'vars/configs/guacamole.yaml', 'vars/configs/beszel.yaml',
                 'vars/configs/pve_platform.yaml'):
         out.update(_load(rel))
     out.update({k: v for k, v in _load('group_vars/all/00_main.yaml').items() if k == 'beszel_agent_port'})

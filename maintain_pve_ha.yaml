@@ -1,8 +1,9 @@
 ---
 # Category: Maintain
 # Schedule: none
-# Make the Proxmox cluster's HA configuration match vars/definitions/ha_definitions.yaml: HA resources
-# (guests that migrate away and back when their node reboots) and the cluster HA/CRS options in datacenter.cfg.
+# Make the Proxmox cluster's HA configuration match the definitions: HA resources (guests that migrate away and back
+# when their node reboots; ha_resources, derived from each guest's ha block in vars/definitions/hosts.yaml) and the
+# cluster HA/CRS options in datacenter.cfg (ha_options / ha_crs in vars/configs/pve_platform.yaml).
 # Report-only by default (prints what would change); it never touches anything unless told to.
 # Runs pvesh on one cluster node over SSH.
 #
@@ -15,7 +16,8 @@
 #   ansible-playbook maintain_pve_ha.yaml -e ha_apply=true
 #   ansible-playbook maintain_pve_ha.yaml -e ha_apply=true -e ha_prune=true
 #
-# Required: vars/definitions/ha_definitions.yaml
+# Required: ha_resources (vars/definitions/derived_definitions.yaml, generated) and ha_options / ha_crs
+# (vars/configs/pve_platform.yaml), both loaded for every play through group_vars/all/
 
 - name: Maintain Proxmox HA configuration
   hosts: "pve"
@@ -29,7 +31,7 @@
     maintenance_type: "Appliances"
     maintenance_subtype: "Maintenance"
     maintenance_url: ""
-    maintenance_description: "Make cluster HA resources and HA/CRS options match ha_definitions.yaml"
+    maintenance_description: "Make cluster HA resources and HA/CRS options match the definitions (hosts.yaml ha blocks, pve_platform.yaml)"
 
   pre_tasks:
     - name: Run standard pre-flight assertions
@@ -70,7 +72,7 @@
         - name: Assert every defined guest exists in the cluster
           ansible.builtin.assert:
             that: (item.vmid | string) in _ha_guest_ids
-            fail_msg: "ha_definitions.yaml lists vmid {{ item.vmid }} but no such guest exists in the cluster"
+            fail_msg: "hosts.yaml gives {{ item.name }} (vmid {{ item.vmid }}) an ha block but no such guest exists in the cluster"
             quiet: true
           loop: "{{ ha_resources }}"
           loop_control:

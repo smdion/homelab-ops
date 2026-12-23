@@ -492,7 +492,7 @@ def _jinja_sort_key(value):
 def ha_resource_plan(ha_resources, current):
     """Create / set / ok / delete plan for the HA resources (task "Compute the HA resource plan").
 
-    ha_resources -- ha_definitions entries [{vmid, name, state, max_relocate, max_restart, failback, auto-rebalance}]
+    ha_resources -- derived from the hosts.yaml ha blocks [{vmid, name, state, max_relocate, max_restart, failback, auto-rebalance}]
     current      -- _ha_cur_res: {sid: live resource dict} ('vm:<vmid>' sids)
 
     Returns [{sid, name, action: create|set|ok|delete, changes}] in definition order, then one delete per live
