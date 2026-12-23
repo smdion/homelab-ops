@@ -3,7 +3,7 @@
 # Schedule: none
 # Post-install PVE bootstrap — configures a freshly installed Proxmox VE host.
 # Handles no-subscription repo, nag removal, ansible user, API token, cloud-init
-# template, PBS storage, and optional cluster join with keepalived.
+# template, and optional cluster join with keepalived. (PBS storage: see Play 2.)
 #
 # Targets a single PVE host. The initial connection is as root (fresh install has
 # no ansible user yet). After Play 1 creates the ansible user, subsequent plays
@@ -96,23 +96,37 @@
       changed_when: false
       when: (cluster_join | default('no')) != 'yes'
 
+    # The secret is shown by PVE only once. It never goes to the task output (it was printed by a debug task until
+    # 2026-12, remediation #41): it is written to a root-only file on the node, to move into the vault and delete.
     - name: Create PVE API token for Ansible automation
       ansible.builtin.command: pveum user token add root@pam ansible --privsep 0 --output-format json
       register: _token_create
+      no_log: true
       when:
         - (cluster_join | default('no')) != 'yes'
         - (_token_list.stdout | from_json | selectattr('tokenid', 'equalto', 'ansible') | list | length) == 0
 
-    - name: Display API token (save to vault — shown once only)
+    - name: Save the new API token secret to a root-only file on the node
+      ansible.builtin.copy:
+        content: "{{ (_token_create.stdout | from_json)['value'] }}\n"
+        dest: /root/ansible_api_token.secret
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+      when: _token_create is not skipped and _token_create is changed
+
+    - name: Say where the new API token secret is
       ansible.builtin.debug:
         msg: >-
-          API TOKEN CREATED — add to vault:
-          vault_pve_standalone_api_token_secret: "{{ (_token_create.stdout | from_json)['value'] }}"
+          API token root@pam!ansible created. Its secret is in /root/ansible_api_token.secret on
+          {{ inventory_hostname }} (shown by PVE once only): put it in the vault as
+          vault_pve_standalone_api_token_secret (VaultLib, see vars/secrets.yaml.example), then delete the file.
       when: _token_create is not skipped and _token_create is changed
 
 # ═══════════════════════════════════════════════════════════════════
 # Play 2 — Configure PVE services (as ansible user)
-# Creates cloud-init template and configures PBS storage.
+# Creates the cloud-init template. (PBS storage is not configured here: see the note below.)
 # ═══════════════════════════════════════════════════════════════════
 - name: Configure PVE services
   hosts: localhost
@@ -131,37 +145,11 @@
     - name: Create cloud-init template on target node
       ansible.builtin.include_tasks: tasks/vm/create_cloud_template.yaml
 
-    # === PBS storage ===
-    - name: Add PVE host to in-memory inventory for PBS config
-      ansible.builtin.add_host:
-        name: pve_pbs_config
-        ansible_host: "{{ _pve.api_host }}"
-        ansible_user: ansible
-
-    - name: Check if PBS storage is already configured
-      ansible.builtin.command: pvesm status --storage pbs
-      delegate_to: pve_pbs_config
-      become: true
-      register: _pbs_check
-      changed_when: false
-      failed_when: false  # pre-flight probe — PBS storage may not be configured yet
-
-    - name: Configure PBS storage
-      ansible.builtin.command: >-
-        pvesm add pbs pbs
-        --server {{ vault_pbs_ip | default(vault_pbs_host) }}
-        --datastore {{ vault_pbs_datastore | default('datastore1') }}
-        --username {{ vault_pbs_api_user | default('root@pam!ansible') }}
-        --password {{ vault_pbs_api_token_secret | default('') }}
-        --fingerprint {{ vault_pbs_fingerprint | default('') }}
-        --content backup
-      delegate_to: pve_pbs_config
-      become: true
-      when:
-        - _pbs_check.rc != 0
-        - vault_pbs_ip is defined or vault_pbs_host is defined
-      register: _pbs_add
-      changed_when: _pbs_add.rc == 0
+    # PBS storage is not set here. The step that used to be here could never run: the vault_pbs_* keys it needed
+    # do not exist, its defaults were wrong (datastore1, root@pam!ansible against the live unraid / root@pam), and it
+    # put the secret on the command line (removed 2026-12, plan L7 / LR-S11). A joining node gets the cluster storage
+    # config with /etc/pve; a standalone node (sentinel) is set up by hand until plan PR 17 derives it from
+    # pbs_definitions.
 
 # ═══════════════════════════════════════════════════════════════════
 # Play 3 — Optional cluster join (conditional on cluster_join=yes)
