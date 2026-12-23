@@ -170,3 +170,70 @@ def test_alerts_once_per_new_gap_and_record():
     assert res[0]['action'] == 'alert' and res[0]['new_items'] == [
         'reboot pending: hardware watchdog sp5100_tco (watchdog-mux loads it at boot)']
     assert res[1]['action'] == 'alert' and res[1]['status'] == 'critical'
+
+
+# defiance 2026-12-19/20: two boots whose journal stops without a shutdown (hard freezes the SP5100 reset, no pstore),
+# and the clean update reboot of 2026-12-21 (its journal ends with systemd-shutdown / "Journal stopped").
+DEFIANCE_BOOTS = ['boot|a40eeced63d54a1cb747d220e1cf7605|1797702092|0',
+                  'boot|351b9531e5664397bc46730dbbb73e91|1797824710|0',
+                  'boot|c6e96f76f57f48f8bf65eeb88992ae5c|1797844515|1']
+SP5100_ACTIVE = ['wd|watchdog0|SP5100 TCO timer|active|0|600|sp5100_tco', *GOOD_SYSCTLS]
+
+
+def test_parse_boot_lines():
+    p = probe(*DEFIANCE_BOOTS, journal_persistent='1')
+    assert p['boots'][0] == {'boot_id': 'a40eeced63d54a1cb747d220e1cf7605', 'ended': 1797702092, 'clean': False}
+    assert [b['clean'] for b in p['boots']] == [False, False, True]
+
+
+def test_unclean_boots_are_crash_records():
+    p = plan(*SP5100_ACTIVE, *DEFIANCE_BOOTS, platform='pve', wdmux='active', journal_persistent='1')
+    assert p['records'] == ['unclean boot: ended 2026-12-19 17:41 UTC (boot a40eeced63d54a1cb747d220e1cf7605)',
+                            'unclean boot: ended 2026-12-21 03:45 UTC (boot 351b9531e5664397bc46730dbbb73e91)']
+    row = {r['check_name']: r for r in hwr.hw_resilience_health(p)}['crash_records']
+    assert row['status'] == 'critical'
+    assert row['value'] == ('2 crash record(s), 2 unclean boot(s) with no pstore record '
+                            '(hard freeze, watchdog reset or power loss)')
+    # one item per unclean boot in maintain_health's dedupe: a second freeze alerts again while the first is open
+    first = {r['check_name']: r for r in hwr.hw_resilience_health(
+        plan(*SP5100_ACTIVE, DEFIANCE_BOOTS[0], platform='pve', wdmux='active', journal_persistent='1'))}
+    prev = [{'hostname': 'defiance', 'check_name': 'crash_records', 'check_status': 'critical',
+             'check_value': first['crash_records']['value'], 'check_detail': first['crash_records']['detail']}]
+    res = health.health_alert_plan([row], prev, 'defiance')
+    assert res[0]['action'] == 'alert' and res[0]['new_items'] == [
+        'unclean boot: ended 2026-12-21 03:45 UTC (boot 351b9531e5664397bc46730dbbb73e91)']
+    assert health.health_alert_plan([first['crash_records']], prev, 'defiance')[0]['action'] == 'open'
+
+
+def test_clean_boots_only_is_ok():
+    p = plan(*SP5100_ACTIVE, 'boot|c6e96f76f57f48f8bf65eeb88992ae5c|1797844515|1', platform='pve', wdmux='active',
+             journal_persistent='1')
+    assert p['records'] == []
+    rows = {r['check_name']: r for r in hwr.hw_resilience_health(p)}
+    assert rows['crash_records'] == {'check_name': 'crash_records', 'status': 'ok', 'value': 'none', 'detail': ''}
+
+
+def test_unclean_boot_acknowledged_one_at_a_time():
+    p = plan(*SP5100_ACTIVE, *DEFIANCE_BOOTS, 'ack|unclean-boot-a40eeced63d54a1cb747d220e1cf7605', platform='pve',
+             wdmux='active', journal_persistent='1')
+    assert p['records'] == ['unclean boot: ended 2026-12-21 03:45 UTC (boot 351b9531e5664397bc46730dbbb73e91)']
+    p = plan(*SP5100_ACTIVE, *DEFIANCE_BOOTS, 'ack|unclean-boot-a40eeced63d54a1cb747d220e1cf7605',
+             'ack|unclean-boot-351b9531e5664397bc46730dbbb73e91', platform='pve', wdmux='active',
+             journal_persistent='1')
+    assert p['records'] == []
+
+
+def test_unclean_boot_with_a_pstore_record_says_so():
+    p = plan(*SP5100_ACTIVE, DEFIANCE_BOOTS[0], 'archived|1797702100', platform='pve', wdmux='active',
+             journal_persistent='1')
+    row = {r['check_name']: r for r in hwr.hw_resilience_health(p)}['crash_records']
+    assert row['value'] == '2 crash record(s), 1 unclean boot(s) with a pstore record present'
+
+
+def test_volatile_journal_is_reported():
+    p = plan(*SP5100_ACTIVE, platform='pve', wdmux='active', journal_persistent='0')
+    assert p['journal_volatile'] is True
+    assert any('not persistent' in n for n in p['notes'])
+    rows = {r['check_name']: r for r in hwr.hw_resilience_health(p)}
+    assert rows['hardware_resilience']['status'] == 'ok'          # reported, not a gap: nothing to apply
+    assert 'unclean-boot detection off' in rows['hardware_resilience']['value']

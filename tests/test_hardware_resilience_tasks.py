@@ -22,7 +22,8 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = yaml.safe_load((ROOT / 'vars' / 'configs' / 'hardware_resilience.yaml').read_text())
 PROBE_FILE = ROOT / 'tasks' / 'host' / 'hardware_resilience_probe.yaml'
-TOOLS = ['awk', 'basename', 'cat', 'grep', 'head', 'ln', 'mkdir', 'readlink', 'sed', 'sort', 'tail', 'tr', 'wc']
+TOOLS = ['awk', 'basename', 'cat', 'cut', 'date', 'grep', 'head', 'ln', 'mkdir', 'readlink', 'sed', 'sort', 'tail',
+         'tr', 'wc']
 SHELLS = [s for s in ('dash', 'bash') if shutil.which(s)]
 
 STUBS = {
@@ -30,6 +31,21 @@ STUBS = {
 echo "${STUB_VIRT:-none}"
 [ "${STUB_VIRT:-none}" = none ] && exit 1
 exit 0
+''',
+    # Captured journalctl output per boot under $HWR_ROOT/stub_journal: list-boots, <boot_id>.short-unix,
+    # <boot_id>.short. A scenario without that directory behaves like a host whose journalctl prints nothing.
+    'journalctl': r'''#!/bin/sh
+D="$HWR_ROOT/stub_journal"
+[ -d "$D" ] || exit 1
+case " $* " in *" --list-boots "*) cat "$D/list-boots"; exit 0 ;; esac
+bid=""; fmt=short; n=10
+while [ $# -gt 0 ]; do
+  case "$1" in -b) bid=$2; shift ;; -n) n=$2; shift ;; -o) fmt=$2; shift ;; esac
+  shift
+done
+f="$D/$bid.$fmt"
+[ -f "$f" ] || exit 1
+tail -n "$n" "$f"
 ''',
     'modinfo': r'''#!/bin/sh
 field=$2; mod=$3
@@ -130,6 +146,44 @@ STUB_COMMON = {'STUB_SHIPPED': SHIPPED, 'STUB_BLACKLIST': BLACKLIST, 'STUB_ALIAS
                'STUB_ALIAS_iTCO_wdt': 'platform:iTCO_wdt', 'STUB_ALIAS_wdat_wdt': 'platform:wdat_wdt',
                'STUB_UNITS': 'systemd-pstore.service watchdog-mux.service'}
 
+# journalctl output captured on defiance 2026-12-23 (shortened): boots -2 and -1 here stop on ordinary lines (hard
+# freezes the SP5100 watchdog reset), boot -3 ends with the clean shutdown of a scheduled reboot, boot -4 ended
+# outside the 14-day window, and index 0 is the running boot.
+FROZE1, FROZE2, CLEAN, OLD, CURRENT = ('a40eeced63d54a1cb747d220e1cf7605', '351b9531e5664397bc46730dbbb73e91',
+                                       'c6e96f76f57f48f8bf65eeb88992ae5c', '0d5c0c3d2b2b4c1a9e8f7a6b5c4d3e21',
+                                       BOOT_ID.replace('-', ''))
+NOW = 1797960000      # 2026-12-22 23:20 UTC
+NUT = 'nut-monitor[1212]: UPS [Liberty@10.0.0.14]: connect failed: Connection failure: No route to host'
+
+
+def _boot(bid, end, lines):
+    """<bid>.short-unix and <bid>.short as journalctl prints them (the probe only reads the last entry's epoch and
+    whether the tail holds a shutdown marker)."""
+    unix = ''.join('%d.%06d defiance %s\n' % (end - len(lines) + i, i, line) for i, line in enumerate(lines, 1))
+    short = ''.join('Dec 19 11:41:%02d defiance %s\n' % (i % 60, line) for i, line in enumerate(lines, 1))
+    return {'stub_journal/%s.short-unix' % bid: unix, 'stub_journal/%s.short' % bid: short}
+
+
+CLEAN_TAIL = ["systemd[1]: Using hardware watchdog 'SP5100 TCO timer', version 0, device /dev/watchdog0",
+              'kernel: watchdog: watchdog0: watchdog did not stop!',
+              'systemd-shutdown[1]: Syncing filesystems and block devices.',
+              'systemd-shutdown[1]: Sending SIGTERM to remaining processes...',
+              'systemd-journald[422]: Journal stopped']
+JOURNAL = {
+    'var/log/journal/': '',
+    'stub_journal/list-boots': (
+        'IDX BOOT ID                          FIRST ENTRY                 LAST ENTRY\n'
+        ' -4 %s Mon 2026-11-30 03:10:00 CST Mon 2026-11-30 03:10:30 CST\n'
+        ' -3 %s Sat 2026-12-19 01:00:00 CST Sat 2026-12-19 11:41:32 CST\n'
+        ' -2 %s Sat 2026-12-19 11:42:14 CST Sun 2026-12-20 21:45:10 CST\n'
+        ' -1 %s Sun 2026-12-20 21:46:11 CST Mon 2026-12-21 03:15:15 CST\n'
+        '  0 %s Mon 2026-12-21 03:15:33 CST Tue 2026-12-22 17:20:00 CST\n' % (OLD, FROZE1, FROZE2, CLEAN, CURRENT)),
+    **_boot(OLD, 1796022630, [NUT, NUT]),              # 2026-11-30: outside the window, never reported
+    **_boot(FROZE1, 1797702092, [NUT] * 70),
+    **_boot(FROZE2, 1797824710, [NUT] * 70),
+    **_boot(CLEAN, 1797844515, [NUT] * 70 + CLEAN_TAIL),
+}
+
 SCENARIOS = {
     'amd_pve': ({**BASE_FILES, **SOFTDOG, **AMD_SMBUS, **NO_PSTORE, **PVE},
                 {'STUB_ACTIVE': 'watchdog-mux.service', 'STUB_ENABLED': 'systemd-pstore.service',
@@ -153,6 +207,18 @@ SCENARIOS = {
                        'var/lib/systemd/pstore/173370000/dmesg.txt': 'old panic\n',
                        'var/lib/systemd/pstore/acknowledged/173000000/dmesg.txt': 'acked\n'},
                       {'STUB_ACTIVE': 'watchdog-mux.service', 'STUB_ENABLED': 'systemd-pstore.service'}, ()),
+    'unclean_boots': ({**BASE_FILES, **SOFTDOG, **PVE, **JOURNAL,
+                       'sys/class/watchdog/watchdog1/identity': 'SP5100 TCO timer\n',
+                       'sys/class/watchdog/watchdog1/bootstatus': '0\n',
+                       'sys/module/pstore/parameters/backend': 'efi_pstore\n', 'sys/fs/pstore/': '',
+                       'var/lib/systemd/pstore/acknowledged/173000000/dmesg.txt': 'acked\n'},
+                      {'STUB_ACTIVE': 'watchdog-mux.service', 'STUB_ENABLED': 'systemd-pstore.service',
+                       'HWR_NOW': str(NOW)}, ()),
+    'volatile_journal': ({**BASE_FILES, **SOFTDOG, **PVE,
+                          'stub_journal/list-boots': '  0 %s Mon 2026-12-21 03:15:33 CST Tue 2026-12-22 17:20:00 CST\n'
+                          % CURRENT},
+                         {'STUB_ACTIVE': 'watchdog-mux.service', 'STUB_ENABLED': 'systemd-pstore.service',
+                          'HWR_NOW': str(NOW)}, ()),
 }
 
 
@@ -169,7 +235,10 @@ def build(tmp_path, name):
             path.write_text(text)
     stubs = tmp_path / ('stubs_' + name)
     stubs.mkdir()
+    has_journal = any(rel.startswith('stub_journal/') for rel in files)
     for stub, text in STUBS.items():
+        if stub == 'journalctl' and not has_journal:
+            continue          # the older scenarios model hosts without journal fixtures: no journalctl at all
         if stub not in absent:
             (stubs / stub).write_text(text)
             (stubs / stub).chmod(0o755)
@@ -194,7 +263,10 @@ def probe_env():
             'HWR_UNIT': CONFIG['hw_resilience_unit'], 'HWR_DROPIN': CONFIG['hw_resilience_dropin'],
             'HWR_SYSCTL_FILE': CONFIG['hw_resilience_sysctl_file'],
             'HWR_PVE_DEFAULT': CONFIG['hw_resilience_pve_default'], 'HWR_STATE_DIR': CONFIG['hw_resilience_state_dir'],
-            'HWR_PSTORE_ARCHIVE': CONFIG['hw_resilience_pstore_archive'], 'HWR_ACK_DIR': CONFIG['hw_resilience_ack_dir']}
+            'HWR_PSTORE_ARCHIVE': CONFIG['hw_resilience_pstore_archive'], 'HWR_ACK_DIR': CONFIG['hw_resilience_ack_dir'],
+            'HWR_BOOT_WINDOW_DAYS': str(CONFIG['hw_resilience_boot_window_days']),
+            'HWR_BOOT_TAIL': str(CONFIG['hw_resilience_boot_tail_lines']),
+            'HWR_BOOT_CLEAN_RE': CONFIG['hw_resilience_boot_clean_markers']}
 
 
 def probe_script():
@@ -233,6 +305,14 @@ def test_probe_same_under_dash_and_bash(tmp_path, name):
     if name == 'unraid':
         assert 'virt=none\n' in out and 'virt_source=cpuinfo\n' in out and 'platform=unraid\n' in out
         assert 'pstore_unit=none\n' in out
+    if name == 'unclean_boots':
+        assert 'journal_persistent=1\n' in out
+        assert re.findall(r'^boot\|.*$', out, re.M) == ['boot|%s|1797702092|0' % FROZE1, 'boot|%s|1797824710|0' % FROZE2,
+                                                       'boot|%s|1797844515|1' % CLEAN]   # not OLD (window), not 0
+    if name == 'volatile_journal':
+        assert 'journal_persistent=0\n' in out and 'boot|' not in out
+    if name in SCENARIOS and not any(rel.startswith('stub_journal/') for rel in SCENARIOS[name][0]):
+        assert 'journal_persistent' not in out          # no journalctl: the boot scan is skipped
     if name == 'crash_records':
         assert 'pstore|dmesg-efi_pstore-173375000001\n' in out and 'archived|173370000\n' in out
         assert 'archived|acknowledged' not in out and 'ack|173000000\n' in out
@@ -471,4 +551,31 @@ def test_crash_records_are_critical(tmp_path):
     (r.root / 'sys/fs/pstore/dmesg-efi_pstore-173375000001').unlink()
     (ack / ('watchdog-reset-' + BOOT_ID)).write_text('')
     assert r.health()['crash_records'] == {'check_name': 'crash_records', 'status': 'ok', 'value': 'none', 'detail': ''}
+
+
+@needs_ansible
+def test_unclean_boots_are_critical_until_acknowledged(tmp_path):
+    """Two hard freezes (journal stops without a shutdown, no pstore) are critical; the clean reboot, the boot outside
+    the window and the running boot are not reported. Each is acknowledged on its own."""
+    r = Runner(tmp_path, 'unclean_boots')
+    row = r.health()['crash_records']
+    assert row['status'] == 'critical'
+    assert row['value'] == ('2 crash record(s), 2 unclean boot(s) with no pstore record '
+                            '(hard freeze, watchdog reset or power loss)')
+    assert row['detail'] == ('unclean boot: ended 2026-12-19 17:41 UTC (boot %s); '
+                             'unclean boot: ended 2026-12-21 03:45 UTC (boot %s)' % (FROZE1, FROZE2))
+    ack = r.root / 'var/lib/systemd/pstore/acknowledged'
+    (ack / ('unclean-boot-' + FROZE1)).write_text('')
+    row = r.health()['crash_records']
+    assert row['detail'] == 'unclean boot: ended 2026-12-21 03:45 UTC (boot %s)' % FROZE2
+    (ack / ('unclean-boot-' + FROZE2)).write_text('')
+    assert r.health()['crash_records'] == {'check_name': 'crash_records', 'status': 'ok', 'value': 'none', 'detail': ''}
+
+
+@needs_ansible
+def test_volatile_journal_reports_detection_off(tmp_path):
+    r = Runner(tmp_path, 'volatile_journal')
+    rows = r.health()
+    assert 'unclean-boot detection off (volatile journal)' in rows['hardware_resilience']['value']
+    assert rows['crash_records']['status'] == 'ok'
 
