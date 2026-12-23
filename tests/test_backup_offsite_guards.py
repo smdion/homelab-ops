@@ -103,6 +103,15 @@ class Env:
             (d / ('f%d' % i)).write_bytes(b'x' * size)
         return d
 
+    def symlinked_share(self, name, files=0, size=0):
+        """A share that is a relative symlink into a pool, as on unRAID (/mnt/user/Photos -> ../cache/Photos)."""
+        pool = self.tmp / 'cache' / name
+        pool.mkdir(parents=True)
+        for i in range(files):
+            (pool / ('f%d' % i)).write_bytes(b'x' * size)
+        (self.shares / name).symlink_to(os.path.relpath(pool, self.shares))
+        return pool
+
     def run_offsite(self, method, floors, extra_env=None, extra_vars=None):
         """The real outer block of backup_offsite.yaml Play 2 (floors, restic, rclone, lifecycle) with its rescue."""
         play = _playbook_play('backup_offsite.yaml', 1)
@@ -124,7 +133,8 @@ class Env:
             {'block': outer['block'], 'rescue': [{'ansible.builtin.set_fact': {'sync_failed': True}}]},
             {'name': 'record', 'ansible.builtin.copy': {
                 'dest': str(self.result),
-                'content': "{{ {'sync_failed': sync_failed, 'violations': _share_floor_violations | default([])} | to_json }}"}},
+                'content': "{{ {'sync_failed': sync_failed, 'violations': _share_floor_violations | default([]),"
+                           " 'stats': _share_floor_stats | default({})} | to_json }}"}},
         ]
         path = self.dir / 'play.yaml'
         path.write_text(yaml.safe_dump([{'name': 't', 'hosts': 'localhost', 'gather_facts': False,
@@ -167,7 +177,7 @@ def test_restic_healthy_shares_back_up_then_forget(env):
     env.share('Backup', files=3, size=10)
     env.share('Data', files=2, size=10)
     proc, result = env.run_offsite('restic', FLOORS)
-    assert result == {'sync_failed': False, 'violations': []}, proc.stdout + proc.stderr
+    assert (result['sync_failed'], result['violations']) == (False, []), proc.stdout + proc.stderr
     assert env.restic_verbs() == ['snapshots', 'backup', 'forget']
 
 
@@ -180,8 +190,28 @@ def test_size_floor_trips_and_skip_lets_one_share_through(env):
     env.result.unlink()
     proc, result = env.run_offsite('restic', {'default': {'min_entries': 1}, 'Backup': {'min_gib': 1}},
                                    extra_vars={'offsite_floor_skip': 'Backup'})
-    assert result == {'sync_failed': False, 'violations': []}, proc.stdout + proc.stderr
+    assert (result['sync_failed'], result['violations']) == (False, []), proc.stdout + proc.stderr
     assert 'backup' in env.restic_verbs()
+
+
+def test_symlinked_share_is_measured_at_its_target(env):
+    # unRAID: /mnt/user/Photos -> ../cache/Photos. Measuring the link itself gave 0 entries / 25 KB.
+    env.symlinked_share('Photos', files=5, size=2048)
+    proc, result = env.run_offsite('restic', {'default': {'min_entries': 5}})
+    assert result is not None, proc.stdout + proc.stderr
+    assert result['stats']['Photos']['entries'] == 5, result
+    assert result['stats']['Photos']['bytes'] >= 5 * 2048, result
+    assert (result['sync_failed'], result['violations']) == (False, []), proc.stdout + proc.stderr
+    assert 'backup' in env.restic_verbs()
+
+
+def test_symlinked_share_with_an_empty_target_still_trips(env):
+    env.share('Backup', files=1, size=10)
+    env.symlinked_share('Photos')
+    proc, result = env.run_offsite('restic', FLOORS)
+    assert result['sync_failed'] is True
+    assert result['violations'] == ['Photos: 0 entries (< 1)']
+    assert env.calls() == []
 
 
 def test_restic_init_only_when_the_repository_is_missing(env):

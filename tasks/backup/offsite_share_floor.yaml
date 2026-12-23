@@ -9,14 +9,19 @@
 #         through for one run, e.g. one that shrank on purpose)
 # Sets:   _share_floor_stats ({share: {bytes, entries}}), _share_floor_violations (list of strings)
 
-# du -s -B1: size in bytes; find, capped at 1000 lines: enough to compare with min_entries without walking
-# a large share twice (du already did). The share itself is asserted to exist by the playbook pre_tasks.
+# The share path is resolved first (readlink -f): an unRAID share can be a symlink into a pool
+# (redemption: /mnt/user/Photos -> ../cache/Photos), and du / find without following it measure only the
+# link. The resolved path is what restic sees (the Docker bind mount follows the link) and what rclone
+# syncs (it follows a symlinked source root). du -s -B1: size in bytes; find, capped at 1000 lines: enough
+# to compare with min_entries without walking a large share twice. The share itself is asserted to exist
+# by the playbook pre_tasks.
 - name: Measure each share before the offsite sync  # noqa: risky-shell-pipe head closes the find pipe on purpose (capped count)
   become: true
   ansible.builtin.shell: >-
+    d="$(readlink -f -- '{{ backup_definitions.src_base_path }}{{ item }}')" &&
     printf '%s %s\n'
-    "$(du -s -B1 -- '{{ backup_definitions.src_base_path }}{{ item }}' | cut -f1)"
-    "$(find '{{ backup_definitions.src_base_path }}{{ item }}' -mindepth 1 -maxdepth 3 2>/dev/null | head -n 1000 | wc -l)"
+    "$(du -s -B1 -- "$d" | cut -f1)"
+    "$(find "$d" -mindepth 1 -maxdepth 3 2>/dev/null | head -n 1000 | wc -l)"
   loop: "{{ backup_definitions.shares }}"
   loop_control:
     label: "{{ item }}"
