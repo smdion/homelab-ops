@@ -1,0 +1,77 @@
+---
+# Dump the roles of a PostgreSQL server as idempotent SQL (filter_plugins/pg_roles.py), next to its database dumps.
+#
+# Why: per-database pg_dump files carry no roles, so a dump with `OWNER TO <role>` (zipline) fails on a fresh server
+# (found by Test — Restore [Core], 2026-12-22). The restore paths apply this file first
+# (tasks/db/db_restore_pg_roles.yaml); tasks/restore/discover_archives.yaml finds it as pg_roles_<container>.
+#
+# The file holds the roles' password hashes (SCRAM), like the database dumps hold their data: it is written 0600 on
+# the controller, beside the dumps, so the same retention and offsite copy apply. The bootstrap superuser
+# (_db_username, normally postgres) is left out: the container sets it from POSTGRES_PASSWORD (the vault).
+# Same safety as db_dump.yaml: written to <dest>.partial, gzip -t, then moved into place, so a failed run never
+# replaces the previous file. A server with no roles besides the superuser writes a valid file with no CREATE ROLE.
+#
+# Expects:
+#   _db_container  - PostgreSQL container name
+#   _db_username   - superuser name (skipped in the output)
+#   _db_dest_file  - controller path of the output .sql.gz
+# Optional:
+#   _db_delegate_host - host running the container (default: inventory_hostname)
+# Registers: _db_pg_roles_names (role names written; never the hashes)
+
+- name: "Read PostgreSQL roles — {{ _db_container }}"
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - "{{ _db_container }}"
+      - psql
+      - -U
+      - "{{ _db_username }}"
+      - -X
+      - -tA
+      - -v
+      - ON_ERROR_STOP=1
+      - -c
+      - "{{ '' | pg_roles_query }}"
+      - postgres
+  register: _db_pg_roles_raw
+  become: true
+  delegate_to: "{{ _db_delegate_host | default(inventory_hostname) }}"
+  changed_when: false
+  check_mode: false
+  no_log: true  # the output carries the role password hashes
+
+- name: "Write PostgreSQL roles SQL — {{ _db_container }}"
+  ansible.builtin.copy:
+    content: "{{ _db_pg_roles_raw.stdout | pg_roles_sql([_db_username]) }}"
+    dest: "{{ _db_dest_file }}.partial.sql"
+    mode: "0600"
+  delegate_to: localhost
+  become: false
+  no_log: true  # the content carries the role password hashes
+
+- name: "Compress PostgreSQL roles SQL — {{ _db_container }}"
+  ansible.builtin.shell: |
+    set -eo pipefail
+    src={{ (_db_dest_file ~ '.partial.sql') | quote }}
+    dest={{ _db_dest_file | quote }}
+    tmp="$dest.partial"
+    trap 'rm -f "$src" "$tmp"' EXIT
+    umask 077
+    gzip -1 -c "$src" > "$tmp"
+    gzip -t "$tmp"
+    mv -f "$tmp" "$dest"
+  args:
+    executable: /bin/bash
+  delegate_to: localhost
+  become: false
+  changed_when: true
+
+- name: "Record PostgreSQL roles written — {{ _db_container }}"
+  ansible.builtin.set_fact:
+    _db_pg_roles_names: "{{ _db_pg_roles_raw.stdout | pg_roles_names([_db_username]) }}"
+
+- name: "Show PostgreSQL roles written — {{ _db_container }}"
+  ansible.builtin.debug:
+    msg: "{{ _db_dest_file | basename }}: {{ _db_pg_roles_names | length }} role(s) {{ _db_pg_roles_names | join(', ') }}"

@@ -1,0 +1,52 @@
+---
+# Apply a PostgreSQL roles file (tasks/db/db_dump_pg_roles.yaml) before restoring databases onto that server.
+#
+# The file is idempotent (filter_plugins/pg_roles.py): it creates each role only if it does not exist and never
+# alters an existing one, so running it against a live server is a no-op for roles it already has and can not roll
+# a rotated password back. It never contains the bootstrap superuser. psql runs with ON_ERROR_STOP=1 inside
+# --single-transaction, so any error rolls the whole file back and fails the task.
+#
+# Same handling of the plaintext as db_restore.yaml: decompressed with umask 077 to a mktemp file, copied to a
+# unique path in the container, both removed by an EXIT trap.
+#
+# Expects:
+#   _db_container   - PostgreSQL container name
+#   _db_username    - superuser name
+#   _db_source_file - path of the pg_roles_*.sql.gz file on the host this task runs on
+# Optional:
+#   _db_delegate_host - host running the container (default: inventory_hostname)
+
+- block:
+    - name: "Restore PostgreSQL roles — {{ _db_container }}"
+      ansible.builtin.shell: |
+        set -e -o pipefail
+        umask 077
+        src={{ _db_source_file | quote }}
+        host_sql=$(mktemp /tmp/_pg_roles.XXXXXXXX)
+        ctr_sql="/tmp/$(basename "$host_sql").sql"
+        log=$(mktemp /tmp/_pg_roles_log.XXXXXXXX)
+        cleanup() {
+          rm -f "$host_sql" "$log"
+          docker exec {{ _db_container }} rm -f "$ctr_sql" >/dev/null 2>&1 || true
+        }
+        trap cleanup EXIT
+        gzip -dc "$src" > "$host_sql"
+        docker cp "$host_sql" {{ _db_container }}:"$ctr_sql"
+        ctr_uid=$(docker exec {{ _db_container }} id -u) || ctr_uid=0
+        docker exec -u 0 {{ _db_container }} chown "$ctr_uid" "$ctr_sql" || true
+        if ! docker exec {{ _db_container }} psql -X -v ON_ERROR_STOP=1 -U {{ _db_username }} --single-transaction -f "$ctr_sql" postgres > "$log" 2>&1; then
+          echo "[pg_roles] psql FAILED (rolled back); last 20 lines:" >&2
+          tail -n 20 "$log" >&2
+          exit 1
+        fi
+        echo "[pg_roles] applied: $(grep -c 'CREATE ROLE' "$host_sql") role definition(s), existing roles unchanged"
+      args:
+        executable: /bin/bash
+      register: _db_pg_roles_restore
+      become: true
+      delegate_to: "{{ _db_delegate_host | default(inventory_hostname) }}"
+      changed_when: true
+      no_log: "{{ _no_log | default(true) | bool }}"
+  rescue:
+    - ansible.builtin.fail:
+        msg: "Restore of PostgreSQL roles into '{{ _db_container }}' failed. Re-run with -e debug_no_log=yes for details."

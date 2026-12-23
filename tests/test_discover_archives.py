@@ -180,3 +180,83 @@ def test_db_scope_follows_container_definitions(env, tmp_path):
         vars_files=['vars/definitions/app_definitions.yaml'])
     assert rc == 0, out
     assert 'SCOPE 0 stacks 0/2 (allowed missing: infra, dev), DBs 0/0' in out, out
+
+
+# ── PostgreSQL roles files (tasks/db/db_dump_pg_roles.yaml) ────────────────────────────────────────────────────
+# The dumps carry no roles, so a database owned by its own role (zipline) fails on a fresh server without the
+# roles file: discovery finds pg_roles_<container>_<date>.sql.gz and fails without it, like any other archive.
+
+def roles_base(tmp_path):
+    base = db_base(tmp_path)
+    dbs = base / 'databases'
+    touch(dbs / 'pg_roles_postgres_2026-12-07.sql.gz', 15)
+    touch(dbs / 'pg_roles_postgres_2026-12-14.sql.gz', 8)          # newest
+    touch(dbs / 'pg_roles_postgres-immich_2026-12-14.sql.gz', 8)  # another server: never picked for postgres
+    return base
+
+
+def roles_discover(env, base, **include_vars):
+    tasks = [
+        {'name': 'discover', 'ansible.builtin.include_tasks': 'tasks/restore/discover_archives.yaml',
+         'vars': include_vars},
+        {'name': 'show', 'ansible.builtin.debug': {
+            'msg': 'RESULT {{ {"roles": _da_pg_roles_map | dict2items | map(attribute="key") | list,'
+                   ' "roles_files": _da_pg_roles_map.values() | map("basename") | list,'
+                   ' "summary": _da_summary} | to_json }}'}},
+    ]
+    return env.run(tasks, play_vars={'backup_base_dir': str(base)},
+                   vars_files=['vars/definitions/app_definitions.yaml'])
+
+
+def test_roles_file_present_picks_newest_of_that_server(env, tmp_path):
+    rc, out = roles_discover(env, roles_base(tmp_path), discover_db_names=['authentik'],
+                             discover_pg_roles_containers=['postgres'])
+    assert rc == 0, out
+    r = result(out)
+    assert r['roles'] == ['postgres'] and r['roles_files'] == ['pg_roles_postgres_2026-12-14.sql.gz'], r
+    assert r['summary'] == 'stacks 0/0, DBs 1/1, roles 1/1', r
+
+
+def test_roles_list_given_as_text(env, tmp_path):
+    # restore_app / test_backup_restore build the list with a multi-line template, which can arrive as text
+    rc, out = roles_discover(env, roles_base(tmp_path), discover_pg_roles_containers="['postgres-immich']")
+    assert rc == 0, out
+    assert result(out)['roles_files'] == ['pg_roles_postgres-immich_2026-12-14.sql.gz'], out
+
+
+def test_missing_roles_file_fails_clearly(env, tmp_path):
+    rc, out = roles_discover(env, db_base(tmp_path), discover_db_names=['authentik'],
+                             discover_pg_roles_containers=['postgres'])
+    assert rc != 0, out
+    assert 'No backup archive for roles file pg_roles_postgres' in out, out
+    assert 'roles 0/1' in out and 'zipline' in out, out          # the message says why it matters
+    assert 'allow_missing=pg_roles_postgres' in out, out
+
+
+def test_missing_roles_file_allowed(env, tmp_path):
+    rc, out = roles_discover(env, db_base(tmp_path), discover_db_names=['authentik'],
+                             discover_pg_roles_containers=['postgres'], allow_missing='pg_roles_postgres')
+    assert rc == 0, out
+    r = result(out)
+    assert r['roles'] == [] and r['summary'] == 'stacks 0/0, DBs 1/1, roles 0/1 (allowed missing: pg_roles_postgres)', r
+
+
+def test_no_roles_asked_keeps_the_summary(env, tmp_path):
+    # MariaDB-only and stack-only callers (dr_rebuild) ask for no roles: the summary is unchanged
+    rc, out = roles_discover(env, roles_base(tmp_path), discover_db_names=['authentik'])
+    assert rc == 0, out
+    assert result(out)['summary'] == 'stacks 0/0, DBs 1/1', out
+
+
+def test_db_scope_adds_the_postgres_roles_file(env, tmp_path):
+    # The restore test passes discover_db_configs: the in-scope PostgreSQL server needs its roles file, MariaDB none
+    base = tmp_path / 'backup'
+    touch(base / 'databases' / 'backup_databases_appdata_2026-12-14.tar.gz', 1)
+    rc, out = env.run(
+        [{'name': 'discover', 'ansible.builtin.include_tasks': 'tasks/restore/discover_archives.yaml',
+          'vars': {'discover_stacks': ['databases'], 'discover_db_configs': CONFIGS}}],
+        play_vars={'backup_base_dir': str(base), 'container_definitions': CONTAINERS},
+        vars_files=['vars/definitions/app_definitions.yaml'])
+    assert rc != 0, out
+    assert 'roles file pg_roles_postgres' in out and 'pg_roles_mariadb' not in out, out
+    assert 'roles 0/1' in out, out

@@ -103,6 +103,20 @@
           become: false
           when: is_mariadb | default(false) | bool
 
+        # The server roles (tasks/db/db_dump_pg_roles.yaml): the database dumps carry none, so a restore of a
+        # database owned by its own role (zipline) needs this file first. Written straight to the controller.
+        - name: Dump PostgreSQL roles
+          ansible.builtin.include_tasks: tasks/db/db_dump_pg_roles.yaml
+          vars:
+            _db_container: "{{ db_container_name }}"
+            _db_username: "{{ db_username }}"
+            _db_dest_file: >-
+              {{ backup_base_dir }}/{{ backup_stack | default(inventory_hostname) }}/pg_roles_{{
+                 db_container_name }}_{{ ansible_facts.date_time.date }}.sql.gz
+          when:
+            - is_postgres | default(false) | bool
+            - not ansible_check_mode
+
       rescue:
         - name: Set database backup failed flag
           ansible.builtin.set_fact:

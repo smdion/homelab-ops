@@ -90,6 +90,8 @@
             discover_db_names: "{{ _restore_db_list }}"
             discover_db_dir: "{{ backup_base_dir }}/{{ backup_stack | default(inventory_hostname) }}"
             discover_db_exts: ["{{ backup_ext | default('sql') }}"]
+            # PostgreSQL: the server roles too (tasks/db/db_dump_pg_roles.yaml), applied before the databases
+            discover_pg_roles_containers: "{{ [db_container_name] if is_postgres | default(false) | bool else [] }}"
 
         - name: Restore only the databases that have a dump
           ansible.builtin.set_fact:
@@ -130,6 +132,30 @@
           when:
             - db_container_deps is defined
             - db_container_deps[item] | default([]) | length > 0
+            - not ansible_check_mode
+
+        # Roles first (idempotent: creates only missing roles, never changes an existing one), so a dump with
+        # OWNER TO <role> restores onto a server that lacks the role. Skipped when allow_missing named the file.
+        - name: Copy the PostgreSQL roles file to target host
+          ansible.builtin.copy:
+            mode: "0600"
+            src: "{{ _da_pg_roles_map[db_container_name] }}"
+            dest: "{{ backup_tmp_dir }}/restore_pg_roles.sql.gz"
+          become: true
+          when:
+            - is_postgres | default(false) | bool
+            - db_container_name in _da_pg_roles_map
+            - not ansible_check_mode
+
+        - name: Restore PostgreSQL roles
+          ansible.builtin.include_tasks: tasks/db/db_restore_pg_roles.yaml
+          vars:
+            _db_container: "{{ db_container_name }}"
+            _db_username: "{{ db_username }}"
+            _db_source_file: "{{ backup_tmp_dir }}/restore_pg_roles.sql.gz"
+          when:
+            - is_postgres | default(false) | bool
+            - db_container_name in _da_pg_roles_map
             - not ansible_check_mode
 
         - name: Restore databases
@@ -173,6 +199,13 @@
             state: absent
           loop: "{{ _restore_db_list }}"
           become: true
+
+        - name: Clean up the PostgreSQL roles file on target
+          ansible.builtin.file:
+            path: "{{ backup_tmp_dir }}/restore_pg_roles.sql.gz"
+            state: absent
+          become: true
+          when: is_postgres | default(false) | bool
 
         - name: Collect restore results
           ansible.builtin.set_fact:

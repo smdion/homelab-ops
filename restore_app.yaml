@@ -71,11 +71,19 @@
         discover_db_dir: "{{ backup_base_dir }}/{{ _app_cfg.db_stack | default('databases') }}"
         discover_db_exts: ["sql.gz"]
         allow_missing: ""
+        # The PostgreSQL server roles file too (tasks/db/db_dump_pg_roles.yaml), applied before the databases
+        discover_pg_roles_containers: >-
+          {%- set cfg = _app_cfg.db_config | default('') -%}
+          {%- if cfg and (_app_cfg.db_names | default([]) | length > 0) -%}
+          {%-   set c = lookup('ansible.builtin.file', 'vars/configs/' ~ cfg ~ '.yaml') | from_yaml -%}
+          {{ [c.db_container_name] if c.is_postgres | default(false) else [] }}
+          {%- else -%}[]{%- endif -%}
 
     - name: Set backup path facts
       ansible.builtin.set_fact:
         _stack_archive_path: "{{ '' if _app_db_only | bool else _da_stack_map[_app_cfg.stack] }}"
         _db_archive_map: "{{ _da_db_map }}"
+        _db_pg_roles_map: "{{ _da_pg_roles_map }}"
 
 # ═══════════════════════════════════════════════════════════════════
 # Play 2 — Restore app on target host
@@ -184,6 +192,32 @@
           when:
             - hostvars['localhost']._app_cfg.db_names | default([]) | length > 0
             - not (skip_pre_backup | default(false) | bool)
+            - not ansible_check_mode
+
+        # Roles first (tasks/db/db_restore_pg_roles.yaml): creates only missing roles, never changes an existing one
+        - name: Copy the PostgreSQL roles file to staging
+          ansible.builtin.copy:
+            mode: "0600"
+            src: "{{ hostvars['localhost']._db_pg_roles_map[db_container_name] }}"
+            dest: "{{ _app_restore_tmp }}/pg_roles.sql.gz"
+          delegate_to: "{{ _db_exec_host }}"
+          when:
+            - hostvars['localhost']._app_cfg.db_names | default([]) | length > 0
+            - is_postgres | default(false) | bool
+            - db_container_name | default('') in (hostvars['localhost']._db_pg_roles_map | default({}))
+            - not ansible_check_mode
+
+        - name: Restore PostgreSQL roles
+          ansible.builtin.include_tasks: tasks/db/db_restore_pg_roles.yaml
+          vars:
+            _db_container: "{{ db_container_name }}"
+            _db_username: "{{ db_username }}"
+            _db_source_file: "{{ _app_restore_tmp }}/pg_roles.sql.gz"
+            _db_delegate_host: "{{ _db_exec_host }}"
+          when:
+            - hostvars['localhost']._app_cfg.db_names | default([]) | length > 0
+            - is_postgres | default(false) | bool
+            - db_container_name | default('') in (hostvars['localhost']._db_pg_roles_map | default({}))
             - not ansible_check_mode
 
         - name: Restore DB — {{ _restore_db_item }}

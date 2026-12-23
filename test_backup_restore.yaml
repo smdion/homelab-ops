@@ -91,6 +91,16 @@
       vars:
         discover_stacks: "{{ _test_apps | map('extract', app_definitions) | map(attribute='stack') | unique | list }}"
         discover_db_names: "{{ _all_test_db_names }}"
+        # The roles file of each PostgreSQL server the test apps use (tasks/db/db_dump_pg_roles.yaml): applied before
+        # their databases, so an app database owned by its own role (zipline) restores on the fresh test VM.
+        discover_pg_roles_containers: >-
+          {%- set out = [] -%}
+          {%- for cfg in _test_apps | map('extract', app_definitions) | map(attribute='db_config', default='')
+                         | select | unique -%}
+          {%-   set c = lookup('ansible.builtin.file', 'vars/configs/' ~ cfg ~ '.yaml') | from_yaml -%}
+          {%-   if c.is_postgres | default(false) -%}{%- set _ = out.append(c.db_container_name) -%}{%- endif -%}
+          {%- endfor -%}
+          {{ out | unique }}
 
     - name: Build the per-app stack archive map and the DB archive map
       ansible.builtin.set_fact:
@@ -99,6 +109,7 @@
           {%- for a in _test_apps -%}{%- set _ = out.update({a: _da_stack_map.get(app_definitions[a].stack, '')}) -%}{%- endfor -%}
           {{ out }}
         _db_archive_map: "{{ _da_db_map }}"
+        _db_pg_roles_map: "{{ _da_pg_roles_map }}"
 
     # ===== RESOLVE OR PROVISION VM =====
     - name: Resolve or provision test VM
@@ -225,6 +236,7 @@
       ansible.builtin.set_fact:
         _stack_archive_map: "{{ hostvars['localhost']._stack_archive_map }}"
         _db_archive_map: "{{ hostvars['localhost']._db_archive_map | default({}) }}"
+        _db_pg_roles_map: "{{ hostvars['localhost']._db_pg_roles_map | default({}) }}"
 
     - name: Ensure shared Docker network exists on test VM
       community.docker.docker_network:
