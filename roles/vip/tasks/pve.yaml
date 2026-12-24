@@ -1,20 +1,18 @@
 ---
-# Install keepalived and render the floating management VIP config (templates/keepalived.conf.j2) on a Proxmox node.
-# One copy of the steps setup_pve_vip.yaml, maintain_pve.yaml (cluster PVE nodes) and build_pve.yaml (Play 3,
-# cluster join) each repeated.
+# vip role, PVE flavor: install keepalived and render the floating management VIP config
+# (roles/vip/templates/keepalived.conf.j2) on a Proxmox node.
 #
 # Validated restarts (plan B4, LR-S10): the rendered config is checked with keepalived -t before it replaces the live
-# one (files/keepalived_config_test.sh, installed as /usr/local/sbin/keepalived-config-test), so a bad render never
+# one (roles/vip/files/keepalived_config_test.sh, installed as vip_config_test_bin), so a bad render never
 # lands and keepalived is never restarted onto it. A changed config restarts keepalived explicitly, one node at a
 # time (throttle: 1), and each restart waits until the VIP answers before the next node goes; a VIP that does not
 # come back fails that node and stops the restarts.
 #
 # Reads:  vault_pve_vip, vault_pve_vrrp_password, vault_pve_vrrp_priorities, pve_vrrp_interface (via the template),
-#         keepalived_config_test_bin (default /usr/local/sbin/keepalived-config-test),
-#         keepalived_conf_path (default /etc/keepalived/keepalived.conf), keepalived_vip_wait_seconds (default 30)
-# Sets:   _keepalived_conf (the template result)
+#         vip_config_test_bin, vip_keepalived_conf_path, vip_wait_seconds (roles/vip/defaults/main.yaml)
+# Sets:   _vip_keepalived_conf (the template result)
 #
-# Included by: setup_pve_vip.yaml, maintain_pve.yaml, build_pve.yaml
+# Reached through include_role vip with vip_flavor: pve (setup_pve_vip.yaml, maintain_pve.yaml, build_pve.yaml).
 
 - name: Install keepalived
   ansible.builtin.apt:
@@ -24,21 +22,21 @@
 
 - name: Install the keepalived config test
   ansible.builtin.copy:
-    src: files/keepalived_config_test.sh
-    dest: "{{ keepalived_config_test_bin | default('/usr/local/sbin/keepalived-config-test') }}"
+    src: keepalived_config_test.sh
+    dest: "{{ vip_config_test_bin }}"
     owner: root
     group: root
     mode: "0755"
 
 - name: Template keepalived config
   ansible.builtin.template:
-    src: templates/keepalived.conf.j2
-    dest: "{{ keepalived_conf_path | default('/etc/keepalived/keepalived.conf') }}"
+    src: keepalived.conf.j2
+    dest: "{{ vip_keepalived_conf_path }}"
     owner: root
     group: root
     mode: "0640"
-    validate: "{{ keepalived_config_test_bin | default('/usr/local/sbin/keepalived-config-test') }} %s"
-  register: _keepalived_conf
+    validate: "{{ vip_config_test_bin }} %s"
+  register: _vip_keepalived_conf
 
 - name: Enable and start keepalived
   ansible.builtin.service:
@@ -52,7 +50,7 @@
   ansible.builtin.shell:  # noqa: command-instead-of-module restart and VIP wait are one throttled step per node
     cmd: |
       systemctl restart keepalived
-      tries=$(( {{ keepalived_vip_wait_seconds | default(30) | int }} / 2 ))
+      tries=$(( {{ vip_wait_seconds | int }} / 2 ))
       i=0
       while [ "$i" -lt "$tries" ]; do
         if ping -c 1 -W 1 {{ vault_pve_vip }} >/dev/null 2>&1; then
@@ -62,8 +60,8 @@
         i=$((i + 1))
         sleep 2
       done
-      echo "VIP {{ vault_pve_vip }} did not answer within {{ keepalived_vip_wait_seconds | default(30) }} s after restarting keepalived on {{ inventory_hostname }}" >&2
+      echo "VIP {{ vault_pve_vip }} did not answer within {{ vip_wait_seconds }} s after restarting keepalived on {{ inventory_hostname }}" >&2
       exit 1
   throttle: 1
   changed_when: true
-  when: _keepalived_conf is changed  # noqa: no-handler explicit, ordered restart with a VIP check per node (B4)
+  when: _vip_keepalived_conf is changed  # noqa: no-handler explicit, ordered restart with a VIP check per node (B4)
