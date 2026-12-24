@@ -32,6 +32,7 @@ OUTPUTS = {
     'vars/definitions/host_definitions.yaml': ['host_definitions'],
     'vars/definitions/derived_definitions.yaml': [
         'pve_definitions', 'vip_definitions', 'docker_test_vip_offsets', 'ha_resources', 'pve_pool_exclude_vmids',
+        'host_ips',
     ],
 }
 HEADER = """---

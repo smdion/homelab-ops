@@ -1,0 +1,172 @@
+---
+# PVE cluster report (plan Phase 3 PR 16, owner decision D7): vars/definitions/pve_cluster.yaml and the pve_node
+# blocks of hosts.yaml (pve_definitions: wol_mac, ups) against the live cluster and the standalone nodes.
+# REPORT ONLY: every task here reads (API GETs, a read-only shell probe on each node). Included by maintain_pve.yaml
+# Play 10 (localhost); kept in its own file so the later maintain_pve check-play move (plan Phase 6) carries it over
+# unchanged. Comparison: filter_plugins/pve_cluster.py.
+#
+# Reads
+#   cluster API (the VIP, pve_api_base / pve_api_auth): storage, vzdump jobs, datacenter options, metric servers,
+#     HA rules, replication, cluster firewall, SDN, access (users, groups, realms, roles, ACL, tokens),
+#     notification targets and matchers, guests, each cluster node config (wakeonlan), the Ceph pools
+#   each standalone node API (_pve_apis): storage, vzdump jobs, options, metric servers
+#   each node over SSH (become, read only): nut.conf MODE, the MONITOR lines of upsmon.conf WITHOUT the user and
+#     password fields, nut-monitor state, whether each UPS server answers on 3493, and the pool lines of user.cfg
+#
+# Sets: _pc_report ({in_sync, findings, notes, sections})
+
+- name: Refuse pve_apply (report only)
+  ansible.builtin.assert:
+    that: not (pve_apply | bool)
+    fail_msg: >-
+      pve_apply is not implemented yet: the PVE cluster definitions are report-only (plan PR 16). Run without
+      -e pve_apply=true.
+    quiet: true
+
+- name: Resolve the PVE API endpoints
+  ansible.builtin.include_tasks: tasks/pve/resolve_pve_api.yaml
+
+- name: Read the cluster configuration
+  ansible.builtin.uri:
+    url: "{{ pve_api_base }}{{ item }}"
+    headers:
+      Authorization: "{{ pve_api_auth }}"
+    validate_certs: false
+    return_content: true
+    timeout: 30
+  loop:
+    - /storage
+    - /cluster/backup
+    - /cluster/options
+    - /cluster/metrics/server
+    - /cluster/ha/rules
+    - /cluster/replication
+    - /cluster/firewall/options
+    - /cluster/firewall/rules
+    - /cluster/firewall/groups
+    - /cluster/firewall/ipset
+    - /cluster/firewall/aliases
+    - /cluster/sdn/zones
+    - /cluster/sdn/vnets
+    - /access/users
+    - /access/groups
+    - /access/domains
+    - /access/roles
+    - /access/acl
+    - /cluster/notifications/endpoints/webhook
+    - /cluster/notifications/endpoints/smtp
+    - /cluster/notifications/endpoints/sendmail
+    - /cluster/notifications/endpoints/gotify
+    - /cluster/notifications/matchers
+    - /cluster/resources?type=vm
+    - /cluster/status
+  register: _pc_reads
+  failed_when: false
+  no_log: "{{ _no_log }}"
+  check_mode: false
+
+- name: Index the cluster reads
+  ansible.builtin.set_fact:
+    _pc_cluster: "{{ _pc_reads.results | pve_api_reads }}"
+    _pc_cluster_nodes: >-
+      {{ pve_definitions | dict2items | rejectattr('value.standalone', 'defined') | map(attribute='key') | list }}
+    # One item per standalone node and path: {node, path}
+    _pc_standalone_items: >-
+      {%- set out = [] -%}
+      {%- for n in _pve_apis.keys() if n != 'cluster' -%}
+        {%- for p in ['/storage', '/cluster/backup', '/cluster/options', '/cluster/metrics/server'] -%}
+          {%- set _ = out.append({'node': n, 'path': p}) -%}
+        {%- endfor -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: Read the API tokens, the node configs and the Ceph pools
+  ansible.builtin.uri:
+    url: "{{ pve_api_base }}{{ item }}"
+    headers:
+      Authorization: "{{ pve_api_auth }}"
+    validate_certs: false
+    return_content: true
+    timeout: 30
+  loop: >-
+    {{ ((_pc_cluster['/access/users'] or []) | map(attribute='userid') | map('regex_replace', '^(.*)$', '/access/users/\1/token') | list)
+       + (_pc_cluster_nodes | map('regex_replace', '^(.*)$', '/nodes/\1/config') | list)
+       + (['/nodes/' ~ _pc_ceph_node ~ '/ceph/pool'] if _pc_ceph_node else []) }}
+  vars:
+    # The API proxies a node path to that node: ask one that is online.
+    _pc_ceph_node: >-
+      {{ ((_pc_cluster['/cluster/status'] or []) | selectattr('type', 'equalto', 'node')
+          | selectattr('online', 'equalto', 1) | map(attribute='name') | list | first) | default('', true) }}
+  register: _pc_reads2
+  failed_when: false
+  no_log: "{{ _no_log }}"
+  check_mode: false
+
+- name: Index the second cluster reads
+  ansible.builtin.set_fact:
+    _pc_cluster: "{{ _pc_cluster | combine(_pc_reads2.results | pve_api_reads) }}"
+
+- name: Read each standalone node
+  ansible.builtin.uri:
+    url: "{{ _pve_apis[item.node].base }}{{ item.path }}"
+    headers:
+      Authorization: "{{ _pve_apis[item.node].auth }}"
+    validate_certs: false
+    return_content: true
+    timeout: 30
+  loop: "{{ _pc_standalone_items }}"
+  loop_control:
+    label: "{{ item.node }} {{ item.path }}"
+  register: _pc_sreads
+  failed_when: false
+  no_log: "{{ _no_log }}"
+  check_mode: false
+
+# Read only. The awk prints the MONITOR system, power value and type, never the user or password fields.
+- name: Probe NUT and the pool config on each node
+  ansible.builtin.shell: |
+    set -u
+    if [ -f /etc/nut/nut.conf ]; then
+      m=$(sed -n -e 's/^[[:space:]]*MODE[[:space:]]*=[[:space:]]*//p' /etc/nut/nut.conf | tr -d '"' | tail -n 1)
+      echo "nut_mode=${m:-unset}"
+    else
+      echo "nut_mode=none"
+    fi
+    if [ -f /etc/nut/upsmon.conf ]; then
+      awk '$1 == "MONITOR" {print "nut_monitor=" $2 " " $3 " " $NF}' /etc/nut/upsmon.conf
+      awk '$1 == "MONITOR" {print $2}' /etc/nut/upsmon.conf | sed -e 's/^[^@]*@//' -e 's/:.*$//' | sort -u |
+        while read -r h; do
+          if timeout 3 bash -c "exec 3<>/dev/tcp/$h/3493" 2>/dev/null; then
+            echo "nut_server_answers=$h yes"
+          else
+            echo "nut_server_answers=$h no"
+          fi
+        done
+    fi
+    echo "nut_monitor_service=$(systemctl is-active nut-monitor 2>/dev/null || true)"
+    if [ -r /etc/pve/user.cfg ]; then
+      awk -F: '$1 == "pool" {print "pool=" $2 ":" $4}' /etc/pve/user.cfg
+    fi
+  args:
+    executable: /bin/bash
+  delegate_to: "{{ item }}"
+  become: true
+  loop: "{{ (groups['pve'] | default([])) + (groups['pve_standalone'] | default([])) }}"
+  register: _pc_probe
+  changed_when: false
+  failed_when: false
+  ignore_unreachable: true
+  check_mode: false
+
+- name: Compare the live cluster with pve_cluster.yaml
+  ansible.builtin.set_fact:
+    _pc_report: >-
+      {{ pve_cluster | pve_cluster_report(pve_definitions, _pc_cluster, _pc_sreads.results | pve_api_reads,
+                                          _pc_probe.results | pve_node_probes, host_definitions, vm_definitions,
+                                          proxmox_notify_targets, host_ips) }}
+
+- name: Show the PVE cluster report
+  ansible.builtin.debug:
+    msg: >-
+      {{ (['PVE cluster: in sync with pve_cluster.yaml'] if _pc_report.in_sync else _pc_report.findings)
+         + (_pc_report.notes | map('regex_replace', '^', 'note: ') | list) }}
