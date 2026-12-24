@@ -1,6 +1,6 @@
 """scripts/check_stack_env_refs.py: a compose ${VAR} its stack .env never defines fails CI.
 
-The script re-states which variables templates/env.j2 writes; these tests pin that to the template itself, and the
+The script re-states which variables roles/docker_stacks/templates/env.j2 writes; these tests pin that to the template itself, and the
 parsing rules (escaped $$, defaults) that keep it from flagging what compose handles on its own.
 """
 
@@ -15,7 +15,7 @@ _spec.loader.exec_module(check)
 
 
 def test_globals_match_env_template():
-    text = (ROOT / 'templates' / 'env.j2').read_text()
+    text = (ROOT / 'roles' / 'docker_stacks' / 'templates' / 'env.j2').read_text()
     pairs = dict(re.findall(r"'(\w+)':\s*\{'env_var':\s*'(\w+)'", text))
     assert pairs == check.GLOBALS
     default = re.search(r"_default_globals = \[([^\]]*)\]", text).group(1)

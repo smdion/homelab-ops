@@ -176,7 +176,7 @@ def _compose(name, test_mode):
                      _current_stack=c['stack'], inventory_hostname='core', docker_mem_limit='1g',
                      docker_restart='unless-stopped', docker_tz='UTC', docker_puid=1000, docker_pgid=1000,
                      docker_umask='022', docker_appsdir='/opt', _test_mode=test_mode)
-    text = (ROOT / 'templates' / 'compose.j2').read_text()
+    text = (ROOT / 'roles' / 'docker_stacks' / 'templates' / 'compose.j2').read_text()
     return yaml.safe_load(Templar(loader=DataLoader(), variables=variables).template(trust_as_template(text)))
 
 

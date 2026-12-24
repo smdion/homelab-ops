@@ -1,4 +1,4 @@
-"""templates/env.j2 quotes every .env value (plan B6 / LR-S16).
+"""roles/docker_stacks/templates/env.j2 quotes every .env value (plan B6 / LR-S16).
 
 The q() macro is taken from the template itself and rendered against values holding $, quotes, #, spaces and
 backslashes. Where a docker compose binary is available (the CI runner has one; COMPOSE_BIN overrides) the
@@ -17,7 +17,7 @@ import jinja2
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-TEMPLATE = (ROOT / 'templates' / 'env.j2').read_text()
+TEMPLATE = (ROOT / 'roles' / 'docker_stacks' / 'templates' / 'env.j2').read_text()
 MACRO = re.search(r"\{%- macro q\(value\) -%\}.*?\{%- endmacro -%\}", TEMPLATE, re.S).group(0)
 _ENV = jinja2.Environment()
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Catalog collisions that the renderers resolve silently fail CI instead (plan B6, remediation #27).
 
-1. One .env key with two different values in one stack. templates/env.j2 writes each key once, first wins
+1. One .env key with two different values in one stack. roles/docker_stacks/templates/env.j2 writes each key once, first wins
    (the definition order of container_definitions), so a second container that sets the same key to a
    different value never gets its value, and nothing says so. Keys counted: each member's `env:` keys, its
    <PREFIX>_IMAGE / <PREFIX>_TAG (two members may share an `image_var`, but only with the same image and tag),
@@ -26,7 +26,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFS = ROOT / "vars" / "definitions"
-# templates/env.j2 _global_map (scripts/check_stack_env_refs.py keeps the same copy, pinned by its test).
+# roles/docker_stacks/templates/env.j2 _global_map (scripts/check_stack_env_refs.py keeps the same copy, pinned by its test).
 GLOBALS = {"mem_limit": "MEM_LIMIT", "restart": "RESTART", "tz": "TZ", "puid": "PUID", "pgid": "PGID",
            "umask": "UMASK", "appsdir": "APPSDIR"}
 DEFAULT_GLOBALS = list(GLOBALS)

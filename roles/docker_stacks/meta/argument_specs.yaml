@@ -1,0 +1,66 @@
+---
+argument_specs:
+  main:
+    short_description: Deploy a host's Docker stacks from the definitions (deploy_stacks.yaml, apply_role.yaml)
+    description:
+      - Port-conflict check across the host's live stacks, deploy_one for each stack in order, the network and VIP
+        checks, then clear the image_update items the host now runs.
+      - Stage-only (dry_run / pull_only) renders and validates into a temp dir and changes nothing live.
+    options:
+      docker_stacks_list:
+        description: The stacks to deploy, in order (stack_assignments order, or the one -e stack=).
+        type: list
+        elements: str
+        required: true
+      docker_stacks_stage_only:
+        description:
+          - Render and validate into a temp dir only and report what would change; nothing live changes.
+          - Defaults to dry_run=true or pull_only=yes (defaults/main.yaml).
+        type: bool
+      docker_stacks_pull_only:
+        description:
+          - Also pull the images the staged config names (fills the image cache only). Needs stage-only.
+          - Defaults to pull_only=yes without dry_run=true (defaults/main.yaml).
+        type: bool
+      docker_stacks_test_mode:
+        description: Test VM deploy (passed to deploy_one as _test_mode).
+        type: bool
+        default: false
+      docker_stacks_verify:
+        description: Run the checks after the deploy (network on VMs, VIP); skipped in check mode.
+        type: bool
+        default: true
+      docker_stacks_verify_health:
+        description: Wait for container health before the other checks (tasks/docker/verify_docker_health.yaml).
+        type: bool
+        default: false
+  preflight:
+    short_description: Definition asserts for a Docker stack host (Dozzle role declared; container Beszel agent for infra/vpn)
+    description:
+      - Skipped on test VMs whose role was injected (_role_injected).
+    options: {}
+  deploy_one:
+    short_description: Deploy one stack (render to *.new, validate, swap, compose up, wait ports, deploy checks)
+    description:
+      - Stage-only renders into a private temp dir on the host, compares with the live config and deletes it.
+      - Called by main.yaml in a loop and directly by the restore paths.
+      - A stage-only run appends one line per stack to docker_stacks_stage_report (read by deploy_stacks.yaml).
+    options:
+      _current_stack:
+        description: The stack to deploy (a key of stack_definitions).
+        type: str
+        required: true
+      _test_mode:
+        description: Test VM deploy (docker-compose.test.j2 override, homelab.test.skip_start profiles).
+        type: bool
+        default: false
+      _unmanaged_override_auto_move:
+        description: Move an unmanaged live compose override aside instead of failing (restores).
+        type: bool
+        default: false
+      docker_stacks_stage_only:
+        description: Stage-only (defaults to the dry_run / pull_only extra vars).
+        type: bool
+      docker_stacks_pull_only:
+        description: Pull the staged images (defaults to pull_only=yes without dry_run).
+        type: bool

@@ -1,0 +1,56 @@
+---
+# docker_stacks role: deploy a host's Docker stacks from the definitions (plan Phase 2 PR 10). The one stack deploy
+# path of deploy_stacks.yaml and apply_role.yaml, which used to loop the shared task file each with its own extras:
+#   port-conflict check -> deploy_one per stack -> verify (network, VIP) -> clear the image updates now running
+# Other entry points (tasks_from): preflight (the definition asserts a stack host must pass before any change),
+# deploy_one (one stack; the restore paths call it directly). Inputs are validated by meta/argument_specs.yaml.
+# The shared Docker network and the netns boot recovery stay in the callers (host setup, plan PR 11 docker_host).
+
+- name: Check for port conflicts across stacks
+  ansible.builtin.shell: |
+    conflicts=""
+    declare -A port_map
+    for stack in {{ docker_stacks_list | join(' ') }}; do
+      cd "{{ stacks_base_path }}/$stack" 2>/dev/null || continue
+      ports=$(docker compose config 2>/dev/null | grep -oP 'published: "\K\d+' | sort -u)
+      for port in $ports; do
+        if [ -n "${port_map[$port]:-}" ]; then
+          conflicts="$conflicts Port $port: ${port_map[$port]} vs $stack;"
+        fi
+        port_map[$port]="$stack"
+      done
+    done
+    if [ -n "$conflicts" ]; then
+      echo "$conflicts"
+      exit 1
+    fi
+  args:
+    executable: /bin/bash
+  become: true
+  when:
+    - inventory_hostname in groups["docker_stacks"] | default([])
+    - docker_stacks_list | length > 1
+  register: _docker_stacks_port_check
+  failed_when: _docker_stacks_port_check.rc | default(0) != 0
+  changed_when: false
+  check_mode: false
+
+# Static name: a loop variable in a task name is undefined when the name is templated (ansible-core 2.19+ warns
+# "Encountered 1 template error"); the label shows the stack per item.
+- name: Deploy each assigned stack
+  ansible.builtin.include_tasks: deploy_one.yaml
+  loop: "{{ docker_stacks_list }}"
+  loop_control:
+    loop_var: _current_stack
+    label: "{{ _current_stack }}"
+  vars:
+    _test_mode: "{{ docker_stacks_test_mode }}"
+
+- name: Verify the deployed stacks
+  ansible.builtin.include_tasks: verify.yaml
+  when: docker_stacks_verify | bool
+
+# A pin bumped to the release an image_update item asked for clears that item now, not at the next health run
+- name: Clear the image updates this host now runs
+  ansible.builtin.include_tasks: tasks/docker/clear_image_updates.yaml
+  when: not (docker_stacks_stage_only | bool)

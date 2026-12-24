@@ -133,6 +133,13 @@
         _apply_detail: ""
 
     - block:
+        # ===== PRE-FLIGHT (Docker stack hosts, the deploy_stacks.yaml asserts) =====
+        - name: Assert the definition of a Docker stack host (Dozzle role, Beszel agent)
+          ansible.builtin.include_role:
+            name: docker_stacks
+            tasks_from: preflight
+          when: _target_is_docker_vm | bool
+
         # ===== OS + NETWORK LAYERS =====
         - name: Apply OS + Network layers (bootstrap)
           ansible.builtin.include_tasks: tasks/vm/bootstrap_vm.yaml
@@ -161,46 +168,30 @@
             - _target_is_docker_vm | bool
             - _target_role in vm_definitions
 
-        # ===== APPLICATION LAYER =====
-        - name: "Deploy stack — {{ _current_stack }}"
-          ansible.builtin.include_tasks: tasks/docker/deploy_single_stack.yaml
-          loop: >-
-            {{ [stack] if stack is defined
-               else _target_stacks }}
-          loop_control:
-            loop_var: _current_stack
+        - name: Install boot recovery for containers on a shared (service:) network
+          ansible.builtin.include_tasks: tasks/docker/docker_netns_recovery.yaml
           when:
             - _target_is_docker_vm | bool
-            - not (skip_stacks | default(false) | bool)
+            - inventory_hostname in groups["docker_stacks"] | default([])
+
+        # ===== APPLICATION + VERIFICATION LAYERS (roles/docker_stacks, the deploy_stacks.yaml path) =====
+        # skip_stacks=yes deploys nothing but still verifies; skip_verify=yes skips the checks.
+        - name: Deploy stacks and verify (docker_stacks role)
+          ansible.builtin.include_role:
+            name: docker_stacks
+          vars:
+            docker_stacks_list: >-
+              {{ [] if (skip_stacks | default(false) | bool)
+                 else ([stack] if stack is defined else _target_stacks) }}
+            docker_stacks_verify: "{{ not (skip_verify | default(false) | bool) }}"
+            docker_stacks_verify_health: true
+          when: _target_is_docker_vm | bool
 
         # ===== HARDWARE LAYER (off by default) =====
         - name: Hardware resize (PVE API)
           ansible.builtin.debug:
             msg: "Hardware resize not yet implemented — requires PVE API drift detection."
           when: resize | default(false) | bool
-
-        # ===== VERIFICATION LAYER =====
-        - name: Verify container health
-          ansible.builtin.include_tasks: tasks/docker/verify_docker_health.yaml
-          when:
-            - _target_is_docker_vm | bool
-            - not (skip_verify | default(false) | bool)
-
-        - name: Verify Docker network connectivity
-          ansible.builtin.include_tasks: tasks/docker/verify_docker_network.yaml
-          when:
-            - _target_is_docker_vm | bool
-            - _target_role in vm_definitions
-            - not (skip_verify | default(false) | bool)
-
-        - name: Verify VIP is active
-          ansible.builtin.include_role:
-            name: vip
-            tasks_from: verify_docker
-          when:
-            - _target_is_vm | bool
-            - _target_is_docker_vm | bool
-            - not (skip_verify | default(false) | bool)
 
         - name: Record success
           ansible.builtin.set_fact:

@@ -42,7 +42,7 @@
     maintenance_type: "Servers"
     maintenance_subtype: "{{ 'Validate Deploy' if (dry_run | default(false) | bool) else ('Pull Images' if (pull_only | default('') == 'yes') else 'Deploy') }}"
     _no_log: "{{ not (debug_no_log | default(false) | bool) and (ansible_verbosity | default(0) | int < 3) }}"
-    # dry_run / pull_only render and validate into a temp dir only (tasks/docker/deploy_single_stack.yaml)
+    # dry_run / pull_only render and validate into a temp dir only (roles/docker_stacks/tasks/deploy_one.yaml)
     _deploy_stage_only: "{{ (dry_run | default(false) | bool) or (pull_only | default('') == 'yes') }}"
 
   # A failing host never fails inside this serial play (that would end the run for every later host): pre-flight
@@ -104,27 +104,10 @@
             - not _deploy_stage_only | bool
             - not ansible_check_mode
 
-        - name: Assert the Docker host declares its Dozzle (log viewer) role
-          ansible.builtin.assert:
-            that:
-              - (all_definitions[host_roles[inventory_hostname]].dozzle | default({})).role | default('') in ['hub', 'agent', 'none']
-            fail_msg: >-
-              {{ host_roles[inventory_hostname] }} runs Docker stacks but has no `dozzle: {role: hub|agent|none}` block in
-              vm_definitions / host_definitions. Add one — `agent` for a normal Docker host (the hub on apps then lists it
-              automatically), `none` to opt out with a comment saying why.
-          when: not (_role_injected | default(false))
-
-        - name: Assert hosts running the infra/vpn stack declare a container Beszel agent
-          ansible.builtin.assert:
-            that:
-              - (all_definitions[host_roles[inventory_hostname]].beszel | default({})).agent | default('') == 'container'
-            fail_msg: >-
-              {{ host_roles[inventory_hostname] }} runs a stack that deploys a beszel-agent container (infra / vpn) but its definition
-              does not declare `beszel: { agent: container }`. The container is deployed regardless, so declaring `none` or
-              `binary` would leave it unregistered and unfirewalled — set `container`.
-          when:
-            - not (_role_injected | default(false))
-            - (all_definitions[host_roles[inventory_hostname]].stacks | default([])) | intersect(['infra', 'vpn']) | length > 0
+        - name: Assert the definition of a Docker stack host (Dozzle role, Beszel agent)
+          ansible.builtin.include_role:
+            name: docker_stacks
+            tasks_from: preflight
 
         - name: Assert host has stack assignments
           ansible.builtin.assert:
@@ -179,63 +162,20 @@
             - inventory_hostname in groups["docker_stacks"] | default([])
             - not (_deploy_stage_only | bool)
 
-        - name: Check for port conflicts across stacks
-          ansible.builtin.shell: |
-            conflicts=""
-            declare -A port_map
-            for stack in {{ _deploy_stacks | join(' ') }}; do
-              cd "{{ stacks_base_path }}/$stack" 2>/dev/null || continue
-              ports=$(docker compose config 2>/dev/null | grep -oP 'published: "\K\d+' | sort -u)
-              for port in $ports; do
-                if [ -n "${port_map[$port]:-}" ]; then
-                  conflicts="$conflicts Port $port: ${port_map[$port]} vs $stack;"
-                fi
-                port_map[$port]="$stack"
-              done
-            done
-            if [ -n "$conflicts" ]; then
-              echo "$conflicts"
-              exit 1
-            fi
-          args:
-            executable: /bin/bash
-          become: true
-          when:
-            - inventory_hostname in groups["docker_stacks"] | default([])
-            - _deploy_stacks | length > 1
-          register: _port_check
-          failed_when: _port_check.rc | default(0) != 0
-          changed_when: false
-          check_mode: false
-
+        # Port-conflict check, each stack in order, network + VIP checks, image_update clear (roles/docker_stacks).
+        # docker_stacks_pull_only comes from the role default (pull_only=yes without dry_run).
         - name: Deploy stacks
-          ansible.builtin.include_tasks: tasks/docker/deploy_single_stack.yaml
-          loop: "{{ _deploy_stacks }}"
-          loop_control:
-            loop_var: _current_stack
-
-        - name: Verify Docker network connectivity
-          ansible.builtin.include_tasks: tasks/docker/verify_docker_network.yaml
-          when:
-            - not ansible_check_mode
-            - host_roles[inventory_hostname] in vm_definitions
-
-        - name: Verify VIP is active
           ansible.builtin.include_role:
-            name: vip
-            tasks_from: verify_docker
-          when: not ansible_check_mode
-
-        # A pin bumped to the release an image_update item asked for clears that item now, not at the next health run
-        - name: Clear the image updates this host now runs
-          ansible.builtin.include_tasks: tasks/docker/clear_image_updates.yaml
-          when: not (_deploy_stage_only | bool)
+            name: docker_stacks
+          vars:
+            docker_stacks_list: "{{ _deploy_stacks }}"
+            docker_stacks_stage_only: "{{ _deploy_stage_only }}"
 
         - name: Record deploy detail
           ansible.builtin.set_fact:
             _deploy_detail: >-
               {{ ('Stacks ' ~ ('validated' if (dry_run | default(false) | bool) else 'pulled') ~ ', nothing live changed: '
-                  ~ (_stage_report | default(_deploy_stacks) | join('; ')))
+                  ~ (docker_stacks_stage_report | default(_deploy_stacks) | join('; ')))
                  if (_deploy_stage_only | bool) else ('Stacks deployed: ' ~ (_deploy_stacks | join(', '))) }}
 
       rescue:

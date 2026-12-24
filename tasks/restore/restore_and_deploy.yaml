@@ -52,10 +52,12 @@
 # DB containers must be running and populated before app stacks start,
 # otherwise apps (authentik, seerr, etc.) connect to empty databases.
 - name: Deploy databases stack first
-  ansible.builtin.include_tasks: tasks/docker/deploy_single_stack.yaml
-  vars:
-    _current_stack: databases
-    _unmanaged_override_auto_move: true   # a hand-made override from the archive is moved aside (E-PR1)
+  ansible.builtin.include_role:
+    name: docker_stacks
+    tasks_from: deploy_one
+  vars:   # the deploy_one interface (roles/docker_stacks/meta/argument_specs.yaml), shared with compose.j2 / env.j2
+    _current_stack: databases  # noqa: var-naming[no-role-prefix] deploy_one interface
+    _unmanaged_override_auto_move: true  # noqa: var-naming[no-role-prefix] an archived hand-made override moves aside (E-PR1)
   when: "'databases' in hostvars['localhost']._stacks"
 
 - name: Reset DB passwords to match vault (restored data may differ)
@@ -231,13 +233,18 @@
   when: hostvars['localhost']._db_archive_map | default({}) | length > 0
 
 # ===== DEPLOY REMAINING STACKS =====
-- name: "Deploy stack — {{ _current_stack }}"
-  ansible.builtin.include_tasks: tasks/docker/deploy_single_stack.yaml
+# Static name: a loop variable in a task name is undefined when the name is templated (ansible-core 2.19+ warns
+# "Encountered 1 template error"); the label shows the stack per item.
+- name: Deploy each remaining stack
+  ansible.builtin.include_role:
+    name: docker_stacks
+    tasks_from: deploy_one
   loop: "{{ hostvars['localhost']._stacks | reject('equalto', 'databases') | list }}"
   loop_control:
     loop_var: _current_stack
+    label: "{{ _current_stack }}"
   vars:
-    _unmanaged_override_auto_move: true   # a hand-made override from the archive is moved aside (E-PR1)
+    _unmanaged_override_auto_move: true  # noqa: var-naming[no-role-prefix] an archived hand-made override moves aside (E-PR1)
 
 # ===== HEALTH CHECK =====
 - name: Verify container health

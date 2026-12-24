@@ -4,7 +4,8 @@ include_tasks / import_tasks names its file by the full tasks/<area>/<name>.yaml
 as soon as either file moves to another area).
 
 Roles (plan PR 9 on): every roles/<role>/tasks/<name>.yaml path named in the repo must exist too, and inside a
-role's tasks/ an include names a file of that role's tasks/ by its bare name, which is how Ansible resolves it there.
+role's tasks/ an include names a file of that role's tasks/ by its bare name, which is how Ansible resolves it there,
+or a shared repo task file by its full tasks/<area>/ path (Ansible falls back to the playbook dir; plan PR 10).
 
 ansible-playbook --syntax-check does not follow dynamic include_tasks, so a wrong path would only fail at run time.
 """
@@ -21,6 +22,14 @@ ROLE_TASKS = re.compile(r"^roles/([a-z0-9_]+)/tasks/")
 INCLUDE = re.compile(r"^\s*-?\s*(?:ansible\.builtin\.)?(?:include|import)_tasks:\s*['\"]?([^\s'\"#]+\.ya?ml)")
 INCLUDE_FILE = re.compile(r"^\s*file:\s*['\"]?([^\s'\"#]+\.ya?ml)")
 BARE_INCLUDE = re.compile(r"^\s*-?\s*(?:ansible\.builtin\.)?(?:include|import)_tasks:\s*$")
+
+
+def role_include_ok(root: Path, role: str, inc: str) -> bool:
+    """An include inside roles/<role>/tasks/: a file of that role's tasks/ by its bare name, or a shared repo task
+    file by its full tasks/<area>/ path (Ansible falls back to the playbook dir; REF checks that it exists)."""
+    if "/" not in inc:
+        return (root / "roles" / role / "tasks" / inc).is_file()
+    return bool(REF.fullmatch(inc)) and (root / inc).is_file()
 
 
 def main() -> int:
@@ -48,9 +57,10 @@ def main() -> int:
                 if m and "{{" not in m.group(1):
                     inc = m.group(1)
                     if role:
-                        if "/" in inc or not (ROOT / "roles" / role.group(1) / "tasks" / inc).is_file():
+                        if not role_include_ok(ROOT, role.group(1), inc):
                             errors.append(f"{rel}:{lineno}: include of {inc} must name a file of "
-                                          f"roles/{role.group(1)}/tasks/ by its bare name")
+                                          f"roles/{role.group(1)}/tasks/ by its bare name, or a shared task "
+                                          f"file by its full tasks/<area>/ path")
                     elif not inc.startswith("tasks/"):
                         errors.append(f"{rel}:{lineno}: include of {inc} must use its full tasks/<area>/ path")
                 # file: is checked only on the first real line after a bare include_tasks:

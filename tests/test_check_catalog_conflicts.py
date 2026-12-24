@@ -13,7 +13,7 @@ STACKS = {'s': {'generate_env': True, 'globals': ['tz']}}
 
 
 def test_globals_match_env_template():
-    pairs = dict(re.findall(r"'(\w+)':\s*\{'env_var':\s*'(\w+)'", (ROOT / 'templates' / 'env.j2').read_text()))
+    pairs = dict(re.findall(r"'(\w+)':\s*\{'env_var':\s*'(\w+)'", (ROOT / 'roles' / 'docker_stacks' / 'templates' / 'env.j2').read_text()))
     assert pairs == check.GLOBALS
 
 
