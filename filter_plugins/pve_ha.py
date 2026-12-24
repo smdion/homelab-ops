@@ -1,4 +1,4 @@
-"""Proxmox VE HA filters for the cluster-node reboot in update_systems.yaml.
+"""Proxmox VE HA filters for the cluster-node reboot in update_systems.yaml (tasks/update/reboot.yaml).
 
 ha_migration_blockers reads the list `pvesh get /cluster/ha/status/current --output-format json` returns
 (API path GET /cluster/ha/status/current; one object per quorum / master / lrm / service entry, keyed by

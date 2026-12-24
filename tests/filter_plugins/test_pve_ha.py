@@ -1,4 +1,4 @@
-"""filter_plugins/pve_ha.py: the HA migration wait before a cluster node reboots (update_systems.yaml).
+"""filter_plugins/pve_ha.py: the HA migration wait before a cluster node reboots (tasks/update/reboot.yaml).
 
 The samples follow the Proxmox API GET /cluster/ha/status/current (pvesh get ... --output-format json): a list of
 objects with `id` and `type` (quorum | master | lrm | service); service entries carry `sid`, `node` (where the
@@ -82,17 +82,25 @@ def test_unexpected_shape_raises(bad):
 
 
 def _wait_task():
+    for task in yaml.safe_load((ROOT / 'tasks' / 'update' / 'reboot.yaml').read_text()):
+        if task.get('name') == 'Wait for HA guests to migrate off this node':
+            return task
+    raise AssertionError('tasks/update/reboot.yaml: HA migration wait task not found')
+
+
+def test_update_systems_includes_the_reboot_file():
+    """The wait only runs if update_systems.yaml still includes the file, in its update play."""
     plays = yaml.safe_load((ROOT / 'update_systems.yaml').read_text())
+    found = []
     for play in plays:
-        for section in ('pre_tasks', 'tasks'):
-            stack = list(play.get(section) or [])
-            while stack:
-                task = stack.pop()
-                for key in ('block', 'rescue', 'always'):
-                    stack.extend(task.get(key) or [])
-                if task.get('name') == 'Wait for HA guests to migrate off this node':
-                    return task
-    raise AssertionError('update_systems.yaml: HA migration wait task not found')
+        stack = list(play.get('tasks') or [])
+        while stack:
+            task = stack.pop()
+            for key in ('block', 'rescue', 'always'):
+                stack.extend(task.get(key) or [])
+            if task.get('ansible.builtin.include_tasks') == 'tasks/update/reboot.yaml':
+                found.append(task)
+    assert len(found) == 1 and 'when' not in found[0]
 
 
 def test_playbook_wait_uses_the_api_and_the_filter():
