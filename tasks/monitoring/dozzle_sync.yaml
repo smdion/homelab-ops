@@ -19,8 +19,10 @@
 # Mode (default false = REPORT ONLY, nothing written):
 #   dozzle_apply=true   add missing / remove extra agents on the hub and recreate the hub container; write the alert
 #                       rules when they differ and restart the hub container
+#   dozzle_min_desired_agents  removal floor (default 3): an agent-list change that removes agents is refused while
+#                       fewer agents than this are desired (a bad render must not empty the hub)
 # Sets `_dozzle_result` = {hub, desired, live, missing, extra, unreachable, applied, rules_drift, rules_unmounted,
-# rules_applied}.
+# rules_applied, refused, refuse_reason}.
 # The hub host is reached with delegate_to, so the run needs SSH access to it (the ansible user, as elsewhere).
 
 - name: Find the Dozzle hub host
@@ -106,12 +108,36 @@
       rules_unmounted: "{{ not (_dz_rules_mounted | bool) }}"
       applied: false
       rules_applied: false
+      refused: false
+      refuse_reason: ""
+
+# Removal floor (remediation #11), the same guard as beszel_sync.py MIN_DESIRED: the fix below REPLACES the hub
+# agent list with the desired one, so a bad or partial render (an empty or tiny desired list) would remove every
+# agent from the hub. Refuse any change that removes agents while the desired list is below the floor. Additions
+# with no removals are still applied. dozzle_min_desired_agents (default 3) overrides the floor.
+- name: Refuse removals while the desired agent list is below the floor
+  ansible.builtin.set_fact:
+    _dozzle_result: >-
+      {{ _dozzle_result | combine({
+           'refused': true,
+           'refuse_reason': 'refusing to remove ' ~ (_dozzle_result.extra | length) ~ ' agent(s): only '
+                            ~ (_dz_desired | length) ~ ' desired (minimum '
+                            ~ (dozzle_min_desired_agents | default(3) | int) ~ '), bad render?'}) }}
+  when:
+    - _dozzle_result.extra | length > 0
+    - _dz_desired | length < (dozzle_min_desired_agents | default(3) | int)
+
+- name: Warn that the agent list fix was refused
+  ansible.builtin.debug:
+    msg: "Dozzle: {{ _dozzle_result.refuse_reason }}"
+  when: _dozzle_result.refused | bool
 
 - name: Fix the hub's agent list (edit its .env, recreate only the hub container)
   when:
     - dozzle_apply | default(false) | bool
     - not ansible_check_mode
     - _dozzle_result.missing | length > 0 or _dozzle_result.extra | length > 0
+    - not _dozzle_result.refused | bool
   delegate_to: "{{ _dz_hub }}"
   become: true
   block:
