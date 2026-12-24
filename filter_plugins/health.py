@@ -107,6 +107,9 @@ ITEM_RULES = {
     'hardware_resilience': {'mode': 'list', 'sep': '; '},
     # "pstore: dmesg-efi_pstore-1; archived: 1733750000; watchdog reset: boot <id>" -> one item per crash record
     'crash_records': {'mode': 'list', 'sep': '; '},
+    # CHECK 41 (filter_plugins/db_coverage.py): "postgres: newapp (no backup); redis-db: no backup config" -> one item
+    # per database / server
+    'db_backup_coverage': {'mode': 'list', 'sep': '; '},
 }
 
 _LABEL_RE = re.compile(r'^([^:()\[\]]+): (.+)$', re.S)

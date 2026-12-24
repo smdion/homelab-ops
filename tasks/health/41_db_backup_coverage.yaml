@@ -1,0 +1,74 @@
+---
+# CHECK 41 — Database backup coverage. Play 2 (each SSH host in health_check_groups, minus parked) of maintain_health.yaml,
+# which includes this file and sets the run order.
+# Checks: on docker_stacks / docker_run hosts, every live MariaDB / PostgreSQL database is backed up: it is in the
+#         db_names of a combined_db_configs file whose db_host is this host (backup_hosts.yaml with_databases dumps
+#         exactly those), and every running database container has such a file. Read-only: docker ps, then one
+#         database list per configured server (psql / mysql in the container). Report only.
+# Reads:  combined_db_configs (vars/configs/docker_stacks.yaml, a Play 2 vars_file) and the vars/configs/db_*.yaml files
+#         it names, app_definitions (their db_names), health_db_engine_images, health_db_coverage_exclude, _no_log
+# Sets:   _dbcov_cfg_<config>, _dbcov_ps, _dbcov_servers, _dbcov_lists; the db_backup_coverage row in
+#         host_health_issues (value check_error if the check itself fails); other hosts get no row
+#
+# Plan O11. A database an app creates on a shared server (a new app pointed at core's postgres, or an app that makes a
+# second database) is never dumped until its app_definitions entry names it, and nothing failed to show that. The fix
+# for a warning: add the database to the app's db_names (vars/definitions/app_definitions.yaml), or add a config to
+# combined_db_configs for a new server; or, for a deliberate one, health_db_coverage_exclude.
+# filter_plugins/db_coverage.py holds the logic (system databases and verify_backups temp copies are never items).
+
+# ── CHECK 41: Database backup coverage ──────────────────────────────────────
+- name: Check database backup coverage
+  when: inventory_hostname in (groups['docker_stacks'] | default([]) + groups['docker_run'] | default([]))
+  become: true  # the docker socket needs root on unRAID
+  block:
+    - name: Load the database backup configs
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/vars/configs/{{ item }}.yaml"
+        name: "_dbcov_cfg_{{ item }}"
+      loop: "{{ combined_db_configs }}"
+
+    - name: List running containers with their images
+      ansible.builtin.command: docker ps --format {% raw %}'{{.Names}}\t{{.Image}}'{% endraw %}
+      register: _dbcov_ps
+      changed_when: false
+      check_mode: false
+
+    - name: Work out the database servers on this host
+      ansible.builtin.set_fact:
+        _dbcov_servers: >-
+          {{ _dbcov_ps.stdout_lines
+             | db_coverage_servers(query('ansible.builtin.vars', *(combined_db_configs | map('regex_replace', '^', '_dbcov_cfg_'))),
+                                   combined_db_configs, inventory_hostname, health_db_engine_images) }}
+
+    - name: List the databases of each configured database server
+      ansible.builtin.shell: |
+        {% if item.engine == 'postgres' %}
+        docker exec {{ item.container }} psql -U {{ item.user }} -Atc "SELECT datname FROM pg_database WHERE NOT datistemplate"
+        {% else %}
+        docker exec -e MYSQL_PWD="$DB_PASSWORD" {{ item.container }} mysql -u {{ item.user }} -sN -e "SHOW DATABASES"
+        {% endif %}
+      environment:
+        DB_PASSWORD: >-
+          {{ (query('ansible.builtin.vars', '_dbcov_cfg_' ~ item.config) | first).db_password | default('')
+             if item.engine == 'mariadb' else '' }}
+      loop: "{{ _dbcov_servers | selectattr('config') | selectattr('running') | list }}"
+      loop_control:
+        label: "{{ item.container }}"
+      register: _dbcov_lists
+      changed_when: false
+      check_mode: false
+      no_log: "{{ _no_log }}"
+
+    - name: Record the db_backup_coverage result
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{ host_health_issues + [_dbcov_servers | db_coverage_row(
+               dict(_dbcov_lists.results | default([]) | map(attribute='item.container')
+                    | zip(_dbcov_lists.results | default([]) | map(attribute='stdout_lines'))),
+               health_db_coverage_exclude)] }}
+
+  rescue:
+    - name: Record database backup coverage check error
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{ host_health_issues + [{'check_name': 'db_backup_coverage', 'status': 'critical', 'value': 'check_error', 'detail': 'database backup coverage check task failed'}] }}
