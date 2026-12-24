@@ -17,7 +17,7 @@ maintenance, deployment, and provisioning — orchestrated via
 | **Verify** | Restores each database to a temp instance and validates config archives |
 | **Restore** | Safety-gated database and appdata restore with pre-restore snapshots |
 | **Rollback** | Revert Docker containers to previous image versions |
-| **Health** | 39 scheduled checks — disk, memory, CPU, Docker, SSL, ZFS, BTRFS, SMART, NTP, DNS, plus platform-specific |
+| **Health** | 40 scheduled checks — disk, memory, CPU, Docker, SSL, ZFS, BTRFS, SMART, NTP, DNS, plus platform-specific |
 | **Updates** | OS package and Docker container updates with version tracking |
 | **Maintenance** | Docker pruning, cache clearing, Semaphore cleanup, service restarts |
 | **Deploy** | Docker stacks from Git — `.env` templating, compose validation, dependency-ordered start |
@@ -109,6 +109,7 @@ for platforms you don't have are automatically skipped.
 | `semaphore_templates` | localhost | Live Semaphore templates vs the git registry: created outside IaC, missing, or drifted |
 | `inventory_coverage` | localhost | Each VM definition's `inventory_groups` / `unmanaged` vs the live inventory, plus inventory hosts with no definition |
 | `runner_dependencies` | localhost | Semaphore runner collections and Python packages vs the pins in `galaxy-requirements.yaml` / `requirements.txt` (Maintain — Ansible [Health] installs them) |
+| `inventory_equality` | localhost | The inventory generated from `hosts.yaml` vs the live inventory: groups, members, `ansible_host` / `ansible_connection` (the PR 8 gate) |
 | `pbs_backup_age` | localhost | Every guest a Proxmox backup job to PBS covers has a snapshot newer than its schedule allows (36 h daily, 7.5 d weekly), via the PVE API |
 | `host_reachable` | Aggregated | Detects hosts unreachable during SSH checks |
 <!-- END AUTO-GENERATED: readme-health-checks -->
