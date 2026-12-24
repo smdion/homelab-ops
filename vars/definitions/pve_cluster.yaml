@@ -1,0 +1,130 @@
+---
+# PVE cluster definitions (plan Phase 3 PR 16, owner decision D7): what the cluster and the standalone node hold
+# outside any guest or node. Loaded for every play through group_vars/all/20_pve_cluster.yaml (a symlink).
+#
+# REPORT ONLY. maintain_pve.yaml Play 10 (tasks/pve/pve_cluster_report.yaml, filter_plugins/pve_cluster.py) reads
+# the live cluster and lists every difference as drift: a "Proxmox / Cluster" maintenance warning (Needs Attention)
+# plus a Discord warning. Nothing writes this state yet; per D7 storage, backup jobs, options and metric servers get
+# an apply path later (pve_apply), access stays report-only.
+#
+# Per-node facts live with the node in hosts.yaml (pve_node: wol_mac, ups), not here. Private addresses are never
+# written here (D2): hosts are named by host key (host_ips, generated from hosts.yaml) and networks come from
+# network_definitions.yaml.
+#
+# Captured from the live cluster on 2026-12-24 (pvesh get, /etc/pve/*.cfg on homeone; sentinel over its own API).
+# Comparison rules: only the keys written here are compared (PVE adds digests, next-run and the like); content
+# lists compare as sets; property strings (prune-backups keep-all=1) compare as their key=value pairs.
+pve_cluster:
+  # /etc/pve/storage.cfg (cluster). Storage present live and missing here is drift.
+  storage:
+    local: {type: dir, path: /var/lib/vz, content: [images, iso, rootdir], shared: 0}
+    local-lvm: {type: lvmthin, vgname: pve, thinpool: data, content: [images, rootdir]}
+    replicated: {type: rbd, pool: replicated, krbd: 0, content: [images, rootdir]}
+    # PBS datastore `unraid` (PR 17 derives this from pbs_definitions). The fingerprint is not compared: it follows
+    # the PBS certificate.
+    pbs:
+      type: pbs
+      datastore: unraid
+      server: "{{ host_ips.backup }}"
+      username: root@pam
+      content: [backup]
+      prune-backups: {keep-all: 1}  # retention is the PBS prune job
+
+  # vzdump jobs (/etc/pve/jobs.cfg), one per pool, matched by pool (their ids are random). Each job is
+  # backup_job_defaults plus its own keys. A guest says `backup: {pbs: pool}` in hosts.yaml to be covered by its
+  # pool job; the test pool has none on purpose.
+  backup_job_defaults:
+    storage: pbs
+    mode: snapshot
+    compress: zstd
+    enabled: 1
+    notes-template: "{% raw %}{{guestname}}{% endraw %}"
+    prune-backups: {keep-all: 1}
+    notification-mode: "{{ proxmox_notify_mode }}"  # proxmox_notifications.yaml (O1)
+  backup_jobs:
+    - {pool: production, schedule: "01:00"}
+    - {pool: hosted, schedule: "03:00"}
+    - {pool: public_hosted, schedule: "05:00"}
+
+  # datacenter.cfg. crs and ha are enforced by maintain_pve_ha.yaml from ha_crs / ha_options
+  # (vars/configs/pve_platform.yaml): referenced here, not copied.
+  options:
+    keyboard: en-us
+    mac_prefix: "BC:24:11"
+    migration: {type: secure, network: "{{ network_definitions.ceph.subnet }}"}  # #8: a subnet since L8
+    crs: "{{ ha_crs }}"
+    ha: "{{ ha_options }}"
+
+  # Desired empty: anything live is drift.
+  metric_servers: []  # InfluxDB removed by hand 2026-12-09 (#1)
+  ha_rules: []        # HA resources are derived from hosts.yaml (ha_resources, maintain_pve_ha); no rules (#7)
+  replication: []     # (#5)
+  firewall:           # cluster level, all empty; the LXC firewall is per guest (lxc_firewall.fw.j2) (#9)
+    enable: 0
+    rules: []
+    groups: []
+    ipsets: []
+    aliases: []
+  sdn: {zones: [], vnets: []}  # (#10)
+
+  ceph:               # (#14) networks: network_definitions.ceph; fullness: maintain_health CHECK 17
+    pools:
+      replicated: {size: 3, min_size: 2}
+
+  # Access (#12), report by name only: no secrets, no password hashes. Users, groups, realms, custom roles, ACL
+  # lines and API tokens present live and missing here are drift.
+  access:
+    realms: {pam: pam, pve: pve, authentik: openid}  # authentik = the OIDC sign-in (the default realm)
+    users: [api@pam, homeassistant@pve, root@pam, smdion@authentik]
+    groups:
+      Admin: [smdion@authentik]
+      Full: [smdion@authentik]  # no ACL line grants this group anything (the Full role is unused too)
+      api-ro: [api@pam]
+    custom_roles: [Full]
+    acl:
+      - {path: /, type: group, ugid: Admin, roleid: PVEAdmin}
+      - {path: /, type: group, ugid: api-ro, roleid: PVEAuditor}
+      - {path: /, type: user, ugid: homeassistant@pve, roleid: PVEAuditor}
+      - {path: /, type: token, ugid: "api@pam!homepage", roleid: PVEAuditor}
+    # privsep 0 = the token holds every right of its user. root@pam!ansible (this repo, created by build_pve with
+    # --privsep 0) and root@pam!pdm-admin-pdm (made by PDM) are root-equivalent today: the report states it as a
+    # note (#88). A privilege-separated ansible token is plan S7 (optional).
+    tokens:
+      "api@pam!homepage": {privsep: 1}
+      "root@pam!ansible": {privsep: 0}
+      "root@pam!pdm-admin-pdm": {privsep: 0}
+
+  # Notifications. The Discord webhook targets and their route-* matchers are proxmox_notify_targets
+  # (vars/configs/proxmox_notifications.yaml, O1), reconciled in detail by maintain_pve Play 8; this report only
+  # checks they exist. Every other target and matcher must be listed here. The builtin mail-to-root target stays
+  # disabled, so the default matcher delivers nothing; the smtp target is unrouted (left from before O1).
+  notifications:
+    endpoints:
+      sendmail:
+        mail-to-root: {disable: 1}
+      smtp:
+        smdion: {}
+    matchers:
+      default-matcher: {target: [mail-to-root]}
+
+  # Standalone nodes (pve_definitions[...].standalone): their own storage.cfg and datacenter.cfg. Their vzdump
+  # jobs are not listed: each must match a guest that declares `backup: {pbs: {schedule, storage}}` in hosts.yaml
+  # (sentinel: bgw_syslog, CT 601, whose job details template 148 checks). Metric servers: none.
+  standalone:
+    sentinel:
+      storage:
+        local: {type: dir, path: /var/lib/vz, content: [backup, import, iso, vztmpl]}
+        local-lvm: {type: lvmthin, vgname: pve, thinpool: data, content: [images, rootdir]}
+        pbs:
+          type: pbs
+          datastore: unraid
+          server: "{{ host_definitions.backup.vm_hostname }}"  # sentinel names PBS by FQDN, the cluster by address
+          username: root@pam
+          content: [backup]
+          prune-backups: {keep-all: 1}
+      options:
+        keyboard: en-us
+        mac_prefix: "BC:24:11"
+
+# Apply switch. Report only in this PR: maintain_pve Play 10 fails if it is set (the apply path is a later PR).
+pve_apply: false

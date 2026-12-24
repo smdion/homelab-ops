@@ -33,6 +33,7 @@ Views (definitions_views):
   docker_test_vip_offsets the same hosts' vip.test_offset (last octet of the VIP on a test VM's subnet)
   ha_resources            hosts whose pve_guest / pve_hardware block has ha
   pve_pool_exclude_vmids  cluster guests (not on a standalone node) with backup.none and no VLAN tag
+  host_ips                every host's literal ip by host key (PR 16: pve_cluster.yaml names hosts, not addresses)
   stack_roles, all_definitions, host_roles (the last needs the two domain names)
 
 PR 5 rules: a host-only entry's proxy entries take its `ip` as upstream_ip unless they set their own (D2); a PVE
@@ -82,6 +83,7 @@ PVE_FIELDS = {
     'standalone': ('pve_node', 'standalone'), 'api_host': ('pve_node', 'api_host'),
     'api_user': ('pve_node', 'api_user'), 'api_token_id': ('pve_node', 'api_token_id'),
     'api_token_secret': ('pve_node', 'api_token_secret'), 'storage': ('pve_node', 'storage'),
+    'wol_mac': ('pve_node', 'wol_mac'), 'ups': ('pve_node', 'ups'),   # PR 16: reported by maintain_pve (pve_cluster)
 }
 VIP_FIELDS = {'vrrp_router_id': 'router_id', 'vrrp_instance': 'instance', 'vip': 'address'}
 
@@ -203,10 +205,15 @@ def definitions_views(v2, domain_local=None, domain_ext=None):
     all_defs = dict(vm)
     all_defs.update(host)
 
+    # D2: a host's literal ip by host key, for files that must name another host's address (pve_cluster.yaml: the
+    # PBS storage server, the NUT server). Templated ips (vault references, test slots) stay out: they can only be
+    # templated in their own plays.
+    host_ips = {k: e['ip'] for k, e in hosts.items() if isinstance(e.get('ip'), str) and '{' not in e['ip']}
+
     out = {
         'vm_definitions': vm, 'host_definitions': host, 'pve_definitions': pve, 'vip_definitions': vip,
         'docker_test_vip_offsets': test_offsets, 'ha_resources': ha, 'pve_pool_exclude_vmids': exclude,
-        'stack_roles': stack_roles, 'all_definitions': all_defs,
+        'stack_roles': stack_roles, 'all_definitions': all_defs, 'host_ips': host_ips,
     }
     if domain_local is not None and domain_ext is not None:
         entries = ([(k, v) for k, v in vm.items() if 'vm_vlan_tag' not in v and 'stacks' in v]
