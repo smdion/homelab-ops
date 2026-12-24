@@ -192,118 +192,18 @@
             - _is_db_verify | bool
             - not ansible_check_mode
 
-        # ===== PER-STACK CONFIG VERIFICATION (docker_stacks hosts) =====
-        - name: Find per-stack backup archives on controller
-          ansible.builtin.shell: ls -t {{ backup_base_dir }}/{{ item }}/backup_{{ item }}_*.tar.gz 2>/dev/null | head -1
-          loop: "{{ _target_stacks }}"
-          register: _stack_backup_files
-          delegate_to: localhost
-          become: false
-          changed_when: false
-          check_mode: false
+        # ===== PER-NAME CONFIG ARCHIVES: one per stack (docker_stacks hosts), one per AMP instance (amp hosts) =====
+        # One procedure for both families (tasks/restore/verify_archives.yaml); only the names and the glob differ.
+        - name: Verify per-stack config archives
+          ansible.builtin.include_tasks: tasks/restore/verify_archives.yaml
+          vars:
+            _verify_names: "{{ _target_stacks }}"
+            _verify_archive_glob: "{{ backup_base_dir }}/{{ item }}/backup_{{ item }}_*.tar.gz"
+            _verify_label: per-stack
           when:
             - inventory_hostname in groups["docker_stacks"] | default([])
             - not (_is_db_verify | bool)
 
-        - name: Build valid stack archive list
-          ansible.builtin.set_fact:
-            _valid_stack_archives: "{{ _stack_backup_files.results | default([]) | selectattr('stdout', 'ne', '') | list }}"
-          when:
-            - inventory_hostname in groups["docker_stacks"] | default([])
-            - not (_is_db_verify | bool)
-
-        - name: Assert at least one per-stack archive exists
-          ansible.builtin.assert:
-            that: _valid_stack_archives | length > 0
-            fail_msg: "No per-stack backup archives found for {{ inventory_hostname }} on controller"
-          when:
-            - inventory_hostname in groups["docker_stacks"] | default([])
-            - not (_is_db_verify | bool)
-
-        - name: Verify per-stack archive integrity
-          ansible.builtin.shell: |
-            {{ _gz_detect }}
-            $_gz -t "{{ item.stdout }}"
-          loop: "{{ _valid_stack_archives }}"
-          delegate_to: localhost
-          become: false
-          changed_when: false
-          check_mode: false
-          when:
-            - inventory_hostname in groups["docker_stacks"] | default([])
-            - not (_is_db_verify | bool)
-
-        - name: Create per-stack staging directories
-          ansible.builtin.file:
-            mode: "0755"
-            state: directory
-            path: "{{ backup_base_dir }}/tmp/verify_staging_{{ inventory_hostname }}_{{ item.item }}"
-          loop: "{{ _valid_stack_archives }}"
-          delegate_to: localhost
-          become: false
-          when:
-            - inventory_hostname in groups["docker_stacks"] | default([])
-            - not (_is_db_verify | bool)
-            - not ansible_check_mode
-
-        - name: Extract per-stack archives to staging
-          ansible.builtin.shell: |
-            {{ _gz_detect }}
-            tar -I "$_gz" -xf "{{ item.stdout }}" -C "{{ backup_base_dir }}/tmp/verify_staging_{{ inventory_hostname }}_{{ item.item }}"
-          loop: "{{ _valid_stack_archives }}"
-          register: _stack_tar_extract
-          delegate_to: localhost
-          become: false
-          # In a loop, the registered name is the current item result here (item is the ls result, rc 0)
-          failed_when: _stack_tar_extract.rc != 0 and 'Cannot hard link' not in (_stack_tar_extract.stderr | default(''))
-          when:
-            - inventory_hostname in groups["docker_stacks"] | default([])
-            - not (_is_db_verify | bool)
-            - not ansible_check_mode
-
-        - name: Count per-stack extracted files
-          ansible.builtin.shell: find "{{ backup_base_dir }}/tmp/verify_staging_{{ inventory_hostname }}_{{ item.item }}" -type f | wc -l
-          loop: "{{ _valid_stack_archives }}"
-          register: _stack_extracted_counts
-          delegate_to: localhost
-          become: false
-          changed_when: false
-          when:
-            - inventory_hostname in groups["docker_stacks"] | default([])
-            - not (_is_db_verify | bool)
-            - not ansible_check_mode
-
-        - name: Clean up per-stack staging directories
-          ansible.builtin.file:
-            path: "{{ backup_base_dir }}/tmp/verify_staging_{{ inventory_hostname }}_{{ item.item }}"
-            state: absent
-          loop: "{{ _valid_stack_archives }}"
-          delegate_to: localhost
-          become: false
-          when:
-            - inventory_hostname in groups["docker_stacks"] | default([])
-            - not (_is_db_verify | bool)
-
-        - name: Collect per-stack verification results
-          ansible.builtin.set_fact:
-            combined_results: >-
-              {{
-                combined_results + [{
-                  'db_name': _valid_stack_archives[_idx].item,
-                  'source_file': _valid_stack_archives[_idx].stdout | basename,
-                  'table_count': _stack_extracted_counts.results[_idx].stdout | default('0') | trim,
-                  'status': '{{ "failed" if (_stack_extracted_counts.results[_idx].stdout | default("0") | trim | int) == 0 else "success" }}'
-                }]
-              }}
-          loop: "{{ range(0, _valid_stack_archives | default([]) | length) | list }}"
-          loop_control:
-            loop_var: _idx
-          when:
-            - inventory_hostname in groups["docker_stacks"] | default([])
-            - not (_is_db_verify | bool)
-            - not ansible_check_mode
-
-        # ===== AMP PER-INSTANCE CONFIG VERIFICATION (amp hosts) =====
         - name: Discover AMP instances for verification
           become: true
           ansible.builtin.find:
@@ -325,122 +225,15 @@
             - inventory_hostname in groups["amp"] | default([])
             - not (_is_db_verify | bool)
 
-        - name: Find latest AMP instance archive on controller
-          ansible.builtin.shell: >
-            ls -t {{ backup_base_dir }}/{{ inventory_hostname }}/backup_amp_{{ item }}_*.tar.gz
-            2>/dev/null | head -1
-          loop: "{{ _amp_verify_instances | default([]) }}"
-          register: _amp_archive_files
-          delegate_to: localhost
-          become: false
-          changed_when: false
-          check_mode: false
+        - name: Verify AMP instance config archives
+          ansible.builtin.include_tasks: tasks/restore/verify_archives.yaml
+          vars:
+            _verify_names: "{{ _amp_verify_instances | default([]) }}"
+            _verify_archive_glob: "{{ backup_base_dir }}/{{ inventory_hostname }}/backup_amp_{{ item }}_*.tar.gz"
+            _verify_label: AMP instance
           when:
             - inventory_hostname in groups["amp"] | default([])
             - not (_is_db_verify | bool)
-
-        - name: Build valid AMP archive list
-          ansible.builtin.set_fact:
-            _valid_amp_archives: >-
-              {{ _amp_archive_files.results | default([]) | selectattr('stdout', 'ne', '') | list }}
-          when:
-            - inventory_hostname in groups["amp"] | default([])
-            - not (_is_db_verify | bool)
-
-        - name: Assert at least one AMP instance archive exists
-          ansible.builtin.assert:
-            that: _valid_amp_archives | length > 0
-            fail_msg: "No AMP instance backup archives found for {{ inventory_hostname }} on controller"
-          when:
-            - inventory_hostname in groups["amp"] | default([])
-            - not (_is_db_verify | bool)
-
-        - name: Verify AMP instance archive integrity
-          ansible.builtin.shell: |
-            {{ _gz_detect }}
-            $_gz -t "{{ item.stdout }}"
-          loop: "{{ _valid_amp_archives }}"
-          delegate_to: localhost
-          become: false
-          changed_when: false
-          check_mode: false
-          when:
-            - inventory_hostname in groups["amp"] | default([])
-            - not (_is_db_verify | bool)
-
-        - name: Create per-instance AMP staging directories
-          ansible.builtin.file:
-            mode: "0755"
-            state: directory
-            path: "{{ backup_base_dir }}/tmp/verify_staging_{{ inventory_hostname }}_{{ item.item }}"
-          loop: "{{ _valid_amp_archives }}"
-          delegate_to: localhost
-          become: false
-          when:
-            - inventory_hostname in groups["amp"] | default([])
-            - not (_is_db_verify | bool)
-            - not ansible_check_mode
-
-        - name: Extract AMP instance archives to staging
-          ansible.builtin.shell: |
-            {{ _gz_detect }}
-            tar -I "$_gz" -xf "{{ item.stdout }}" -C "{{ backup_base_dir }}/tmp/verify_staging_{{ inventory_hostname }}_{{ item.item }}"
-          loop: "{{ _valid_amp_archives }}"
-          register: _amp_tar_extract
-          delegate_to: localhost
-          become: false
-          # In a loop, the registered name is the current item result here (item is the ls result, rc 0)
-          failed_when: >-
-            _amp_tar_extract.rc != 0
-            and 'Cannot hard link' not in (_amp_tar_extract.stderr | default(''))
-          when:
-            - inventory_hostname in groups["amp"] | default([])
-            - not (_is_db_verify | bool)
-            - not ansible_check_mode
-
-        - name: Count per-instance AMP extracted files
-          ansible.builtin.shell: >
-            find "{{ backup_base_dir }}/tmp/verify_staging_{{ inventory_hostname }}_{{ item.item }}"
-            -type f | wc -l
-          loop: "{{ _valid_amp_archives }}"
-          register: _amp_extracted_counts
-          delegate_to: localhost
-          become: false
-          changed_when: false
-          when:
-            - inventory_hostname in groups["amp"] | default([])
-            - not (_is_db_verify | bool)
-            - not ansible_check_mode
-
-        - name: Clean up per-instance AMP staging directories
-          ansible.builtin.file:
-            path: "{{ backup_base_dir }}/tmp/verify_staging_{{ inventory_hostname }}_{{ item.item }}"
-            state: absent
-          loop: "{{ _valid_amp_archives }}"
-          delegate_to: localhost
-          become: false
-          when:
-            - inventory_hostname in groups["amp"] | default([])
-            - not (_is_db_verify | bool)
-
-        - name: Collect AMP instance verification results
-          ansible.builtin.set_fact:
-            combined_results: >-
-              {{
-                combined_results + [{
-                  'db_name': _valid_amp_archives[_idx].item,
-                  'source_file': _valid_amp_archives[_idx].stdout | basename,
-                  'table_count': _amp_extracted_counts.results[_idx].stdout | default('0') | trim,
-                  'status': '{{ "failed" if (_amp_extracted_counts.results[_idx].stdout | default("0") | trim | int) == 0 else "success" }}'
-                }]
-              }}
-          loop: "{{ range(0, _valid_amp_archives | default([]) | length) | list }}"
-          loop_control:
-            loop_var: _idx
-          when:
-            - inventory_hostname in groups["amp"] | default([])
-            - not (_is_db_verify | bool)
-            - not ansible_check_mode
 
         # ===== MONOLITHIC CONFIG VERIFICATION (non-docker_stacks hosts) =====
         # Glob by subtype: several configs share /backup/<host>/ (docker_run Appdata and unraid_os Config on unRAID)
@@ -588,8 +381,7 @@
           ansible.builtin.set_fact:
             _verify_paths: >-
               {{ ((_db_backup_files.results | default([]))
-                  + (_valid_stack_archives | default([]))
-                  + (_valid_amp_archives | default([])))
+                  + (_verify_archives | default([])))
                  | selectattr('stdout', 'defined') | map(attribute='stdout') | select | list
                  + ([_config_backup_file.stdout] if (_config_backup_file.stdout | default('')) | length > 0 else []) }}
           when: not ansible_check_mode
@@ -648,22 +440,13 @@
           ignore_errors: true  # noqa: ignore-errors failed_when does not apply to include_tasks; best-effort — test restore cleanup tracked separately
           when: _is_db_verify | bool
 
-        - name: Clean up per-stack staging directories on failure
+        - name: Clean up per-stack / per-instance staging directories on failure
           ansible.builtin.shell: rm -rf "{{ backup_base_dir }}/tmp/verify_staging_{{ inventory_hostname }}_"*
           delegate_to: localhost
           become: false
           failed_when: false  # best-effort — staging cleanup in rescue; primary error already captured
           when:
-            - inventory_hostname in groups["docker_stacks"] | default([])
-            - not (_is_db_verify | bool)
-
-        - name: Clean up per-instance AMP staging directories on failure
-          ansible.builtin.shell: rm -rf "{{ backup_base_dir }}/tmp/verify_staging_{{ inventory_hostname }}_"*
-          delegate_to: localhost
-          become: false
-          failed_when: false  # best-effort — staging cleanup in rescue; primary error already captured
-          when:
-            - inventory_hostname in groups["amp"] | default([])
+            - inventory_hostname in (groups["docker_stacks"] | default([])) + (groups["amp"] | default([]))
             - not (_is_db_verify | bool)
 
         - name: Clean up staging directory on failure
