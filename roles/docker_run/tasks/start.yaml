@@ -1,0 +1,43 @@
+---
+# docker_run runtime, action "start": the dockerman-specific part of tasks/docker/docker_start.yaml (plan PR 13, a
+# pure move). Starts the containers the stop action enumerated (_docker_containers): through unRAID's DockerClient
+# on unraid hosts (mode 4a), with docker start elsewhere (mode 4b). Retries 3x, 15 s apart.
+# Called only by tasks/docker/docker_start.yaml.
+# Reads:     _docker_containers (from the stop action), _docker_ignore_errors (default false)
+# Registers: _docker_start_containers
+
+# --- Mode 4a: unRAID Docker API start (per-container via DockerClient) ---
+- name: Start Docker containers on unRAID via Docker API
+  become: true
+  ansible.builtin.shell: |
+    /usr/bin/php -q -r '
+    require_once "/usr/local/emhttp/plugins/dynamix.docker.manager/include/DockerClient.php";
+    $c = new DockerClient();
+    foreach (array_slice($argv, 1) as $name) {
+      $c->startContainer($name);
+    }
+    ' {{ _docker_containers.stdout_lines | join(' ') }}
+  when:
+    - inventory_hostname in groups["unraid"] | default([])
+    - _docker_containers is defined
+    - _docker_containers.stdout_lines | default([]) | length > 0
+  register: _docker_start_containers  # noqa: var-naming[no-role-prefix] interface output, read by backup_hosts.yaml
+  retries: 3
+  delay: 15
+  until: _docker_start_containers is not failed
+  ignore_errors: "{{ _docker_ignore_errors | default(false) }}"
+
+# --- Mode 4b: per-container start (non-unRAID docker_run hosts) ---
+- name: Start Docker containers (non-unRAID)
+  become: true
+  ansible.builtin.command:
+    argv: "{{ ['docker', 'start'] + _docker_containers.stdout_lines }}"
+  when:
+    - inventory_hostname not in groups["unraid"] | default([])
+    - _docker_containers is defined
+    - _docker_containers.stdout_lines | default([]) | length > 0
+  register: _docker_start_containers  # noqa: var-naming[no-role-prefix] interface output, read by backup_hosts.yaml
+  retries: 3
+  delay: 15
+  until: _docker_start_containers is not failed
+  ignore_errors: "{{ _docker_ignore_errors | default(false) }}"

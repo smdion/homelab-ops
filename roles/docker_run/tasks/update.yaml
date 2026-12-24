@@ -1,0 +1,38 @@
+---
+# docker_run runtime, action "update": enumerates the running containers (minus update_exclude_containers) and runs
+# files/update_unraid.sh on them (plan PR 13, moved unchanged from update_systems.yaml; the script is plan B5's: pull
+# each image once, update through unRAID update_container, hold what update_delay_days keeps back by putting the tag
+# back on the running image, LR-S13, then print the JSON results).
+# Called by update_systems.yaml on docker_run hosts, after it deployed /tmp/update_unraid.sh.
+# Sets: docker_update_results (when the script ran)
+
+- name: Enumerate unRAID containers
+  become: true
+  ansible.builtin.shell: >
+    docker ps --format {% raw %}'{{.Names}}'{% endraw %}
+    {% if update_exclude_containers | default([]) | length > 0 %}| grep -viE '({{ update_exclude_containers | join("|") }})'{% endif %}
+  register: _unraid_containers_raw  # noqa: var-naming[no-role-prefix] pure move (plan PR 13), name kept
+  changed_when: false
+  check_mode: false
+  failed_when: false  # pre-flight probe — Docker may not be running or no containers exist
+
+- name: Set target unRAID containers
+  ansible.builtin.set_fact:  # noqa: var-naming[no-role-prefix] pure move (plan PR 13), name kept
+    _docker_target_containers: "{{ _unraid_containers_raw.stdout_lines | default([]) }}"
+
+- name: Pull, update, and compare unRAID containers
+  become: true
+  ansible.builtin.command:
+    argv: >-
+      {{ ['/bin/bash', '/tmp/update_unraid.sh', update_delay_days | default(0) | int | string]
+         + _docker_target_containers }}
+  register: _unraid_update_raw  # noqa: var-naming[no-role-prefix] pure move (plan PR 13), name kept
+  changed_when: true
+  when:
+    - _docker_target_containers | default([]) | length > 0
+    - not ansible_check_mode
+
+- name: Set unRAID update results
+  ansible.builtin.set_fact:  # noqa: var-naming[no-role-prefix] interface output, read by update_systems.yaml
+    docker_update_results: "{{ _unraid_update_raw.stdout | from_json }}"
+  when: _unraid_update_raw is not skipped
