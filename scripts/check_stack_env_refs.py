@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Every ${VAR} a generated stack's compose uses must be defined in that stack's generated .env.
 
-templates/env.j2 writes a stack's .env from: the stack's globals (MEM_LIMIT, TZ, ...), each member container's
-<PREFIX>_IMAGE / <PREFIX>_TAG, every member's `env:` keys, and the stack's `env_extra` lines. templates/compose.j2
+roles/docker_stacks/templates/env.j2 writes a stack's .env from: the stack's globals (MEM_LIMIT, TZ, ...), each member
+container's <PREFIX>_IMAGE / <PREFIX>_TAG, every member's `env:` keys, and the stack's `env_extra` lines. compose.j2
 and the stack's docker-compose.override.j2 / docker-compose.test.j2 then reference them as ${VAR}. A ${VAR} that no
 source defines is silently blank at run time: compose only warns ("The "EMAIL" variable is not set. Defaulting to a
 blank string."), which is how SWAG ran with an empty Let's Encrypt EMAIL until 2026-12-11.
@@ -18,7 +18,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFS = ROOT / "vars" / "definitions"
-# templates/env.j2 _global_map: stack globals name -> the .env variable it writes.
+# roles/docker_stacks/templates/env.j2 _global_map: stack globals name -> the .env variable it writes.
 GLOBALS = {"mem_limit": "MEM_LIMIT", "restart": "RESTART", "tz": "TZ", "puid": "PUID", "pgid": "PGID",
            "umask": "UMASK", "appsdir": "APPSDIR"}
 DEFAULT_GLOBALS = list(GLOBALS)

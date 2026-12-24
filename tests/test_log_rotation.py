@@ -45,7 +45,7 @@ def _compose_stack(stack, with_default=True):
                      docker_umask='022', docker_appsdir='/opt', _test_mode=False, **PLACEHOLDERS)
     if with_default:
         variables['docker_logging_default'] = DEFAULT
-    text = (ROOT / 'templates' / 'compose.j2').read_text()
+    text = (ROOT / 'roles' / 'docker_stacks' / 'templates' / 'compose.j2').read_text()
     return yaml.safe_load(Templar(loader=DataLoader(), variables=variables).template(trust_as_template(text)))
 
 

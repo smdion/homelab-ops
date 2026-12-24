@@ -7,7 +7,7 @@ to_nice_json (the copy task's content), and compares the bytes with the script's
 takes its own clock), so it is pinned to the same value before comparing.
 
 No MariaDB in CI and nothing live is touched: the DB read is a stub. The container's compose block and .env are
-rendered with the repo's templates/compose.j2 and templates/env.j2.
+rendered with the repo's compose.j2 and env.j2 (roles/docker_stacks/templates/).
 """
 
 import datetime
@@ -225,7 +225,7 @@ def _template(name, containers):
                      inventory_hostname='apps', docker_mem_limit='1g', docker_restart='unless-stopped',
                      docker_tz='UTC', docker_puid=1000, docker_pgid=1000, docker_umask='022',
                      docker_appsdir='/opt')
-    return render((ROOT / 'templates' / name).read_text(), variables)
+    return render((ROOT / 'roles' / 'docker_stacks' / 'templates' / name).read_text(), variables)
 
 
 FEEDS = {k: CONTAINERS[k] for k in ('attention-feed', 'attention-feed-writer')}

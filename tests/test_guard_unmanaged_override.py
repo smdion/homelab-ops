@@ -1,10 +1,12 @@
-"""tasks/docker/guard_unmanaged_override.yaml (plan E-PR1, audit #82), run for real with ansible-playbook against a
+"""roles/docker_stacks/tasks/guard_unmanaged_override.yaml (plan E-PR1, audit #82), run for real with ansible-playbook against a
 fake stack dir (the harness of test_backup_restore_tasks.py: localhost, no real host or vault).
 
 docker compose reads <stack dir>/docker-compose.override.yaml by default, so an override the repo does not render is
 applied silently. The guard fails the deploy on one, moves it aside with -e remove_unmanaged_override=yes (or on a
 restore), and never touches a managed override or anything in a stage-only run.
 """
+from pathlib import Path
+
 import pytest
 
 from test_backup_restore_tasks import Env, PLAYBOOK_BIN  # noqa: F401  (PLAYBOOK_BIN drives the skip marker there)
@@ -12,6 +14,7 @@ from test_backup_restore_tasks import Env, PLAYBOOK_BIN  # noqa: F401  (PLAYBOOK
 pytestmark = pytest.mark.skipif(not PLAYBOOK_BIN, reason='ansible-playbook not installed')
 
 OVERRIDE = 'docker-compose.override.yaml'
+GUARD = Path(__file__).resolve().parents[1] / 'roles' / 'docker_stacks' / 'tasks' / 'guard_unmanaged_override.yaml'
 
 
 @pytest.fixture
@@ -30,10 +33,11 @@ def stack_dir(tmp_path, with_override):
 
 def guard(env, d, staged=False, stage_only=False, **include_vars):
     tasks = [
-        {'name': 'guard', 'ansible.builtin.include_tasks': 'tasks/docker/guard_unmanaged_override.yaml',
-         'vars': dict({'_stack_dir': str(d), '_current_stack': 'vpn', '_override_staged': staged,
-                       '_stage_only': stage_only}, **include_vars)},
-        {'name': 'show', 'ansible.builtin.debug': {'msg': 'UNMANAGED={{ _unmanaged_override }}'}},
+        {'name': 'guard', 'ansible.builtin.include_tasks': str(GUARD),
+         'vars': dict({'_docker_stacks_dir': str(d), '_current_stack': 'vpn',
+                       '_docker_stacks_override_staged': staged, 'docker_stacks_stage_only': stage_only},
+                      **include_vars)},
+        {'name': 'show', 'ansible.builtin.debug': {'msg': 'UNMANAGED={{ _docker_stacks_unmanaged }}'}},
     ]
     extra = {}
     if 'remove_unmanaged_override' in include_vars:

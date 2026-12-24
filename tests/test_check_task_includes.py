@@ -33,5 +33,18 @@ def test_role_task_files_are_recognised():
     assert cti.ROLE_TASKS.match(FLAT_FILE) is None
 
 
+def test_role_includes_bare_own_file_or_full_shared_path(tmp_path):
+    (tmp_path / 'roles' / 'r' / T).mkdir(parents=True)
+    (tmp_path / 'roles' / 'r' / T / 'one.yaml').write_text('---\n')
+    (tmp_path / T / 'common').mkdir(parents=True)
+    (tmp_path / FLAT_FILE).write_text('---\n')
+    assert cti.role_include_ok(tmp_path, 'r', 'one.yaml')                    # this role's own file, bare
+    assert cti.role_include_ok(tmp_path, 'r', FLAT_FILE)                     # a shared file, full path (plan PR 10)
+    assert not cti.role_include_ok(tmp_path, 'r', 'missing.yaml')
+    assert not cti.role_include_ok(tmp_path, 'r', '/'.join((T, 'one.yaml')))  # own file by a path: not how it resolves
+    assert not cti.role_include_ok(tmp_path, 'r', '/'.join((T, 'common', 'missing.yaml')))
+    assert not cti.role_include_ok(tmp_path, 'r', '/'.join(('common', 'x.yaml')))
+
+
 def test_the_repo_passes(capsys):
     assert cti.main() == 0, capsys.readouterr().out
