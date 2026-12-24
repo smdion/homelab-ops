@@ -261,16 +261,28 @@ def cmd_task_run(args, config):
         payload["arguments"] = args.extra_args
     if args.message:
         payload["message"] = args.message
+    # Semaphore 2.10+ reads the Ansible run options from "params" only. Top-level dry_run/diff/debug/limit are
+    # silently ignored: until 2026-12-24 every "--dry-run" here ran for real, and "--limit" looked "dropped".
+    params = {}
     if args.debug:
-        payload["debug"] = True
+        params["debug"] = True
     if args.dry_run:
-        payload["dry_run"] = True
+        params["dry_run"] = True
     if args.diff:
-        payload["diff"] = True
+        params["diff"] = True
     if args.limit:
-        payload["limit"] = args.limit
+        params["limit"] = [p.strip() for p in args.limit.split(",") if p.strip()]
+    if params:
+        payload["params"] = params
 
     task = api_post(base, config, payload, timeout=LONG_TIMEOUT)
+
+    # Fail safe: a check-mode request the server did not take as check mode is stopped at once, never left to run.
+    if args.dry_run and not (task.get("params") or {}).get("dry_run"):
+        api_post(f"{base}/{task['id']}/stop", config)
+        print(f"Error: task {task['id']} was created without check mode (params={task.get('params')!r}); "
+              "stop requested. Nothing else was sent.", file=sys.stderr)
+        sys.exit(3)
 
     if not (args.wait or args.tail):
         output(task, args)
@@ -808,9 +820,9 @@ def build_parser():
     task_run.add_argument("--message", help="Task message")
     task_run.add_argument("--debug", action="store_true", help="Debug mode")
     task_run.add_argument("--dry-run", dest="dry_run", action="store_true",
-                          help="Check mode")
+                          help="Check mode (sent as params.dry_run; the task is stopped if the server drops it)")
     task_run.add_argument("--diff", action="store_true", help="Diff mode")
-    task_run.add_argument("--limit", help="Limit pattern")
+    task_run.add_argument("--limit", help="Limit pattern, comma-separated hosts or groups (sent as params.limit)")
     task_run.add_argument("--wait", action="store_true",
                           help="Wait for completion")
     task_run.add_argument("--tail", action="store_true",
