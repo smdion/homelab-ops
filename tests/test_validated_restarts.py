@@ -1,8 +1,8 @@
 """Validated restarts (plan B4, LR-S9 / LR-S10).
 
-1. files/keepalived_config_test.sh, the validate: wrapper: keepalived -t exits 5 for warnings too, so exit 5 passes
-   only for the two known harmless warnings in today's configs; anything else fails.
-2. The real tasks (tasks/pve/keepalived.yaml, tasks/host/ssh_hardening.yaml), run with ansible-playbook on
+1. roles/vip/files/keepalived_config_test.sh, the validate: wrapper: keepalived -t exits 5 for warnings too, so exit
+   5 passes only for the two known harmless warnings in today's configs; anything else fails.
+2. The real tasks (roles/vip/tasks/pve.yaml, tasks/host/ssh_hardening.yaml), run with ansible-playbook on
    localhost with stub validators and a stub systemctl/ping: a failing validator leaves the live file unchanged and
    restarts nothing; a passing one replaces the file and restarts once, then waits for the VIP.
 """
@@ -15,7 +15,8 @@ import yaml
 
 from test_backup_restore_tasks import Env, PLAYBOOK_BIN, ROOT  # noqa: F401  (PLAYBOOK_BIN drives the skip marker)
 
-WRAPPER = ROOT / 'files' / 'keepalived_config_test.sh'
+ROLE = ROOT / 'roles' / 'vip'
+WRAPPER = ROLE / 'files' / 'keepalived_config_test.sh'
 TRUNC = '(/etc/keepalived/keepalived.conf: Line 23) Truncating auth_pass to 8 characters'
 PREEMPT = '(DOCKER_CORE) Warning - preempt delay will not work with initial state MASTER - clearing'
 
@@ -91,8 +92,10 @@ def run_keepalived(e, tmp_path, validator_rc):
     conf = tmp_path / 'live-keepalived.conf'
     conf.write_text('# the old live config\n')
     validator = stub(tmp_path / 'validator', 'exit %d\n' % validator_rc)
-    tasks = file_tasks('tasks/pve/keepalived.yaml', 'Template keepalived config',
+    tasks = file_tasks('roles/vip/tasks/pve.yaml', 'Template keepalived config',
                        'Restart keepalived (one node at a time) and wait for the VIP')
+    # Outside the role, a bare src would not resolve to the role's templates/: point it there.
+    tasks[0]['ansible.builtin.template']['src'] = str(ROLE / 'templates' / 'keepalived.conf.j2')
     rc, out = e.run(tasks, play_vars=dict(KEEPALIVED_VARS, keepalived_conf_path=str(conf),
                                           keepalived_config_test_bin=str(validator)))
     return rc, out, conf

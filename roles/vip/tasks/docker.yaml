@@ -1,0 +1,57 @@
+---
+# vip role, Docker flavor: keepalived for a Docker role VM VIP (core, apps, dev), rendered from
+# roles/vip/templates/keepalived-docker.conf.j2 (vip_definitions + docker_test_vip_offsets, PR 6 derived_definitions).
+#
+# Validated restart (plan B4, LR-S10): keepalived -t checks the render before it replaces the live config, through the
+# same wrapper as the PVE nodes (roles/vip/files/keepalived_config_test.sh, which passes only the known harmless
+# warnings). A changed config restarts keepalived one host at a time, then the VIP check retries for up to 30 s.
+#
+# Reads:  host_roles, vip_definitions, docker_test_vip_offsets, docker_vrrp_interface, docker_vip_cidr (template),
+#         keepalived_config_test_bin, keepalived_conf_path (roles/vip/defaults/main.yaml)
+# Sets:   _keepalived_config (the template result), _vip_summary (verify_docker.yaml, after a restart)
+#
+# Reached through include_role vip with vip_flavor: docker (tasks/vm/bootstrap_vm.yaml). The caller gates it on the
+# host having a VIP role.
+
+- name: Install keepalived
+  ansible.builtin.apt:
+    name: keepalived
+    state: present
+
+- name: Install the keepalived config test
+  ansible.builtin.copy:
+    src: keepalived_config_test.sh
+    dest: "{{ keepalived_config_test_bin }}"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Template keepalived config
+  ansible.builtin.template:
+    src: keepalived-docker.conf.j2
+    dest: "{{ keepalived_conf_path }}"
+    owner: root
+    group: root
+    mode: "0640"
+    validate: "{{ keepalived_config_test_bin }} %s"
+  register: _keepalived_config
+
+- name: Enable and start keepalived
+  ansible.builtin.service:
+    name: keepalived
+    state: started
+    enabled: true
+
+- name: Restart keepalived if config changed (one host at a time)
+  ansible.builtin.service:
+    name: keepalived
+    state: restarted
+  throttle: 1
+  when: _keepalived_config.changed | default(false)  # noqa: no-handler must run right away, before the next task; a handler would defer it
+
+# VRRP needs a moment after a restart: the shared VIP check retries for up to 30 s here (only here).
+- name: Check the VIP after the keepalived restart
+  ansible.builtin.include_tasks: verify_docker.yaml
+  vars:
+    _vip_check_retries: 15
+  when: _keepalived_config.changed | default(false)  # noqa: no-handler checks right after the restart above

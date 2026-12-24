@@ -1,6 +1,6 @@
 #!/bin/sh
 # keepalived config test for Ansible validate: (plan B4, LR-S10). Installed as /usr/local/sbin/keepalived-config-test
-# by tasks/pve/keepalived.yaml and tasks/vm/bootstrap_vm.yaml, and used as
+# by the vip role (roles/vip/tasks/pve.yaml and roles/vip/tasks/docker.yaml), and used as
 #   validate: /usr/local/sbin/keepalived-config-test %s
 # so a broken rendered keepalived.conf never replaces the live one and keepalived is never restarted onto it.
 #
