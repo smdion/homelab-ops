@@ -258,6 +258,9 @@ def test_compose_block():
 def test_env_file():
     env = _template('env.j2', FEEDS)
     lines = dict(line.split('=', 1) for line in env.splitlines() if '=' in line and not line.startswith('#'))
+    # env.j2 quotes every value (plan B6); these are single-quoted literals, which compose reads without the quotes
+    assert all(v.startswith("'") and v.endswith("'") for v in lines.values())
+    lines = {k: v[1:-1] for k, v in lines.items()}
     assert lines['ATTENTION_FEED_WRITER_IMAGE'] == 'python'
     for key in ('host', 'port', 'user', 'password', 'name'):
         assert lines['ATTENTION_DB_' + key.upper()] == str(SECRETS['vault_logging_db_' + key])
