@@ -217,21 +217,13 @@
             - inventory_hostname in groups["docker_stacks"] | default([]) or
               inventory_hostname in groups["docker_run"] | default([])
 
-        - name: Assert unRAID update_container script exists
-          ansible.builtin.stat:
-            path: /usr/local/emhttp/plugins/dynamix.docker.manager/scripts/update_container
-          register: _unraid_update_script
+        - name: Check the docker_run runtime can update containers (docker_run role)
+          ansible.builtin.include_role:
+            name: docker_run
+            tasks_from: update_preflight
           when:
             - _version_scope == 'docker'
             - inventory_hostname in groups["docker_run"] | default([])
-
-        - name: Fail if update_container script missing
-          ansible.builtin.fail:
-            msg: "unRAID update_container script not found — install the Dynamix Docker Manager plugin"
-          when:
-            - _version_scope == 'docker'
-            - inventory_hostname in groups["docker_run"] | default([])
-            - not (_unraid_update_script.stat.exists | default(false))
 
         - name: Assert unRAID plugin command exists
           ansible.builtin.stat:
@@ -787,50 +779,14 @@
             - inventory_hostname in (stack_assignments | default({}))
             - not ansible_check_mode
 
-        # --- Docker Run (unRAID) update ---
-        - name: Enumerate unRAID containers
-          become: true
-          ansible.builtin.shell: >
-            docker ps --format {% raw %}'{{.Names}}'{% endraw %}
-            {% if update_exclude_containers | default([]) | length > 0 %}| grep -viE '({{ update_exclude_containers | join("|") }})'{% endif %}
-          register: _unraid_containers_raw
-          changed_when: false
-          check_mode: false
-          failed_when: false  # pre-flight probe — Docker may not be running or no containers exist
+        # --- Docker Run (unRAID) update: the docker_run runtime's "update" action (plan PR 13) ---
+        - name: Update the docker_run containers (docker_run role)
+          ansible.builtin.include_role:
+            name: docker_run
+            tasks_from: update
           when:
             - _version_scope == 'docker'
             - inventory_hostname in groups["docker_run"] | default([])
-
-        - name: Set target unRAID containers
-          ansible.builtin.set_fact:
-            _docker_target_containers: "{{ _unraid_containers_raw.stdout_lines | default([]) }}"
-          when:
-            - _version_scope == 'docker'
-            - inventory_hostname in groups["docker_run"] | default([])
-
-        # files/update_unraid.sh (plan B5): pull each image once, update through unRAID update_container, hold what
-        # update_delay_days keeps back (tag put back on the running image, LR-S13), print the JSON results.
-        - name: Pull, update, and compare unRAID containers
-          become: true
-          ansible.builtin.command:
-            argv: >-
-              {{ ['/bin/bash', '/tmp/update_unraid.sh', update_delay_days | default(0) | int | string]
-                 + _docker_target_containers }}
-          register: _unraid_update_raw
-          changed_when: true
-          when:
-            - _version_scope == 'docker'
-            - inventory_hostname in groups["docker_run"] | default([])
-            - _docker_target_containers | default([]) | length > 0
-            - not ansible_check_mode
-
-        - name: Set unRAID update results
-          ansible.builtin.set_fact:
-            docker_update_results: "{{ _unraid_update_raw.stdout | from_json }}"
-          when:
-            - _version_scope == 'docker'
-            - inventory_hostname in groups["docker_run"] | default([])
-            - _unraid_update_raw is not skipped
 
         # --- unRAID Plugin update ---
         - name: Enumerate installed unRAID plugins

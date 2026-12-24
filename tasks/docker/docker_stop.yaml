@@ -5,6 +5,8 @@
 #   3. All stacks (docker_stacks hosts)
 #   4a. unRAID Docker API stop (docker_run + unraid hosts — DockerClient PHP)
 #   4b. Per-container stop (docker_run non-unraid hosts)
+# Modes 4a/4b are the docker_run runtime: they live in roles/docker_run (action "stop", plan PR 13). This file is
+# the runtime-neutral "stop" of the host_containers interface (see roles/docker_run/meta/argument_specs.yml).
 # Caller gates with `when:` for check_mode, etc.
 #
 # Optional:
@@ -55,46 +57,12 @@
     - inventory_hostname in groups["docker_stacks"] | default([])
     - inventory_hostname in (stack_assignments | default({}))
 
-# --- Mode 4a/4b shared: enumerate running containers (all docker_run hosts) ---
-- name: Get running Docker containers
-  become: true
-  ansible.builtin.shell: |
-    docker ps --format {% raw %}'{{.Names}}'{% endraw %}{% if _docker_exclude_containers | default([]) | length > 0 %} | grep -viE '({{ _docker_exclude_containers | join("|") }})'{% endif %}
-  register: _docker_containers
+# --- Modes 4a/4b: the docker_run runtime (enumerate, then stop through dockerman or docker stop) ---
+- name: Stop the docker_run containers (docker_run role)
+  ansible.builtin.include_role:
+    name: docker_run
+    tasks_from: stop
   when:
     - _docker_selective_containers is not defined
     - _docker_selective_stacks is not defined
     - inventory_hostname in groups["docker_run"] | default([])
-  failed_when: false  # best-effort — cleanup/recovery; primary op tracked separately
-  changed_when: false
-  check_mode: false
-
-# --- Mode 4a: unRAID Docker API stop (per-container via DockerClient) ---
-- name: Stop Docker containers on unRAID via Docker API
-  become: true
-  ansible.builtin.shell: |
-    /usr/bin/php -q -r '
-    require_once "/usr/local/emhttp/plugins/dynamix.docker.manager/include/DockerClient.php";
-    $c = new DockerClient();
-    foreach (array_slice($argv, 1) as $name) {
-      $c->stopContainer($name);
-    }
-    ' {{ _docker_containers.stdout_lines | join(' ') }}
-  when:
-    - _docker_selective_containers is not defined
-    - _docker_selective_stacks is not defined
-    - inventory_hostname in groups["docker_run"] | default([])
-    - inventory_hostname in groups["unraid"] | default([])
-    - _docker_containers.stdout_lines | default([]) | length > 0
-
-# --- Mode 4b: per-container stop (non-unRAID docker_run hosts) ---
-- name: Stop Docker containers (non-unRAID)
-  become: true
-  ansible.builtin.command:
-    argv: "{{ ['docker', 'stop'] + _docker_containers.stdout_lines }}"
-  when:
-    - _docker_selective_containers is not defined
-    - _docker_selective_stacks is not defined
-    - inventory_hostname in groups["docker_run"] | default([])
-    - inventory_hostname not in groups["unraid"] | default([])
-    - _docker_containers.stdout_lines | default([]) | length > 0

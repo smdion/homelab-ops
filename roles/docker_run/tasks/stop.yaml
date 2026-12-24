@@ -1,0 +1,39 @@
+---
+# docker_run runtime, action "stop": the dockerman-specific part of tasks/docker/docker_stop.yaml (plan PR 13, a pure
+# move). Enumerates the running containers (minus _docker_exclude_containers) and stops them: through unRAID's
+# DockerClient on unraid hosts (mode 4a), with docker stop elsewhere (mode 4b).
+# Called only by tasks/docker/docker_stop.yaml, which keeps the runtime-neutral modes (selective, compose stacks).
+# Registers: _docker_containers (read by the start action)
+
+- name: Get running Docker containers
+  become: true
+  ansible.builtin.shell: |
+    docker ps --format {% raw %}'{{.Names}}'{% endraw %}{% if _docker_exclude_containers | default([]) | length > 0 %} | grep -viE '({{ _docker_exclude_containers | join("|") }})'{% endif %}
+  register: _docker_containers  # noqa: var-naming[no-role-prefix] interface output, read by start and docker_start.yaml
+  failed_when: false  # best-effort — cleanup/recovery; primary op tracked separately
+  changed_when: false
+  check_mode: false
+
+# --- Mode 4a: unRAID Docker API stop (per-container via DockerClient) ---
+- name: Stop Docker containers on unRAID via Docker API
+  become: true
+  ansible.builtin.shell: |
+    /usr/bin/php -q -r '
+    require_once "/usr/local/emhttp/plugins/dynamix.docker.manager/include/DockerClient.php";
+    $c = new DockerClient();
+    foreach (array_slice($argv, 1) as $name) {
+      $c->stopContainer($name);
+    }
+    ' {{ _docker_containers.stdout_lines | join(' ') }}
+  when:
+    - inventory_hostname in groups["unraid"] | default([])
+    - _docker_containers.stdout_lines | default([]) | length > 0
+
+# --- Mode 4b: per-container stop (non-unRAID docker_run hosts) ---
+- name: Stop Docker containers (non-unRAID)
+  become: true
+  ansible.builtin.command:
+    argv: "{{ ['docker', 'stop'] + _docker_containers.stdout_lines }}"
+  when:
+    - inventory_hostname not in groups["unraid"] | default([])
+    - _docker_containers.stdout_lines | default([]) | length > 0

@@ -1,0 +1,47 @@
+---
+# docker_run: the container runtime of hosts in the docker_run group (unRAID dockerman today). Plan PR 13.
+#
+# The runtime-neutral host_containers interface is the set of actions every container runtime implements; callers
+# never branch on the runtime themselves:
+#   stop             tasks/docker/docker_stop.yaml   (backup, restore, rollback)
+#   start            tasks/docker/docker_start.yaml  (backup, restore, rollback)
+#   update_preflight update_systems.yaml             (Update — Docker Run [Containers])
+#   update           update_systems.yaml
+# docker_stop.yaml / docker_start.yaml keep the modes every runtime shares (selective containers, compose stacks) and
+# hand the docker_run modes to this role. When unRAID 8 ships native compose, a host moves from the docker_run group
+# to docker_stacks and these entry points stop being called for it; the callers do not change (plan §A.2 (e)).
+argument_specs:
+  stop:
+    short_description: Stop every running container except the excluded ones
+    options:
+      _docker_exclude_containers:
+        type: list
+        elements: str
+        required: false
+        description: Container names kept running (a case-insensitive regex alternation), e.g. backup_exclude_containers.
+  start:
+    short_description: Start the containers the stop action stopped
+    options:
+      _docker_containers:
+        type: dict
+        required: false
+        description: The stop action's registered container list.
+      _docker_ignore_errors:
+        type: bool
+        required: false
+        description: Treat start failures as best-effort (rescue and always blocks). Unset means false.
+  update_preflight:
+    short_description: Assert the runtime can update containers (dockerman update_container)
+    options: {}
+  update:
+    short_description: Update the running containers through files/update_unraid.sh
+    options:
+      update_exclude_containers:
+        type: list
+        elements: str
+        required: false
+        description: Container names never updated (a case-insensitive regex alternation).
+      update_delay_days:
+        type: int
+        required: false
+        description: Hold images pushed fewer than this many days ago. Unset means 0.
