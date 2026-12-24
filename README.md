@@ -58,10 +58,10 @@ Once that works, add more platforms by creating `vars/configs/` files and invent
 
 | Component | Required? | Purpose |
 |---|---|---|
-| **ansible-core** 2.20 (>= 2.19 required) | Yes | Automation engine. Production (Semaphore v2.20.24) and CI run 2.20.11; the playbooks rely on 2.19+ templating |
+| **ansible-core** 2.20 (>= 2.19 required) | Yes | Automation engine. Production (Semaphore v2.20.26) and CI run 2.20.12; the playbooks rely on 2.19+ templating |
 | **Python** >= 3.12 | Yes | Controller (PyMySQL, proxmoxer, jmespath). Production and CI run 3.14 |
 | **MariaDB** >= 10.5 | Yes | Logging database (`ansible_logging`) |
-| **Semaphore** | No | Scheduling UI — [CLI works too](#running-playbooks). Pin an exact tag (here `v2.20.24`). Its collections (`galaxy-requirements.yaml`) and Python packages (`requirements.txt`) are pinned in this repo and installed once by `maintain_ansible.yaml` into its config dir; health CHECK 39 flags drift |
+| **Semaphore** | No | Scheduling UI — [CLI works too](#running-playbooks). Pin an exact tag (here `v2.20.26`). Its collections (`galaxy-requirements.yaml`) and Python packages (`requirements.txt`) are pinned in this repo and installed once by `maintain_ansible.yaml` into its config dir; health CHECK 39 flags drift |
 | **Grafana** | No | Dashboard (data is in MariaDB regardless) |
 | **Discord / Apprise** | No | Notifications (silently skipped if not configured) |
 
