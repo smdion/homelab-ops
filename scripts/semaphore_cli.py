@@ -508,22 +508,8 @@ def cmd_inventory_get(args, config):
 
 
 def cmd_inventory_update(args, config):
-    """Update an inventory."""
-    base = f"/api/project/{args.project}/inventory/{args.inventory_id}"
-    current = api_get(base, config)
-    if args.name is not None:
-        current["name"] = args.name
-    if args.inv_type is not None:
-        current["type"] = args.inv_type
-    if args.inventory is not None:
-        current["inventory"] = args.inventory
-    if args.ssh_key_id is not None:
-        current["ssh_key_id"] = args.ssh_key_id
-    if args.repository_id is not None:
-        current["repository_id"] = args.repository_id
-    api_put(base, config, current)
-    updated = api_get(base, config)
-    output(updated, args)
+    """Refused: inventories are changed in the registry (template 143)."""
+    refuse_object_write("inventory", "update")
 
 
 def cmd_view_list(args, config):
@@ -673,43 +659,32 @@ def cmd_schedule_delete(args, config):
     refuse_schedule_write("delete")
 
 
+OBJECTS_ARE_IAC = (
+    "Environments and inventories are IaC (plan PR 21): change `semaphore_environments` / `semaphore_inventories` in "
+    "vars/configs/semaphore_templates.yaml, merge it, then run template 143 (Deploy — Semaphore [Templates]) with "
+    "[\"-e\",\"semaphore_apply_objects=true\"]. It never deletes one: remove a retired one from the registry, then "
+    "delete it in the Semaphore UI. A change made by hand is reported as drift by maintain_health CHECK 34."
+)
+
+
+def refuse_object_write(kind, action):
+    """Hand-written environment / inventory writes bypass the registry (plan PR 21): refuse them, read-only stays."""
+    error(f"{kind} {action} is not allowed from the CLI", OBJECTS_ARE_IAC)
+
+
 def cmd_env_create(args, config):
-    """Create an environment."""
-    base = f"/api/project/{args.project}/environment"
-    payload = {
-        "project_id": args.project,
-        "name": args.name,
-        "json": args.json_vars or "{}",
-        "env": "{}",
-    }
-    result = api_post(base, config, payload)
-    output(result, args)
+    """Refused: environments are created from the registry (template 143)."""
+    refuse_object_write("env", "create")
 
 
 def cmd_env_update(args, config):
-    """Update an environment."""
-    base = f"/api/project/{args.project}/environment/{args.env_id}"
-    current = api_get(base, config)
-    if args.name is not None:
-        current["name"] = args.name
-    if args.json_vars is not None:
-        current["json"] = args.json_vars
-    api_put(base, config, current)
-    updated = api_get(base, config)
-    output(updated, args)
+    """Refused: environments are changed in the registry (template 143)."""
+    refuse_object_write("env", "update")
 
 
 def cmd_env_delete(args, config):
-    """Delete an environment (requires --confirm)."""
-    if not args.confirm:
-        base = f"/api/project/{args.project}/environment/{args.env_id}"
-        e = api_get(base, config)
-        error("Delete requires --confirm flag",
-              f"Target: Environment {args.env_id} \"{e.get('name', '?')}\"")
-    base = f"/api/project/{args.project}/environment/{args.env_id}"
-    api_delete(base, config)
-    print(json.dumps({"status": "ok", "deleted": "environment",
-                       "id": args.env_id}))
+    """Refused: environments are removed from the registry, then by hand in the UI."""
+    refuse_object_write("env", "delete")
 
 
 # ---------------------------------------------------------------------------
@@ -939,18 +914,18 @@ def build_parser():
     env_get = env_sub.add_parser("get", help="Get environment details")
     env_get.add_argument("env_id", type=int, help="Environment ID")
 
-    env_create = env_sub.add_parser("create", help="Create environment")
+    env_create = env_sub.add_parser("create", help="Refused: environments are IaC (registry + template 143)")
     env_create.add_argument("--name", required=True, help="Environment name")
     env_create.add_argument("--json", dest="json_vars",
                             help="Variable group JSON")
 
-    env_update = env_sub.add_parser("update", help="Update environment")
+    env_update = env_sub.add_parser("update", help="Refused: environments are IaC (registry + template 143)")
     env_update.add_argument("env_id", type=int, help="Environment ID")
     env_update.add_argument("--name", help="New name")
     env_update.add_argument("--json", dest="json_vars",
                             help="New variable group JSON")
 
-    env_delete = env_sub.add_parser("delete", help="Delete environment")
+    env_delete = env_sub.add_parser("delete", help="Refused: environments are IaC (registry + template 143)")
     env_delete.add_argument("env_id", type=int, help="Environment ID")
     env_delete.add_argument("--confirm", action="store_true",
                             help="Confirm deletion")
@@ -963,7 +938,7 @@ def build_parser():
     inv_get = inv_sub.add_parser("get", help="Get inventory details")
     inv_get.add_argument("inventory_id", type=int, help="Inventory ID")
 
-    inv_update = inv_sub.add_parser("update", help="Update an inventory")
+    inv_update = inv_sub.add_parser("update", help="Refused: inventories are IaC (registry + template 143)")
     inv_update.add_argument("inventory_id", type=int, help="Inventory ID")
     inv_update.add_argument("--name", help="Inventory name")
     inv_update.add_argument("--type", dest="inv_type",

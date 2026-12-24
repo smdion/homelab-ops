@@ -3,8 +3,10 @@
 
 Semaphore templates are IaC: vars/configs/semaphore_templates.yaml is the single source (see the header of that file and
 deploy_semaphore_templates.yaml). Every playbook with a `# Category:` header must appear in it as some template's
-`playbook:`, unless it is listed in EXEMPT with a reason. Also checks the registry itself: unique names, known views,
-`Verb — Target` naming, and schedule entries (a paused one, `active: false`, must carry a `paused_reason`).
+`playbook:`, unless it is listed in EXEMPT with a reason. Also checks the registry itself: unique names, `Verb — Target`
+naming, schedule entries (a paused one, `active: false`, must carry a `paused_reason`), and the project objects (plan
+PR 21: keys, repositories, views, inventories, environments): unique names, no field that could hold secret material,
+and every reference resolves, including each template's view, inventory and environment.
 
 Usage: python3 scripts/check_semaphore_templates.py     (exit 1 with a list when something is wrong)
 """
@@ -15,8 +17,91 @@ import sys
 import yaml
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-VIEWS = {"Backups", "Updates", "Maintenance", "Downloads", "Verify", "Restore", "Deploy", "Setup"}
 EXEMPT = {}
+
+# Project objects (plan PR 21): registry key -> (naming field, allowed fields). The allowed lists are closed on
+# purpose: keys and environment secrets hold NAMES only, so a field that could carry key material or a secret value
+# (secret, private_key, password, value, ...) is refused rather than silently committed.
+OBJECT_SECTIONS = {
+    "semaphore_keys": ("name", {"name", "type"}),
+    "semaphore_repositories": ("name", {"name", "git_url", "git_branch", "ssh_key"}),
+    "semaphore_views": ("title", {"title", "position"}),
+    "semaphore_inventories": ("name", {"name", "type", "inventory", "ssh_key", "become_key", "repository"}),
+    "semaphore_environments": ("name", {"name", "json", "env", "secrets"}),
+}
+KEY_TYPES = {"ssh", "login_password", "none", "string"}
+ENV_SECRET_FIELDS = {"name", "type"}
+ENV_SECRET_TYPES = {"var", "env"}
+
+
+def object_problems(reg):
+    """The registry's project objects: every section present, names unique, fields closed (no secret material), every
+    reference resolves (inventory/repository keys, inventory repository, the vault key, and each template's view,
+    inventory and environment). Returns a list of problem strings."""
+    problems = []
+    names = {}
+    for section, (field, allowed) in OBJECT_SECTIONS.items():
+        entries = reg.get(section)
+        if not isinstance(entries, list) or not entries:
+            problems.append(f"{section}: missing or empty (the sync compares it with live)")
+            names[section] = set()
+            continue
+        seen = set()
+        for e in entries:
+            n = e.get(field) if isinstance(e, dict) else None
+            if not n:
+                problems.append(f"{section}: an entry has no {field}")
+                continue
+            if n in seen:
+                problems.append(f"{section}: duplicate {field} {n!r}")
+            seen.add(n)
+            unknown = set(e) - allowed
+            if unknown:
+                problems.append(f"{section} {n}: field(s) not allowed {', '.join(sorted(unknown))} "
+                                f"(allowed: {', '.join(sorted(allowed))}; never secret material)")
+        names[section] = seen
+    keys, repos = names["semaphore_keys"], names["semaphore_repositories"]
+    for k in reg.get("semaphore_keys") or []:
+        if isinstance(k, dict) and k.get("type") not in KEY_TYPES:
+            problems.append(f"semaphore_keys {k.get('name')}: type {k.get('type')!r} not one of {sorted(KEY_TYPES)}")
+    for r in reg.get("semaphore_repositories") or []:
+        if isinstance(r, dict) and r.get("ssh_key") not in keys:
+            problems.append(f"semaphore_repositories {r.get('name')}: unknown ssh_key {r.get('ssh_key')!r}")
+    for v in reg.get("semaphore_views") or []:
+        if isinstance(v, dict) and not isinstance(v.get("position"), int):
+            problems.append(f"semaphore_views {v.get('title')}: position must be an integer")
+    for i in reg.get("semaphore_inventories") or []:
+        if not isinstance(i, dict):
+            continue
+        for f in ("type", "inventory"):
+            if not i.get(f):
+                problems.append(f"semaphore_inventories {i.get('name')}: no {f}")
+        for f in ("ssh_key", "become_key"):
+            if i.get(f) is not None and i[f] not in keys:
+                problems.append(f"semaphore_inventories {i.get('name')}: unknown {f} {i[f]!r}")
+        if i.get("repository") is not None and i["repository"] not in repos:
+            problems.append(f"semaphore_inventories {i.get('name')}: unknown repository {i['repository']!r}")
+    for e in reg.get("semaphore_environments") or []:
+        if not isinstance(e, dict):
+            continue
+        for f in ("json", "env"):
+            if f in e and not isinstance(e[f], dict):
+                problems.append(f"semaphore_environments {e.get('name')}: {f} must be a mapping")
+        if "json" not in e:
+            problems.append(f"semaphore_environments {e.get('name')}: no json (use {{}} for none)")
+        for s in e.get("secrets") or []:
+            if not isinstance(s, dict) or set(s) != ENV_SECRET_FIELDS or s.get("type") not in ENV_SECRET_TYPES:
+                problems.append(f"semaphore_environments {e.get('name')}: a secret must be exactly "
+                                f"{{name, type: var|env}} (names only, never the value)")
+    vault_key = (reg.get("semaphore_template_defaults") or {}).get("vault_key", "ansible-vault")
+    if vault_key not in keys:
+        problems.append(f"semaphore_template_defaults.vault_key {vault_key!r} is not in semaphore_keys")
+    for t in reg.get("semaphore_templates") or []:
+        for f, section in (("view", "semaphore_views"), ("inventory", "semaphore_inventories"),
+                           ("environment", "semaphore_environments")):
+            if t.get(f) not in names[section]:
+                problems.append(f"{t.get('name')}: unknown {f} {t.get(f)!r} (not in {section})")
+    return problems
 
 
 def unscheduled_not_exempt(templates):
@@ -94,8 +179,6 @@ def main():
         if n in names:
             problems.append(f"duplicate template name: {n}")
         names.add(n)
-        if t["view"] not in VIEWS:
-            problems.append(f"{n}: unknown view {t['view']!r} (allowed: {', '.join(sorted(VIEWS))})")
         if " — " not in n:
             problems.append(f"{n}: name should be 'Verb — Target [Subtype]' (em-dash)")
         if not os.path.exists(os.path.join(ROOT, t["playbook"])):
@@ -110,12 +193,14 @@ def main():
     problems += unscheduled_not_exempt(templates)
     problems += schedule_problems(templates)
     problems += production_dr_scheduled(templates)
+    problems += object_problems(reg)
     if problems:
         print("Semaphore template registry problems:")
         for p in problems:
             print(f"  - {p}")
         return 1
-    print(f"ok: {len(templates)} template(s), every playbook covered ({len(EXEMPT)} exempt)")
+    objects = ", ".join(f"{len(reg[s])} {s.removeprefix('semaphore_')}" for s in OBJECT_SECTIONS)
+    print(f"ok: {len(templates)} template(s), every playbook covered ({len(EXEMPT)} exempt); {objects}")
     return 0
 
 

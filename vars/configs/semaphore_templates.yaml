@@ -34,6 +34,88 @@ semaphore_template_defaults:
   allow_override_args_in_task: true        # docs/runbooks/common-changes.md: both overrides on for every template
   allow_override_branch_in_task: true
 
+# ── Project objects (plan PR 21, remediation #9) ────────────────────────────────────────────────────────────────
+# The views, inventories, environments, keys and repository the templates refer to by name. The same sync compares
+# them with live on every run (OBJ+ / OBJ~ / OBJ-EXTRA lines) and CHECK 34 alerts on a difference. REPORT-FIRST:
+# template 143 writes them only with `-e semaphore_apply_objects=true` (default off, separate from semaphore_apply),
+# and then only creates or fixes views, inventories and environments IN PLACE. It never deletes one (not even with
+# semaphore_prune) and never writes a key, the repository or a secret.
+#   semaphore_keys          name + type ONLY. Never put key material here; the key itself is set by hand in Semaphore.
+#   semaphore_repositories  name, git_url, git_branch, ssh_key (a key name). Report only.
+#   semaphore_views         title + position (the tab order; Setup is 8, there is no 7)
+#   semaphore_inventories   name, type, inventory (the file in the repo), ssh_key, become_key (key names), repository
+#   semaphore_environments  name, json (extra vars, plain values only), env (environment variables, default {}),
+#                           secrets: [{name, type}] (NAMES only — the values are set by hand and never stored here).
+#                           A value that contains a domain must be a vault var reference ("{{ vault_domain_ext }}"),
+#                           never the literal. Today all 29 are routing only (hosts_variable + config_file), no secrets.
+# scripts/check_semaphore_templates.py checks names are unique, every reference resolves, and no entry carries a field
+# that could hold secret material.
+
+semaphore_keys:
+  - { name: GitHubSSH, type: ssh }              # the repository deploy key
+  - { name: ansible, type: ssh }                # the ansible user (inventory ansible-user-ssh)
+  - { name: PiKVM, type: login_password }
+  - { name: root, type: login_password }
+  - { name: unifi_protect, type: login_password }
+  - { name: ansible-vault, type: login_password }   # the vault password (semaphore_template_defaults.vault_key)
+
+semaphore_repositories:
+  - name: HomeLab-Ops
+    git_url: https://github.com/smdion/homelab-ops
+    git_branch: main
+    ssh_key: GitHubSSH
+
+semaphore_views:
+  - { title: Backups, position: 0 }
+  - { title: Updates, position: 1 }
+  - { title: Maintenance, position: 2 }
+  - { title: Downloads, position: 3 }
+  - { title: Verify, position: 4 }
+  - { title: Restore, position: 5 }
+  - { title: Deploy, position: 6 }
+  - { title: Setup, position: 8 }
+
+# All six read the same inventory.yaml; they differ only by the SSH key.
+semaphore_inventories:
+  - { name: ansible-user-ssh, type: file, inventory: inventory.yaml, ssh_key: ansible, repository: HomeLab-Ops }
+  - { name: local, type: file, inventory: inventory.yaml, ssh_key: GitHubSSH, repository: HomeLab-Ops }
+  - { name: pikvm, type: file, inventory: inventory.yaml, ssh_key: PiKVM, repository: HomeLab-Ops }
+  - { name: root, type: file, inventory: inventory.yaml, ssh_key: root, repository: HomeLab-Ops }
+  - { name: unifi_network, type: file, inventory: inventory.yaml, ssh_key: root, repository: HomeLab-Ops }
+  - { name: unifi_protect, type: file, inventory: inventory.yaml, ssh_key: unifi_protect, repository: HomeLab-Ops }
+
+# Routing only: hosts_variable (the inventory group) and config_file (vars/configs/<name>.yaml).
+semaphore_environments:
+  - { name: amp, json: { hosts_variable: amp, config_file: amp } }
+  - { name: backup_offsite, json: {} }
+  - { name: blank, json: {} }
+  - { name: db_primary_mariadb, json: { hosts_variable: db_primary_mariadb, config_file: db_primary_mariadb } }
+  - { name: db_primary_postgres, json: { hosts_variable: db_primary_postgres, config_file: db_primary_postgres } }
+  - { name: db_secondary_postgres, json: { hosts_variable: db_secondary_postgres, config_file: db_secondary_postgres } }
+  - { name: docker_run, json: { hosts_variable: docker_run, config_file: docker_run } }
+  - { name: docker_stacks, json: { hosts_variable: docker_stacks, config_file: docker_stacks } }
+  - { name: docker_stacks_combined, json: { hosts_variable: docker_stacks, config_file: docker_stacks } }   # the template adds with_databases
+  - { name: download, json: { hosts_variable: liberty, config_file: download } }
+  - { name: maintain_amp, json: { hosts_variable: amp, config_file: amp } }
+  - { name: maintain_guacamole, json: {} }
+  - { name: maintain_pve, json: {} }
+  - { name: manage_vault, json: {} }
+  - { name: pikvm, json: { hosts_variable: pikvm, config_file: pikvm } }
+  - { name: proxmox, json: { hosts_variable: "pve:pve_standalone:pbs", config_file: proxmox } }
+  - { name: pve-vip, json: {} }
+  - { name: restore_amp, json: {} }
+  - { name: restore_app_production, json: {} }
+  - { name: review_pve, json: {} }
+  - { name: synology, json: { hosts_variable: redemption, config_file: synology } }
+  - { name: test_app_restore, json: {} }
+  - { name: ubuntu_os, json: { hosts_variable: ubuntu, config_file: ubuntu_os } }
+  - { name: unifi_network, json: { hosts_variable: unifi_network, config_file: unifi_network } }
+  - { name: unifi_protect, json: { hosts_variable: unifi_protect, config_file: unifi_protect } }
+  - { name: unraid_os, json: { hosts_variable: unraid, config_file: unraid_os } }
+  - { name: unraid_plugins, json: { hosts_variable: unraid, config_file: unraid_plugins } }
+  - { name: verify_isolation, json: {} }
+  - { name: vm_definitions, json: { hosts_variable: local } }
+
 semaphore_templates:
 
   # ── Deploy ──────────────────────────────────────────────────────

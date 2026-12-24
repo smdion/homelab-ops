@@ -10,6 +10,10 @@
 #   semaphore_apply_descriptions=true
 #                          write ONLY drifted descriptions (the live template with just its description replaced) and
 #                          report every other difference; maintain_health CHECK 34. Not combinable with the two above.
+#   semaphore_apply_objects=true
+#                          create / fix the registry views, inventories and environments in place (plan PR 21). Never
+#                          deletes one, never writes keys, the repository or secrets. Not combinable with
+#                          semaphore_apply_descriptions. Without it those objects are only reported (OBJ lines).
 # Sets `_semaphore_res` (the command result); stdout is one JSON document, stderr the human report.
 
 - name: Write the registry for the sync script
@@ -21,7 +25,10 @@
 
 - name: Save the registry
   ansible.builtin.copy:
-    content: "{{ {'defaults': semaphore_template_defaults, 'templates': semaphore_templates} | to_json }}"
+    content: >-
+      {{ {'defaults': semaphore_template_defaults, 'templates': semaphore_templates,
+          'objects': {'keys': semaphore_keys, 'repositories': semaphore_repositories, 'views': semaphore_views,
+                      'inventories': semaphore_inventories, 'environments': semaphore_environments}} | to_json }}
     dest: "{{ _semaphore_file.path }}"
     mode: "0600"
   changed_when: false
@@ -33,7 +40,8 @@
           '--url', vault_semaphore_host_url, '--desired', _semaphore_file.path, '--repo-root', playbook_dir]
          + (['--apply'] if semaphore_apply | default(false) | bool else [])
          + (['--prune'] if semaphore_prune | default(false) | bool else [])
-         + (['--apply-descriptions-only'] if semaphore_apply_descriptions | default(false) | bool else []) }}
+         + (['--apply-descriptions-only'] if semaphore_apply_descriptions | default(false) | bool else [])
+         + (['--apply-objects'] if semaphore_apply_objects | default(false) | bool else []) }}
   environment:
     SEMAPHORE_TOKEN: "{{ vault_semaphore_api_token }}"
   register: _semaphore_res
@@ -41,7 +49,8 @@
   changed_when: >-
     _semaphore_res.rc | default(1) in [0, 2]
     and (((semaphore_apply | default(false) | bool) and (_semaphore_res.stdout | from_json).drift)
-         or ((_semaphore_res.stdout | from_json).descriptions_synced | default([]) | length > 0))
+         or ((_semaphore_res.stdout | from_json).descriptions_synced | default([]) | length > 0)
+         or ((_semaphore_res.stdout | from_json).objects_applied | default([]) | length > 0))
   no_log: "{{ not (debug_no_log | default(false) | bool) }}"
 
 - name: Remove the temporary registry file

@@ -36,7 +36,20 @@
 #             Descriptions are derived from playbook headers, so a header edit would otherwise alert until template
 #             143 ran. Skips duplicate live names (which template is meant is ambiguous). Not combinable with --apply.
 #
-# desired.json: {"defaults": {...}, "templates": [{"name","playbook","view","inventory","environment", ...}]}
+# Project objects (plan PR 21, remediation #9): the registry also lists the views, inventories, environments, keys and
+# the repository the templates refer to by name. They are compared with live on every run (OBJ+ missing, OBJ~ differs,
+# OBJ-EXTRA live only) and count as drift, so maintain_health CHECK 34 alerts on a hand-made change. REPORT-FIRST:
+#   --apply-objects   create missing and fix drifted views, inventories and environments IN PLACE. Never deletes an
+#             object (an EXTRA stays reported, --prune does not touch objects), never writes a key, the repository,
+#             an environment secret or password (names only in git: report only, set by hand), and refuses an
+#             environment create whose registry entry lists secrets (their values cannot come from git). Off by default
+#             and separate from --apply, so a template apply never changes an object. Not combinable with
+#             --apply-descriptions-only.
+#   A section absent from desired.json is not managed (not compared, never written).
+#
+# desired.json: {"defaults": {...}, "templates": [{"name","playbook","view","inventory","environment", ...}],
+#                "objects": {"views": [...], "inventories": [...], "environments": [...], "keys": [...],
+#                            "repositories": [...]}}
 # The API token comes from the environment (SEMAPHORE_TOKEN), never argv. Output: report on stderr, one JSON document on
 # stdout. Exit 0 = in sync / applied, 2 = drift (report mode; with --apply-descriptions-only: drift left after the
 # description writes), 1 = error. JSON `descriptions_synced` lists the templates whose description was written.
@@ -60,7 +73,164 @@ def empty_result(errors=()):
     return {"drift": False, "applied": False, "errors": list(errors), "deleted": [], "descriptions_synced": [],
             "counts": {},
             "details": {"missing": [], "changed": [], "extra": [], "duplicates": [], "problems": [],
-                        "schedules_missing": [], "schedules_changed": [], "schedules_extra": [], "schedules_paused": []}}
+                        "schedules_missing": [], "schedules_changed": [], "schedules_extra": [], "schedules_paused": [],
+                        "objects_missing": [], "objects_changed": [], "objects_extra": []}}
+
+
+# ── Project objects (views, inventories, environments, keys, repositories) ─────────────────────────────────────────
+# kind -> (API path, the field that names an object). Order matters for --apply-objects: keys and the repository are
+# never written, views have no references, inventories reference keys and the repository.
+OBJECT_KINDS = {
+    "keys": ("/keys", "name"),
+    "repositories": ("/repositories", "name"),
+    "views": ("/views", "title"),
+    "inventories": ("/inventory", "name"),
+    "environments": ("/environment", "name"),
+}
+WRITABLE_KINDS = ("views", "inventories", "environments")
+SINGULAR = {"keys": "key", "repositories": "repository", "views": "view", "inventories": "inventory",
+            "environments": "environment"}
+# environment fields that hold secrets: compared by name / presence only and never written
+ENV_SECRET_FIELDS = ("secrets", "password")
+
+
+def _json_obj(v):
+    """Semaphore stores environment `json` / `env` as JSON text; '' / None / '{}' all mean empty."""
+    if isinstance(v, dict):
+        return v
+    if v in (None, ""):
+        return {}
+    return json.loads(v)
+
+
+def live_object_view(kind, live, names):
+    """The comparable form of a live object: ids become names (`names` = {"keys": {id: name}, ...}), secret material
+    becomes names or a boolean. Never returns a secret value."""
+    if kind == "keys":
+        return {"type": live.get("type")}
+    if kind == "repositories":
+        return {"git_url": live.get("git_url"), "git_branch": live.get("git_branch"),
+                "ssh_key": names["keys"].get(live.get("ssh_key_id"))}
+    if kind == "views":
+        return {"position": live.get("position")}
+    if kind == "inventories":
+        return {"type": live.get("type"), "inventory": live.get("inventory"),
+                "ssh_key": names["keys"].get(live.get("ssh_key_id")),
+                "become_key": names["keys"].get(live.get("become_key_id")),
+                "repository": names["repositories"].get(live.get("repository_id"))}
+    if kind == "environments":
+        return {"json": _json_obj(live.get("json")), "env": _json_obj(live.get("env")),
+                "secrets": sorted((s.get("name"), s.get("type")) for s in live.get("secrets") or []),
+                "password": bool(live.get("password"))}
+    raise ValueError(kind)
+
+
+def wanted_object_view(kind, d):
+    """A registry object in the same shape as live_object_view."""
+    if kind == "keys":
+        return {"type": d["type"]}
+    if kind == "repositories":
+        return {"git_url": d["git_url"], "git_branch": d["git_branch"], "ssh_key": d.get("ssh_key")}
+    if kind == "views":
+        return {"position": d["position"]}
+    if kind == "inventories":
+        return {"type": d["type"], "inventory": d["inventory"], "ssh_key": d.get("ssh_key"),
+                "become_key": d.get("become_key"), "repository": d.get("repository")}
+    if kind == "environments":
+        return {"json": _json_obj(d.get("json")), "env": _json_obj(d.get("env")),
+                "secrets": sorted((s["name"], s["type"]) for s in d.get("secrets") or []),
+                "password": False}  # an environment password is a secret: the registry never sets one
+    raise ValueError(kind)
+
+
+def plan_objects(desired_objects, live_objects):
+    """Pure function: compare each managed object section with live.
+
+    desired_objects: {kind: [registry entries]} (a kind that is absent is not managed). live_objects: {kind: [live
+    objects as the API returned them]} for every kind in OBJECT_KINDS. Returns {"creates": [{kind, name, want}],
+    "updates": [{kind, name, id, diff, live}], "extras": [{kind, name}], "duplicates": [{kind, name}]}."""
+    names = {k: {o["id"]: o[OBJECT_KINDS[k][1]] for o in live_objects.get(k, [])} for k in ("keys", "repositories")}
+    creates, updates, extras, duplicates = [], [], [], []
+    for kind, (_, field) in OBJECT_KINDS.items():
+        if desired_objects.get(kind) is None:
+            continue
+        live = live_objects.get(kind, [])
+        live_names = [o[field] for o in live]
+        duplicates += [{"kind": kind, "name": n} for n in sorted({n for n in live_names if live_names.count(n) > 1})]
+        live_by_name = {o[field]: o for o in live}
+        seen = set()
+        for d in desired_objects[kind]:
+            name = d[field]
+            seen.add(name)
+            want = wanted_object_view(kind, d)
+            have_obj = live_by_name.get(name)
+            if have_obj is None:
+                creates.append({"kind": kind, "name": name, "want": want})
+                continue
+            have = live_object_view(kind, have_obj, names)
+            diff = {k: (have[k], want[k]) for k in want if have[k] != want[k]}
+            if diff:
+                updates.append({"kind": kind, "name": name, "id": have_obj["id"], "diff": diff, "live": have_obj})
+        extras += [{"kind": kind, "name": n} for n in sorted(live_by_name) if n not in seen]
+    return {"creates": creates, "updates": updates, "extras": extras, "duplicates": duplicates}
+
+
+def object_label(o):
+    return f"{SINGULAR[o['kind']]} {o['name']}"
+
+
+def _show(kind, key, value):
+    """Report text for one side of a diff. Environment secrets are names already; the password is a boolean."""
+    if kind == "environments" and key == "password":
+        return "set" if value else "none"
+    return repr(value)
+
+
+def object_writes(op, ids, project=1):
+    """Pure function: the request for one --apply-objects action, or (None, reason) when it must not be written.
+
+    `op` is a create or update from plan_objects; `ids` = {"keys": {name: id}, "repositories": {name: id}}. Returns
+    ((method, path, body), None) or (None, why). Only views, inventories and environments are ever written. No write
+    carries a secret: secret/password differences are report only, an environment holding a secret or password live is
+    never written, and one whose registry entry lists secrets is never created."""
+    kind, name = op["kind"], op["name"]
+    if kind not in WRITABLE_KINDS:
+        return None, f"{kind} are report only (names in git, material set by hand in Semaphore)"
+    update = "id" in op
+    want = op.get("want")
+    if update:
+        diff = op["diff"]
+        writable = {k: v for k, v in diff.items() if not (kind == "environments" and k in ENV_SECRET_FIELDS)}
+        if not writable:
+            return None, "only secret fields differ (report only: set them by hand in Semaphore)"
+        want = {k: b for k, (_, b) in writable.items()}
+    if kind == "environments" and not update and want["secrets"]:
+        return None, "lists secrets, whose values cannot come from git: create it by hand, then re-run"
+    if kind == "environments" and update and (op["live"].get("secrets") or op["live"].get("password")):
+        # GET never returns secret values, so a PUT could only resend them blank: refuse rather than risk wiping them
+        return None, "holds a secret or password live: a write could drop it, so change it by hand"
+    body = {}
+    if kind == "views":
+        body = {"title": name, "position": want["position"]}
+    elif kind == "inventories":
+        for field, id_kind, id_field in (("ssh_key", "keys", "ssh_key_id"), ("become_key", "keys", "become_key_id"),
+                                         ("repository", "repositories", "repository_id")):
+            if field in want:
+                ref = want[field]
+                if ref is not None and ref not in ids[id_kind]:
+                    return None, f"{field} {ref!r} does not exist live"
+                body[id_field] = ids[id_kind].get(ref) if ref is not None else None
+        body.update({k: want[k] for k in ("type", "inventory") if k in want})
+        body["name"] = name
+    elif kind == "environments":
+        body = {k: json.dumps(want[k]) for k in ("json", "env") if k in want}
+        body["name"] = name
+    path = OBJECT_KINDS[kind][0]
+    if update:
+        return ("PUT", f"{path}/{op['id']}", {**op["live"], **body}), None
+    if kind == "environments":
+        body.setdefault("env", "{}")
+    return ("POST", path, {**body, "project_id": project}), None
 
 
 def schedule_deletes(desired, extras, min_schedules=None):
@@ -328,9 +498,12 @@ def main():
     ap.add_argument("--prune", action="store_true")
     ap.add_argument("--apply-descriptions-only", action="store_true",
                     help="write only drifted descriptions (live template + new description); report all other drift")
+    ap.add_argument("--apply-objects", action="store_true",
+                    help="create / fix views, inventories and environments in place (never deletes, never writes "
+                         "keys, the repository or secrets)")
     args = ap.parse_args()
-    if args.apply_descriptions_only and (args.apply or args.prune):
-        ap.error("--apply-descriptions-only cannot be combined with --apply/--prune")
+    if args.apply_descriptions_only and (args.apply or args.prune or args.apply_objects):
+        ap.error("--apply-descriptions-only cannot be combined with --apply/--prune/--apply-objects")
 
     def say(m):
         print(m, file=sys.stderr)
@@ -345,6 +518,10 @@ def main():
         with open(args.desired) as fh:
             reg = json.load(fh)
         desired, defaults = reg["templates"], reg.get("defaults", {})
+        desired_objects = reg.get("objects") or {}
+        if not isinstance(desired_objects, dict) or any(
+                not isinstance(v, list) for v in desired_objects.values() if v is not None):
+            raise TypeError("objects must map a kind to a list")
     except (OSError, ValueError, KeyError, TypeError) as e:
         return fail(f"cannot read the registry {args.desired}: {e!r}")
     api = Api(args.url, os.environ.get("SEMAPHORE_TOKEN", ""), args.project)
@@ -358,11 +535,45 @@ def main():
         with ThreadPoolExecutor(8) as ex:
             live_full = list(ex.map(lambda t: get(f"/templates/{t['id']}"), listing))
         live_sched = get("/schedules")
+        # /repositories is only read when the registry manages it (older fakes and callers never ask for it)
+        live_objects = {k: get(path) for k, (path, _) in OBJECT_KINDS.items()
+                        if k != "repositories" or desired_objects.get(k) is not None}
+        live_objects.setdefault("repositories", [])
+        op = plan_objects(desired_objects, live_objects)
+    except (RuntimeError, OSError, ValueError, KeyError, TypeError) as e:
+        return fail(str(e))
+
+    obj_errors, obj_applied = [], []
+    if args.apply_objects:
+        # objects first: a template the same run creates may need a view / inventory / environment made here
+        ids_for = {k: {o[OBJECT_KINDS[k][1]]: o["id"] for o in live_objects[k]} for k in ("keys", "repositories")}
+        for o in op["creates"] + op["updates"]:
+            if any(d["kind"] == o["kind"] and d["name"] == o["name"] for d in op["duplicates"]):
+                obj_errors.append(f"{object_label(o)}: not written (duplicate live name)")
+                continue
+            req, why = object_writes(o, ids_for, args.project)
+            if req is None:
+                if o["kind"] in WRITABLE_KINDS:
+                    obj_errors.append(f"{object_label(o)}: not written ({why})")
+                continue  # keys / repository: report only by design, already counted as drift
+            try:
+                st, res = api.call(*req)
+            except OSError as e:
+                st, res = None, str(e)
+            if st in (200, 201, 204):
+                obj_applied.append(object_label(o))
+            else:
+                obj_errors.append(f"{req[0]} {object_label(o)}: HTTP {st} {res}")
+    try:
+        if args.apply_objects and obj_applied:
+            live_objects.update({k: get(OBJECT_KINDS[k][0]) for k in WRITABLE_KINDS})
+            op = plan_objects(desired_objects, live_objects)  # what is still different after the writes
         ids = {
-            "views": {v["title"]: v["id"] for v in get("/views")},
-            "inventories": {i["name"]: i["id"] for i in get("/inventory")},
-            "environments": {e["name"]: e["id"] for e in get("/environment")},
-            "vault": next((k["id"] for k in get("/keys") if k["name"] == defaults.get("vault_key", "ansible-vault")), None),
+            "views": {v["title"]: v["id"] for v in live_objects["views"]},
+            "inventories": {i["name"]: i["id"] for i in live_objects["inventories"]},
+            "environments": {e["name"]: e["id"] for e in live_objects["environments"]},
+            "vault": next((k["id"] for k in live_objects["keys"]
+                           if k["name"] == defaults.get("vault_key", "ansible-vault")), None),
         }
     except (RuntimeError, OSError, ValueError, KeyError, TypeError) as e:
         return fail(str(e))
@@ -406,12 +617,28 @@ def main():
         say(f"  DUPLICATE live name: {n}")
     for pr in p["problems"]:
         say(f"  PROBLEM {pr}")
+    if desired_objects:
+        say("objects: " + ", ".join(f"{len(desired_objects[k])} {k}" for k in OBJECT_KINDS
+                                    if desired_objects.get(k) is not None) + " in the registry")
+    for n in obj_applied:
+        say(f"  OBJ-APPLIED  {n}")
+    for c in op["creates"]:
+        say(f"  OBJ+    {object_label(c)}  (in the registry, not live)")
+    for u in op["updates"]:
+        say(f"  OBJ~    {object_label(u)}: " + "; ".join(
+            f"{k}: {_show(u['kind'], k, a)} -> {_show(u['kind'], k, b)}" for k, (a, b) in u["diff"].items()))
+    for x in op["extras"]:
+        say(f"  OBJ-EXTRA  {object_label(x)}  (live, not in the registry — created outside IaC; never deleted)")
+    for x in op["duplicates"]:
+        say(f"  OBJ-DUPLICATE live name: {object_label(x)}")
 
+    obj_drift = bool(op["creates"] or op["updates"] or op["extras"] or op["duplicates"])
     drift = bool(p["creates"] or p["updates"] or p["extras"] or dups or p["problems"]
-                 or sp["creates"] or sp["updates"] or sp["extras"])
-    result = {"drift": drift, "applied": False, "errors": list(desc_errors), "deleted": [],
-              "descriptions_synced": synced,
-              "counts": {**{k: len(v) for k, v in p.items()}, **{f"sched_{k}": len(v) for k, v in sp.items()}},
+                 or sp["creates"] or sp["updates"] or sp["extras"] or obj_drift)
+    result = {"drift": drift, "applied": False, "errors": list(desc_errors) + obj_errors, "deleted": [],
+              "descriptions_synced": synced, "objects_applied": obj_applied,
+              "counts": {**{k: len(v) for k, v in p.items()}, **{f"sched_{k}": len(v) for k, v in sp.items()},
+                         **{f"obj_{k}": len(v) for k, v in op.items()}},
               "details": {"missing": [c["name"] for c in p["creates"]],
                           "changed": [f"{u['name']} ({', '.join(u['diff'])})" for u in p["updates"]],
                           "extra": p["extras"], "duplicates": dups, "problems": p["problems"],
@@ -419,7 +646,11 @@ def main():
                           "schedules_changed": [f"{u['template']} @ {u['cron']} ({', '.join(u['diff'])})" for u in sp["updates"]],
                           "schedules_extra": [f"{x['template']} @ {x['cron']}" for x in sp["extras"]],
                           # informational, not drift: schedules the registry deliberately keeps inactive
-                          "schedules_paused": [f"{x['template']} @ {x['cron']}" for x in sp["paused"]]}}
+                          "schedules_paused": [f"{x['template']} @ {x['cron']}" for x in sp["paused"]],
+                          "objects_missing": [object_label(c) for c in op["creates"]],
+                          "objects_changed": [f"{object_label(u)} ({', '.join(u['diff'])})" for u in op["updates"]],
+                          "objects_extra": [object_label(x) for x in op["extras"]]
+                          + [f"{object_label(x)} (duplicate live name)" for x in op["duplicates"]]}}
 
     if args.apply and p["problems"]:
         say("REFUSING to apply: the registry references unknown views/inventories/environments")
@@ -495,8 +726,16 @@ def main():
         if drift:
             say("everything else is report only — nothing else written (deploy_semaphore_templates.yaml "
                 "-e semaphore_apply=true fixes it)")
+    elif args.apply_objects:
+        result["applied"] = True
+        for e in result["errors"]:
+            say(f"  ERROR {e}")
+        if drift:
+            say("templates are report only in this run (add --apply); keys, the repository and secrets are always "
+                "report only")
     elif drift:
-        say("report only — nothing written (re-run with --apply; --prune also deletes EXTRA templates)")
+        say("report only — nothing written (re-run with --apply; --prune also deletes EXTRA templates; "
+            "--apply-objects fixes views, inventories and environments)")
 
     print(json.dumps(result))
     if result["errors"]:
