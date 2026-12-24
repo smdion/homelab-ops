@@ -1,0 +1,111 @@
+---
+# Verify one family of per-name config archives (plan P6-5, remediation #47): the newest archive per name on the
+# controller is gzip-tested, extracted to a staging dir and its files counted. verify_backups.yaml calls it for the
+# per-stack archives (docker_stacks hosts) and the per-instance AMP archives (amp hosts), which used to be two
+# hand-maintained copies of this procedure.
+#
+# Runs on the controller (delegate_to localhost). Check mode runs the lookup, the assert and the gzip test only.
+#
+# Required vars (pass with vars: on include_tasks):
+#   _verify_names         - the names to look for (stacks / AMP instances); a name without an archive is skipped
+#   _verify_archive_glob  - the archive glob of one name, templated per name: reference `item`, e.g.
+#                           "{{ backup_base_dir }}/{{ item }}/backup_{{ item }}_*.tar.gz"
+#   _verify_label         - the family in the "none found" failure message ("per-stack", "AMP instance")
+#
+# Results (facts):
+#   combined_results      - one row per verified archive appended: db_name, source_file, table_count (files),
+#                           status
+#   _verify_archives      - every archive this run verified (ls results: item = name, stdout = path), across
+#                           families; the playbook's age check reads it
+#
+# Fails (assert) when none of the names has an archive; a failed gzip test or extract fails the task. The caller's
+# rescue removes the staging dirs (verify_staging_<host>_*).
+
+- name: Find latest archive per name on controller — {{ _verify_label }}
+  ansible.builtin.shell: ls -t {{ _verify_archive_glob }} 2>/dev/null | head -1
+  loop: "{{ _verify_names }}"
+  register: _verify_found
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  check_mode: false
+
+- name: Build valid archive list — {{ _verify_label }}
+  ansible.builtin.set_fact:
+    _verify_family: "{{ _verify_found.results | default([]) | selectattr('stdout', 'ne', '') | list }}"
+
+- name: Assert at least one archive exists — {{ _verify_label }}
+  ansible.builtin.assert:
+    that: _verify_family | length > 0
+    fail_msg: "No {{ _verify_label }} backup archives found for {{ inventory_hostname }} on controller"
+
+- name: Record the archives for the age check — {{ _verify_label }}
+  ansible.builtin.set_fact:
+    _verify_archives: "{{ _verify_archives | default([]) + _verify_family }}"
+
+- name: Verify archive integrity — {{ _verify_label }}
+  ansible.builtin.shell: |
+    {{ _gz_detect }}
+    $_gz -t "{{ item.stdout }}"
+  loop: "{{ _verify_family }}"
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  check_mode: false
+
+- name: Create staging directories — {{ _verify_label }}
+  ansible.builtin.file:
+    mode: "0755"
+    state: directory
+    path: "{{ backup_base_dir }}/tmp/verify_staging_{{ inventory_hostname }}_{{ item.item }}"
+  loop: "{{ _verify_family }}"
+  delegate_to: localhost
+  become: false
+  when: not ansible_check_mode
+
+- name: Extract archives to staging — {{ _verify_label }}
+  ansible.builtin.shell: |
+    {{ _gz_detect }}
+    tar -I "$_gz" -xf "{{ item.stdout }}" -C "{{ backup_base_dir }}/tmp/verify_staging_{{ inventory_hostname }}_{{ item.item }}"
+  loop: "{{ _verify_family }}"
+  register: _verify_extract
+  delegate_to: localhost
+  become: false
+  # In a loop, the registered name is the current item result here (item is the ls result, rc 0)
+  failed_when: >-
+    _verify_extract.rc != 0
+    and 'Cannot hard link' not in (_verify_extract.stderr | default(''))
+  when: not ansible_check_mode
+
+- name: Count extracted files — {{ _verify_label }}
+  ansible.builtin.shell: find "{{ backup_base_dir }}/tmp/verify_staging_{{ inventory_hostname }}_{{ item.item }}" -type f | wc -l
+  loop: "{{ _verify_family }}"
+  register: _verify_counts
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Clean up staging directories — {{ _verify_label }}
+  ansible.builtin.file:
+    path: "{{ backup_base_dir }}/tmp/verify_staging_{{ inventory_hostname }}_{{ item.item }}"
+    state: absent
+  loop: "{{ _verify_family }}"
+  delegate_to: localhost
+  become: false
+
+- name: Collect verification results — {{ _verify_label }}
+  ansible.builtin.set_fact:
+    combined_results: >-
+      {{
+        combined_results + [{
+          'db_name': _verify_family[_idx].item,
+          'source_file': _verify_family[_idx].stdout | basename,
+          'table_count': _verify_counts.results[_idx].stdout | default('0') | trim,
+          'status': '{{ "failed" if (_verify_counts.results[_idx].stdout | default("0") | trim | int) == 0 else "success" }}'
+        }]
+      }}
+  loop: "{{ range(0, _verify_family | length) | list }}"
+  loop_control:
+    loop_var: _idx
+  when: not ansible_check_mode

@@ -613,17 +613,84 @@ def test_offline_shutdown_check_does_not_skip_always():
 # Medium: verify picks by subtype, fails stale archives, and the per-stack extract failed_when sees tar's rc
 # ---------------------------------------------------------------------------------------------------------------------
 
+VERIFY_ARCHIVES = 'tasks/restore/verify_archives.yaml'
+
+
+def taskfile_task(path, name):
+    """The task called `name` in the task file `path` (top level), as a dict ready to drop into a test play."""
+    for t in yaml.safe_load((ROOT / path).read_text()):
+        if t.get('name') == name:
+            return dict(t)
+    raise AssertionError('task %r not found in %s' % (name, path))
+
+
 def test_verify_stack_extract_failure_is_detected(env, tmp_path):
     bad = tmp_path / 'backup_auth_appdata_2026-12-09.tar.gz'
     good = make_tar(tmp_path / 'good.tar.gz', ['opt/stacks/auth/f%d' % i for i in range(50)])
     bad.write_bytes(good.read_bytes()[:len(good.read_bytes()) // 2])     # truncated: tar exits 2
-    task = playbook_task('verify_backups.yaml', 'Extract per-stack archives to staging')
+    task = taskfile_task(VERIFY_ARCHIVES, 'Extract archives to staging — {{ _verify_label }}')
     staging = tmp_path / 'tmp' / 'verify_staging_localhost_auth'
     staging.mkdir(parents=True)
-    rc, out = env.run([task], play_vars={'backup_base_dir': str(tmp_path), '_is_db_verify': False,
-                                         '_valid_stack_archives': [{'item': 'auth', 'stdout': str(bad), 'rc': 0}]},
+    rc, out = env.run([task], play_vars={'backup_base_dir': str(tmp_path), '_verify_label': 'per-stack',
+                                         '_verify_family': [{'item': 'auth', 'stdout': str(bad), 'rc': 0}]},
                       env={'TAR_PASSTHROUGH': '1'})
     assert rc != 0, out
+
+
+# The two archive families verify_backups.yaml verifies through tasks/restore/verify_archives.yaml (plan P6-5): the
+# include's own vars, read from the playbook, so the test runs what the playbook passes.
+def _verify_family_include(name):
+    task = playbook_task('verify_backups.yaml', name)
+    assert task['ansible.builtin.include_tasks'] == VERIFY_ARCHIVES
+    return {'name': name, 'ansible.builtin.include_tasks': VERIFY_ARCHIVES, 'vars': task['vars']}
+
+
+def _verify_family_layout(tmp_path, family):
+    """Fixture archives for `family`: names a (old + new archive), b (one), c (none). Returns the play vars."""
+    now = time.time()
+    if family == 'per-stack':
+        path = lambda n, d: tmp_path / n / ('backup_%s_%s.tar.gz' % (n, d))      # noqa: E731
+        play_vars = {'_target_stacks': ['a', 'b', 'c']}
+    else:
+        path = lambda n, d: tmp_path / 'localhost' / ('backup_amp_%s_%s.tar.gz' % (n, d))      # noqa: E731
+        play_vars = {'_amp_verify_instances': ['a', 'b', 'c']}
+    for name, date, files, age in (('a', '2026-12-01', ['x/1'], 5), ('a', '2026-12-05', ['x/1', 'x/2', 'x/3'], 1),
+                                   ('b', '2026-12-05', ['y/1', 'y/2'], 1)):
+        p = path(name, date)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        make_tar(p, files)
+        os.utime(p, (now - age * 86400, now - age * 86400))
+    (tmp_path / 'tmp').mkdir()
+    return play_vars
+
+
+@pytest.mark.parametrize('family,include', [('per-stack', 'Verify per-stack config archives'),
+                                            ('AMP instance', 'Verify AMP instance config archives')])
+def test_verify_family_newest_archive_per_name(env, tmp_path, family, include):
+    play_vars = _verify_family_layout(tmp_path, family)
+    rc, out = env.run([_verify_family_include(include),
+                       debug('RESULT={{ combined_results | to_json }}'),
+                       debug('PATHS={{ _verify_archives | map(attribute="stdout") | map("basename") | list | to_json }}')],
+                      play_vars=dict(play_vars, backup_base_dir=str(tmp_path), combined_results=[]),
+                      env={'TAR_PASSTHROUGH': '1'})
+    assert rc == 0, out
+    prefix = 'backup_' if family == 'per-stack' else 'backup_amp_'
+    files = [prefix + 'a_2026-12-05.tar.gz', prefix + 'b_2026-12-05.tar.gz']     # the newest of a; c has none
+    result = _json_msg(out, 'RESULT=')
+    assert [(r['db_name'], r['source_file'], r['table_count']) for r in result] == [
+        ('a', files[0], '3'), ('b', files[1], '2')]
+    assert _json_msg(out, 'PATHS=') == files, 'the age check sees exactly the verified archives'
+    assert sorted(os.listdir(tmp_path / 'tmp')) == [], 'staging dirs are removed'
+
+
+@pytest.mark.parametrize('family,include,msg', [
+    ('per-stack', 'Verify per-stack config archives', 'No per-stack backup archives found for localhost'),
+    ('AMP instance', 'Verify AMP instance config archives', 'No AMP instance backup archives found for localhost')])
+def test_verify_family_without_archives_fails(env, tmp_path, family, include, msg):
+    play_vars = {'_target_stacks': ['a']} if family == 'per-stack' else {'_amp_verify_instances': ['a']}
+    rc, out = env.run([_verify_family_include(include)],
+                      play_vars=dict(play_vars, backup_base_dir=str(tmp_path), combined_results=[]))
+    assert rc != 0 and msg in out, out
 
 
 def test_verify_marks_stale_archives(env, tmp_path):
@@ -642,7 +709,7 @@ def test_verify_marks_stale_archives(env, tmp_path):
             {'db_name': 'apps', 'source_file': old.name, 'table_count': '5', 'status': 'success'}]
     rc, out = env.run(tasks, play_vars={
         'combined_results': rows,
-        '_valid_stack_archives': [{'item': 'auth', 'stdout': str(fresh)}, {'item': 'apps', 'stdout': str(old)}]})
+        '_verify_archives': [{'item': 'auth', 'stdout': str(fresh)}, {'item': 'apps', 'stdout': str(old)}]})
     assert rc == 0, out
     result = _json_msg(out, 'RESULT=')
     assert {r['db_name']: r['status'] for r in result} == {'auth': 'success', 'apps': 'failed'}
