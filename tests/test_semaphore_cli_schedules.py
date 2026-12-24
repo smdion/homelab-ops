@@ -63,6 +63,30 @@ def test_schedule_writes_are_refused_before_any_request(tmp_path, fake_api, argv
     assert seen == []
 
 
+@pytest.mark.parametrize('argv', [
+    ['env', 'create', '--name', 'x', '--json', '{}'],
+    ['env', 'update', '7', '--json', '{}'],
+    ['env', 'delete', '7', '--confirm'],
+    ['inventory', 'update', '3', '--name', 'x'],
+])
+def test_environment_and_inventory_writes_are_refused_before_any_request(tmp_path, fake_api, argv):
+    """Plan PR 21: environments and inventories are IaC too (registry + template 143 semaphore_apply_objects)."""
+    url, seen = fake_api
+    r = _cli(tmp_path, url, *argv)
+    assert r.returncode == 1
+    assert f'{argv[0]} {argv[1]} is not allowed from the CLI' in r.stderr
+    assert 'semaphore_apply_objects' in r.stderr and 'template 143' in r.stderr
+    assert seen == []
+
+
+@pytest.mark.parametrize('argv', [['env', 'list'], ['inventory', 'list'], ['view', 'list']])
+def test_object_reads_still_work(tmp_path, fake_api, argv):
+    url, seen = fake_api
+    r = _cli(tmp_path, url, '--format', 'json', *argv)
+    assert r.returncode == 0, r.stderr
+    assert {m for m, _ in seen} == {'GET'}
+
+
 def test_schedule_list_still_works(tmp_path, fake_api):
     url, seen = fake_api
     r = _cli(tmp_path, url, '--format', 'json', 'schedule', 'list')

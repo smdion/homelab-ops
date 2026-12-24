@@ -60,6 +60,13 @@ def _plan(row, previous, host=CTRL):
      ['Created outside IaC (not in the registry): X', 'Created outside IaC (not in the registry): Y',
       'Differs from the registry: T1 (a, b)', 'Differs from the registry: T2 (c)', 'Registry problems: n1: bad',
       'Registry problems: n2: worse']),
+    # plan PR 21 object findings: each object is its own item
+    ('semaphore_templates',
+     'Objects in the registry, not live: view Setup; Objects differ: environment amp (json); inventory root (ssh_key); '
+     'Objects created outside IaC: environment handmade, view Extra',
+     ['Objects created outside IaC: environment handmade', 'Objects created outside IaC: view Extra',
+      'Objects differ: environment amp (json)', 'Objects differ: inventory root (ssh_key)',
+      'Objects in the registry, not live: view Setup']),
     ('docker_health', '2 not running: web (missing), stack media (unreadable) | 1 unhealthy: db',
      ['not running: stack media', 'not running: web', 'unhealthy: db']),
     ('smart_health', 'failing: sda sdb; unreadable: sdc; prefail: nvme0',

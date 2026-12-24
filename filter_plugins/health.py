@@ -42,6 +42,8 @@ _SEMAPHORE_LABELS = (
     'Created outside IaC (not in the registry)', 'In the registry, not live', 'Differs from the registry',
     'Schedules missing live', 'Schedules differ', 'Schedules created outside IaC', 'Duplicate live names',
     'Registry problems',
+    # plan PR 21: views, inventories, environments, keys and the repository
+    'Objects in the registry, not live', 'Objects differ', 'Objects created outside IaC',
 )
 
 # How to read the items of a check from its check_detail. Keys:
