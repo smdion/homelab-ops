@@ -84,7 +84,7 @@ def calls(e):
 KEEPALIVED_VARS = {
     'pve_vrrp_instance': 'PVE_VIP', 'pve_vrrp_interface': 'vmbr0', 'pve_vrrp_router_id': 51,
     'vault_pve_vrrp_priorities': {'localhost': 150}, 'vault_pve_vrrp_password': 'testpass',
-    'vault_pve_vip': '192.0.2.10', 'pve_vip_cidr': 24, 'keepalived_vip_wait_seconds': 4,
+    'vault_pve_vip': '192.0.2.10', 'pve_vip_cidr': 24, 'vip_wait_seconds': 4,
 }
 
 
@@ -96,8 +96,8 @@ def run_keepalived(e, tmp_path, validator_rc):
                        'Restart keepalived (one node at a time) and wait for the VIP')
     # Outside the role, a bare src would not resolve to the role's templates/: point it there.
     tasks[0]['ansible.builtin.template']['src'] = str(ROLE / 'templates' / 'keepalived.conf.j2')
-    rc, out = e.run(tasks, play_vars=dict(KEEPALIVED_VARS, keepalived_conf_path=str(conf),
-                                          keepalived_config_test_bin=str(validator)))
+    rc, out = e.run(tasks, play_vars=dict(KEEPALIVED_VARS, vip_keepalived_conf_path=str(conf),
+                                          vip_config_test_bin=str(validator)))
     return rc, out, conf
 
 

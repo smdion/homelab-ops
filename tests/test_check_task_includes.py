@@ -18,7 +18,7 @@ FLAT_FILE = '/'.join((T, 'common', 'x.yaml'))
 def test_a_role_path_is_a_role_ref_not_a_flat_tasks_ref():
     line = '# see ' + ROLE_FILE
     assert cti.ROLE_REF.findall(line) == [ROLE_FILE]
-    assert cti.REF.findall(line) == []          # the tasks/x.yaml tail inside the role path is not a flat ref
+    assert cti.REF.findall(line) == []          # the tail of a role path is not a flat tasks/ ref
 
 
 def test_a_flat_path_is_still_a_flat_ref():
