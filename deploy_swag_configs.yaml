@@ -23,7 +23,9 @@
 
 - name: Generate SWAG reverse proxy configs
   hosts: localhost
-  connection: local
+  # No play-level `connection: local`: the inventory already makes localhost local, and the keyword would also
+  # apply to every delegate_to (each one then needed ansible_connection: ssh). Delegated tasks use the default
+  # transport, ssh (remediation #37).
   gather_facts: true
   gather_subset: ['!all', 'date_time']
 
@@ -129,12 +131,10 @@
           loop_control:
             label: "{{ item.subdomain }}"
 
-        # All file/docker tasks delegate to the SWAG host (core VM) via SSH.
-        # With hosts: localhost + connection: local, delegated tasks inherit the
-        # local connection — ansible_connection: ssh must be set explicitly.
+        # All file/docker tasks delegate to the SWAG host (core VM) via SSH (the
+        # default transport: the play sets no connection keyword).
         # The SSH key is provided by Semaphore (--private-key); vm_user comes
-        # from proxmox.yaml. If Semaphore upgrades to Ansible ≥2.20, the
-        # connection override may no longer be needed (test before removing).
+        # from proxmox.yaml.
         - name: Create output directory (dry-run)
           ansible.builtin.file:
             path: "{{ _swag_output_dir }}"
@@ -143,7 +143,6 @@
           delegate_to: "{{ _swag_host }}"
           become: true
           vars:
-            ansible_connection: ssh
             ansible_user: "{{ vm_user }}"
           when: dry_run | default(false) | bool
 
@@ -156,7 +155,6 @@
               delegate_to: "{{ _swag_host }}"
               become: true
           vars:
-            ansible_connection: ssh
             ansible_user: "{{ vm_user }}"
             _cfg_backup_action: save
             _cfg_backup_root: "{{ swag_config_backup_root }}"
@@ -187,7 +185,6 @@
           delegate_to: "{{ _swag_host }}"
           become: true
           vars:
-            ansible_connection: ssh
             ansible_user: "{{ vm_user }}"
 
         # Catch-all vhost for unmatched Host headers (bare domain, scanners hitting IPs
@@ -204,7 +201,6 @@
           delegate_to: "{{ _swag_host }}"
           become: true
           vars:
-            ansible_connection: ssh
             ansible_user: "{{ vm_user }}"
 
         # Static landing page on www + the bare domain (see templates/swag_landing.conf.j2).
@@ -220,7 +216,6 @@
           delegate_to: "{{ _swag_host }}"
           become: true
           vars:
-            ansible_connection: ssh
             ansible_user: "{{ vm_user }}"
 
         - name: Copy landing page assets
@@ -234,7 +229,6 @@
           delegate_to: "{{ _swag_host }}"
           become: true
           vars:
-            ansible_connection: ssh
             ansible_user: "{{ vm_user }}"
 
         - name: Render landing page index.html
@@ -247,7 +241,6 @@
           delegate_to: "{{ _swag_host }}"
           become: true
           vars:
-            ansible_connection: ssh
             ansible_user: "{{ vm_user }}"
 
         - name: Generate landing page site-conf
@@ -261,7 +254,6 @@
           delegate_to: "{{ _swag_host }}"
           become: true
           vars:
-            ansible_connection: ssh
             ansible_user: "{{ vm_user }}"
 
         # Anything in site-confs this playbook didn't generate is an orphan (a removed
@@ -275,7 +267,6 @@
           delegate_to: "{{ _swag_host }}"
           become: true
           vars:
-            ansible_connection: ssh
             ansible_user: "{{ vm_user }}"
           when: not (dry_run | default(false) | bool)
 
@@ -291,7 +282,6 @@
           delegate_to: "{{ _swag_host }}"
           become: true
           vars:
-            ansible_connection: ssh
             ansible_user: "{{ vm_user }}"
             _managed_confs: >-
               {{ (_all_proxies | map(attribute='subdomain') | map('regex_replace', '$', '.conf') | list)
@@ -324,7 +314,6 @@
           delegate_to: "{{ _swag_host }}"
           become: true
           vars:
-            ansible_connection: ssh
             ansible_user: "{{ vm_user }}"
           when:
             - not (dry_run | default(false) | bool)
@@ -338,7 +327,6 @@
           delegate_to: "{{ _swag_host }}"
           become: true
           vars:
-            ansible_connection: ssh
             ansible_user: "{{ vm_user }}"
           when:
             - not (dry_run | default(false) | bool)
@@ -358,7 +346,6 @@
           delegate_to: "{{ _swag_host }}"
           become: true
           vars:
-            ansible_connection: ssh
             ansible_user: "{{ vm_user }}"
           when:
             - not (dry_run | default(false) | bool)
@@ -395,7 +382,6 @@
               delegate_to: "{{ _swag_host }}"
               become: true
           vars:
-            ansible_connection: ssh
             ansible_user: "{{ vm_user }}"
             _cfg_backup_action: restore
             _cfg_backup_root: "{{ swag_config_backup_root }}"
@@ -411,7 +397,6 @@
           delegate_to: "{{ _swag_host }}"
           become: true
           vars:
-            ansible_connection: ssh
             ansible_user: "{{ vm_user }}"
           when: _swag_backup_saved | default(false) | bool
 
