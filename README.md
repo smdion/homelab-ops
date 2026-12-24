@@ -17,7 +17,7 @@ maintenance, deployment, and provisioning — orchestrated via
 | **Verify** | Restores each database to a temp instance and validates config archives |
 | **Restore** | Safety-gated database and appdata restore with pre-restore snapshots |
 | **Rollback** | Revert Docker containers to previous image versions |
-| **Health** | 40 scheduled checks — disk, memory, CPU, Docker, SSL, ZFS, BTRFS, SMART, NTP, DNS, plus platform-specific |
+| **Health** | 41 scheduled checks — disk, memory, CPU, Docker, SSL, ZFS, BTRFS, SMART, NTP, DNS, plus platform-specific |
 | **Updates** | OS package and Docker container updates with version tracking |
 | **Maintenance** | Docker pruning, cache clearing, Semaphore cleanup, service restarts |
 | **Deploy** | Docker stacks from Git — `.env` templating, compose validation, dependency-ordered start |
@@ -89,6 +89,7 @@ for platforms you don't have are automatically skipped.
 | `reboot_required` | All SSH hosts | A reboot is pending (Ubuntu and Proxmox hosts only) |
 | `hardware_resilience` | Bare-metal hosts | Bare-metal hosts only (detected): hardware watchdog active and crash capture (pstore, lockup panics) in place; `not applicable` on VMs, `report only` on unRAID. See [Hardware resilience](#hardware_resilience--crash_records) |
 | `crash_records` | Bare-metal hosts | Bare-metal hosts only: a saved kernel crash record (pstore), a watchdog reset, or an unclean boot (journal ends without a shutdown: a hard freeze or power loss) that is not yet acknowledged |
+| `db_backup_coverage` | All SSH hosts | Docker hosts only: every live MariaDB/Postgres database is listed in a backup config. Warns `<container>: <db> (no backup)` or `<container>: no backup config` (see [db_backup_coverage](#db_backup_coverage)) |
 | Docker image updates | All SSH hosts | A version-pinned container has a newer release upstream (see below) |
 | `pve_cluster` | `[pve]` only | Proxmox cluster quorum |
 | `ceph_health` | `[pve]` only | Ceph cluster status |
