@@ -683,6 +683,22 @@ def test_verify_family_newest_archive_per_name(env, tmp_path, family, include):
     assert sorted(os.listdir(tmp_path / 'tmp')) == [], 'staging dirs are removed'
 
 
+@pytest.mark.parametrize('family,include', [('per-stack', 'Verify per-stack config archives'),
+                                            ('AMP instance', 'Verify AMP instance config archives')])
+def test_verify_family_zero_file_archive_fails(env, tmp_path, family, include):
+    """An archive that extracts no files fails (both copies used to set status to a literal '{{ ... }}' string)."""
+    play_vars = _verify_family_layout(tmp_path, family)
+    empty = (tmp_path / 'b' / 'backup_b_2026-12-05.tar.gz' if family == 'per-stack'
+             else tmp_path / 'localhost' / 'backup_amp_b_2026-12-05.tar.gz')
+    make_tar(empty, [])
+    rc, out = env.run([_verify_family_include(include), debug('RESULT={{ combined_results | to_json }}')],
+                      play_vars=dict(play_vars, backup_base_dir=str(tmp_path), combined_results=[]),
+                      env={'TAR_PASSTHROUGH': '1'})
+    assert rc == 0, out
+    assert {r['db_name']: (r['status'], r['table_count']) for r in _json_msg(out, 'RESULT=')} == {
+        'a': ('success', '3'), 'b': ('failed', '0')}
+
+
 @pytest.mark.parametrize('family,include,msg', [
     ('per-stack', 'Verify per-stack config archives', 'No per-stack backup archives found for localhost'),
     ('AMP instance', 'Verify AMP instance config archives', 'No AMP instance backup archives found for localhost')])
