@@ -2,12 +2,17 @@
 import importlib.util
 import json
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+# A script run on its host imports its siblings (files/discord_embed.py) from its own directory, which Python puts
+# first on sys.path; loading it by path here does not, so add that directory once.
+if str(ROOT / 'files') not in sys.path:
+    sys.path.insert(0, str(ROOT / 'files'))
 
 
 def _load(rel, name):
