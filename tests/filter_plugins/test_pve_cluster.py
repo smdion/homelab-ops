@@ -192,7 +192,7 @@ def test_notifications_unlisted_target_and_matcher():
     f = report(cluster=live)['sections']['notifications']
     assert 'notification smtp target relay: not in pve_cluster.yaml' in f
     assert 'notification matcher extra: not in pve_cluster.yaml' in f
-    assert 'notification webhook target discord-warning: missing (Play 8 creates it)' in f
+    assert 'notification webhook target discord-warning: missing (Play 4 creates it)' in f
 
 
 def test_stale_pool_members():

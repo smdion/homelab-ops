@@ -1,7 +1,7 @@
 """PVE / PBS notification filters: desired Discord webhook targets and severity matchers vs the live config.
 
 The desired state is vars/configs/proxmox_notifications.yaml (plan live fix L2 / O1, owner decision D8). Reconciled by
-maintain_pve.yaml Plays 8 (PVE, over the cluster API) and 9 (PBS, over proxmox-backup-debug api): report-only by default,
+maintain_pve.yaml Plays 4 (PVE, over the cluster API) and 5 (PBS, over proxmox-backup-debug api): report-only by default,
 applied with pve_notify_apply / pbs_notify_apply. Unit-tested in tests/filter_plugins/test_proxmox_notify.py.
 
 Live shapes handled (PVE API GET /cluster/notifications/..., PBS `proxmox-backup-debug api get /config/notifications/...

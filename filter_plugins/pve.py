@@ -410,7 +410,7 @@ def drift_alert_plan(current, previous, prefix, always=False):
     return out
 
 
-# ── maintain_pve.yaml: resource pool sync (Play 5) ─────────────────────────────
+# ── maintain_pve.yaml: resource pool sync (Play 3) ─────────────────────────────
 
 # A net0 with any VLAN tag; an untagged VM is production or hosted (by VMID range)
 _ANY_TAG_RE = re.compile(r'(?:^|,)tag=\d+(?:,|$)')
