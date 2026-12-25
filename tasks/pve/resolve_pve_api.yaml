@@ -17,7 +17,42 @@
 # Use `Authorization: "{{ _pve.auth }}"` and `url: "{{ _pve.base }}/..."` instead of building them inline.
 #
 # Requires: vars/secrets.yaml, vars/configs/pve_platform.yaml, pve_definitions (vars/definitions/derived_definitions.yaml) (all loaded for
-# every play through group_vars/all/)
+# every play through group_vars/all/). The first task fails when one of the vars below is missing (remediation #29):
+#   the cluster credentials vault_pve_api_host (derived from vault_pve_vip), vault_pve_api_user, vault_pve_api_token_id,
+#   vault_pve_api_token_secret; pve_template_node, pve_storage, pve_api_port, pve_api_base, pve_api_auth; and, for a
+#   standalone target node, its own api_host, api_user, api_token_id and api_token_secret in pve_definitions.
+# A node name that is not standalone (a cluster node, or a name pve_definitions does not know) uses the cluster VIP.
+
+- name: Check the PVE API inputs
+  ansible.builtin.assert:
+    that:
+      - _pve_target_node is not defined or _pve_target_node is none or _pve_target_node is string
+      - pve_definitions is defined and pve_definitions is mapping
+      - vault_pve_api_host is defined
+      - vault_pve_api_user is defined
+      - vault_pve_api_token_id is defined
+      - vault_pve_api_token_secret is defined
+      - pve_template_node is defined
+      - pve_storage is defined
+      - pve_api_port is defined
+      - pve_api_base is defined
+      - pve_api_auth is defined
+      - _standalone_missing | length == 0
+    # Names only, never values, so the message is safe to show
+    fail_msg: >-
+      resolve_pve_api.yaml: a required PVE API var is missing (see the header).
+      Standalone node keys missing: {{ _standalone_missing | join(', ') | default('none', true) }}
+    quiet: true
+  vars:
+    # Every standalone node is checked, not only the target: _pve_apis below builds an endpoint for each one.
+    _standalone_missing: >-
+      {%- set out = [] -%}
+      {%- for n, d in (pve_definitions | default({})).items() if d is mapping and d.standalone | default(false) | bool -%}
+        {%- for k in ['api_host', 'api_user', 'api_token_id', 'api_token_secret'] if d[k] is not defined -%}
+          {%- set _ = out.append(n ~ '.' ~ k) -%}
+        {%- endfor -%}
+      {%- endfor -%}
+      {{ out }}
 
 - name: Resolve standalone flag for target node
   ansible.builtin.set_fact:

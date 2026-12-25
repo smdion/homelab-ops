@@ -1,13 +1,29 @@
 ---
 # Resolve the current Semaphore task URL for inclusion in Discord notifications.
-# Sets _semaphore_task_url fact. Silently skipped if API unavailable or vars missing.
+# Sets _semaphore_task_url fact. Silently skipped when the API is unreachable or refuses the token, in check mode,
+# and when _semaphore_task_url is already set.
 #
 # Self-contained — derives all needed values from vars/secrets.yaml (loaded for every play
 # through group_vars/all), so it does not depend on vars/configs/health.yaml.
 #
-# Requires (from vars/secrets.yaml):
-#   vault_semaphore_host_url, vault_semaphore_api_token, vault_semaphore_controller_hostname,
-#   vault_domain_ext, vault_domain_local
+# Requires (from vars/secrets.yaml; the first task fails when one is missing, remediation #29):
+#   vault_semaphore_host_url, vault_semaphore_api_token, vault_semaphore_controller_hostname, vault_domain_ext
+# Optional:
+#   semaphore_project_id — Semaphore project (default 1)
+
+- name: Check the Semaphore API vars are set
+  ansible.builtin.assert:
+    that:
+      - vault_semaphore_host_url is defined
+      - vault_semaphore_api_token is defined
+      - vault_semaphore_controller_hostname is defined
+      - vault_domain_ext is defined
+      - (semaphore_project_id | default(1) | string) is match('^[0-9]+$')
+    fail_msg: >-
+      resolve_semaphore_task.yaml needs vault_semaphore_host_url, vault_semaphore_api_token,
+      vault_semaphore_controller_hostname and vault_domain_ext (vars/secrets.yaml), and a numeric
+      semaphore_project_id when set
+    quiet: true
 
 - name: Query Semaphore API for current task
   vars:
@@ -26,8 +42,6 @@
   register: _semaphore_task_response
   failed_when: false  # pre-flight probe — optional state check; downstream handles missing case
   when:
-    - vault_semaphore_host_url is defined
-    - vault_semaphore_api_token is defined
     - _semaphore_task_url is not defined
     - not ansible_check_mode
   no_log: "{{ _no_log | default(true) }}"
