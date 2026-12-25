@@ -17,7 +17,7 @@ maintenance, deployment, and provisioning — orchestrated via
 | **Verify** | Restores each database to a temp instance and validates config archives |
 | **Restore** | Safety-gated database and appdata restore with pre-restore snapshots |
 | **Rollback** | Revert Docker containers to previous image versions |
-| **Health** | 41 scheduled checks — disk, memory, CPU, Docker, SSL, ZFS, BTRFS, SMART, NTP, DNS, plus platform-specific |
+| **Health** | 45 scheduled checks — disk, memory, CPU, Docker, SSL, ZFS, BTRFS, SMART, NTP, DNS, plus platform-specific |
 | **Updates** | OS package and Docker container updates with version tracking |
 | **Maintenance** | Docker pruning, cache clearing, Semaphore cleanup, service restarts |
 | **Deploy** | Docker stacks from Git — `.env` templating, compose validation, dependency-ordered start |
@@ -87,12 +87,16 @@ for platforms you don't have are automatically skipped.
 | `dns_resolution` | All SSH hosts | DNS resolver working |
 | `opt_orphan_entries` | `[docker_stacks]` only | Unexpected files/directories in `/opt` |
 | `reboot_required` | All SSH hosts | A reboot is pending (Ubuntu and Proxmox hosts only) |
-| `hardware_resilience` | Bare-metal hosts | Bare-metal hosts only (detected): hardware watchdog active and crash capture (pstore, lockup panics) in place; `not applicable` on VMs, `report only` on unRAID. See [Hardware resilience](#hardware_resilience--crash_records) |
+| `hardware_resilience` | Bare-metal hosts | Bare-metal hosts only (detected): hardware watchdog active and crash capture (pstore, lockup panics) in place; `not applicable` on VMs, `report only` on unRAID. See [Hardware resilience](#hardware_resilience-crash_records) |
 | `crash_records` | Bare-metal hosts | Bare-metal hosts only: a saved kernel crash record (pstore), a watchdog reset, or an unclean boot (journal ends without a shutdown: a hard freeze or power loss) that is not yet acknowledged |
 | `db_backup_coverage` | All SSH hosts | Docker hosts only: every live MariaDB/Postgres database is listed in a backup config. Warns `<container>: <db> (no backup)` or `<container>: no backup config` (see [db_backup_coverage](#db_backup_coverage)) |
+| `known_hosts` | All SSH hosts | Every other same-domain SSH host (short name and FQDN) is in the ansible user's known_hosts (CHECK 30, read-only; `maintain_known_hosts.yaml` fixes it). See [known_hosts](#known_hosts) |
+| `crowdsec_bouncer_sync` | All SSH hosts | `core` only: SWAG CrowdSec bouncer LAPI stream errors since the last health run (CHECK 31), the leading sign of a bouncer whose decision cache is out of sync |
+| `pia_vpn_tunnel` | All SSH hosts | Trailing `ERROR` lines in `pia_port_forward.py`'s log (CHECK 22b). Runs on every host; `not applicable` where the log is absent, so in practice liberty |
 | Docker image updates | All SSH hosts | A version-pinned container has a newer release upstream (see below) |
 | `pve_cluster` | `[pve]` only | Proxmox cluster quorum |
 | `ceph_health` | `[pve]` only | Ceph cluster status |
+| `apt_repo_health` | `[pve]` only | `pve` and `pve_standalone`: enterprise repos still active, the no-subscription repo missing, malformed or duplicate `.sources` entries (CHECK 18) |
 | `unraid_array` | `[unraid]` only | Array state + disabled/missing disks |
 | `pbs_datastore` | `[pbs]` only | PBS datastore accessibility |
 | `semaphore_tasks` | localhost | Failed Semaphore tasks since last check |
