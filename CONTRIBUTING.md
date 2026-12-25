@@ -35,8 +35,11 @@ Python match the production Semaphore image; bump them when Semaphore's change, 
 
 1. **ruff** on the Python in `scripts/`, `files/`, `filter_plugins/`, `callback_plugins/`, `inventory_plugins/`,
    `roles/` and `tests/`
-2. **pytest** `tests/`: filter plugins checked against the Jinja they replaced, and task files run on localhost
-   against stubs (probes, notify, backup/restore, VM lifecycle, attention feed). Never against live systems
+2. **pytest** `tests/`: filter plugins checked against the Jinja they replaced, task files run on localhost
+   against stubs (probes, notify, backup/restore, VM lifecycle, attention feed), and the Python helpers in
+   `files/` and `scripts/` with their registry, API, socket and subprocess calls faked (`check_image_updates`,
+   `fast_check`, `validate_port_conflicts` on the real definitions, `beszel_sync`, `pve_cli`, ...). Never against
+   live systems
 3. **shellcheck** on the shell scripts in `scripts/`, `files/` and the dev init scripts
 4. every **`scripts/check_*.py`**: definitions (`check_definitions.py`: `vars/definitions/hosts.yaml` against its
    schema, and the generated `vm_definitions.yaml`, `host_definitions.yaml` and `derived_definitions.yaml` up to
