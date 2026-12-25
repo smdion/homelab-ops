@@ -158,6 +158,13 @@
   # Facts are gathered as the first task: it doubles as the SSH probe
   gather_facts: false
   ignore_unreachable: true
+  # Every task of this play gets at most 120 s (logic review LR-S1). Before, one hung probe (a journalctl, smartctl or
+  # df that never returns) held the whole run until Semaphore killed it, and no row was written. A task that runs out
+  # of time fails, and every remote probe sits in a block whose rescue records check_error, so that host's other
+  # checks still run (tests/test_health_probes.py). The slowest probe in the 12-25 runs took 10 s; the image-update
+  # check (~125 s) sets its own limit. A gather-facts probe that runs out of time fails the host, which Play 3 then
+  # reports as unreachable.
+  timeout: 120
   vars_files:
     # hosts: above is templated before any host exists, where group_vars are not available: health_check_groups must
     # come from vars_files. Only health_groups.yaml: listing health.yaml here would put every health_* threshold above
@@ -169,7 +176,7 @@
   tasks:
 
     # ignore_unreachable does NOT stop an unreachable host: Ansible marks the task ignored and carries on, so the local
-    # set_fact below still ran (host_reachable: true) and every remote check recorded check_error, while CHECK 28 never
+    # set_fact below still ran (host_reachable: true) and every remote check recorded check_error, while CHECK 46 never
     # fired (found 2026-12-01 on sandbox, powered off). End the host here instead: host_reachable stays undefined and
     # Play 3 reports it unreachable (or "powered off (on demand)", CHECK 37).
     - name: Gather facts (SSH probe)
@@ -289,8 +296,8 @@
         maintenance_failed: "{{ hostvars['localhost']['maintenance_failed'] | default(false) }}"
         play1_health_results: "{{ hostvars['localhost']['play1_health_results'] | default([]) }}"
 
-    - name: CHECK 28 — Unreachable host alerting
-      ansible.builtin.include_tasks: tasks/health/report_unreachable.yaml
+    - name: CHECK 46 — Unreachable host alerting
+      ansible.builtin.include_tasks: tasks/health/46_unreachable_hosts.yaml
 
     - name: Send the per-host Discord alerts
       ansible.builtin.include_tasks: tasks/health/report_host_alerts.yaml
@@ -329,7 +336,13 @@
         login_user: "{{ vault_logging_db_user }}"
         login_password: "{{ vault_logging_db_password }}"
         login_db: "{{ vault_logging_db_name }}"
-        query: "INSERT INTO health_check_state (id, last_check) VALUES (1, UTC_TIMESTAMP()) ON DUPLICATE KEY UPDATE last_check = UTC_TIMESTAMP()"
+        # The run's START (setup_state.yaml health_run_start), so the next window begins where this one ended
+        # (logic review LR-S2): anything that happened while this run was going is in the next run's window.
+        query: >-
+          INSERT INTO health_check_state (id, last_check) VALUES (1, STR_TO_DATE(%s, '%%Y-%%m-%%dT%%H:%%i:%%sZ'))
+          ON DUPLICATE KEY UPDATE last_check = VALUES(last_check)
+        positional_args:
+          - "{{ hostvars['localhost']['health_run_start'] }}"
       when: not ansible_check_mode
       no_log: "{{ _no_log }}"
 

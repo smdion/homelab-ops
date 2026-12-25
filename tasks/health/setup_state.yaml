@@ -5,7 +5,8 @@
 #         the time of the last health run.
 # Reads:  logging DB (health_checks, health_check_state), vm_definitions, host_definitions, health_check_groups
 # Sets:   _prev_open, _prev_health, _beszel_hosts, _alert_owner_ctx, _parked_hosts (tasks/pve/parked_hosts.yaml, also
-#         fills the `parked` group that Play 2 excludes), last_check
+#         fills the `parked` group that Play 2 excludes), last_check, health_run_start (stored as the next run's
+#         last_check by maintain_health.yaml's finalize step)
 
 # ── ALERT ON CHANGE — the previous run's open issues ──────────────────────────
 # Discord alerts only what is NEW or WORSE than the last run; ongoing problems stay on Needs Attention (v_attention),
@@ -110,18 +111,25 @@
         login_db: "{{ vault_logging_db_name }}"
         # No positional_args, so no %-substitution: single % (with %% the result was the literal format string,
         # so every errored task in CHECK 1 counted as "new" on every run, and CHECK 31 counted the whole log).
-        query: "SELECT DATE_FORMAT(last_check, '%Y-%m-%dT%H:%i:%sZ') AS last_check FROM health_check_state WHERE id = 1"
+        # Always one row: the DB's own UTC now (this run's start), one hour before it (the window when there is no
+        # state row yet) and the stored last_check (NULL when there is none). Both come from the DB clock, the clock
+        # every row's timestamp uses, so the controller's time zone never shifts the window.
+        query: >-
+          SELECT DATE_FORMAT(UTC_TIMESTAMP(), '%Y-%m-%dT%H:%i:%sZ') AS run_start,
+                 DATE_FORMAT(UTC_TIMESTAMP() - INTERVAL 1 HOUR, '%Y-%m-%dT%H:%i:%sZ') AS hour_ago,
+                 (SELECT DATE_FORMAT(last_check, '%Y-%m-%dT%H:%i:%sZ') FROM health_check_state WHERE id = 1)
+                   AS last_check
       register: _state_result
       no_log: "{{ _no_log }}"
       changed_when: false
       check_mode: false
 
-    - name: Set last check from DB
+    # health_run_start is what the finalize step stores as the next run's last_check (logic review LR-S2). Storing the
+    # end time instead left a gap: a task that failed, or a journal error logged, while this run was going (4-5 min)
+    # was after this run's window and before the next one's, so it was never reported.
+    - name: Set last check and this run's start from DB
       ansible.builtin.set_fact:
-        last_check: "{{ _state_result.query_result[0][0].last_check }}"
-      when: _state_result.query_result[0] | length > 0
-
-    - name: Set default last check (1 hour ago — no DB row)
-      ansible.builtin.set_fact:
-        last_check: "{{ '%Y-%m-%dT%H:%M:%SZ' | strftime(now(utc=true).timestamp() | int - 3600) }}"
-      when: _state_result.query_result[0] | length == 0
+        last_check: "{{ _state_row.last_check if _state_row.last_check else _state_row.hour_ago }}"
+        health_run_start: "{{ _state_row.run_start }}"
+      vars:
+        _state_row: "{{ _state_result.query_result[0][0] }}"
