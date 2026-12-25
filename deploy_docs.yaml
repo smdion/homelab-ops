@@ -154,18 +154,25 @@
 
         # ── Build MkDocs site ────────────────────────────────────────
         # Built from the export straight into the served webroot; the working checkout is not read.
+        # NO_MKDOCS_2_WARNING: Material for MkDocs prints a "MkDocs 2.0 is incompatible" banner with WARNING in it on
+        # every build. homelab-docs requirements.txt already pins mkdocs < 2.0, so it is noise; counted as a build
+        # warning it made every deploy a "partial" (first seen when #246 turned this notification on, task 31751).
         - name: Build MkDocs site
           ansible.builtin.command:
             argv: [python3, -m, mkdocs, build, --strict, --site-dir, "{{ _docs_dir }}/site"]
             chdir: "{{ _docs_export.path }}"
+          environment:
+            NO_MKDOCS_2_WARNING: "1"
           register: _mkdocs_build
           changed_when: true
 
+        # MkDocs' own log lines only ("WARNING  -  ..."), so a banner or a library message that merely contains the
+        # word never counts. --strict already fails the build on any of them; this catches what is left.
         - name: Check for MkDocs build warnings
           ansible.builtin.set_fact:
             _mkdocs_warnings: >-
               {{ (_mkdocs_build.stderr_lines | default([]))
-                 | select('search', 'WARNING')
+                 | select('search', '^WARNING\s+-')
                  | list }}
 
         # ── Verify ───────────────────────────────────────────────────
