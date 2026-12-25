@@ -232,7 +232,7 @@ def _access(want, cluster, notes):
 
 def _notifications(want, managed_targets, cluster):
     """Every endpoint and matcher is either a Discord one (proxmox_notifications.yaml, reconciled in detail by
-    maintain_pve Play 8) or listed under pve_cluster.notifications. Anything else is drift."""
+    maintain_pve Play 4) or listed under pve_cluster.notifications. Anything else is drift."""
     want = want or {}
     out = []
     managed = {t['name'] for t in managed_targets or []}
@@ -251,7 +251,7 @@ def _notifications(want, managed_targets, cluster):
                 out += _diff_fields(others[name], e, 'notification %s target %s' % (kind, name))
         out += ['notification %s target %s: missing' % (kind, n) for n in sorted(set(others) - set(names))]
         if kind == 'webhook':
-            out += ['notification webhook target %s: missing (Play 8 creates it)' % n
+            out += ['notification webhook target %s: missing (Play 4 creates it)' % n
                     for n in sorted(managed - set(names))]
     matchers = cluster.get('/cluster/notifications/matchers')
     if matchers is not None:

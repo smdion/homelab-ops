@@ -1,0 +1,111 @@
+---
+# CHECK 42 — Stale VM snapshots (weekly). Play 1 (localhost) of maintain_health.yaml, which includes this file and
+# sets the run order.
+# Checks: QEMU VM snapshots older than health_snapshot_max_age_days (14) on the cluster, through the PVE API (the
+#         cluster VIP). Was maintain_pve.yaml Play 3 until remediation #32; moved unchanged. Runs only when due
+#         (tasks/health/setup_weekly_checks.yaml: weekly). It writes no health_checks row: its result is the
+#         "Proxmox / Snapshot Check" maintenance row on the controller, as before, which Needs Attention reads (a
+#         warning shows until the next clean run), and a Discord warning on every run that finds one.
+# Reads:  _weekly_due (setup_weekly_checks.yaml), health_snapshot_max_age_days (vars/configs/health.yaml),
+#         pve_api_base / pve_api_auth (vars/configs/pve_platform.yaml), ansible_facts.date_time
+# Sets:   _cluster_vms, _snapshot_results, _stale_snapshots, _stale_msg; the maintenance row; maintenance_failed on a
+#         check error
+
+- name: Check Proxmox for stale VM snapshots (weekly)
+  when: _weekly_due[_wc_application ~ '|' ~ _wc_subtype ~ '|' ~ controller_fqdn] | default(false) | bool
+  vars:
+    _wc_application: "Proxmox"
+    _wc_type: "Appliances"
+    _wc_subtype: "Snapshot Check"
+  block:
+    - name: Initialize stale snapshot state
+      ansible.builtin.set_fact:
+        _stale_snapshots: []
+
+    # ===== FETCH CLUSTER VM LIST =====
+    - name: Get all cluster VMs
+      ansible.builtin.include_tasks: tasks/pve/pve_api_call.yaml
+      vars:
+        pve_api_path: "/api2/json/cluster/resources?type=vm"
+
+    - name: Store cluster VM result
+      ansible.builtin.set_fact:
+        _cluster_vms: "{{ _pve_api_result }}"
+
+    # ===== FETCH SNAPSHOTS PER VM =====
+    # NOTE: Looped API calls use uri directly — include_tasks + loop + register
+    # does not capture per-iteration results in .results[] the way uri does.
+    - name: Get snapshots for each QEMU VM
+      ansible.builtin.uri:
+        url: "{{ pve_api_base }}/nodes/{{ item.node }}/qemu/{{ item.vmid }}/snapshot"
+        method: GET
+        headers:
+          Authorization: "{{ pve_api_auth }}"
+        validate_certs: false
+      register: _snapshot_results
+      loop: "{{ _cluster_vms.json.data | selectattr('type', 'equalto', 'qemu') | list }}"
+      loop_control:
+        label: "{{ item.name }} ({{ item.vmid }})"
+      no_log: "{{ _no_log }}"
+      ignore_errors: true  # observational — individual VM snapshot API may fail; others continue
+
+    # ===== IDENTIFY STALE SNAPSHOTS =====
+    - name: Compute stale snapshot threshold (epoch minus max age)
+      ansible.builtin.set_fact:
+        _snapshot_threshold: "{{ (ansible_facts.date_time.epoch | int) - (health_snapshot_max_age_days | int * 86400) }}"
+
+    - name: Build stale snapshot list
+      ansible.builtin.set_fact:
+        _stale_snapshots: >-
+          {{ _stale_snapshots +
+             (item.json.data
+              | selectattr('name', 'ne', 'current')
+              | selectattr('snaptime', 'defined')
+              | selectattr('snaptime', 'lt', _snapshot_threshold | int)
+              | map('combine', {'vm': item.item.name, 'vmid': item.item.vmid})
+              | list) }}
+      loop: "{{ _snapshot_results.results | selectattr('failed', 'equalto', false) | list }}"
+      loop_control:
+        label: "{{ item.item.name }} ({{ item.item.vmid }})"
+      when: item.json is defined
+
+    # ===== REPORT =====
+    - name: Format stale snapshot list for notification
+      ansible.builtin.set_fact:
+        _stale_msg: |
+          {% for s in _stale_snapshots -%}
+          {{ s.vm }} ({{ s.vmid }}): {{ s.name }} — {{ ((ansible_facts.date_time.epoch | int - s.snaptime) / 86400) | int }}d old
+          {% endfor %}
+      when: _stale_snapshots | length > 0
+
+    - name: Send alert for stale snapshots
+      ansible.builtin.include_tasks: tasks/common/notify.yaml
+      when: _stale_snapshots | length > 0
+      vars:
+        discord_name: "{{ _wc_application }}"
+        discord_operation: "{{ _wc_subtype }}"
+        discord_status: "warning"
+        discord_detail: "{{ _stale_snapshots | length }} snapshot(s) older than {{ health_snapshot_max_age_days }} days"
+        discord_color: "{{ discord_color_warning }}"
+        discord_url: "{{ semaphore_ext_url }}"
+        discord_author: "{{ controller_fqdn }}"
+        discord_fields:
+          - name: "Stale Snapshots (>{{ health_snapshot_max_age_days }}d)"
+            value: "{{ _stale_msg | trim }}"
+
+    - name: Log snapshot check to MariaDB
+      ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
+      vars:
+        log_table: maintenance
+        log_application: "{{ _wc_application }}"
+        log_hostname: "{{ controller_fqdn }}"
+        log_type: "{{ _wc_type }}"
+        log_subtype: "{{ _wc_subtype }}"
+        log_status: "{{ 'warning' if _stale_snapshots | length > 0 else 'success' }}"
+
+  # A failed check used to fail template 73; now it fails the health run (alert + failed_run), logging no row, so the
+  # next health run retries it.
+  rescue:
+    - name: Record stale snapshot check error
+      ansible.builtin.set_fact:
+        maintenance_failed: true

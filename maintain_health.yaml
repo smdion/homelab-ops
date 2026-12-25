@@ -11,16 +11,20 @@
 #                      appliance reachability, schedule coverage,
 #                      Beszel + Dozzle monitoring drift, Semaphore template + schedule drift, inventory coverage,
 #                      runner dependencies vs the pins, generated vs live inventory, PBS backup age (PVE API),
-#                      UniFi device health
+#                      weekly (PVE API): stale VM snapshots, unused VM disks, VM right-sizing; UniFi device health
 # Play 2 (SSH hosts):  Per-host system metrics — disk, memory, CPU, journal errors,
 #                      OOM kills, Docker health, Docker image updates, SMART disk health,
 #                      PVE cluster quorum, Ceph health, APT repo health (PVE only),
 #                      SSL certificate expiry, NTP sync, DNS resolution, unRAID array,
-#                      PBS datastore, ZFS pool, BTRFS health, known_hosts completeness,
+#                      PBS datastore, PBS task errors (weekly), ZFS pool, BTRFS health, known_hosts completeness,
 #                      reboot pending, hardware resilience (bare metal: hardware watchdog, crash capture, crash records),
 #                      database backup coverage (Docker hosts)
 # Play 3 (localhost):  Aggregate findings, unreachable host alerting,
 #                      alerts per host, image-update alerts, DB logging, save state
+#
+# The weekly checks (CHECK 42-45, maintain_pve.yaml Plays 3, 4, 6 and 7 until remediation #32) run in the first run
+# a week after their last result (tasks/health/setup_weekly_checks.yaml) and write maintenance rows, not
+# health_checks rows, exactly as they did in maintain_pve.
 #
 # Hosts covered by Play 2: defined by health_check_groups in vars/configs/health_groups.yaml
 # Appliances (pikvm, unifi_network, unifi_protect) — covered via stale backup detection + UniFi API
@@ -131,6 +135,18 @@
     - name: CHECK 23b — PBS backup age (newest snapshot per guest a backup job covers)
       ansible.builtin.include_tasks: tasks/health/23b_pbs_backup_age.yaml
 
+    - name: Load when the weekly checks last ran (setup)
+      ansible.builtin.include_tasks: tasks/health/setup_weekly_checks.yaml
+
+    - name: CHECK 42 — Stale VM snapshots (weekly)
+      ansible.builtin.include_tasks: tasks/health/42_pve_stale_snapshots.yaml
+
+    - name: CHECK 43 — Unused VM disks (weekly)
+      ansible.builtin.include_tasks: tasks/health/43_pve_unused_disks.yaml
+
+    - name: CHECK 44 — PVE right-sizing (weekly)
+      ansible.builtin.include_tasks: tasks/health/44_pve_rightsize.yaml
+
     - name: CHECK 29 — UniFi device health
       ansible.builtin.include_tasks: tasks/health/29_unifi_device_health.yaml
 
@@ -221,6 +237,9 @@
 
     - name: CHECK 23 — PBS datastore health
       ansible.builtin.include_tasks: tasks/health/23_pbs_datastore.yaml
+
+    - name: CHECK 45 — PBS task errors (weekly)
+      ansible.builtin.include_tasks: tasks/health/45_pbs_task_errors.yaml
 
     - name: CHECK 24 — ZFS pool health
       ansible.builtin.include_tasks: tasks/health/24_zfs_pool.yaml

@@ -1,0 +1,84 @@
+---
+# Load when the weekly Proxmox / PBS checks last ran (CHECK 42-45). Play 1 (localhost) of maintain_health.yaml,
+# which includes this file and sets the run order.
+# Checks: Run setup for the four checks that were maintain_pve.yaml Plays 3, 4, 6 and 7 (weekly, Sunday 02:00) until
+#         remediation #32. They still write the maintenance rows they wrote there (no health_checks row), so Needs
+#         Attention reads them as before, and they keep the weekly cadence: a check is due when it has not logged a
+#         success or warning for health_weekly_check_min_hours (162 h: exactly every 7 days in a twice-daily run), when
+#         it never has, or when health_weekly_checks_force is true. A run that fails logs nothing, so the check is
+#         retried by the next health run.
+# Reads:  logging DB (maintenance), controller_fqdn, groups['pbs'], health_weekly_check_min_hours,
+#         health_weekly_checks_force (vars/configs/health.yaml)
+# Sets:   _weekly_last_epoch ("<application>|<subtype>|<hostname>" -> epoch of the last logged success or warning;
+#         CHECK 45 starts its task window there), _weekly_due (the same keys -> true when that check runs this time);
+#         maintenance_failed on a lookup error (then no weekly check runs)
+
+# The keys are the maintenance rows the checks write: application, subtype and hostname as maintain_pve wrote them.
+- name: Work out which weekly checks are due
+  vars:
+    _weekly_keys: >-
+      {{ ['Proxmox|Snapshot Check|' ~ controller_fqdn, 'Proxmox|Unused Disk Check|' ~ controller_fqdn,
+          'Proxmox|Right-Size Check|' ~ controller_fqdn]
+         + (groups['pbs'] | default([]) | map('regex_replace', '^', 'PBS|Task Check|') | list) }}
+  block:
+    - name: Query the last logged run of each weekly check
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      ansible.mariadb.mariadb_query:
+        login_host: "{{ vault_logging_db_host }}"
+        login_port: "{{ vault_logging_db_port }}"
+        login_user: "{{ vault_logging_db_user }}"
+        login_password: "{{ vault_logging_db_password }}"
+        login_db: "{{ vault_logging_db_name }}"
+        # The logging DB stores UTC (log_mariadb.yaml writes UTC_TIMESTAMP()), so the age is taken in the DB itself.
+        query: >-
+          SELECT application, subtype, hostname, TIMESTAMPDIFF(SECOND, MAX(timestamp), UTC_TIMESTAMP()) AS secs_ago
+          FROM maintenance
+          WHERE status IN ('success', 'warning')
+            AND ((application = %s AND subtype IN (%s, %s, %s)) OR (application = %s AND subtype = %s))
+          GROUP BY application, subtype, hostname
+        positional_args:
+          - "Proxmox"
+          - "Snapshot Check"
+          - "Unused Disk Check"
+          - "Right-Size Check"
+          - "PBS"
+          - "Task Check"
+      register: _weekly_raw
+      no_log: "{{ _no_log }}"
+      changed_when: false
+      check_mode: false
+
+    # The age becomes an epoch at once, so CHECK 45 (Play 2, minutes later) starts its window where the last run ended.
+    # now() without utc: .timestamp() reads a naive datetime as local time, so now(utc=true) is off by the controller's
+    # UTC offset unless it runs in UTC.
+    - name: Record when each weekly check last ran and which are due
+      vars:
+        _now: "{{ now().timestamp() | int }}"
+        _ages: >-
+          {%- set out = {} -%}
+          {%- for r in _weekly_raw.query_result[0] | default([]) if r.secs_ago is not none -%}
+            {%- set _ = out.update({r.application ~ '|' ~ r.subtype ~ '|' ~ r.hostname: r.secs_ago | int}) -%}
+          {%- endfor -%}
+          {{ out }}
+      ansible.builtin.set_fact:
+        _weekly_last_epoch: >-
+          {%- set out = {} -%}
+          {%- for k, age in _ages.items() -%}
+            {%- set _ = out.update({k: (_now | int) - age}) -%}
+          {%- endfor -%}
+          {{ out }}
+        _weekly_due: >-
+          {%- set out = {} -%}
+          {%- for k in _weekly_keys -%}
+            {%- set _ = out.update({k: (health_weekly_checks_force | bool) or (k not in _ages)
+                                       or (_ages[k] >= (health_weekly_check_min_hours | int) * 3600)}) -%}
+          {%- endfor -%}
+          {{ out }}
+
+  rescue:
+    - name: Record the weekly check lookup error (no weekly check runs)
+      ansible.builtin.set_fact:
+        maintenance_failed: true
+        _weekly_last_epoch: {}
+        _weekly_due: {}
