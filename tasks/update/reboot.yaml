@@ -1,0 +1,240 @@
+---
+# The reboot step of update_systems.yaml (OS scope), moved out of the playbook unchanged (remediation #35): on a
+# cluster node (pve group) record its HA services, enter HA maintenance mode, wait until they left, set the Ceph
+# noout/nobackfill/norebalance flags, reboot, wait for the OSDs, unset the flags, wait for HEALTH_OK, leave
+# maintenance mode and wait until its own services are back. Other hosts only open a Beszel quiet window and reboot
+# (or alert "reboot pending" when auto-reboot is off). Every task keeps its own `when:`, so the include itself is
+# unconditional and the registered results below exist (skipped or not) for every host, as before.
+#
+# Called from the main block of update_systems.yaml's update play (serial: 1), right after
+# tasks/host/reboot_needed.yaml. A failure here lands in that block's rescue, which unsets the Ceph flags and
+# disables maintenance mode (it reads _ceph_available and _pve_maint_enabled), and the play's first pre-task then
+# halts every later cluster node.
+#
+# Required vars (play vars of update_systems.yaml): _version_scope, _auto_reboot, update_name, backup_url
+# Optional vars:  _reboot_needed, _reboot_reason (tasks/host/reboot_needed.yaml), _pikvm_update_result,
+#                 pve_ha_migrate_timeout_sec (default 600)
+# Sets:           _ha_home, _pve_maint_enabled, _ha_migrate_wait, _ceph_available, _ceph_noout_set, _ceph_osds_up,
+#                 _ceph_post_reboot, _ha_settle
+
+- name: Record the HA services currently on this node
+  ansible.builtin.shell: >-
+    pvesh get /cluster/ha/status/current --output-format json |
+    python3 -c 'import sys,json; print(" ".join(s["sid"] for s in json.load(sys.stdin) if s.get("type")=="service" and s.get("node")=="{{ ansible_facts.hostname }}"))'
+  register: _ha_home
+  changed_when: false
+  check_mode: false
+  become: true
+  when:
+    - _version_scope == 'os'
+    - inventory_hostname in groups['pve'] | default([])
+    - _reboot_needed | default(false) | bool
+    - _auto_reboot | bool
+
+- name: Enable PVE node maintenance mode (HA migration)
+  ansible.builtin.shell: ha-manager crm-command node-maintenance enable {{ ansible_facts.hostname }}
+  become: true
+  register: _pve_maint_enabled
+  when:
+    - _version_scope == 'os'
+    - inventory_hostname in groups['pve'] | default([])
+    - _reboot_needed | default(false) | bool
+    - _auto_reboot | bool
+
+# Reboot only once maintenance mode has moved every running HA service off this node and no migration is in
+# flight (filter_plugins/pve_ha.py reads /cluster/ha/status/current). The old check grepped `ha-manager status`
+# for "node <host>," which that output never contains, so it passed at once and rebooted mid-migration. A
+# timeout fails this node before the reboot: the rescue in update_systems.yaml takes it out of maintenance mode
+# and the remaining cluster nodes are halted.
+- name: Wait for HA guests to migrate off this node
+  ansible.builtin.command: pvesh get /cluster/ha/status/current --output-format json
+  register: _ha_migrate_wait
+  changed_when: false
+  failed_when: false  # judged by until below; an unreadable status counts as not settled yet
+  become: true
+  retries: "{{ ((pve_ha_migrate_timeout_sec | default(600) | int) / 10) | round(0, 'ceil') | int }}"
+  delay: 10
+  until: >-
+    _ha_migrate_wait.rc == 0
+    and (_ha_migrate_wait.stdout | from_json | ha_migration_blockers(ansible_facts.hostname) | length == 0)
+  when:
+    - _version_scope == 'os'
+    - inventory_hostname in groups['pve'] | default([])
+    - _pve_maint_enabled is not skipped
+
+- name: Fail before the reboot when HA guests are still on this node
+  ansible.builtin.fail:
+    msg: >-
+      HA services did not leave {{ ansible_facts.hostname }} within
+      {{ pve_ha_migrate_timeout_sec | default(600) }}s; not rebooting. Still blocking:
+      {{ (_ha_migrate_wait.stdout | from_json | ha_migration_blockers(ansible_facts.hostname) | join(', '))
+         if (_ha_migrate_wait.rc == 0) else ('pvesh failed: ' ~ (_ha_migrate_wait.stderr | default('') | trim)) }}
+  when:
+    - _ha_migrate_wait is not skipped
+    - _ha_migrate_wait is failed or _ha_migrate_wait.rc != 0
+      or (_ha_migrate_wait.stdout | from_json | ha_migration_blockers(ansible_facts.hostname) | length > 0)
+
+- name: Check if Ceph is available
+  ansible.builtin.shell: command -v ceph >/dev/null 2>&1
+  register: _ceph_available
+  changed_when: false
+  failed_when: false  # pre-flight probe — Ceph may not be installed on this node
+  check_mode: false
+  when:
+    - _version_scope == 'os'
+    - inventory_hostname in groups['pve'] | default([])
+
+- name: Set Ceph maintenance flags before PVE reboot
+  ansible.builtin.shell: ceph osd set noout; ceph osd set nobackfill; ceph osd set norebalance
+  become: true
+  register: _ceph_noout_set
+  when:
+    - _version_scope == 'os'
+    - inventory_hostname in groups['pve'] | default([])
+    - _pve_maint_enabled is not skipped
+    - _ceph_available.rc | default(1) == 0
+
+# Planned downtime must not page: a one-time Beszel quiet window covers this host's reboot (and on cluster
+# nodes the HA settle), closed again below. It expires by itself if the run dies in between.
+- name: Open a Beszel quiet window for the reboot
+  ansible.builtin.include_tasks: tasks/monitoring/beszel_quiet.yaml
+  vars:
+    beszel_quiet_action: open
+    beszel_quiet_minutes: 45
+  when:
+    - _version_scope == 'os'
+    - _auto_reboot | bool
+    - _reboot_needed | default(false) | bool
+
+- name: Reboot machines that require
+  ansible.builtin.reboot:
+  become: true
+  when:
+    - _version_scope == 'os'
+    - _auto_reboot | bool
+    - >-
+      (_reboot_needed | default(false) | bool) or
+      (inventory_hostname in groups["pikvm"] and _pikvm_update_result.rc | default(0) == 100)
+
+- name: Alert that a reboot is pending (auto-reboot disabled for this host)
+  ansible.builtin.include_tasks: tasks/common/notify.yaml
+  when:
+    - _version_scope == 'os'
+    - not (_auto_reboot | bool)
+    - _reboot_needed | default(false) | bool
+  vars:
+    discord_name: "{{ update_name }}"
+    discord_operation: "Update"
+    discord_status: "partial"
+    discord_detail: "reboot pending on {{ inventory_hostname }}"
+    discord_color: "{{ discord_color_warning }}"
+    discord_url: "{{ backup_url }}"
+    discord_fields:
+      - name: "Reboot"
+        value: "{{ _reboot_reason | default('') or 'required by package updates' }}"
+        inline: true
+      - name: "Run"
+        value: "update_systems.yaml --limit {{ inventory_hostname }} -e force_reboot=true"
+        inline: false
+
+# Order matters: the noout/nobackfill/norebalance flags themselves keep Ceph at HEALTH_WARN, so they must be
+# unset BEFORE waiting for HEALTH_OK (waiting first can never succeed). Wait for the OSDs to be back first, so
+# noout is not lifted while an OSD is still starting.
+- name: Wait for the node's OSDs to be back up and in
+  ansible.builtin.shell: |
+    for i in $(seq 1 30); do
+      ceph osd stat --format json | python3 -c 'import sys,json; d=json.load(sys.stdin); d=d.get("osdmap",d); sys.exit(0 if d["num_up_osds"]==d["num_osds"] and d["num_in_osds"]==d["num_osds"] else 1)' && echo "OSDS_UP" && exit 0
+      sleep 10
+    done
+    echo "TIMEOUT: $(ceph osd stat 2>/dev/null)"
+    exit 1
+  register: _ceph_osds_up
+  changed_when: false
+  become: true
+  when:
+    - _version_scope == 'os'
+    - inventory_hostname in groups['pve'] | default([])
+    - _ceph_noout_set is defined
+    - not (_ceph_noout_set is skipped)
+    - _ceph_available.rc | default(1) == 0
+
+- name: Unset Ceph maintenance flags after PVE reboot
+  ansible.builtin.shell: ceph osd unset noout; ceph osd unset nobackfill; ceph osd unset norebalance
+  become: true
+  when:
+    - _version_scope == 'os'
+    - inventory_hostname in groups['pve'] | default([])
+    - _ceph_noout_set is defined
+    - not (_ceph_noout_set is skipped)
+    - _ceph_available.rc | default(1) == 0
+
+- name: Wait for Ceph health to recover after PVE reboot
+  ansible.builtin.shell: |
+    for i in $(seq 1 60); do
+      ceph health 2>/dev/null | grep -qE "^HEALTH_OK" && echo "HEALTH_OK" && exit 0
+      sleep 10
+    done
+    echo "TIMEOUT: $(ceph health 2>/dev/null)"
+    exit 1
+  register: _ceph_post_reboot
+  changed_when: false
+  become: true
+  when:
+    - _version_scope == 'os'
+    - inventory_hostname in groups['pve'] | default([])
+    - _ceph_noout_set is defined
+    - not (_ceph_noout_set is skipped)
+    - _ceph_available.rc | default(1) == 0
+
+- name: Disable PVE node maintenance mode
+  ansible.builtin.shell: ha-manager crm-command node-maintenance disable {{ ansible_facts.hostname }}
+  become: true
+  when:
+    - _version_scope == 'os'
+    - inventory_hostname in groups['pve'] | default([])
+    - _pve_maint_enabled is defined
+    - not (_pve_maint_enabled is skipped)
+
+# Native HA moves the guests back once maintenance mode ends. Right after `node-maintenance disable` every service
+# still reports "started" on the node it was parked on (the CRM has not begun moving it home yet), so a plain
+# "all started" check passes too early. Require that the services recorded on this node before the reboot are
+# started AND back on it. A timeout fails this node, which stops the remaining cluster nodes (the guard at the top
+# of the update play in update_systems.yaml) before any further reboot.
+- name: Wait for HA services to settle after the reboot
+  ansible.builtin.shell: |
+    home="{{ _ha_home.stdout | default('') | trim }}"
+    for i in $(seq 1 60); do
+      bad=$(HOME_SIDS="$home" pvesh get /cluster/ha/status/current --output-format json | python3 -c '
+    import sys, json, os
+    home = os.environ.get("HOME_SIDS", "").split()
+    bad = []
+    for s in json.load(sys.stdin):
+        if s.get("type") != "service" or s.get("request_state", "started") != "started":
+            continue
+        if s.get("state") != "started":
+            bad.append(s["sid"] + "=" + s.get("state", "?"))
+        elif s["sid"] in home and s.get("node") != "{{ ansible_facts.hostname }}":
+            bad.append(s["sid"] + "@" + s.get("node", "?"))
+    print(",".join(bad))')
+      [ -z "$bad" ] && echo "HA_SETTLED" && exit 0
+      sleep 10
+    done
+    echo "TIMEOUT: $bad"
+    exit 1
+  register: _ha_settle
+  changed_when: false
+  become: true
+  when:
+    - _version_scope == 'os'
+    - inventory_hostname in groups['pve'] | default([])
+    - _pve_maint_enabled is defined
+    - not (_pve_maint_enabled is skipped)
+
+- name: Close the Beszel quiet window after the reboot
+  ansible.builtin.include_tasks: tasks/monitoring/beszel_quiet.yaml
+  vars:
+    beszel_quiet_action: close
+  when:
+    - _version_scope == 'os'
+    - _auto_reboot | bool
+    - _reboot_needed | default(false) | bool
