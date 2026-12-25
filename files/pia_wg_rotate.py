@@ -64,7 +64,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime
 
-import discord_embed  # files/discord_embed.py, deployed next to this script
+import discord_post  # files/discord_post.py, deployed next to this script
 
 CONFIG_PATH = "/mnt/user/appdata/transmission/pia_pf/config.json"
 STATE_PATH = "/mnt/user/appdata/transmission/pia_pf/wg_state.json"
@@ -303,7 +303,7 @@ def notify(cfg, status, detail, fields):
     author. Colors and images come from group_vars via config.json "discord".
     fields: (name, value, inline) tuples.
     """
-    error = discord_embed.post(cfg.get("discord"), "PIA VPN Rotation", status, detail, fields, "pia_wg_rotate")
+    error = discord_post.post(cfg.get("discord"), "PIA VPN Rotation", status, detail, fields, "pia_wg_rotate")
     if error:
         log(f"WARNING: Discord notification failed: {error}")
 

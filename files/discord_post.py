@@ -1,17 +1,24 @@
-"""The Discord embed of tasks/common/notify.yaml, for scripts that run outside Ansible.
+"""Post the Discord embed of tasks/common/notify.yaml from a script that runs outside Ansible.
 
-Used by pia_wg_rotate.py and pia_port_forward.py on liberty (deploy_pia_port_forward.yaml copies this file next to
-them). Same shape as every other Ansible alert: "{name} {operation}" title, "Status — detail" description, the host as
-author, colors and images from group_vars via config.json "discord".
+Used by pia_wg_rotate.py and pia_port_forward.py on liberty. deploy_pia_port_forward.yaml copies this file and
+filter_plugins/discord_embed.py (Discord's size limits, the same filter notify.yaml applies before every post; pure
+Python) next to them. Same shape as every other Ansible alert: "{name} {operation}" title, "Status — detail"
+description, the host as author, colors and images from group_vars via config.json "discord".
 """
 
 import json
 import urllib.request
 from datetime import datetime, timezone
 
+from discord_embed import discord_embed_limits
+
 
 def build(style, title, status, detail, fields):
-    """The webhook payload. fields: (name, value, inline) tuples; status "successful" = success color, else failure."""
+    """The webhook payload. fields: (name, value, inline) tuples; status "successful" = success color, else failure.
+
+    The embed is clamped to Discord's limits (discord_embed_limits), so a long error text can never make Discord
+    refuse the whole post.
+    """
     icon = style.get("icon", "")
     embed = {
         "title": title,
@@ -22,7 +29,7 @@ def build(style, title, status, detail, fields):
         "author": {"name": style.get("author", "liberty"), "icon_url": icon},
         "thumbnail": {"url": style.get("thumbnail", "")},
     }
-    return {"username": "Ansible Bot", "avatar_url": icon, "embeds": [embed]}
+    return {"username": "Ansible Bot", "avatar_url": icon, "embeds": [discord_embed_limits(embed)]}
 
 
 def post(style, title, status, detail, fields, agent):

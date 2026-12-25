@@ -35,7 +35,7 @@ import urllib.request
 from base64 import b64decode
 from datetime import datetime, timezone
 
-import discord_embed  # files/discord_embed.py, deployed next to this script
+import discord_post  # files/discord_post.py, deployed next to this script
 
 CONFIG_PATH = "/mnt/user/appdata/transmission/pia_pf/config.json"
 STATE_PATH = "/mnt/user/appdata/transmission/pia_pf/state.json"
@@ -245,8 +245,8 @@ def update_transmission_port(cfg, port):
 
 
 def notify(cfg, status, detail, fields):
-    """Discord embed in the notify.yaml style (files/discord_embed.py). Never fails the cycle."""
-    error = discord_embed.post(cfg.get("discord"), "PIA Port Forward", status, detail, fields, "pia_port_forward")
+    """Discord embed in the notify.yaml style (files/discord_post.py). Never fails the cycle."""
+    error = discord_post.post(cfg.get("discord"), "PIA Port Forward", status, detail, fields, "pia_port_forward")
     if error:
         log(f"WARNING: Discord notification failed: {error}")
 

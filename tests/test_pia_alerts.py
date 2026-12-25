@@ -1,7 +1,8 @@
-"""Live PIA alerts (plan O-PIA, owner decision D25) and the shared Discord embed (files/discord_embed.py).
+"""Live PIA alerts (plan O-PIA, owner decision D25) and the shared Discord post (files/discord_post.py).
 
 pia_port_forward.py alerts on a state change only: once when ALERT_AFTER_FAILURES cycles in a row have failed and
-once when a cycle succeeds after that alert. pia_wg_rotate.py posts through the same helper.
+once when a cycle succeeds after that alert. pia_wg_rotate.py posts through the same helper, which clamps the embed
+with filter_plugins/discord_embed.py (deployed next to the scripts on liberty, as here on sys.path).
 """
 
 import json
@@ -11,9 +12,11 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'files'))
+for _d in ('files', 'filter_plugins'):
+    if str(ROOT / _d) not in sys.path:
+        sys.path.insert(0, str(ROOT / _d))
 
-import discord_embed  # noqa: E402
+import discord_post  # noqa: E402
 import pia_port_forward as ppf  # noqa: E402
 import pia_wg_rotate  # noqa: E402
 
@@ -29,7 +32,7 @@ def run(tmp_path, monkeypatch):
     monkeypatch.setattr(ppf, 'STATE_PATH', str(tmp_path / 'state.json'))
     monkeypatch.setattr(ppf, 'LOG_PATH', str(tmp_path / 'pia_pf.log'))
     sent = []
-    monkeypatch.setattr(discord_embed, 'post', lambda style, title, status, detail, fields, agent:
+    monkeypatch.setattr(discord_post, 'post', lambda style, title, status, detail, fields, agent:
                         sent.append((title, status, detail, dict((n, v) for n, v, _ in fields))))
     clock = {'now': 1_000_000}
     monkeypatch.setattr(ppf.time, 'time', lambda: clock['now'])
@@ -86,29 +89,46 @@ def test_missing_config_returns_1_without_alerting(run, tmp_path):
 
 
 def test_embed_shape_matches_notify_yaml():
-    payload = discord_embed.build(STYLE, 'PIA Port Forward', 'failed', 'down', [('A', 'b', True)])
+    payload = discord_post.build(STYLE, 'PIA Port Forward', 'failed', 'down', [('A', 'b', True)])
     embed = payload['embeds'][0]
     assert payload['username'] == 'Ansible Bot'
     assert embed['title'] == 'PIA Port Forward' and embed['description'] == 'Failed — down'
     assert embed['color'] == 16711680 and embed['author']['name'] == 'liberty'
     assert embed['fields'] == [{'name': 'A', 'value': 'b', 'inline': True}]
-    assert discord_embed.build(STYLE, 't', 'successful', 'ok', [])['embeds'][0]['color'] == 65280
+    assert discord_post.build(STYLE, 't', 'successful', 'ok', [])['embeds'][0]['color'] == 65280
 
 
 def test_post_never_raises(monkeypatch):
-    assert discord_embed.post({}, 't', 'failed', 'd', [], 'agent') is None  # no webhook configured
-    assert discord_embed.post(None, 't', 'failed', 'd', [], 'agent') is None
+    assert discord_post.post({}, 't', 'failed', 'd', [], 'agent') is None  # no webhook configured
+    assert discord_post.post(None, 't', 'failed', 'd', [], 'agent') is None
 
     def boom(*args, **kwargs):
         raise OSError('network down')
-    monkeypatch.setattr(discord_embed.urllib.request, 'urlopen', boom)
-    assert discord_embed.post(STYLE, 't', 'failed', 'd', [], 'agent') == 'network down'
-    assert discord_embed.post(dict(STYLE, color_failure='not a number'), 't', 'failed', 'd', [], 'a')
+    monkeypatch.setattr(discord_post.urllib.request, 'urlopen', boom)
+    assert discord_post.post(STYLE, 't', 'failed', 'd', [], 'agent') == 'network down'
+    assert discord_post.post(dict(STYLE, color_failure='not a number'), 't', 'failed', 'd', [], 'a')
+
+
+def test_a_long_error_is_clamped_to_discord_limits():
+    """The same limits notify.yaml applies: a field value over 1024 would make Discord refuse the whole post."""
+    payload = discord_post.build(STYLE, 'PIA Port Forward', 'failed', 'down', [('Last error', 'x' * 5000, False)])
+    value = payload['embeds'][0]['fields'][0]['value']
+    assert len(value) <= 1024 and value.endswith('more chars')
+
+
+def test_deploy_copies_the_helpers_before_the_scripts():
+    import yaml
+    plays = yaml.safe_load((ROOT / 'deploy_pia_port_forward.yaml').read_text())
+    names = [t.get('name', '') for t in plays[0]['tasks']]
+    helpers = next(t for t in plays[0]['tasks'] if 'Discord helpers' in t.get('name', ''))
+    assert helpers['loop'] == ['filter_plugins/discord_embed.py', 'files/discord_post.py']
+    first_script = min(names.index('Deploy pia_port_forward.py'), names.index('Deploy pia_wg_rotate.py'))
+    assert names.index(helpers['name']) < first_script
 
 
 def test_rotation_alerts_use_the_shared_embed(monkeypatch):
     sent = []
-    monkeypatch.setattr(discord_embed, 'post', lambda *args: sent.append(args) or 'refused')
+    monkeypatch.setattr(discord_post, 'post', lambda *args: sent.append(args) or 'refused')
     logged = []
     monkeypatch.setattr(pia_wg_rotate, 'log', logged.append)
     pia_wg_rotate.notify({'discord': STYLE}, 'successful', 'PIAVPN - SWE', [('Server', 'se1', True)])
