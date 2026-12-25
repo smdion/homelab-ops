@@ -27,6 +27,15 @@
     _image_updates: "{{ _image_updates | default([]) }}"
     _image_alerts: []
 
+# A row with an error (registry failure, or no upstream tag to compare with: remediation #18) is unknown, not up
+# to date. It is listed here and kept out of the upsert below, so it never overwrites the last known state.
+- name: Show image-update checks that could not compare
+  ansible.builtin.debug:
+    msg: "Could not check {{ item.hostname }} · {{ item.container }} ({{ item.current }}): {{ item.error }}"
+  loop: "{{ _image_updates | selectattr('error') | list }}"
+  loop_control:
+    label: "{{ item.hostname }}/{{ item.container }}"
+
 - name: Image update processing
   when: _image_updates | length > 0
   block:
@@ -119,7 +128,7 @@
           - "{{ item.current }}"
           - "{{ item.latest }}"
           - "{{ item.newer | int }}"
-      loop: "{{ _image_updates }}"
+      loop: "{{ _image_updates | rejectattr('error') | list }}"
       loop_control:
         label: "{{ item.hostname }}/{{ item.container }}"
       when: not ansible_check_mode

@@ -15,6 +15,8 @@
 # Output: a single JSON object on stdout:
 #   {"results": [{"container","repo","current","latest","newer","error"}, ...]}
 #   plus a top-level "error" when docker ps itself failed (results is then empty).
+#   A row with "error" set (registry failure, or no upstream tag to compare with)
+#   means "unknown": its newer/latest say nothing about the image.
 # The fragile version parsing lives here (testable in isolation), NOT in Jinja.
 #
 # Usage:
@@ -97,10 +99,24 @@ def skopeo_tags(repo, skopeo_image, timeout):
     return json.loads(proc.stdout).get("Tags", [])
 
 
+def at_precision(nums, width):
+    """nums cut or zero-padded to `width` components: the pin's own precision.
+
+    A pin is a pointer at its own precision: `16-alpine` follows every 16.x, so a
+    `16.4-alpine` (16 at that precision) is inside its line, not newer. A shorter
+    candidate is zero-padded (`27.0` against `26.8.1` is 27.0.0), so a release
+    published with fewer components is still compared, not skipped (remediation #18).
+    """
+    return tuple(nums[:width]) + (0,) * (width - len(nums))
+
+
 def newest_in_family(cur_nums, cur_suffix, tags):
-    """Newest stable upstream version tag in the same family (same component count
-    and same suffix) as the current pin. Returns (tag, nums) or None."""
+    """Newest stable upstream version tag in the same family (same suffix) as the
+    current pin, compared at the pin's precision (at_precision). On a tie the tag
+    with the pin's own shape wins, then the longer version. Returns (tag, key) or
+    None when no upstream tag is comparable; key is the tag at the pin's precision."""
     best = None
+    width = len(cur_nums)
     for t in tags:
         if PRERELEASE_RE.search(t):
             continue
@@ -108,12 +124,12 @@ def newest_in_family(cur_nums, cur_suffix, tags):
         if not parsed:
             continue
         nums, suffix = parsed
-        # Same family: identical suffix and identical number of numeric components.
-        if suffix != cur_suffix or len(nums) != len(cur_nums):
+        if suffix != cur_suffix:
             continue
-        if best is None or nums > best[1]:
-            best = (t, nums)
-    return best
+        rank = (at_precision(nums, width), len(nums) == width, nums)
+        if best is None or rank > best[1]:
+            best = (t, rank)
+    return (best[0], best[1][0]) if best else None
 
 
 def check_container(container, image, args):
@@ -135,9 +151,12 @@ def check_container(container, image, args):
         result["error"] = str(e)[:200]
         return result
     best = newest_in_family(cur_nums, cur_suffix, tags)
-    if best:
-        result["latest"] = best[0]
-        result["newer"] = best[1] > cur_nums
+    if best is None:
+        # Nothing upstream to compare with: unknown, never "up to date" (remediation #18).
+        result["error"] = "no comparable tag in this version family"
+        return result
+    result["latest"] = best[0]
+    result["newer"] = best[1] > cur_nums
     return result
 
 
