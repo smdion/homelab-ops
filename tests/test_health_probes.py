@@ -282,3 +282,54 @@ def test_probe_task_records_the_right_row(tmp_path, bin_dirs, filename):
             assert parts['system']['detail'] == '1 OOM kills — processes: java', row
             assert parts['cgroup']['detail'] == '1 OOM kills — processes: node', row
             assert parts['system']['status'] == parts['cgroup']['status'] == 'critical', row
+
+
+# ── LR-S1: a hung probe is cut off and the host's other checks still run ──────────────────────────────────────────
+
+def _play2():
+    plays = yaml.safe_load((ROOT / 'maintain_health.yaml').read_text())
+    return next(p for p in plays if p['name'] == 'Check health — gather per-host metrics')
+
+
+def test_play2_has_a_task_timeout_and_the_image_check_its_own():
+    assert _play2()['timeout'] == 120
+    task = _find_task(yaml.safe_load((HEALTH / '14b_docker_image_updates.yaml').read_text()), 'Run image-update check')
+    assert task['timeout'] > 120
+
+
+def test_hung_probe_records_check_error_and_the_run_continues(tmp_path, bin_dirs):
+    """A journalctl that never returns: the play-level timeout (as Play 2 sets it, here 3 s) fails the probe task,
+    its rescue records check_error, and the next check (ZFS) still runs and records its own row."""
+    playbook_bin = _ansible_playbook()
+    if not playbook_bin:
+        pytest.skip('ansible-playbook not installed')
+    stubs, _ = bin_dirs
+    (stubs / 'journalctl').write_text('#!/bin/sh\nexec %s 60\n' % shutil.which('sleep'))
+    zfs_env = dict(ZFS[0][1])
+    play = [{
+        'name': 'hung', 'hosts': 'localhost', 'connection': 'local', 'gather_facts': False, 'timeout': 3,
+        'environment': dict(zfs_env, PATH=scenario_path(tmp_path, bin_dirs, 'hung', ()),
+                            STUB_LOG=str(tmp_path / 'calls.log')),
+        'vars': {'ansible_python_interpreter': sys.executable, 'ansible_become': False,
+                 'health_journal_errors_max': 5},
+        'tasks': [
+            {'name': 'Reset', 'ansible.builtin.set_fact': {'host_health_issues': [], 'last_check': LAST_CHECK}},
+            {'name': 'Journal', 'ansible.builtin.include_tasks': str(HEALTH / '12_journal_errors.yaml')},
+            {'name': 'ZFS', 'ansible.builtin.include_tasks': str(HEALTH / '24_zfs_pool.yaml')},
+            {'name': 'Save', 'ansible.builtin.copy': {
+                'content': '{{ host_health_issues | to_json }}', 'dest': str(tmp_path / 'rows.json')}},
+        ],
+    }]
+    playbook = tmp_path / 'play.yaml'
+    playbook.write_text(json.dumps(play))
+    env = dict(os.environ, ANSIBLE_LOCALHOST_WARNING='false', ANSIBLE_INVENTORY_UNPARSED_WARNING='false',
+               ANSIBLE_NOCOLOR='1', ANSIBLE_RETRY_FILES_ENABLED='false')
+    env.pop('ANSIBLE_CONFIG', None)
+    proc = subprocess.run([playbook_bin, '-i', 'localhost,', str(playbook)], cwd=tmp_path, env=env,
+                          capture_output=True, text=True, timeout=120, check=False)
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 0, out
+    assert 'expected time frame' in out or 'timed out' in out.lower(), out
+    rows = {r['check_name']: r for r in json.loads((tmp_path / 'rows.json').read_text())}
+    assert (rows['journal_errors']['status'], rows['journal_errors']['value']) == ('critical', 'check_error'), rows
+    assert (rows['zfs_pool']['status'], rows['zfs_pool']['value']) == ('ok', '2 pool(s) healthy'), rows
