@@ -16,6 +16,8 @@
 # series/movie later, Seerr re-applies the tag itself; no special handling needed
 # here.
 #
+# Both apps run one procedure, tasks/media/seerr_strip_tags.yaml, once per entry of _seerr_apps.
+#
 # Usage:
 #   ansible-playbook maintain_seerr_tags.yaml
 #
@@ -37,9 +39,17 @@
          | map(attribute='locations') | first }}
     _sonarr_loc: "{{ _liberty_media_locations | selectattr('path', 'equalto', '^~ /sonarr') | first }}"
     _radarr_loc: "{{ _liberty_media_locations | selectattr('path', 'equalto', '^~ /radarr') | first }}"
-    _sonarr_base: "http://{{ _sonarr_loc.upstream_app }}:{{ _sonarr_loc.port }}/sonarr/api/v3"
-    _radarr_base: "http://{{ _radarr_loc.upstream_app }}:{{ _radarr_loc.port }}/radarr/api/v3"
     _seerr_tag_label: "seerr"
+    # One entry per app: tasks/media/seerr_strip_tags.yaml reads name, base, api_key and resource
+    _seerr_apps:
+      - name: Sonarr
+        base: "http://{{ _sonarr_loc.upstream_app }}:{{ _sonarr_loc.port }}/sonarr/api/v3"
+        api_key: "{{ vault_sonarr_api_key }}"
+        resource: series
+      - name: Radarr
+        base: "http://{{ _radarr_loc.upstream_app }}:{{ _radarr_loc.port }}/radarr/api/v3"
+        api_key: "{{ vault_radarr_api_key }}"
+        resource: movie
 
   pre_tasks:
     - name: Run standard pre-flight assertions
@@ -55,180 +65,12 @@
         _stripped: []
 
     - block:
-        # ═══════════════════════════════════════════════════════════════
-        # Sonarr — strip tag from series with nothing outstanding
-        # ═══════════════════════════════════════════════════════════════
-        - name: Get Sonarr tags
-          ansible.builtin.uri:
-            url: "{{ _sonarr_base }}/tag"
-            headers:
-              X-Api-Key: "{{ vault_sonarr_api_key }}"
-            return_content: true
-          register: _sonarr_tags_result
-          check_mode: false
-          no_log: "{{ _no_log }}"
-
-        - name: Resolve Sonarr seerr tag id
-          ansible.builtin.set_fact:
-            _sonarr_seerr_tag_id: >-
-              {{ (_sonarr_tags_result.json | selectattr('label', 'equalto', _seerr_tag_label)
-                  | map(attribute='id') | list | first) | default('', true) }}
-
-        - name: Get Sonarr series
-          ansible.builtin.uri:
-            url: "{{ _sonarr_base }}/series"
-            headers:
-              X-Api-Key: "{{ vault_sonarr_api_key }}"
-            return_content: true
-          register: _sonarr_series_result
-          check_mode: false
-          no_log: "{{ _no_log }}"
-          when: _sonarr_seerr_tag_id != ''
-
-        - name: Identify Seerr-tagged Sonarr series
-          ansible.builtin.set_fact:
-            _sonarr_tagged_series: >-
-              {% set result = [] %}
-              {% for s in _sonarr_series_result.json | default([]) %}
-              {% if _sonarr_seerr_tag_id | int in s.tags %}
-              {% set _ = result.append(s) %}
-              {% endif %}
-              {% endfor %}
-              {{ result | to_json }}
-          when: _sonarr_seerr_tag_id != ''
-
-        - name: Get episodes for each Seerr-tagged Sonarr series
-          ansible.builtin.uri:
-            url: "{{ _sonarr_base }}/episode?seriesId={{ item.id }}"
-            headers:
-              X-Api-Key: "{{ vault_sonarr_api_key }}"
-            return_content: true
-          register: _sonarr_episode_results
-          loop: "{{ (_sonarr_tagged_series | default('[]') | from_json) }}"
+        - name: Strip the seerr tag in each app
+          ansible.builtin.include_tasks: tasks/media/seerr_strip_tags.yaml
+          loop: "{{ _seerr_apps }}"
           loop_control:
-            label: "{{ item.title }}"
-          check_mode: false
-          no_log: "{{ _no_log }}"
-          when: _sonarr_seerr_tag_id != ''
-
-        - name: Identify fully-delivered Sonarr series (no aired+monitored episode missing a file)
-          ansible.builtin.set_fact:
-            _sonarr_delivered: >-
-              {% set result = [] %}
-              {% for r in _sonarr_episode_results.results | default([]) %}
-              {% set outstanding = r.json | selectattr('monitored') | selectattr('airDateUtc', 'defined')
-                                    | selectattr('airDateUtc', 'lt', ansible_date_time.iso8601)
-                                    | rejectattr('hasFile') | list %}
-              {% if outstanding | length == 0 %}
-              {% set _ = result.append(r.item) %}
-              {% endif %}
-              {% endfor %}
-              {{ result | to_json }}
-          when: _sonarr_seerr_tag_id != ''
-
-        - name: Show Sonarr series that would be stripped (dry-run preview)
-          ansible.builtin.debug:
-            msg: "{{ (_sonarr_delivered | default('[]') | from_json) | map(attribute='title') | list }}"
-          when: ansible_check_mode
-
-        - name: Strip Seerr tag from fully-delivered Sonarr series
-          ansible.builtin.uri:
-            url: "{{ _sonarr_base }}/series/{{ item.id }}"
-            method: PUT
-            headers:
-              X-Api-Key: "{{ vault_sonarr_api_key }}"
-            body_format: json
-            body: "{{ item | combine({'tags': item.tags | difference([_sonarr_seerr_tag_id | int])}) }}"
-            status_code: [200, 202]
-          loop: "{{ (_sonarr_delivered | default('[]') | from_json) }}"
-          loop_control:
-            label: "{{ item.title }}"
-          when:
-            - _sonarr_seerr_tag_id != ''
-            - not ansible_check_mode
-          register: _sonarr_strip_results
-          no_log: "{{ _no_log }}"  # the API key is in the request headers
-
-        - name: Record stripped Sonarr series
-          ansible.builtin.set_fact:
-            _stripped: "{{ _stripped + [{'name': item.item.title, 'value': 'Sonarr — fully delivered', 'inline': true}] }}"
-          loop: "{{ _sonarr_strip_results.results | default([]) }}"
-          loop_control:
-            label: "{{ item.item.title | default('n/a') }}"
-          when: item.status is defined and item.status in [200, 202]
-
-        # ═══════════════════════════════════════════════════════════════
-        # Radarr — strip tag from movies that have a file
-        # ═══════════════════════════════════════════════════════════════
-        - name: Get Radarr tags
-          ansible.builtin.uri:
-            url: "{{ _radarr_base }}/tag"
-            headers:
-              X-Api-Key: "{{ vault_radarr_api_key }}"
-            return_content: true
-          register: _radarr_tags_result
-          check_mode: false
-          no_log: "{{ _no_log }}"
-
-        - name: Resolve Radarr seerr tag id
-          ansible.builtin.set_fact:
-            _radarr_seerr_tag_id: >-
-              {{ (_radarr_tags_result.json | selectattr('label', 'equalto', _seerr_tag_label)
-                  | map(attribute='id') | list | first) | default('', true) }}
-
-        - name: Get Radarr movies
-          ansible.builtin.uri:
-            url: "{{ _radarr_base }}/movie"
-            headers:
-              X-Api-Key: "{{ vault_radarr_api_key }}"
-            return_content: true
-          register: _radarr_movies_result
-          check_mode: false
-          no_log: "{{ _no_log }}"
-          when: _radarr_seerr_tag_id != ''
-
-        - name: Identify delivered Seerr-tagged Radarr movies
-          ansible.builtin.set_fact:
-            _radarr_delivered: >-
-              {% set result = [] %}
-              {% for m in _radarr_movies_result.json | default([]) %}
-              {% if _radarr_seerr_tag_id | int in m.tags and m.hasFile %}
-              {% set _ = result.append(m) %}
-              {% endif %}
-              {% endfor %}
-              {{ result | to_json }}
-          when: _radarr_seerr_tag_id != ''
-
-        - name: Show Radarr movies that would be stripped (dry-run preview)
-          ansible.builtin.debug:
-            msg: "{{ (_radarr_delivered | default('[]') | from_json) | map(attribute='title') | list }}"
-          when: ansible_check_mode
-
-        - name: Strip Seerr tag from delivered Radarr movies
-          ansible.builtin.uri:
-            url: "{{ _radarr_base }}/movie/{{ item.id }}"
-            method: PUT
-            headers:
-              X-Api-Key: "{{ vault_radarr_api_key }}"
-            body_format: json
-            body: "{{ item | combine({'tags': item.tags | difference([_radarr_seerr_tag_id | int])}) }}"
-            status_code: [200, 202]
-          loop: "{{ (_radarr_delivered | default('[]') | from_json) }}"
-          loop_control:
-            label: "{{ item.title }}"
-          when:
-            - _radarr_seerr_tag_id != ''
-            - not ansible_check_mode
-          register: _radarr_strip_results
-          no_log: "{{ _no_log }}"  # the API key is in the request headers
-
-        - name: Record stripped Radarr movies
-          ansible.builtin.set_fact:
-            _stripped: "{{ _stripped + [{'name': item.item.title, 'value': 'Radarr — fully delivered', 'inline': true}] }}"
-          loop: "{{ _radarr_strip_results.results | default([]) }}"
-          loop_control:
-            label: "{{ item.item.title | default('n/a') }}"
-          when: item.status is defined and item.status in [200, 202]
+            loop_var: _arr
+            label: "{{ _arr.name }}"
 
       rescue:
         - name: Set maintenance failed
