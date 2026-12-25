@@ -189,7 +189,6 @@ def build(tmp, root=ROOT):
         'namespace': 'ansible', 'name': 'mariadb', 'version': '6.0.3'}}))
     bin_dir = tmp / 'bin'
     bin_dir.mkdir()
-    (tmp / 'pbs_tasks.json').write_text(json.dumps(PBS_TASKS))
     pbm = bin_dir / 'proxmox-backup-manager'
     pbm.write_text('#!/bin/sh\ncat "%s"\n' % (tmp / 'pbs_tasks.json'))
     pbm.chmod(0o755)
@@ -201,6 +200,7 @@ def build(tmp, root=ROOT):
 def run(tmp, plays, api, ages, extra=None):
     """Run ``plays`` (the stubs record into _rec on localhost) and return the records."""
     (tmp / 'ages.json').write_text(json.dumps(ages))
+    (tmp / 'pbs_tasks.json').write_text(json.dumps(PBS_TASKS))
     env_vars = {'PATH': '%s:%s' % (tmp / 'bin', os.environ.get('PATH', '')), 'STUB_DB_AGES': str(tmp / 'ages.json')}
     out_file = tmp / 'records.json'
     plays = [dict(p, environment=env_vars) for p in plays] + [{
@@ -214,7 +214,9 @@ def run(tmp, plays, api, ages, extra=None):
         'discord_color_warning': 16753920, '_no_log': False, 'pve_api_base': api,
         'pve_api_auth': 'PVEAPIToken=test', 'pve_pool_exclude_vmids': [105],
         'vault_logging_db_host': 'db', 'vault_logging_db_port': 3306, 'vault_logging_db_user': 'u',
-        'vault_logging_db_password': 'p', 'vault_logging_db_name': 'n',
+        # no_log masks the password inside every returned value: a short one ('p') would turn 'Snapshot' into
+        # 'Sna********shot' in the stub's query result
+        'vault_logging_db_password': 'stub-password-never-in-a-value', 'vault_logging_db_name': 'n',
         **{k: v for k, v in HEALTH.items() if k.startswith(('health_weekly', 'health_snapshot', 'health_pbs_task',
                                                              'rightsize_'))},
         **(extra or {})}
@@ -303,8 +305,8 @@ def test_force_and_first_run(tmp_path, api):
     """health_weekly_checks_force runs them all at once; a check with no row yet runs, and PBS looks back the cap."""
     build(tmp_path)
     forced = run(tmp_path, health_plays(), api, _due_ages(3600), {'health_weekly_checks_force': True})
-    assert [(r['kind'], r['subtype' if r['kind'] == 'row' else 'operation']) for r in forced] == [
-        (r['kind'], r['subtype' if r['kind'] == 'row' else 'operation']) for r in WANT]
+    # PBS last ran an hour ago, so its window holds only the task with no status: a success row, no alert
+    assert forced == WANT[:6] + [dict(WANT[7], status='success')]
     first = run(tmp_path, health_plays(), api, {})
     pbs = [r for r in first if r['kind'] == 'notify' and r['name'] == 'PBS'][0]
     assert pbs['detail'] == '3 task(s) with errors since the last check (8.0 days)'
