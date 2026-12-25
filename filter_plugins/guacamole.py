@@ -1,4 +1,4 @@
-"""Guacamole filters: desired connections from the definitions, DB output parsing, retire plan.
+"""Guacamole filters: desired connections from the definitions, DB output parsing, the sync's SQL, retire plan.
 
 Each filter replaces an inline Jinja program in tasks/guacamole/ (named in its
 docstring) and returns exactly what that program returned after its
@@ -236,6 +236,155 @@ def guac_group_user_groups(connections, admin_groups):
     return out
 
 
+# ── tasks/guacamole/sync_guacamole_connections.yaml: the SQL it runs ───────────
+#
+# These replace the two SQL heredocs the sync ran once per connection ("Create or update connections" and
+# "Converge user group permissions per connection"). They return one script for all connections, run by one psql
+# call with ON_ERROR_STOP. Every value is a quoted SQL literal (the old Jinja escaped only the private key, so a quote
+# in a password or name broke the statement) and every group id is an integer.
+
+
+def _lit(value):
+    """A SQL string literal: single-quoted, quotes doubled. Refuses '$$', which would end the DO body early."""
+    text = str(value)
+    if '$$' in text:
+        raise ValueError("a Guacamole value contains '$$', which cannot go inside a DO $$ block")
+    return "'" + text.replace("'", "''") + "'"
+
+
+def _group_id(group_ids, group):
+    if group not in group_ids:
+        raise ValueError(f"connection group {group!r} has no id (it was not created)")
+    return str(int(group_ids[group]))
+
+
+def _param(name, value):
+    return ('INSERT INTO guacamole_connection_parameter (connection_id, parameter_name, parameter_value)\n'
+            f'VALUES (conn_id, {_lit(name)}, {_lit(value)});')
+
+
+def _connection_params(conn, ssh_defaults):
+    """The parameter rows of one connection, in the order the old Jinja inserted them."""
+    protocol = conn['protocol']
+    rows = [('hostname', conn['hostname']),
+            ('port', conn.get('port', '22' if protocol == 'ssh' else '5900'))]
+    if protocol == 'ssh':
+        rows.append(('username', conn.get('username', ssh_defaults['username'])))
+        if conn.get('password'):
+            rows.append(('password', conn['password']))
+        else:
+            rows.append(('private-key', ssh_defaults['private_key']))
+        rows.append(('enable-sftp', str(ssh_defaults['enable_sftp']).lower()))
+        rows.append(('sftp-root-directory', ssh_defaults['sftp_root_directory']))
+        if conn.get('command'):
+            rows.append(('command', conn['command']))
+    if protocol == 'vnc' and conn.get('password'):
+        rows.append(('password', conn['password']))
+    return rows
+
+
+def guac_connections_sql(connections, group_ids, ssh_defaults):
+    """SQL that creates or updates every desired connection and rewrites its parameters.
+
+    connections  -- _desired_connections
+    group_ids    -- _group_ids ({group name: id}, after the missing groups were created)
+    ssh_defaults -- guacamole_ssh_defaults (username, private_key, enable_sftp, sftp_root_directory)
+
+    Per connection: find it by name in any group; move it to its group and set its protocol, or create it; then delete
+    its parameters and insert the desired ones.
+    """
+    blocks = []
+    for conn in connections:
+        name, gid, protocol = _lit(conn['name']), _group_id(group_ids, conn['group']), _lit(conn['protocol'])
+        params = '\n\n'.join(_param(k, v) for k, v in _connection_params(conn, ssh_defaults))
+        blocks.append(f"""DO $$
+DECLARE
+  conn_id INTEGER;
+BEGIN
+  SELECT connection_id INTO conn_id
+  FROM guacamole_connection
+  WHERE connection_name = {name}
+  LIMIT 1;
+
+  IF conn_id IS NOT NULL THEN
+    UPDATE guacamole_connection
+    SET parent_id = {gid}, protocol = {protocol}
+    WHERE connection_id = conn_id;
+  ELSE
+    INSERT INTO guacamole_connection (connection_name, parent_id, protocol)
+    VALUES ({name}, {gid}, {protocol});
+
+    SELECT connection_id INTO conn_id
+    FROM guacamole_connection
+    WHERE connection_name = {name}
+      AND parent_id = {gid};
+  END IF;
+
+  DELETE FROM guacamole_connection_parameter WHERE connection_id = conn_id;
+
+{params}
+
+END $$;
+""")
+    return '\n'.join(blocks)
+
+
+def guac_permissions_sql(connections, group_ids, admin_groups):
+    """SQL that sets each connection's user-group READ permissions to exactly its user_groups plus admin_groups.
+
+    Stale USER_GROUP READ grants are removed and the declared ones added; grants to single users (type USER) are
+    never touched. A connection that is not in its group logs a NOTICE and is skipped.
+    """
+    blocks = []
+    for conn in connections:
+        name, gid = _lit(conn['name']), _group_id(group_ids, conn['group'])
+        declared = _unique(list(conn.get('user_groups', [])) + list(admin_groups))
+        if declared:
+            names = ','.join(_lit(g) for g in declared)
+            body = f"""  DELETE FROM guacamole_connection_permission
+  WHERE connection_id = conn_id AND permission = 'READ'
+    AND entity_id IN (
+      SELECT entity_id FROM guacamole_entity WHERE type = 'USER_GROUP'
+    )
+    AND entity_id NOT IN (
+      SELECT entity_id FROM guacamole_entity
+      WHERE type = 'USER_GROUP'
+        AND name IN ({names})
+    );
+
+  INSERT INTO guacamole_connection_permission (entity_id, connection_id, permission)
+  SELECT e.entity_id, conn_id, 'READ'
+  FROM guacamole_entity e
+  WHERE e.type = 'USER_GROUP'
+    AND e.name IN ({names})
+  ON CONFLICT DO NOTHING;"""
+        else:
+            body = """  DELETE FROM guacamole_connection_permission
+  WHERE connection_id = conn_id AND permission = 'READ'
+    AND entity_id IN (
+      SELECT entity_id FROM guacamole_entity WHERE type = 'USER_GROUP'
+    );"""
+        notice = _lit('Connection not found: ' + str(conn['name']).replace('%', '%%'))
+        blocks.append(f"""DO $$
+DECLARE
+  conn_id INTEGER;
+BEGIN
+  SELECT connection_id INTO conn_id
+  FROM guacamole_connection
+  WHERE connection_name = {name}
+    AND parent_id = {gid};
+
+  IF conn_id IS NULL THEN
+    RAISE NOTICE {notice};
+    RETURN;
+  END IF;
+
+{body}
+END $$;
+""")
+    return '\n'.join(blocks)
+
+
 # ── tasks/guacamole/guacamole_retire.yaml ───────────────────────────────────────
 
 
@@ -284,5 +433,7 @@ class FilterModule(object):
             'guac_group_ids': guac_group_ids,
             'guac_current_connections': guac_current_connections,
             'guac_group_user_groups': guac_group_user_groups,
+            'guac_connections_sql': guac_connections_sql,
+            'guac_permissions_sql': guac_permissions_sql,
             'guac_retire_plan': guac_retire_plan,
         }
