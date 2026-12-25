@@ -143,16 +143,21 @@ LOG_BACKUP_COUNT = 3       # ~4MB ceiling total
 _logger = logging.getLogger("fast_check")
 
 
-def setup_logging(state_dir, platform):
+def setup_logging(state_dir, platform, to_file=True):
+    """Log to stderr, and unless to_file is False (a dry run writes nothing) to the rotating state-dir log."""
     _logger.setLevel(logging.INFO)
+    for handler in list(_logger.handlers):  # one set of handlers per run, even when main() runs twice in-process
+        _logger.removeHandler(handler)
+        handler.close()
     fmt = logging.Formatter(f"%(asctime)s [fast_check:{platform}] %(message)s", "%Y-%m-%d %H:%M:%S")
 
-    file_handler = logging.handlers.RotatingFileHandler(
-        os.path.join(state_dir, "fast_check.log"),
-        maxBytes=LOG_MAX_BYTES, backupCount=LOG_BACKUP_COUNT,
-    )
-    file_handler.setFormatter(fmt)
-    _logger.addHandler(file_handler)
+    if to_file:
+        file_handler = logging.handlers.RotatingFileHandler(
+            os.path.join(state_dir, "fast_check.log"),
+            maxBytes=LOG_MAX_BYTES, backupCount=LOG_BACKUP_COUNT,
+        )
+        file_handler.setFormatter(fmt)
+        _logger.addHandler(file_handler)
 
     # Keep stderr output too — this is what User Scripts' own per-run log.txt
     # captures, so the "last run" view in its GUI still works unchanged.
@@ -409,7 +414,9 @@ def main():
     ap.add_argument("--archive", default=ARCHIVE_DEFAULT)
     ap.add_argument("--state-dir", default=None, help="defaults to /configs/<platform>_fast")
     ap.add_argument("--probe-config", default=None, help="defaults to <state-dir>/probe.conf")
-    ap.add_argument("--dry-run", action="store_true", help="log actions, never call MeTube's /add")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="log what a run would do; call no MeTube /add, send no alert, and write no state, "
+                         "baseline or log file (remediation #19)")
     ap.add_argument("--alert-webhook-file", default=None,
                     help="file containing a Discord webhook URL for give-up alerts; "
                          "defaults to <state-dir>/alert_webhook if present")
@@ -427,8 +434,9 @@ def main():
         with open(args.alert_webhook_file) as f:
             alert_webhook = f.read().strip()
 
-    os.makedirs(args.state_dir, exist_ok=True)
-    setup_logging(args.state_dir, args.platform)
+    if not args.dry_run:
+        os.makedirs(args.state_dir, exist_ok=True)
+    setup_logging(args.state_dir, args.platform, to_file=not args.dry_run)
     seeded_channels_path = os.path.join(args.state_dir, "seeded_channels.json")
     pending_path = os.path.join(args.state_dir, "pending.json")
     dispatched_path = os.path.join(args.state_dir, "dispatched.json")
@@ -492,12 +500,15 @@ def main():
         elif not entry.get("alerted"):
             log(f"ERROR: {entry['url']} still not downloaded after {MAX_REDISPATCH} "
                 f"re-dispatches ({stale_h}h) — giving up; re-add it manually if still wanted")
-            alert_discord(
-                f"fast_check [{args.platform}]: **{entry['url']}** failed to download "
-                f"after {MAX_REDISPATCH} re-dispatches ({stale_h}h stale, {failure_reason}). "
-                f"Manual re-add needed.",
-                alert_webhook,
-            )
+            if args.dry_run:
+                log(f"[dry-run] would send the give-up alert for {entry['url']}")
+            else:
+                alert_discord(
+                    f"fast_check [{args.platform}]: **{entry['url']}** failed to download "
+                    f"after {MAX_REDISPATCH} re-dispatches ({stale_h}h stale, {failure_reason}). "
+                    f"Manual re-add needed.",
+                    alert_webhook,
+                )
             entry["alerted"] = True
 
     urls = parse_channel_urls(args.channel_list, platform_cfg["section"])
@@ -564,6 +575,13 @@ def main():
             rescheduled += 1
     if dispatched_count or rescheduled:
         log(f"dispatched={dispatched_count} rescheduled={rescheduled} still-pending={len(pending)}")
+
+    # The changes above live only in memory under --dry-run. Writing them would record never-sent videos as
+    # dispatched (the reconciler later re-queues them and alerts "failed to download") and freeze a new
+    # channel's baseline, so the real run skips its videos (remediation #19).
+    if args.dry_run:
+        log("[dry-run] no state written")
+        return
 
     if seeded_dirty:
         atomic_write_json(seeded_channels_path, seeded_channels)
