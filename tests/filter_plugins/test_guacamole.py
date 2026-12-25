@@ -7,11 +7,13 @@ expression on top. That is compared with the CURRENT call site (read from the YA
 """
 
 import copy
+import json
 
 import guacamole
 import original_jinja as orig
 import pytest
-from conftest import as_data, call_site, render
+import yaml
+from conftest import ROOT, as_data, call_site, render
 
 SYNC = 'tasks/guacamole/sync_guacamole_connections.yaml'
 GUAC_HOST = 'apps.lan'
@@ -159,19 +161,23 @@ def test_rewrite_self_matches_original(guac_ip):
     assert as_data(guacamole.guac_rewrite_self(desired, GUAC_HOST, guac_ip)) == want
 
 
-def test_desired_connections_real_definitions(repo_vars):
+def _real_sync_vars(repo_vars):
     """The repo's own definitions and guacamole.yaml (stack_roles/all_definitions are Jinja there: built here)."""
     vm, hosts, containers = repo_vars['vm_definitions'], repo_vars['host_definitions'], repo_vars['container_definitions']
     stack_roles = {role: d['stacks'] for role, d in vm.items() if isinstance(d, dict) and 'stacks' in d}
     all_definitions = dict(vm, **hosts)
-    variables = _sync_vars(pve_definitions=repo_vars['pve_definitions'], vm_definitions=vm, host_definitions=hosts,
-                           container_definitions=containers, stack_roles=stack_roles, all_definitions=all_definitions,
-                           guacamole_extra_connections=repo_vars['guacamole_extra_connections'],
-                           _guac_host=all_definitions.get('apps', {}).get('vm_hostname', ''),
-                           _semaphore_inv_creds={}, _cluster_vms={'json': {'data': [
-                               {'vmid': int(d['vm_id']), 'node': next(iter(repo_vars['pve_definitions']))}
-                               for d in vm.values()
-                               if isinstance(d, dict) and 'vnc_display' in d and str(d['vm_id']).isdigit()]}})
+    return _sync_vars(pve_definitions=repo_vars['pve_definitions'], vm_definitions=vm, host_definitions=hosts,
+                      container_definitions=containers, stack_roles=stack_roles, all_definitions=all_definitions,
+                      guacamole_extra_connections=repo_vars['guacamole_extra_connections'],
+                      _guac_host=all_definitions.get('apps', {}).get('vm_hostname', ''),
+                      _semaphore_inv_creds={}, _cluster_vms={'json': {'data': [
+                          {'vmid': int(d['vm_id']), 'node': next(iter(repo_vars['pve_definitions']))}
+                          for d in vm.values()
+                          if isinstance(d, dict) and 'vnc_display' in d and str(d['vm_id']).isdigit()]}})
+
+
+def test_desired_connections_real_definitions(repo_vars):
+    variables = _real_sync_vars(repo_vars)
     want = as_data(render(orig.GUAC_DESIRED, variables, templates=ORIGINAL_DESIRED_VARS))
     assert as_data(render(call_site(SYNC, '_desired_connections', 'guac_ssh_connections'), variables)) == want
     assert as_data(_desired_by_filters(variables)) == want
@@ -253,6 +259,133 @@ def test_parsing_unit():
     got = guacamole.guac_group_user_groups(
         [{'group': 'A', 'user_groups': ['x', 'X']}, {'group': 'A', 'user_groups': ['y']}, {'group': 'B'}], [])
     assert got == {'A': ['x', 'y']}
+
+
+# ── guac_connections_sql / guac_permissions_sql ────────────────────────────────
+#
+# The original ran one psql heredoc per connection; the filters return one script for all of them. On inputs without
+# quotes the statements must be the same: both are compared line by line with comments, blank lines and the
+# docker exec / ENDSQL wrapper dropped.
+
+SSH_DEFAULTS = {'username': 'ansible', 'private_key': '-----BEGIN KEY-----\nAAAA\n-----END KEY-----',
+                'enable_sftp': True, 'sftp_root_directory': '/home/ansible'}
+
+
+def _statements(sql):
+    lines = [line.strip() for line in sql.splitlines()]
+    return [line for line in lines
+            if line and not line.startswith('--') and not line.startswith('docker exec') and line != 'ENDSQL']
+
+
+def _group_ids_for(desired):
+    return {g: i for i, g in enumerate(sorted({c['group'] for c in desired}), start=3)}
+
+
+def _original_sql(template, desired, group_ids, admins):
+    variables = {'_guac_container': 'guacamole-db', '_guac_db_user': 'guac', '_guac_db_name': 'guac',
+                 '_group_ids': group_ids, 'guacamole_ssh_defaults': SSH_DEFAULTS, 'guacamole_admin_groups': admins,
+                 '_ssh_private_key_sql': SSH_DEFAULTS['private_key'].replace("'", "''")}
+    out = []
+    for item in desired:
+        out += _statements(render(template, dict(variables, item=item)))
+    return out
+
+
+def _sql_cases(repo_vars):
+    synthetic = _desired_by_filters(_sync_vars())
+    # Vault references stay unrendered strings here ("{{ vault_x | default('') }}"); their quotes are dropped, since
+    # the original could not write a quote at all
+    real = json.loads(json.dumps(_desired_by_filters(_real_sync_vars(repo_vars))).replace("'", ''))
+    return {'synthetic': synthetic, 'real-definitions': real}
+
+
+@pytest.mark.parametrize('case', ['synthetic', 'real-definitions'])
+@pytest.mark.parametrize('admins', [['Admins'], [], ['admins', 'Ops']])
+def test_connections_sql_matches_original(repo_vars, case, admins):
+    desired = _sql_cases(repo_vars)[case]
+    assert len(desired) > 5
+    group_ids = _group_ids_for(desired)
+    want = _original_sql(orig.GUAC_CONNECTION_SQL, desired, group_ids, admins)
+    assert _statements(guacamole.guac_connections_sql(desired, group_ids, SSH_DEFAULTS)) == want
+    want = _original_sql(orig.GUAC_PERMISSION_SQL, desired, group_ids, admins)
+    assert _statements(guacamole.guac_permissions_sql(desired, group_ids, admins)) == want
+
+
+def test_sql_call_sites_use_the_filters():
+    """The task feeds exactly these filters to psql on stdin, with ON_ERROR_STOP."""
+    variables = {'_desired_connections': _desired_by_filters(_sync_vars()), 'guacamole_ssh_defaults': SSH_DEFAULTS,
+                 'guacamole_admin_groups': ['Admins']}
+    variables['_group_ids'] = _group_ids_for(variables['_desired_connections'])
+    conns = render(call_site(SYNC, 'stdin', 'guac_connections_sql'), variables)
+    perms = render(call_site(SYNC, 'stdin', 'guac_permissions_sql'), variables)
+    assert conns == guacamole.guac_connections_sql(variables['_desired_connections'], variables['_group_ids'],
+                                                   SSH_DEFAULTS)
+    assert perms == guacamole.guac_permissions_sql(variables['_desired_connections'], variables['_group_ids'],
+                                                   ['Admins'])
+    tasks = yaml.safe_load((ROOT / SYNC).read_text())
+    for name in ('Create or update connections', 'Converge user group permissions per connection'):
+        argv = next(t for t in tasks if t.get('name') == name)['ansible.builtin.command']['argv']
+        assert 'ON_ERROR_STOP=1' in argv and argv[:3] == ['docker', 'exec', '-i']
+
+
+def test_sql_quotes_every_value():
+    conn = {'name': "O'Brien's box", 'group': "Ops' desk", 'protocol': 'ssh', 'hostname': "h'st", 'port': '22',
+            'username': "u'ser", 'password': "p'w", 'command': "echo 'hi'", 'user_groups': ["Team 'A'"]}
+    sql = guacamole.guac_connections_sql([conn], {"Ops' desk": 4}, SSH_DEFAULTS)
+    for literal in ("'O''Brien''s box'", "'h''st'", "'u''ser'", "'p''w'", "'echo ''hi'''"):
+        assert literal in sql
+    assert 'private-key' not in sql  # a password replaces the key
+    assert "parent_id = 4" in sql
+    perms = guacamole.guac_permissions_sql([conn], {"Ops' desk": 4}, ["Admin's"])
+    assert "IN ('Team ''A''','Admin''s')" in perms
+    assert "RAISE NOTICE 'Connection not found: O''Brien''s box';" in perms
+
+
+def test_sql_private_key_and_vnc_password():
+    ssh = {'name': 'S', 'group': 'G', 'protocol': 'ssh', 'hostname': 'h', 'user_groups': []}
+    vnc = {'name': 'V', 'group': 'G', 'protocol': 'vnc', 'hostname': 'h', 'password': 'pw', 'user_groups': []}
+    defaults = dict(SSH_DEFAULTS, private_key="-----BEGIN-----\nit's\n-----END-----", enable_sftp=False)
+    sql = guacamole.guac_connections_sql([ssh, vnc], {'G': 1}, defaults)
+    assert "'-----BEGIN-----\nit''s\n-----END-----'" in sql
+    assert "'enable-sftp', 'false'" in sql
+    assert "'port', '22'" in sql and "'port', '5900'" in sql
+    assert sql.count("'password', 'pw'") == 1
+    assert "'username'" in sql.split('DO $$')[1] and "'username'" not in sql.split('DO $$')[2]
+
+
+def test_sql_parses_as_postgres():
+    """The PostgreSQL parser (pglast) accepts every statement and every DO body, quotes and '%' included."""
+    pglast = pytest.importorskip('pglast')
+    conns = [{'name': "O'Brien", 'group': 'G', 'protocol': 'ssh', 'hostname': 'h', 'password': "p'w",
+              'command': 'x', 'user_groups': ["A'"]},
+             {'name': 'V', 'group': 'G', 'protocol': 'vnc', 'hostname': 'h', 'password': 'pw', 'user_groups': []},
+             {'name': '50% K', 'group': 'G', 'protocol': 'ssh', 'hostname': 'h', 'user_groups': []}]
+    defaults = dict(SSH_DEFAULTS, private_key="k'ey\nline")
+
+    def parse(sql):
+        stmts = pglast.parser.parse_sql(sql)
+        for s in stmts:
+            pglast.parse_plpgsql('CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS $f$'
+                                 + s.stmt.args[0].arg.sval + '$f$;')
+        return len(stmts)
+
+    assert parse(guacamole.guac_connections_sql(conns, {'G': 2}, defaults)) == 3
+    assert parse(guacamole.guac_permissions_sql(conns, {'G': 2}, ['Adm'])) == 3
+    with pytest.raises(pglast.parser.ParseError):  # what the old Jinja wrote for a name with a quote
+        parse("DO $$ BEGIN INSERT INTO t VALUES ('O'Brien'); END $$;")
+
+
+def test_sql_refuses_what_it_cannot_write_safely():
+    conn = {'name': 'S', 'group': 'G', 'protocol': 'vnc', 'hostname': 'h', 'user_groups': []}
+    with pytest.raises(ValueError, match='no id'):
+        guacamole.guac_connections_sql([conn], {}, SSH_DEFAULTS)
+    with pytest.raises(ValueError, match='no id'):
+        guacamole.guac_permissions_sql([conn], {}, [])
+    with pytest.raises(ValueError, match=r'\$\$'):
+        guacamole.guac_connections_sql([dict(conn, password='a$$b')], {'G': 1}, SSH_DEFAULTS)
+    assert guacamole.guac_connections_sql([], {}, SSH_DEFAULTS) == ''
+    assert "'Connection not found: 100%% S'" in guacamole.guac_permissions_sql(
+        [dict(conn, name='100% S')], {'G': 1}, [])
 
 
 # ── guac_retire_plan ────────────────────────────────────────────────────────────

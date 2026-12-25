@@ -453,3 +453,127 @@ POOL_TEST_NEW_VMIDS = r"""{{ _test_vmids | difference(
      | selectattr('type', 'equalto', 'qemu')
      | map(attribute='vmid') | map('int') | list
    ) }}"""
+
+# tasks/guacamole/sync_guacamole_connections.yaml before P6-7: the two per-connection psql heredocs (run once per
+# item of _desired_connections), now filter_plugins/guacamole.py guac_connections_sql / guac_permissions_sql.
+GUAC_CONNECTION_SQL = r"""docker exec -i {{ _guac_container }} psql -U {{ _guac_db_user }} -d {{ _guac_db_name }} <<'ENDSQL'
+DO $$
+DECLARE
+  conn_id INTEGER;
+BEGIN
+  -- Find existing connection by name (any group)
+  SELECT connection_id INTO conn_id
+  FROM guacamole_connection
+  WHERE connection_name = '{{ item.name }}'
+  LIMIT 1;
+
+  IF conn_id IS NOT NULL THEN
+    -- Move to correct group and update protocol
+    UPDATE guacamole_connection
+    SET parent_id = {{ _group_ids[item.group] }}, protocol = '{{ item.protocol }}'
+    WHERE connection_id = conn_id;
+  ELSE
+    -- Create new connection
+    INSERT INTO guacamole_connection (connection_name, parent_id, protocol)
+    VALUES ('{{ item.name }}', {{ _group_ids[item.group] }}, '{{ item.protocol }}');
+
+    SELECT connection_id INTO conn_id
+    FROM guacamole_connection
+    WHERE connection_name = '{{ item.name }}'
+      AND parent_id = {{ _group_ids[item.group] }};
+  END IF;
+
+  -- Clear existing parameters and re-insert
+  DELETE FROM guacamole_connection_parameter WHERE connection_id = conn_id;
+
+  -- Hostname
+  INSERT INTO guacamole_connection_parameter (connection_id, parameter_name, parameter_value)
+  VALUES (conn_id, 'hostname', '{{ item.hostname }}');
+
+  -- Port
+  INSERT INTO guacamole_connection_parameter (connection_id, parameter_name, parameter_value)
+  VALUES (conn_id, 'port', '{{ item.port | default("22" if item.protocol == "ssh" else "5900") }}');
+
+  {% if item.protocol == 'ssh' %}
+  -- SSH defaults
+  INSERT INTO guacamole_connection_parameter (connection_id, parameter_name, parameter_value)
+  VALUES (conn_id, 'username', '{{ item.username | default(guacamole_ssh_defaults.username) }}');
+
+  {% if item.password | default('') %}
+  INSERT INTO guacamole_connection_parameter (connection_id, parameter_name, parameter_value)
+  VALUES (conn_id, 'password', '{{ item.password }}');
+  {% else %}
+  INSERT INTO guacamole_connection_parameter (connection_id, parameter_name, parameter_value)
+  VALUES (conn_id, 'private-key', '{{ _ssh_private_key_sql }}');
+  {% endif %}
+
+  INSERT INTO guacamole_connection_parameter (connection_id, parameter_name, parameter_value)
+  VALUES (conn_id, 'enable-sftp', '{{ guacamole_ssh_defaults.enable_sftp | string | lower }}');
+
+  INSERT INTO guacamole_connection_parameter (connection_id, parameter_name, parameter_value)
+  VALUES (conn_id, 'sftp-root-directory', '{{ guacamole_ssh_defaults.sftp_root_directory }}');
+
+  {% if item.command | default('') %}
+  INSERT INTO guacamole_connection_parameter (connection_id, parameter_name, parameter_value)
+  VALUES (conn_id, 'command', '{{ item.command }}');
+  {% endif %}
+  {% endif %}
+
+  {% if item.protocol == 'vnc' %}
+  {% if item.password | default('') %}
+  INSERT INTO guacamole_connection_parameter (connection_id, parameter_name, parameter_value)
+  VALUES (conn_id, 'password', '{{ item.password }}');
+  {% endif %}
+  {% endif %}
+
+END $$;
+ENDSQL
+"""
+
+GUAC_PERMISSION_SQL = r"""docker exec -i {{ _guac_container }} psql -U {{ _guac_db_user }} -d {{ _guac_db_name }} <<'ENDSQL'
+DO $$
+DECLARE
+  conn_id INTEGER;
+BEGIN
+  SELECT connection_id INTO conn_id
+  FROM guacamole_connection
+  WHERE connection_name = '{{ item.name }}'
+    AND parent_id = {{ _group_ids[item.group] }};
+
+  IF conn_id IS NULL THEN
+    RAISE NOTICE 'Connection not found: {{ item.name }}';
+    RETURN;
+  END IF;
+
+  {% set declared = ((item.user_groups | default([])) + (guacamole_admin_groups | default([]))) | unique | list %}
+  {% if declared | length > 0 %}
+  -- Remove stale USER_GROUP READ permissions
+  DELETE FROM guacamole_connection_permission
+  WHERE connection_id = conn_id AND permission = 'READ'
+    AND entity_id IN (
+      SELECT entity_id FROM guacamole_entity WHERE type = 'USER_GROUP'
+    )
+    AND entity_id NOT IN (
+      SELECT entity_id FROM guacamole_entity
+      WHERE type = 'USER_GROUP'
+        AND name IN ({{ declared | map('regex_replace', '^(.*)$', "'\1'") | join(',') }})
+    );
+
+  -- Insert declared permissions
+  INSERT INTO guacamole_connection_permission (entity_id, connection_id, permission)
+  SELECT e.entity_id, conn_id, 'READ'
+  FROM guacamole_entity e
+  WHERE e.type = 'USER_GROUP'
+    AND e.name IN ({{ declared | map('regex_replace', '^(.*)$', "'\1'") | join(',') }})
+  ON CONFLICT DO NOTHING;
+  {% else %}
+  -- No user groups declared — remove all USER_GROUP READ permissions
+  DELETE FROM guacamole_connection_permission
+  WHERE connection_id = conn_id AND permission = 'READ'
+    AND entity_id IN (
+      SELECT entity_id FROM guacamole_entity WHERE type = 'USER_GROUP'
+    );
+  {% endif %}
+END $$;
+ENDSQL
+"""
