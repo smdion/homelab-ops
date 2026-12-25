@@ -146,8 +146,11 @@ def curl_ok(url, container=None):
 
 
 def container_running(name):
-    out = subprocess.run(["docker", "inspect", "-f", "{{.State.Running}}", name],
-                         capture_output=True, text=True)
+    try:  # a hung docker daemon must not hang the rotation: the probe then reports "cannot tell"
+        out = subprocess.run(["docker", "inspect", "-f", "{{.State.Running}}", name],
+                             capture_output=True, text=True, timeout=20)
+    except subprocess.TimeoutExpired:
+        return False
     return out.returncode == 0 and out.stdout.strip() == "true"
 
 

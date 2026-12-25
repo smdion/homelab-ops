@@ -28,9 +28,26 @@ from collections.abc import Mapping, Sequence
 _LBL = 'homelab.proxy.'
 
 
+def split_port_mapping(mapping):
+    """Split a compose ``ports:`` entry into (host_port, container_port, protocol).
+
+    Compose accepts ``container``, ``host:container`` and ``ip:host:container``, each with an optional
+    ``/proto``. The host port is always the second-to-last ``:`` field (so an IPv4 or bracketed IPv6 bind
+    address is skipped); it is None for a bare container port and '' for ``ip::container`` (a random host
+    port). The one parser for this format: validate_port_conflicts.py imports it (remediation #26)."""
+    text, _, proto = str(mapping).strip().partition('/')
+    parts = text.split(':')
+    host = parts[-2] if len(parts) >= 2 else None
+    return host, parts[-1], (proto or 'tcp').lower()
+
+
 def _first_port(definition):
+    """Host port of the first compose mapping ('' if none; a bare container port is returned as is)."""
     ports = (definition.get('compose') or {}).get('ports', [])
-    return str(ports[0]).split(':')[0] if len(ports) > 0 else ''
+    if not ports:
+        return ''
+    host, container, _ = split_port_mapping(ports[0])
+    return container if host is None else host
 
 
 def _stack_role(stack, vm_definitions, host_definitions):
@@ -238,9 +255,9 @@ def _published_port(definition, port):
     and leaves a port that is already a published host port unchanged."""
     port = str(port)
     for mapping in (definition.get('compose') or {}).get('ports', []):
-        parts = str(mapping).split('/')[0].split(':')
-        if len(parts) >= 2 and parts[-1] == port:
-            return parts[-2]
+        host, container, _ = split_port_mapping(mapping)
+        if host is not None and container == port:
+            return host
     return port
 
 
@@ -249,9 +266,9 @@ def _container_port(definition, port):
     ports ("H:C"). Inverse of _published_port, for same-host container addressing."""
     port = str(port)
     for mapping in (definition.get('compose') or {}).get('ports', []):
-        parts = str(mapping).split('/')[0].split(':')
-        if len(parts) >= 2 and parts[-2] == port:
-            return parts[-1]
+        host, container, _ = split_port_mapping(mapping)
+        if host is not None and host == port:
+            return container
     return port
 
 
