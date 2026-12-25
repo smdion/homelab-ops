@@ -200,11 +200,13 @@
 # "all started" check passes too early. Require that the services recorded on this node before the reboot are
 # started AND back on it. A timeout fails this node, which stops the remaining cluster nodes (the guard at the top
 # of the update play in update_systems.yaml) before any further reboot.
+# HOME_SIDS sits on the python3 side of the pipe: a VAR=value prefix reaches only the command it precedes, so on the
+# pvesh side the home check never saw the recorded services (tests/test_ha_settle_wait.py runs this script).
 - name: Wait for HA services to settle after the reboot
   ansible.builtin.shell: |
     home="{{ _ha_home.stdout | default('') | trim }}"
     for i in $(seq 1 60); do
-      bad=$(HOME_SIDS="$home" pvesh get /cluster/ha/status/current --output-format json | python3 -c '
+      bad=$(pvesh get /cluster/ha/status/current --output-format json | HOME_SIDS="$home" python3 -c '
     import sys, json, os
     home = os.environ.get("HOME_SIDS", "").split()
     bad = []
