@@ -400,14 +400,17 @@
     - not (docker_stacks_stage_only | bool)
 
 # Files from this repo a container needs (e.g. a script it runs): copy_files: [{src: files/x.py, dest: ${APPSDIR}/...}].
-# A changed copy restarts its container after the stack is up (below), since a bind-mounted script doesn't reload.
+# A changed copy restarts its container after the stack is up (below), since a bind-mounted script doesn't reload;
+# restart: false on an entry skips that for a file the container runs fresh each time (Tautulli's per-event script).
 - name: "Collect repo copy_files — {{ _current_stack }}"
   ansible.builtin.set_fact:
     _docker_stacks_copy_files: >-
       {%- set out = [] -%}
       {%- for c in container_definitions | dict2items
             if (c.value.stack | default('')) == _current_stack and c.value.copy_files is defined -%}
-      {%- for f in c.value.copy_files -%}{%- set _ = out.append(f | combine({'container': c.key})) -%}{%- endfor -%}
+      {%- for f in c.value.copy_files -%}
+      {%- set _ = out.append({'restart': true} | combine(f) | combine({'container': c.key})) -%}
+      {%- endfor -%}
       {%- endfor -%}
       {{ out }}
 
@@ -461,7 +464,7 @@
   ansible.builtin.command: "docker restart {{ item }}"
   loop: >-
     {{ (_docker_stacks_copy_result.results | default([])) | selectattr('changed', 'defined') | selectattr('changed')
-       | map(attribute='item.container') | unique | list }}
+       | selectattr('item.restart') | map(attribute='item.container') | unique | list }}
   when:
     - not ansible_check_mode
     - not (docker_stacks_stage_only | bool)
