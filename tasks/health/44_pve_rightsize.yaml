@@ -1,0 +1,162 @@
+---
+# CHECK 44 — PVE right-sizing (weekly). Play 1 (localhost) of maintain_health.yaml, which includes this file and sets
+# the run order.
+# Checks: Production VMs (net0 defined with no VLAN tag, minus pve_pool_exclude_vmids) whose 1-month average CPU is
+#         under rightsize_cpu_threshold AND average memory under rightsize_mem_threshold of the configured memory,
+#         from the PVE RRD API (timeframe=month, cf=AVERAGE). Warn only, no corrective action. Was maintain_pve.yaml
+#         Play 7 until remediation #32; moved unchanged. Runs only when due (tasks/health/setup_weekly_checks.yaml:
+#         weekly). It writes no health_checks row: its result is the "Proxmox / Right-Size Check" maintenance row on
+#         the controller, as before, which Needs Attention reads, and a Discord warning on every run that flags a VM.
+# Reads:  _weekly_due (setup_weekly_checks.yaml), rightsize_cpu_threshold, rightsize_mem_threshold
+#         (vars/configs/health.yaml), pve_pool_exclude_vmids, pve_api_base / pve_api_auth
+#         (vars/configs/pve_platform.yaml)
+# Sets:   _cluster_vms, _vm_configs, _production_qemu_vms, _rrd_results, _flagged_vms, _rightsize_msg; the
+#         maintenance row; maintenance_failed on a check error
+
+- name: Check PVE right-sizing (weekly)
+  when: _weekly_due[_wc_application ~ '|' ~ _wc_subtype ~ '|' ~ controller_fqdn] | default(false) | bool
+  vars:
+    _wc_application: "Proxmox"
+    _wc_type: "Appliances"
+    _wc_subtype: "Right-Size Check"
+  block:
+    - name: Initialize right-size state
+      ansible.builtin.set_fact:
+        _flagged_vms: []
+
+    - name: Get all cluster VMs
+      ansible.builtin.include_tasks: tasks/pve/pve_api_call.yaml
+      vars:
+        pve_api_path: "/api2/json/cluster/resources?type=vm"
+
+    - name: Store cluster VM result
+      ansible.builtin.set_fact:
+        _cluster_vms: "{{ _pve_api_result }}"
+
+    # NOTE: Looped API calls use uri directly — include_tasks + loop + register
+    # does not capture per-iteration results in .results[] the way uri does.
+    - name: Get config for each QEMU VM
+      ansible.builtin.uri:
+        url: "{{ pve_api_base }}/nodes/{{ item.node }}/qemu/{{ item.vmid }}/config"
+        method: GET
+        headers:
+          Authorization: "{{ pve_api_auth }}"
+        validate_certs: false
+      register: _vm_configs
+      loop: >-
+        {{ _cluster_vms.json.data
+           | selectattr('type', 'equalto', 'qemu')
+           | rejectattr('template', 'equalto', 1)
+           | list }}
+      loop_control:
+        label: "{{ item.name }} ({{ item.vmid }})"
+      ignore_errors: true  # observational — individual VM config API may fail; others continue
+      no_log: "{{ _no_log }}"
+
+    # Production = net0 defined with no VLAN tag, minus excluded VMIDs (same rule as pool sync)
+    - name: Derive production VM list
+      ansible.builtin.set_fact:
+        _production_qemu_vms: >-
+          {{ _vm_configs.results
+             | rejectattr('failed', 'equalto', true)
+             | selectattr('json.data.net0', 'defined')
+             | rejectattr('json.data.net0', 'search', '(?:^|,)tag=\d+(?:,|$)')
+             | map(attribute='item')
+             | rejectattr('vmid', 'in', pve_pool_exclude_vmids | default([]) | map('int') | list)
+             | list }}
+
+    - name: Fetch 1-month RRD averages for production VMs
+      ansible.builtin.uri:
+        url: "{{ pve_api_base }}/nodes/{{ item.node }}/qemu/{{ item.vmid }}/rrddata?timeframe=month&cf=AVERAGE"
+        method: GET
+        headers:
+          Authorization: "{{ pve_api_auth }}"
+        validate_certs: false
+      register: _rrd_results
+      loop: "{{ _production_qemu_vms }}"
+      loop_control:
+        label: "{{ item.name }} ({{ item.vmid }})"
+      ignore_errors: true  # observational — individual VM RRD API may fail; others continue
+      no_log: "{{ _no_log }}"
+      when: _production_qemu_vms | length > 0
+
+    # RRD points with cpu=null or missing cpu key indicate the VM was off during
+    # that period. Filter them out before averaging so downtime doesn't dilute.
+    - name: Flag over-provisioned VMs
+      vars:
+        _pts: >-
+          {{ item.json.data | selectattr('cpu', 'defined') | rejectattr('cpu', 'none') | list
+             if (item.json is defined and item.json.data is defined)
+             else [] }}
+        _avg_cpu: >-
+          {{ ((_pts | map(attribute='cpu') | list | sum) / (_pts | length))
+             if _pts | length > 0 else 1.0 }}
+        _mem_pts: >-
+          {{ _pts | selectattr('mem', 'defined') | rejectattr('mem', 'none')
+                  | selectattr('maxmem', 'defined') | rejectattr('maxmem', 'none') | list }}
+        # The month's average use is judged against the VM's CURRENT memory (its config), not the largest size it had
+        # during the month: after a resize the RRD keeps the old maxmem for ~30 days, so a right-sized VM (core,
+        # 24 -> 16 GB on 2026-12-02) kept being flagged. Falls back to the RRD maximum if the config has no memory.
+        _cfg_mem_mb: >-
+          {{ (_vm_configs.results | rejectattr('failed', 'equalto', true)
+              | selectattr('item.vmid', 'equalto', item.item.vmid) | map(attribute='json.data.memory')
+              | list | first | default(0)) | int }}
+        _maxmem: >-
+          {{ (_cfg_mem_mb | int * 1048576) if (_cfg_mem_mb | int) > 0
+             else (_mem_pts | map(attribute='maxmem') | list | max if _mem_pts | length > 0 else 1) }}
+        _avg_mem_pct: >-
+          {{ (((_mem_pts | map(attribute='mem') | list | sum) / (_mem_pts | length)) / (_maxmem | int))
+             if (_mem_pts | length > 0 and (_maxmem | int) > 0) else 1.0 }}
+      ansible.builtin.set_fact:
+        _flagged_vms: >-
+          {{ _flagged_vms + [{'vm': item.item.name, 'vmid': item.item.vmid,
+                               'avg_cpu_pct': ((_avg_cpu | float) * 100) | round(1),
+                               'avg_mem_pct': ((_avg_mem_pct | float) * 100) | round(1)}]
+             if (_pts | length > 0 and
+                 (_avg_cpu | float) < (rightsize_cpu_threshold | float) and
+                 (_avg_mem_pct | float) < (rightsize_mem_threshold | float))
+             else _flagged_vms }}
+      loop: "{{ _rrd_results.results | rejectattr('failed', 'equalto', true) | list }}"
+      loop_control:
+        label: "{{ item.item.name }} ({{ item.item.vmid }})"
+      when: _production_qemu_vms | length > 0
+
+    - name: Format right-size report for notification
+      ansible.builtin.set_fact:
+        _rightsize_msg: |
+          {% for vm in _flagged_vms -%}
+          {{ vm.vm }} ({{ vm.vmid }}): CPU {{ vm.avg_cpu_pct }}% / Mem {{ vm.avg_mem_pct }}% (1-month avg)
+          {% endfor %}
+      when: _flagged_vms | length > 0
+
+    - name: Send alert for over-provisioned VMs
+      ansible.builtin.include_tasks: tasks/common/notify.yaml
+      when: _flagged_vms | length > 0
+      vars:
+        discord_name: "{{ _wc_application }}"
+        discord_operation: "{{ _wc_subtype }}"
+        discord_status: "warning"
+        discord_detail: "{{ _flagged_vms | length }} production VM(s) may be over-provisioned"
+        discord_color: "{{ discord_color_warning }}"
+        discord_url: "{{ semaphore_ext_url }}"
+        discord_author: "{{ controller_fqdn }}"
+        discord_fields:
+          - name: "Over-Provisioned VMs (CPU <{{ (rightsize_cpu_threshold * 100) | int }}% AND Mem <{{ (rightsize_mem_threshold * 100) | int }}%)"
+            value: "{{ _rightsize_msg | trim }}"
+
+    - name: Log right-size check to MariaDB
+      ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
+      vars:
+        log_table: maintenance
+        log_application: "{{ _wc_application }}"
+        log_hostname: "{{ controller_fqdn }}"
+        log_type: "{{ _wc_type }}"
+        log_subtype: "{{ _wc_subtype }}"
+        log_status: "{{ 'warning' if _flagged_vms | length > 0 else 'success' }}"
+
+  # A failed check used to fail template 73; now it fails the health run (alert + failed_run), logging no row, so the
+  # next health run retries it.
+  rescue:
+    - name: Record right-size check error
+      ansible.builtin.set_fact:
+        maintenance_failed: true

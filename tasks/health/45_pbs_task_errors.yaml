@@ -1,0 +1,100 @@
+---
+# CHECK 45 — PBS task errors (weekly). Play 2 (each SSH host in health_check_groups, minus parked) of
+# maintain_health.yaml, which includes this file and sets the run order.
+# Checks: PBS hosts only: backup, GC, prune, verify and sync tasks that ended with an error since this check last
+#         logged a run for the host, capped at health_pbs_task_check_days (8), via proxmox-backup-manager (no REST
+#         API). Consecutive runs cover back-to-back windows, so every failed task is reported exactly once; the end
+#         time decides, so a task still running during the last check is counted in this one. A first run, or one
+#         after a gap longer than the cap, looks back the cap. Was maintain_pve.yaml Play 4 until remediation #32;
+#         moved unchanged. Runs only when due (tasks/health/setup_weekly_checks.yaml: weekly). It writes no
+#         health_checks row: its result is the "PBS / Task Check" maintenance row on the PBS host, as before, which
+#         Needs Attention reads, and a Discord warning on every run that finds one. CHECK 23b covers backup age.
+# Reads:  hostvars['localhost']: _weekly_due, _weekly_last_epoch (setup_weekly_checks.yaml), _semaphore_task_url;
+#         health_pbs_task_check_days (vars/configs/health.yaml), group_names, ansible_facts.date_time
+# Sets:   _pbs_tasks_raw, _task_cutoff, _task_window_days, _pbs_task_errors, _pbs_error_msg; the maintenance row;
+#         maintenance_failed on localhost on a check error
+
+- name: Check PBS backup task health (weekly)
+  when:
+    - "'pbs' in group_names"
+    - (hostvars['localhost']['_weekly_due'] | default({}))[_wc_key] | default(false) | bool
+  vars:
+    _wc_application: "PBS"
+    _wc_type: "Appliances"
+    _wc_subtype: "Task Check"
+    _wc_key: "{{ _wc_application ~ '|' ~ _wc_subtype ~ '|' ~ inventory_hostname }}"
+  block:
+    # ===== FETCH TASK HISTORY =====
+    - name: Get recent PBS task history
+      become: true
+      ansible.builtin.shell: |
+        proxmox-backup-manager task list --output-format json --limit 500 2>/dev/null || echo "[]"
+      register: _pbs_tasks_raw
+      changed_when: false
+      check_mode: false
+
+    # ===== IDENTIFY FAILED TASKS =====
+    # From where this check last logged a run for this host (setup_weekly_checks.yaml, read from the logging DB at
+    # the start of the run), capped at health_pbs_task_check_days.
+    - name: Set task check cutoff timestamp
+      vars:
+        _now: "{{ ansible_facts.date_time.epoch | int }}"
+        _cap_secs: "{{ health_pbs_task_check_days | int * 86400 }}"
+        _last: "{{ (hostvars['localhost']['_weekly_last_epoch'] | default({}))[_wc_key] | default(0) | int }}"
+      ansible.builtin.set_fact:
+        _task_cutoff: "{{ [_last | int, (_now | int) - (_cap_secs | int)] | max }}"
+        _task_window_days: "{{ (((_now | int) - ([_last | int, (_now | int) - (_cap_secs | int)] | max)) / 86400) | round(1) }}"
+
+    - name: Filter tasks with errors within check window
+      ansible.builtin.set_fact:
+        _pbs_task_errors: >-
+          {{ (_pbs_tasks_raw.stdout | from_json)
+             | selectattr('endtime', 'defined')
+             | selectattr('endtime', 'gt', _task_cutoff | int)
+             | rejectattr('status', 'equalto', 'OK')
+             | rejectattr('status', 'equalto', '')
+             | list }}
+
+    # ===== REPORT =====
+    - name: Format task error list for notification
+      ansible.builtin.set_fact:
+        _pbs_error_msg: |
+          {% for t in _pbs_task_errors[:10] -%}
+          {{ t.type }}{% if t.id is defined %} ({{ t.id }}){% endif %}: {{ t.status[:80] }}
+          {% endfor %}{% if _pbs_task_errors | length > 10 %}...and {{ _pbs_task_errors | length - 10 }} more{% endif %}
+      when: _pbs_task_errors | length > 0
+
+    - name: Send alert for PBS task errors
+      ansible.builtin.include_tasks: tasks/common/notify.yaml
+      when: _pbs_task_errors | length > 0
+      vars:
+        _semaphore_task_url: "{{ hostvars['localhost']['_semaphore_task_url'] | default('') }}"
+        discord_name: "{{ _wc_application }}"
+        discord_operation: "{{ _wc_subtype }}"
+        discord_status: "warning"
+        discord_detail: "{{ _pbs_task_errors | length }} task(s) with errors since the last check ({{ _task_window_days }} days)"
+        discord_color: "{{ discord_color_warning }}"
+        discord_url: "{{ semaphore_ext_url }}"
+        discord_author: "{{ inventory_hostname }}"
+        discord_fields:
+          - name: "Failed Tasks (last {{ _task_window_days }}d)"
+            value: "{{ _pbs_error_msg | trim }}"
+
+    - name: Log PBS task check to MariaDB
+      ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
+      vars:
+        log_table: maintenance
+        log_application: "{{ _wc_application }}"
+        log_hostname: "{{ inventory_hostname }}"
+        log_type: "{{ _wc_type }}"
+        log_subtype: "{{ _wc_subtype }}"
+        log_status: "{{ 'warning' if _pbs_task_errors | length > 0 else 'success' }}"
+
+  # A failed check used to fail template 73; now it fails the health run (alert + failed_run), logging no row, so the
+  # next health run retries it. maintenance_failed is a localhost fact (Play 3 reads it from there).
+  rescue:
+    - name: Record PBS task check error
+      ansible.builtin.set_fact:
+        maintenance_failed: true
+      delegate_to: localhost
+      delegate_facts: true
