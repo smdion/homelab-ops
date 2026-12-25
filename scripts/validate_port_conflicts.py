@@ -35,6 +35,10 @@ except ImportError:
     print("ERROR: PyYAML is required. Install with: pip install pyyaml", file=sys.stderr)
     sys.exit(2)
 
+# The compose port parser lives in filter_plugins/service_catalog.py (pure Python, no Ansible imports).
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "filter_plugins"))
+from service_catalog import split_port_mapping  # noqa: E402
+
 
 # Jinja2 expressions inside YAML values break the parser.  Replace them with
 # a placeholder before parsing so the structural data (ports, profiles, stacks)
@@ -59,30 +63,22 @@ def _load_yaml_with_jinja(path: Path) -> dict:
 def _parse_host_port(mapping: str) -> tuple[str, str] | None:
     """Parse a compose port mapping and return (host_port, protocol).
 
-    Accepted formats:
+    Accepted formats (split by service_catalog.split_port_mapping, the one parser
+    for this format, remediation #26):
       "host:container"          -> (host, "tcp")
       "host:container/udp"      -> (host, "udp")
-      "host:container/tcp"      -> (host, "tcp")
+      "ip:host:container[/p]"   -> (host, p): the bind address is not the port
 
-    Returns None if the mapping contains unresolved Jinja2 placeholders or
-    is otherwise unparseable.
+    Returns None if the mapping contains unresolved Jinja2 placeholders, publishes
+    no fixed host port (a bare container port, or "ip::container"), or is
+    otherwise unparseable.
     """
     if _JINJA_PLACEHOLDER in str(mapping):
         return None
-
-    mapping = str(mapping).strip()
-
-    # Split off protocol suffix
-    protocol = "tcp"
-    if "/" in mapping:
-        mapping, protocol = mapping.rsplit("/", 1)
-
-    parts = mapping.split(":")
-    if len(parts) < 2:
+    host_port, _container, protocol = split_port_mapping(mapping)
+    if not host_port:
         return None
-
-    host_port = parts[0]
-    return (host_port, protocol.lower())
+    return (host_port, protocol)
 
 
 # ---------------------------------------------------------------------------
