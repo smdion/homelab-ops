@@ -64,6 +64,22 @@
         {%- endif -%}
       {%- endfor -%}
       {{ ns.role }}
+    # The catch-all vhost's tarpit (templates/swag_default.conf.j2): the rickroll container, reached at the VIP of the
+    # role that runs its stack (its VM IP when the role has no VIP) on its published port, both read from its
+    # definition instead of being written into the template (remediation #45).
+    _swag_tarpit: "{{ swag_container_definitions.rickroll | default({}) }}"
+    _swag_tarpit_role: >-
+      {%- set ns = namespace(role='') -%}
+      {%- for r, rdef in vm_definitions.items() -%}
+        {%- if rdef.stacks is defined and _swag_tarpit.stack | default('') in rdef.stacks and not ns.role -%}
+          {%- set ns.role = r -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {{ ns.role }}
+    _swag_tarpit_host: >-
+      {{ (vip_definitions[_swag_tarpit_role] | default({})).vip
+         | default((vm_definitions[_swag_tarpit_role] | default({})).vm_ip | default(''), true) }}
+    _swag_tarpit_port: "{{ ((_swag_tarpit.compose | default({})).ports | default(['']) | first | string).split(':')[0] }}"
     maintenance_name: "SWAG"
     maintenance_type: "Local"
     maintenance_subtype: "Deploy"
@@ -133,6 +149,16 @@
           loop: "{{ _all_proxies }}"
           loop_control:
             label: "{{ item.subdomain }}"
+
+        - name: Validate the catch-all tarpit upstream
+          ansible.builtin.assert:
+            that:
+              - _swag_tarpit_host | trim | length > 0
+              - _swag_tarpit_port | trim is match('^[0-9]+$')
+            fail_msg: >-
+              default.conf needs the rickroll container (container_definitions: a stack on a vm_definitions role and a
+              published port); got host '{{ _swag_tarpit_host | trim }}', port '{{ _swag_tarpit_port }}'
+            quiet: true
 
         # All file/docker tasks delegate to the SWAG host (core VM) via SSH (the
         # default transport: the play sets no connection keyword).
