@@ -15,6 +15,7 @@ v2 shape (validated by scripts/schemas/host_model_v2.schema.json, after resolve_
         "ip": "...", "mac": "...",
         "platform": "pve_vm" | "pve_lxc" | "bare_metal" | "cloud" | "appliance" | "external",
         "unmanaged": "<reason>",             # optional: never built / hand-built; builds and syncs skip it
+        "parked": true, "parked_reason": "<reason>",  # optional: off on purpose and left alone (never on_demand)
         "groups": [...],                     # today's inventory_groups (transitional, PR 8 derives them)
         "roles": [...],                      # what is converged or reported on the machine
         # one settings block per role (only the roles listed in roles:)
@@ -52,6 +53,7 @@ REGISTRATIONS = ['beszel', 'dozzle', 'guacamole', 'unifi', 'proxy', 'backup']
 # vm_definitions field -> v2 path. Identity fields map to a one-element path; role settings to (block, field).
 VM_FIELDS = {
     'vm_ip': ('ip',), 'vm_mac': ('mac',), 'unmanaged': ('unmanaged',), 'inventory_groups': ('groups',),
+    'parked': ('parked',), 'parked_reason': ('parked_reason',),
     'vm_id': ('pve_guest', 'vmid'), 'vm_name': ('pve_guest', 'name'), 'vm_cores': ('pve_guest', 'cores'),
     'vm_sockets': ('pve_guest', 'sockets'), 'vm_memory_mb': ('pve_guest', 'memory_mb'),
     'vm_disk_gb': ('pve_guest', 'disk_gb'), 'vm_cpu_type': ('pve_guest', 'cpu_type'),
@@ -70,6 +72,7 @@ VM_FIELDS = {
 }
 HOST_FIELDS = {
     'inventory_groups': ('groups',),
+    'parked': ('parked',), 'parked_reason': ('parked_reason',),   # tasks/pve/parked_hosts.yaml reads parked: true
     'apt_repos': ('base', 'apt_repos'), 'packages': ('base', 'packages'), 'routes': ('base', 'routes'),
     'file_edits': ('base', 'file_edits'),
     'unraid_containers': ('unraid_host', 'containers'),

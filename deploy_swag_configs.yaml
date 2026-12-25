@@ -29,11 +29,13 @@
 
   # NOTE: the definitions (and secrets, pve_platform, health) come from group_vars/all/. container_definitions is
   # loaded there too, but this play never reads it: a pre_task loads the file raw (Python YAML → JSON) into
-  # swag_container_definitions, so its {{ docker_* }} env values stay literal. Those vars come from docker_stacks.yaml,
-  # whose derived vars (stack_assignments) fail on implicit localhost in Ansible ≤2.18 (Semaphore's version as of
-  # 2026-03). Ansible templates a variable only when it is read, so the unread global copy is harmless.
-  # If Semaphore upgrades to Ansible ≥2.20, this workaround can be removed: read container_definitions directly,
-  # add docker_stacks.yaml to vars_files and delete the pre_task.
+  # swag_container_definitions, so its {{ docker_* }} env values stay literal. Those vars come from
+  # vars/configs/docker_stacks.yaml, which this play does not load, and passing container_definitions to the
+  # swag_proxies filter would template the whole structure, env values included, and fail on them. The filter reads
+  # only labels and proxy keys, so the raw copy is enough. Ansible templates a variable only when it is read, so the
+  # unread global copy is harmless. (This was first written as a workaround for Ansible 2.18, where docker_stacks.yaml
+  # failed on implicit localhost; production and CI now run ansible-core 2.20.12. Loading docker_stacks.yaml here and
+  # reading container_definitions directly has not been tried on 2.20.)
 
   vars:
     swag_config_dir: "{{ _swag_output_dir }}"
@@ -78,9 +80,8 @@
         pre_playbook: "deploy_swag_configs.yaml"
         pre_hostname: "{{ controller_fqdn }}"
 
-    # Workaround for Ansible ≤2.18 on Semaphore (see vars_files comment above).
-    # Loads container_definitions.yaml as raw YAML so {{ docker_* }} env values
-    # stay as literal strings instead of being templated.
+    # Loads container_definitions.yaml as raw YAML so {{ docker_* }} env values stay literal strings instead of being
+    # templated: this play does not load docker_stacks.yaml, where they are defined (see the NOTE above the vars).
     - name: Load container definitions without templating env values
       ansible.builtin.command:
         cmd: "python3 -c \"import yaml,json; print(json.dumps(yaml.safe_load(open('vars/definitions/container_definitions.yaml')).get('container_definitions', {})))\""
