@@ -238,7 +238,25 @@
                   {'name': 'homelab-docs',
                    'value': ('main @ ' ~ _docs_sha[:12]) if _docs_sha | default('') | length > 0 else 'not fetched',
                    'inline': true}] }}
-          when: _is_semaphore | default(false)
+          # Errors and warnings only (owner decision D8): a clean deploy posts nothing. _is_semaphore keeps a hand run
+          # quiet (remediation #7: undefined until 2026-12-25, so this never sent, failures included).
+          when:
+            - _is_semaphore | default(false)
+            - deploy_failed or (_mkdocs_warnings | default([]) | length > 0)
+
+        # Remediation #46: a docs deploy left no row, so a failed one was missing from Needs Attention and Grafana
+        - name: Log the deploy to MariaDB
+          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
+          when: not ansible_check_mode
+          vars:
+            log_table: maintenance
+            log_application: "{{ maintenance_name }}"
+            log_hostname: "{{ inventory_hostname }}"
+            log_type: "{{ maintenance_type }}"
+            log_subtype: "{{ maintenance_subtype }}"
+            log_status: >-
+              {{ 'failed' if deploy_failed
+                 else ('warning' if (_mkdocs_warnings | default([]) | length > 0) else 'success') }}
 
         - name: Fail play if deploy failed
           ansible.builtin.fail:

@@ -1,7 +1,11 @@
 ---
 # Resolve the current Semaphore task URL for inclusion in Discord notifications.
-# Sets _semaphore_task_url fact. Silently skipped when the API is unreachable or refuses the token, in check mode,
-# and when _semaphore_task_url is already set.
+# Sets _semaphore_task_url fact; skipped when it is already set.
+#
+# The task id is the run's own, from Semaphore's run vars (_semaphore_task_id, group_vars/all/00_main.yaml; logic
+# review LR-S4). Only without it (a run outside Semaphore) does the old fallback ask the API for the project's newest
+# task, which is a guess: with two tasks running it can name the other one. The fallback is skipped in check mode and
+# when the API is unreachable or refuses the token.
 #
 # Self-contained — derives all needed values from vars/secrets.yaml (loaded for every play
 # through group_vars/all), so it does not depend on vars/configs/health.yaml.
@@ -25,7 +29,17 @@
       semaphore_project_id when set
     quiet: true
 
-- name: Query Semaphore API for current task
+- name: Set Semaphore task URL from this run's own task id
+  vars:
+    _sem_ext: "https://{{ vault_semaphore_controller_hostname }}.{{ vault_domain_ext }}"
+    _sem_project: "{{ semaphore_project_id | default(1) }}"
+  ansible.builtin.set_fact:
+    _semaphore_task_url: "{{ _sem_ext }}/api/project/{{ _sem_project }}/tasks/{{ _semaphore_task_id }}/raw_output"
+  when:
+    - _semaphore_task_url is not defined
+    - (_semaphore_task_id | default('') | string) is match('^[0-9]+$')
+
+- name: Query Semaphore API for current task (fallback outside Semaphore)
   vars:
     _sem_url: "{{ vault_semaphore_host_url | regex_replace('/$', '') }}"
     _sem_project: "{{ semaphore_project_id | default(1) }}"
