@@ -264,3 +264,73 @@ def test_views_do_not_mutate_input(model):
     before = copy.deepcopy(resolved)
     dv.definitions_views(resolved, 'l', 'e')
     assert resolved == before
+
+
+# ── parked (tasks/pve/parked_hosts.yaml reads parked: true from the generated definitions) ───────────────────────
+
+check_vm = _load('check_vm_definitions', 'scripts/check_vm_definitions.py')
+_PARKED_VM = {'hostname': 'idle', 'platform': 'pve_vm', 'roles': ['pve_guest'], 'groups': ['ubuntu'],
+              'mac': '02:00:00:00:05:07', 'ip': '10.0.0.57',
+              'pve_guest': {'vmid': 507, 'name': 'idle'}, 'backup': {'none': 'disposable'},
+              'parked': True, 'parked_reason': 'off until the new disk arrives'}
+_PARKED_CT = {'hostname': 'logs', 'platform': 'pve_lxc', 'roles': ['pve_lxc'], 'groups': ['debian'],
+              'pve_lxc': {'node': 'n1'}, 'backup': {'none': 'x'},
+              'parked': True, 'parked_reason': 'not needed this winter'}
+
+
+def test_schema_parked_needs_a_reason():
+    assert _errors(_one(parked=True, parked_reason='waiting for parts')) == []
+    assert _errors(_one(parked=False)) == []
+    assert _errors(_one(parked=True))                       # no reason
+    assert _errors(_one(parked=True, parked_reason='  '))   # blank reason
+    assert _errors(_one(parked_reason='why'))               # a reason without the flag
+    assert _errors(_one(parked='yes', parked_reason='x'))   # a boolean, not a string
+
+
+def test_schema_parked_is_not_on_demand():
+    assert _errors(_one(parked=True, parked_reason='x', groups=['ubuntu', 'on_demand']))
+    assert _errors(_one(parked=False, groups=['on_demand'])) == []
+
+
+def test_parked_host_validates_and_is_emitted():
+    model = _v2(idle=copy.deepcopy(_PARKED_VM), logs=copy.deepcopy(_PARKED_CT))
+    assert [e for e in jsonschema.Draft202012Validator(SCHEMA).iter_errors(model)] == []
+    v = dv.definitions_views(model, 'l', 'e')
+    vm, ct = v['vm_definitions']['idle'], v['host_definitions']['logs']
+    assert vm['parked'] is True and vm['parked_reason'] == 'off until the new disk arrives'
+    assert ct['parked'] is True and ct['parked_reason'] == 'not needed this winter'
+    assert v['all_definitions']['idle']['parked'] is True
+    # the generated text carries the same shape the consumers read (d.parked | bool)
+    text = gen.render(model)
+    assert yaml.safe_load(text['vars/definitions/vm_definitions.yaml'])['vm_definitions']['idle']['parked'] is True
+    assert yaml.safe_load(text['vars/definitions/host_definitions.yaml'])['host_definitions']['logs']['parked'] is True
+
+
+def test_unparked_host_has_no_parked_keys():
+    v = dv.definitions_views(_v2(a={'hostname': 'a', 'platform': 'pve_vm', 'roles': ['pve_guest'],
+                                    'pve_guest': {'vmid': 1}}), 'l', 'e')
+    assert 'parked' not in v['vm_definitions']['a'] and 'parked_reason' not in v['vm_definitions']['a']
+
+
+def _run_check_vm(tmp_path, monkeypatch, model):
+    views = dv.definitions_views(model, 'l', 'e')
+    for name in ('vm_definitions', 'host_definitions'):
+        (tmp_path / (name + '.yaml')).write_text(yaml.safe_dump({name: views[name]}))
+    monkeypatch.setattr(check_vm, 'VM_FILE', str(tmp_path / 'vm_definitions.yaml'))
+    monkeypatch.setattr(check_vm, 'HOST_FILE', str(tmp_path / 'host_definitions.yaml'))
+    return check_vm.main()
+
+
+def test_check_vm_definitions_accepts_parked_from_hosts_model(tmp_path, monkeypatch, capsys):
+    model = _v2(idle=copy.deepcopy(_PARKED_VM), logs=copy.deepcopy(_PARKED_CT))
+    assert _run_check_vm(tmp_path, monkeypatch, model) == 0, capsys.readouterr().out
+
+
+def test_check_vm_definitions_refuses_parked_and_on_demand(tmp_path, monkeypatch, capsys):
+    vm, ct = copy.deepcopy(_PARKED_VM), copy.deepcopy(_PARKED_CT)
+    vm['groups'] = ['ubuntu', 'on_demand']
+    ct['groups'] = ['debian', 'on_demand']
+    assert _run_check_vm(tmp_path, monkeypatch, _v2(idle=vm, logs=ct)) == 1
+    out = capsys.readouterr().out
+    assert 'vm_definitions.idle: both parked and on_demand' in out
+    assert 'host_definitions.logs: both parked and on_demand' in out

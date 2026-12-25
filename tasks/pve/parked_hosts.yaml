@@ -11,7 +11,9 @@
 # tasks/monitoring/inventory_coverage.yaml + scripts/check_vm_definitions.py flag a definition that is both.
 #
 # A host in scope (and not on_demand) is PARKED when
-#   * its definition (vm_definitions or host_definitions, matched on the vm_hostname short name) says `parked: true`, or
+#   * its definition (vm_definitions or host_definitions, matched on the vm_hostname short name) says `parked: true`
+#     (set in vars/definitions/hosts.yaml as `parked: true` + `parked_reason: "<why>"`, which the schema requires;
+#     scripts/gen_definitions.py copies both into the generated definitions; the reason is shown in the report), or
 #   * it is an LXC guest (definition `lxc: { node, config, spec_var }`) whose CT is stopped.
 # A parked host is added to the inventory group `parked` (inventory.yaml keeps it empty so `:!parked` always resolves)
 # and reported "parked: skipped". It is never an unreachable error. Unparking = remove the flag and start the guest;
@@ -19,7 +21,7 @@
 #
 # The flag and the CT state should agree. When they don't, the host is still skipped, but `warn` says what to do:
 #   flagged parked, CT running   -> remove parked: true (it gets nothing until then)
-#   not flagged, CT stopped      -> start it, or set parked: true with a reason
+#   not flagged, CT stopped      -> start it, or set parked: true with a parked_reason
 # maintain_health records that as a `parked` warning row (Needs Attention); a consistent parked host is an ok row.
 #
 # CT state comes from tasks/pve/pve_guest_state.yaml, the same read the on-demand handling uses (one GET of
@@ -39,7 +41,8 @@
       {%- for key, d in src.items() if d is mapping and ((d.parked | default(false) | bool) or d.lxc is defined) -%}
         {%- set short = (d.vm_hostname | default(key, true) | string).split('.')[0] -%}
         {%- for h in scope if (h | string).split('.')[0] == short -%}
-          {%- set _ = out.append({'host': h, 'key': key, 'flagged': d.parked | default(false) | bool, 'lxc': d.lxc | default({})}) -%}
+          {%- set _ = out.append({'host': h, 'key': key, 'flagged': d.parked | default(false) | bool, 'lxc': d.lxc | default({}),
+                                  'why': d.parked_reason | default('')}) -%}
         {%- endfor -%}
       {%- endfor -%}
       {%- endfor -%}
@@ -89,12 +92,12 @@
         {%- endif -%}
         {%- set ct = ('CT ' ~ ns.vmid ~ ' ' ~ ns.state) if c.lxc else '' -%}
         {%- if c.flagged or ns.state == 'stopped' -%}
-          {%- set warn = ('CT is running but its definition says parked: remove parked: true from ' ~ c.key ~ ' (it gets no updates or checks until then)'
+          {%- set warn = ('CT is running but its definition says parked: remove parked + parked_reason from hosts.yaml ' ~ c.key ~ ' (it gets no updates or checks until then)'
                           if c.flagged and ns.state == 'running'
-                          else ('CT is stopped but ' ~ c.key ~ ' is not marked parked: start it, or set parked: true with a reason'
+                          else ('CT is stopped but ' ~ c.key ~ ' is not marked parked: start it, or set parked: true with a parked_reason in hosts.yaml'
                           if not c.flagged else '')) -%}
           {%- set _ = out.append({'host': c.host, 'key': c.key, 'flagged': c.flagged, 'state': ns.state or 'n/a',
-                'reason': ((['definition parked: true'] if c.flagged else []) + ([ct] if ct else [])) | join('; '),
+                'reason': ((['parked: ' ~ (c.why or 'true')] if c.flagged else []) + ([ct] if ct else [])) | join('; '),
                 'warn': warn}) -%}
         {%- endif -%}
       {%- endfor -%}
