@@ -394,18 +394,6 @@ def _named_units(locations):
     return units
 
 
-def _is_covered(entry):
-    """An entry — or, for a multi-service subdomain, every one of its named units —
-    is placed on (or deliberately hidden from) the dashboard."""
-    if entry['kind'] in ('label', 'proxy_key'):
-        return bool(entry['definition'].get('dashboard'))
-    proxy = entry['proxy']
-    named = _named_units(proxy.get('locations') or [{'path': '/'}])
-    if named:
-        return all(loc.get('dashboard') for _, loc in named)
-    return bool(proxy.get('dashboard'))
-
-
 def dashboard_tiles(container_definitions, vm_definitions, host_definitions=None, vip_definitions=None,
                     domain='', swag_role='', externals=None, local_role='', amp_tiles=None):
     """Visible dashboard tiles (hidden ones dropped), from definitions + externals + AMP."""
