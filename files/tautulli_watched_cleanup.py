@@ -25,6 +25,23 @@
 # queue. Accepted trade-off for a simple, dependency-free implementation; see
 # --scan mode below for a manual way to catch anything that fell through.
 #
+# Deployed by IaC: the tautulli entry in vars/definitions/container_definitions.yaml lists this file under
+# copy_files, so Deploy — Docker [Stacks] (deploy_stacks.yaml, stack=media) copies it to the host directory
+# backing the container's /config, at /config/scripts/tautulli_watched_cleanup.py. That entry sets
+# restart: false: Tautulli execs the script fresh for every event, so a changed copy needs no container restart.
+#
+# MANUAL STEP (Tautulli's UI, not in IaC): the trigger. Settings -> Notification Agents -> Add a new
+# notification agent -> Script, then:
+#   Configuration tab: Script Folder = /config/scripts
+#                      Script File   = tautulli_watched_cleanup.py
+#                      Script Timeout = 0 (no timeout; the script sleeps MIN_HOURS before deleting)
+#   Triggers tab:      Watched (only)
+#   Arguments tab:     Watched -> Script Arguments = {rating_key} {section_id}
+#                      (exactly these two, in this order; nothing else)
+# The section_id argument is only a cheap first filter. Deletion is authorised by the item's OWN library
+# section, re-read from Tautulli right before deleting (remediation #54): an item whose section is not in
+# TAUTULLI_CLEANUP_SECTION_IDS is never deleted, whatever the argument says.
+#
 # Two modes:
 #   Event mode (used by Tautulli itself):
 #     tautulli_watched_cleanup.py RATING_KEY SECTION_ID [--dry-run]
@@ -116,14 +133,36 @@ def setup_logging(log_file):
 
 
 class TautulliError(Exception):
-    pass
+    """Tautulli answered, with result != success. status is the HTTP status
+    (Tautulli's API v2 sends 400 with a JSON error body for a failed command,
+    e.g. get_metadata on an item Plex no longer has), or None on a 200."""
+
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
 
 
 class RequestError(Exception):
     """Wraps any network/HTTP-level failure (unreachable host, timeout, non-2xx
     status) so callers can catch one thing regardless of the urllib exception
-    shape underneath."""
-    pass
+    shape underneath. For an HTTP error, status is its code and body the
+    response body parsed as JSON (None if it is not JSON)."""
+
+    def __init__(self, message, status=None, body=None):
+        super().__init__(message)
+        self.status = status
+        self.body = body
+
+
+def _http_error(e):
+    """RequestError from a urllib HTTPError, keeping its status and its body:
+    urllib raises on any non-2xx, and the body is where Tautulli says why."""
+    body = None
+    try:
+        body = json.loads(e.read())
+    except (OSError, ValueError):
+        pass
+    return RequestError(str(e), status=e.code, body=body)
 
 
 def http_get_json(url, params, timeout=REQUEST_TIMEOUT):
@@ -131,7 +170,22 @@ def http_get_json(url, params, timeout=REQUEST_TIMEOUT):
     try:
         with urllib.request.urlopen(f"{url}?{query}", timeout=timeout) as resp:
             return json.loads(resp.read())
+    except urllib.error.HTTPError as e:
+        raise _http_error(e) from e
     except (urllib.error.URLError, OSError, json.JSONDecodeError) as e:
+        raise RequestError(str(e)) from e
+
+
+def http_status(url, params, timeout=REQUEST_TIMEOUT):
+    """HTTP status of a GET (body ignored); a 4xx/5xx is returned, not raised.
+    Unreachable host or timeout still raises RequestError."""
+    query = urllib.parse.urlencode(params)
+    try:
+        with urllib.request.urlopen(f"{url}?{query}", timeout=timeout) as resp:
+            return resp.status
+    except urllib.error.HTTPError as e:
+        return e.code
+    except (urllib.error.URLError, OSError) as e:
         raise RequestError(str(e)) from e
 
 
@@ -147,7 +201,16 @@ def http_delete(url, params, timeout=REQUEST_TIMEOUT):
 
 def tautulli_request(config, cmd, **params):
     params = {"apikey": config["TAUTULLI_API_KEY"], "cmd": cmd, **params}
-    body = http_get_json(f"{config['TAUTULLI_URL']}/api/v2", params)
+    try:
+        body = http_get_json(f"{config['TAUTULLI_URL']}/api/v2", params)
+    except RequestError as e:
+        # Tautulli's own error answer (HTTP 400 + JSON) is a TautulliError carrying its message; anything without
+        # that body (proxy page, 5xx, network) stays a RequestError.
+        payload = (e.body or {}).get("response") if isinstance(e.body, dict) else None
+        if isinstance(payload, dict) and payload.get("result") == "error":
+            raise TautulliError(payload.get("message") or f"Tautulli API error running {cmd}",
+                                status=e.status) from e
+        raise
     payload = body.get("response", {})
     if payload.get("result") != "success":
         raise TautulliError(payload.get("message") or f"Tautulli API error running {cmd}")
@@ -159,6 +222,24 @@ def get_item_metadata(config, rating_key):
     last_viewed_at (watched-state, for the event-mode re-check) and file
     path(s) via media_info -> parts -> file."""
     return tautulli_request(config, "get_metadata", rating_key=rating_key) or {}
+
+
+def plex_item_gone(config, rating_key):
+    """True only when Plex itself answers 404 for the rating_key: the item was
+    deleted or re-keyed (a rescan of a replaced file gives it a new key).
+    Any other answer, or no answer, is False (not proven gone)."""
+    try:
+        status = http_status(f"{config['PLEX_URL']}/library/metadata/{rating_key}",
+                             {"X-Plex-Token": config["PLEX_TOKEN"]})
+    except RequestError:
+        return False
+    return status == 404
+
+
+def section_allowed(config, data):
+    """Remediation #54: deletion is authorised by the item's OWN library section
+    (from get_metadata), never by the section_id argument Tautulli passed in."""
+    return str(data.get("section_id") or "") in config["SECTION_IDS"]
 
 
 def file_paths_from_metadata(data):
@@ -178,7 +259,16 @@ def delete_plex_metadata(config, rating_key):
     )
 
 
-def delete_item(config, rating_key, title, paths, dry_run):
+def delete_item(config, rating_key, data, dry_run):
+    """Delete the item's file(s) and Plex metadata. data is the item's own
+    get_metadata answer: the section check lives here, so no caller can
+    delete without it."""
+    title = data.get("title") or rating_key
+    if not section_allowed(config, data):
+        _logger.warning("NOT deleting '%s' (rating_key=%s): its own library section %r is not in the allowed "
+                        "sections %s", title, rating_key, data.get("section_id"), ",".join(config["SECTION_IDS"]))
+        return
+    paths = file_paths_from_metadata(data)
     if not paths:
         _logger.warning("skipping '%s' (rating_key=%s): no file paths returned by Tautulli", title, rating_key)
         return
@@ -226,6 +316,10 @@ def event_mode(config, rating_key, section_id, dry_run):
             _logger.error("[dry-run] could not look up rating_key=%s: %s", rating_key, e)
             return
         title = data.get("title") or rating_key
+        if not section_allowed(config, data):
+            _logger.warning("[dry-run] would NOT delete '%s' (rating_key=%s): its own library section %r is not "
+                            "in the allowed sections", title, rating_key, data.get("section_id"))
+            return
         paths = file_paths_from_metadata(data)
         _logger.info("[dry-run] would sleep %.1fh, then re-check watched state and delete "
                      "file(s) %s + Plex metadata for '%s' (rating_key=%s)", min_hours, paths, title, rating_key)
@@ -235,7 +329,17 @@ def event_mode(config, rating_key, section_id, dry_run):
 
     try:
         data = get_item_metadata(config, rating_key)
-    except (RequestError, TautulliError) as e:
+    except TautulliError as e:
+        # Tautulli answered "error" for this key (HTTP 400). After the wait that is normally an item Plex no longer
+        # has: deleted by hand or re-keyed by a rescan (a re-keyed file is left for --scan). Plex's own 404 proves
+        # it; without that proof it stays an error. Either way nothing is deleted.
+        if plex_item_gone(config, rating_key):
+            _logger.info("rating_key=%s is no longer in Plex after waiting (Tautulli: %s); nothing to delete",
+                         rating_key, e)
+        else:
+            _logger.error("could not re-check rating_key=%s after waiting, aborting deletion: %s", rating_key, e)
+        return
+    except RequestError as e:
         _logger.error("could not re-check rating_key=%s after waiting, aborting deletion: %s", rating_key, e)
         return
 
@@ -244,8 +348,7 @@ def event_mode(config, rating_key, section_id, dry_run):
         _logger.info("'%s' (rating_key=%s) no longer marked watched, skipping deletion", title, rating_key)
         return
 
-    paths = file_paths_from_metadata(data)
-    delete_item(config, rating_key, title, paths, dry_run=False)
+    delete_item(config, rating_key, data, dry_run=False)
 
 
 def is_eligible(item, min_hours, now):
@@ -310,11 +413,10 @@ def scan_mode(config, dry_run):
             _logger.info("eligible for deletion: '%s' (section %s, %s)", title, section_id, reason)
             try:
                 data = get_item_metadata(config, rating_key)
-                paths = file_paths_from_metadata(data)
             except (RequestError, TautulliError) as e:
                 _logger.error("skipping '%s' (rating_key=%s): failed to look up file path: %s", title, rating_key, e)
                 continue
-            delete_item(config, rating_key, title, paths, dry_run)
+            delete_item(config, rating_key, data, dry_run)
 
     _logger.info("=== scan complete: %d eligible item(s) out of %d across %d section(s) ===",
                  total_eligible, total_items, len(config["SECTION_IDS"]))
