@@ -9,14 +9,36 @@
 # fails the playbook that included it — but it always reaches Discord so the drift is not silent. Skipped in
 # dry-run / check mode.
 #
-# Included from a final `hosts: localhost` play (see the "Monitoring" play at the end of each playbook). That play
-# must load: vars/secrets.yaml, vm_definitions, host_definitions, vip_definitions, vars/configs/beszel.yaml.
+# Included from a final `hosts: localhost` play (see the "Monitoring" play at the end of each playbook). It needs
+# vars/secrets.yaml, vm_definitions, host_definitions, vip_definitions and vars/configs/beszel.yaml, all loaded for
+# every play through group_vars/all/.
 #
 # Inputs:
 #   beszel_hook_prune  true for retire playbooks: also delete Beszel systems that match no definition (never one the
-#                      hub still reports "up" — an orphan that was only just retired is cleaned by the next run)
+#                      hub still reports "up" — an orphan that was only just retired is cleaned by the next run).
+#                      Optional, default false; must be a boolean when set
+#   playbook_name      optional, the including playbook's file name for the warning text
+#
+# Contract (remediation #29): the first task checks the inputs above on every run, dry run and check mode included.
+# A wiring mistake fails the run; only the syncs themselves are best effort.
 # Note: a run limited with --limit that excludes localhost skips this hook; maintain_health (CHECK 32 / 33) is the
 # safety net for that case.
+
+- name: Check the monitoring hook inputs
+  ansible.builtin.assert:
+    that:
+      - vm_definitions is defined and vm_definitions is mapping
+      - host_definitions is defined and host_definitions is mapping
+      - vip_definitions is defined and vip_definitions is mapping
+      - beszel_hub_url is defined
+      - beszel_alert_defaults is defined
+      - beszel_hook_prune is not defined or beszel_hook_prune is boolean
+        or (beszel_hook_prune | string | lower) in ['true', 'false', 'yes', 'no']
+    fail_msg: >-
+      monitoring_hook.yaml needs vm_definitions, host_definitions, vip_definitions and the Beszel config
+      (beszel_hub_url, beszel_alert_defaults: group_vars/all), and beszel_hook_prune, when set, must be true or false
+      (got {{ beszel_hook_prune | default('unset') }})
+    quiet: true
 
 - name: Sync Beszel monitoring (best effort)
   when:

@@ -3,9 +3,13 @@
 # Pass all variables via vars: on the include_tasks call.
 #
 # Required vars (all cases):
-#   log_table       — 'backups', 'updates', or 'maintenance'
-#   log_application — application name
+#   log_table       — 'backups', 'updates', 'maintenance' or 'docker_sizes' (_log_mariadb_tables below); any other
+#                     value fails the run before anything is written
+#   log_application — application name (not used by docker_sizes)
 #   log_hostname    — hostname (pass inventory_hostname — already a proper FQDN)
+#
+# Required vars (log_table = 'docker_sizes', maintain_docker.yaml):
+#   log_images_count, log_images_mb, log_volumes_count, log_volumes_mb, log_containers_mb (each defaults to 0)
 #
 # Required vars (log_table = 'backups'):
 #   log_file_name   — backup filename
@@ -20,14 +24,45 @@
 # Required vars (log_table = 'maintenance'):
 #   log_type        — 'Servers', 'Appliances', or 'Local'
 #   log_subtype     — 'Cleanup', 'Prune', 'Cache', 'Restart', 'Maintenance', 'Health Check', 'Verify', 'Summary'
-#   log_status      — 'success' or 'failed'
+#   log_status      — 'success', 'warning' or 'failed'
 #
 # Inherited from playbook scope (no need to pass):
 #   vault_logging_db_host, vault_logging_db_port, vault_logging_db_user,
-#   vault_logging_db_password, vault_logging_db_name
-#   vault_domain_local, vault_domain_ext  (from vars/secrets.yaml)
+#   vault_logging_db_password, vault_logging_db_name  (from vars/secrets.yaml)
 #   backup_type, backup_subtype   (for backups — from vars file)
 #   update_type, update_subtype   (for updates — from vars file)
+#
+# Contract (remediation #22, #29): the table must be one of _log_mariadb_tables, checked on every run, check mode
+# included. The per-table vars are checked only when the row is written (not skip_db / check mode / dry run): a
+# caller may pass a value built from a result that check mode skipped, and that value is undefined there.
+
+- name: Check log_table is a known table
+  ansible.builtin.assert:
+    that:
+      - log_table is defined
+      - log_table in _log_mariadb_tables
+    fail_msg: >-
+      log_mariadb.yaml: log_table {{ log_table | default('(not set)') }} is not one of
+      {{ _log_mariadb_tables | join(', ') }}; nothing was written
+    quiet: true
+  vars:
+    _log_mariadb_tables: [backups, updates, maintenance, docker_sizes]
+
+- name: Check the vars the row needs
+  ansible.builtin.assert:
+    that:
+      - log_hostname is defined
+      - log_table == 'docker_sizes' or log_application is defined
+      - log_table != 'backups' or (log_file_name is defined and log_file_size is defined
+        and backup_type is defined and backup_subtype is defined)
+      - log_table != 'updates' or (log_version is defined and update_type is defined and update_subtype is defined)
+      - log_table != 'maintenance' or (log_type is defined and log_subtype is defined and log_status is defined)
+    fail_msg: >-
+      log_mariadb.yaml ({{ log_table }}): a required var is not set; see the header for the vars each table needs
+      (log_hostname {{ 'set' if log_hostname is defined else 'MISSING' }},
+      log_application {{ 'set' if log_application is defined else 'MISSING' }})
+    quiet: true
+  when: not (skip_db | default(false) | bool) and not ansible_check_mode and not (_is_dry_run | default(false) | bool)
 
 - name: Log to MariaDB
   vars:

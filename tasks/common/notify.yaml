@@ -6,8 +6,9 @@
 #   discord_name         — system name (Database, Docker, unRAID, etc.)
 #   discord_operation    — operation name (Backup, Verification, Restore, Deploy, etc.)
 #                          Combined with discord_name to auto-build title: "{name} {operation}"
-#   discord_status       — "successful", "failed", or "partial"
-#                          Auto-builds description; combine with discord_detail for "Status — detail"
+#   discord_status       — "successful", "failed", "partial" or "warning" (a few callers pass "ok")
+#                          Auto-builds description; combine with discord_detail for "Status — detail".
+#                          failed / partial / warning are also recorded in alert_log (below)
 #   discord_detail       — optional detail appended to description: "Successful — radarr-log"
 #   discord_color        — embed color (use discord_color_success/failure/warning/rollback from group_vars/all/00_main.yaml)
 #   discord_fields       — list of {name: ..., value: ..., inline: bool} dicts; inline: true renders
@@ -60,6 +61,26 @@
 #   vault_apprise_urls     — space-separated Apprise URL(s) for CLI mode (pip install apprise required)
 #   vault_apprise_api_url  — Apprise API base URL for API mode (e.g., http://apprise-api:8000)
 #   vault_apprise_api_key  — Apprise API key (default: "ansible")
+#
+# Contract (remediation #29), checked first on every run, check mode and no-webhook runs included, so a caller that
+# forgets a var fails loudly instead of the guarded send below skipping it unseen: a title (discord_name +
+# discord_operation, or discord_title), discord_color, and a body (discord_status or discord_description).
+
+- name: Check the notification has a title, a color and a body
+  ansible.builtin.assert:
+    that:
+      - (discord_name is defined and discord_operation is defined) or discord_title is defined
+      - discord_color is defined
+      - discord_status is defined or discord_description is defined
+    fail_msg: >-
+      notify.yaml needs discord_name + discord_operation (or discord_title), discord_color and discord_status (or
+      discord_description). Got: name {{ 'set' if discord_name is defined else 'missing' }},
+      operation {{ 'set' if discord_operation is defined else 'missing' }},
+      title {{ 'set' if discord_title is defined else 'missing' }},
+      color {{ 'set' if discord_color is defined else 'missing' }},
+      status {{ 'set' if discord_status is defined else 'missing' }},
+      description {{ 'set' if discord_description is defined else 'missing' }}
+    quiet: true
 
 - name: Send Discord notification
   community.general.discord:
