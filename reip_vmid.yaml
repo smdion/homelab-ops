@@ -5,6 +5,10 @@
 # One-off: run by hand to renumber a single VM, never on a schedule (CONTRIBUTING.md, One-off playbooks).
 # Stops the VM, renames the config file and storage volumes, updates disk references.
 # Supports both local-lvm (LVM) and CEPH RBD storage — auto-detected from pve_storage.
+# What else names the VMID follows it (tasks/pve/reip_references.yaml, plan B10): the HA resource is re-added as
+# vm:<new> with the same settings, the pool member moves to the new VMID, and /etc/pve/firewall/<vmid>.fw is renamed.
+# A replication job or an HA rule that names the VM stops the run before anything is renamed; backup jobs that list
+# the VMID by number are reported at the end (change them in Datacenter > Backup).
 #
 # IMPORTANT: The VM must be stopped before running. This playbook will refuse to
 # touch a running VM. Back up important VMs before re-IDing.
@@ -118,6 +122,17 @@
         _target_node: "{{ _vm_data.node }}"
       run_once: true
 
+    # HA resource, HA rules, replication, pool and backup jobs that name the old VMID (plan B10, LR-S12).
+    # Read-only; refuses a replication job or an HA rule before anything is renamed.
+    - name: Check what else names the VMID
+      run_once: true
+      delegate_to: localhost
+      block:
+        - name: Read the VMID's references
+          ansible.builtin.include_tasks: tasks/pve/reip_references.yaml
+          vars:
+            _rr_phase: check
+
     # Only run remaining tasks on the node that owns the VM
     - name: Check new VMID does not exist — {{ new_vmid }}
       ansible.builtin.stat:
@@ -165,6 +180,16 @@
           Volumes: {{ _vol_list | default([]) | join(', ') }}
       when: inventory_hostname.split('.')[0] == _target_node
 
+    # ── Detach the HA resource (re-added for the new VMID below) ─────
+    - name: Detach what can't follow a rename
+      run_once: true
+      delegate_to: localhost
+      block:
+        - name: Remove the old VMID's HA resource
+          ansible.builtin.include_tasks: tasks/pve/reip_references.yaml
+          vars:
+            _rr_phase: detach
+
     # ── Rename volumes (LVM) ───────────────────────────────────────
     - name: Rename LVM volumes
       ansible.builtin.command: >-
@@ -202,6 +227,24 @@
            /etc/pve/qemu-server/{{ new_vmid }}.conf
       when: inventory_hostname.split('.')[0] == _target_node
 
+    # The guest's firewall rules live in /etc/pve/firewall/<vmid>.fw (cluster file system); left behind they would
+    # apply to whatever guest gets the old VMID next, and the renamed VM would run without them
+    - name: Move the guest firewall file — {{ old_vmid }}
+      ansible.builtin.command:
+        argv: [mv, -n, "/etc/pve/firewall/{{ old_vmid }}.fw", "/etc/pve/firewall/{{ new_vmid }}.fw"]
+        removes: "/etc/pve/firewall/{{ old_vmid }}.fw"
+      when: inventory_hostname.split('.')[0] == _target_node
+
+    # ── Re-attach the HA resource and the pool to the new VMID ─────
+    - name: Re-attach what names the VMID
+      run_once: true
+      delegate_to: localhost
+      block:
+        - name: Re-add the HA resource and move the pool member
+          ansible.builtin.include_tasks: tasks/pve/reip_references.yaml
+          vars:
+            _rr_phase: attach
+
     # ── Verify ───────────────────────────────────────────────────────
     - name: Verify new config exists
       ansible.builtin.stat:
@@ -221,6 +264,10 @@
           {{ 'SUCCESS' if (_verify_conf.stat.exists and not _verify_old.stat.exists) else 'FAILED' }}:
           VM {{ old_vmid }} → {{ new_vmid }} on {{ _target_node }}.
           {{ _vol_list | default([]) | length }} {{ 'LVM' if _is_lvm | bool else 'RBD' }} volume(s) renamed.
+          HA resource: {{ ('vm:' ~ new_vmid) if _rr.ha.sid is defined else 'none' }};
+          pool: {{ _rr.pool or 'none' }}.
+          {{ ('Backup job(s) ' ~ (_rr.backup_jobs | join(', ')) ~ ' list ' ~ old_vmid ~ ' by number: change them to '
+              ~ new_vmid ~ ' in Datacenter > Backup.') if _rr.backup_jobs | length > 0 else '' }}
           Start with: qm start {{ new_vmid }}
       when: inventory_hostname.split('.')[0] == _target_node
 

@@ -1,0 +1,178 @@
+---
+# What else in the cluster names a VM by its VMID, for reip_vmid.yaml (plan B10, logic review LR-S12). Renaming only
+# the config and the disks left these pointing at the old VMID: an HA resource for a guest that no longer exists, a
+# pool member that is gone (the VM drops out of the PBS jobs that back up that pool), and backup jobs that list it.
+#
+# Included three times, run_once on the controller (the caller's block sets run_once + delegate_to localhost):
+#   _rr_phase: check   before anything is renamed; read-only, so it also runs in check mode. Fails on a replication
+#                      job (its id is "<vmid>-<n>" and can't be renamed: remove it, re-ID, recreate it). Sets _rr.
+#   _rr_phase: detach  removes the HA resource vm:<old> (HA must not manage a guest that is being renamed)
+#   _rr_phase: attach  after the rename: re-adds the HA resource as vm:<new> with the same settings, and moves the pool
+#                      membership from <old> to <new> (maintain_pve's pool sync may move it again by the VMID ranges)
+# Backup jobs that list the VMID by number are only reported: their selection is owner-edited in the PVE UI.
+# The firewall file (/etc/pve/firewall/<vmid>.fw) is moved by reip_vmid.yaml itself, on the node.
+#
+# Reads: _pve (tasks/pve/resolve_pve_api.yaml), old_vmid, new_vmid, _vm_data (the guest's cluster/resources entry,
+# whose `pool` key names its pool), _no_log.
+
+- name: Check the reip reference inputs
+  ansible.builtin.assert:
+    that:
+      - _rr_phase in ['check', 'detach', 'attach']
+      - _pve.base is defined and _pve.auth is defined
+      - (old_vmid | string) is match('^[0-9]+$') and (new_vmid | string) is match('^[0-9]+$')
+      - _rr_phase == 'check' or _rr is defined
+    fail_msg: "reip_references.yaml needs _rr_phase (check, detach or attach), _pve, old_vmid and new_vmid (and _rr after check)"
+    quiet: true
+
+- name: Read the cluster's HA resources, replication jobs and backup jobs
+  when: _rr_phase == 'check'
+  block:
+    - name: Read HA resources, replication and backup jobs
+      ansible.builtin.uri:
+        url: "{{ _pve.base }}/{{ item }}"
+        headers:
+          Authorization: "{{ _pve.auth }}"
+        validate_certs: false
+      loop: [cluster/ha/resources, cluster/replication, cluster/backup]
+      register: _rr_reads
+      check_mode: false
+      no_log: "{{ _no_log }}"
+
+    # PVE 9 HA rules (node / resource affinity) name resources by sid. PVE 8 has no such endpoint: no rules then.
+    - name: Read the HA rules
+      ansible.builtin.uri:
+        url: "{{ _pve.base }}/cluster/ha/rules"
+        headers:
+          Authorization: "{{ _pve.auth }}"
+        validate_certs: false
+      register: _rr_rules
+      failed_when: false  # PVE 8 answers 501 (no rules API); the rules list is then empty
+      check_mode: false
+      no_log: "{{ _no_log }}"
+
+    - name: Find what names the old VMID
+      ansible.builtin.set_fact:
+        _rr:
+          ha: >-
+            {{ _rr_reads.results[0].json.data | default([])
+               | selectattr('sid', 'in', ['vm:' ~ old_vmid, old_vmid | string]) | list | first | default({}) }}
+          replication: >-
+            {{ _rr_reads.results[1].json.data | default([])
+               | selectattr('guest', 'defined') | selectattr('guest', 'equalto', old_vmid | int)
+               | map(attribute='id') | list }}
+          rules: >-
+            {%- set out = [] -%}
+            {%- for r in (_rr_rules.json.data | default([]) if _rr_rules.status | default(0) == 200 else []) -%}
+            {%- if ('vm:' ~ old_vmid) in ((r.resources | default('') | string).split(',') | map('trim') | list) -%}
+            {%- set _ = out.append(r.rule | default('?')) -%}
+            {%- endif -%}
+            {%- endfor -%}
+            {{ out }}
+          # vmid is a comma-separated list ("100,101"); the selection "all" or a pool is not by number
+          backup_jobs: >-
+            {%- set out = [] -%}
+            {%- for j in _rr_reads.results[2].json.data | default([]) if j.vmid is defined -%}
+            {%- if (old_vmid | string) in ((j.vmid | string).split(',') | map('trim') | list) -%}
+            {%- set _ = out.append(j.id | default('?')) -%}
+            {%- endif -%}
+            {%- endfor -%}
+            {{ out }}
+          pool: "{{ _vm_data.pool | default('') }}"
+
+    - name: Refuse a guest with a replication job or an HA rule
+      ansible.builtin.assert:
+        that:
+          - _rr.replication | length == 0
+          - _rr.rules | length == 0
+        fail_msg: >-
+          VM {{ old_vmid }} is named by replication job(s) [{{ _rr.replication | join(', ') }}] or HA rule(s)
+          [{{ _rr.rules | join(', ') }}]. A replication job id carries the VMID and can't be renamed, and a rule lists
+          the resource by VMID: remove them (Datacenter > Replication / HA > Rules), re-ID, then recreate them for
+          {{ new_vmid }}.
+        quiet: true
+
+    - name: Show what else names the VMID
+      ansible.builtin.debug:
+        msg: >-
+          HA resource: {{ _rr.ha.sid | default('none') }}{{ (' (state ' ~ _rr.ha.state ~ ')') if _rr.ha.state is defined else '' }};
+          pool: {{ _rr.pool or 'none' }};
+          backup jobs listing it by number: {{ _rr.backup_jobs | join(', ') or 'none' }}
+
+- name: Remove the HA resource of the old VMID
+  ansible.builtin.uri:
+    url: "{{ _pve.base }}/cluster/ha/resources/{{ _rr.ha.sid | urlencode }}"
+    method: DELETE
+    headers:
+      Authorization: "{{ _pve.auth }}"
+    validate_certs: false
+  when:
+    - _rr_phase == 'detach'
+    - _rr.ha.sid is defined
+    - not ansible_check_mode
+  no_log: "{{ _no_log }}"
+
+- name: Re-attach the HA resource and the pool to the new VMID
+  when:
+    - _rr_phase == 'attach'
+    - not ansible_check_mode
+  block:
+    # The same settings as before (state included: the VM was stopped, so a "started" state would start it here
+    # exactly as HA would have; reip_vmid refuses a running VM, so in practice it is stopped/ignored)
+    - name: Add the HA resource for the new VMID
+      ansible.builtin.uri:
+        url: "{{ _pve.base }}/cluster/ha/resources"
+        method: POST
+        headers:
+          Authorization: "{{ _pve.auth }}"
+        body_format: form-urlencoded
+        body: >-
+          {{ dict(_rr.ha | dict2items
+                  | selectattr('key', 'in', ['group', 'state', 'max_restart', 'max_relocate', 'comment', 'failback'])
+                  | items2dict, sid='vm:' ~ new_vmid) }}
+        validate_certs: false
+      when: _rr.ha.sid is defined
+      no_log: "{{ _no_log }}"
+
+    - name: Add the new VMID to its pool
+      ansible.builtin.uri:
+        url: "{{ _pve.base }}/pools/{{ _rr.pool | urlencode }}"
+        method: PUT
+        headers:
+          Authorization: "{{ _pve.auth }}"
+        body_format: form-urlencoded
+        body:
+          vms: "{{ new_vmid }}"
+        validate_certs: false
+      register: _rr_pool_add
+      failed_when: >-
+        _rr_pool_add.status | default(0) != 200 and
+        'already a pool member' not in (_rr_pool_add.json.message | default(''))
+      when: _rr.pool | length > 0
+      no_log: "{{ _no_log }}"
+
+    # The old member is a VMID that no longer exists; PVE keeps it in user.cfg until it is removed
+    - name: Remove the old VMID from the pool
+      ansible.builtin.uri:
+        url: "{{ _pve.base }}/pools/{{ _rr.pool | urlencode }}"
+        method: PUT
+        headers:
+          Authorization: "{{ _pve.auth }}"
+        body_format: form-urlencoded
+        body:
+          vms: "{{ old_vmid }}"
+          delete: 1
+        validate_certs: false
+      register: _rr_pool_del
+      failed_when: false  # cleanup: a member PVE already dropped is not an error; the debug below shows the answer
+      when: _rr.pool | length > 0
+      no_log: "{{ _no_log }}"
+
+    - name: Report a pool cleanup PVE refused
+      ansible.builtin.debug:
+        msg: >-
+          Removing {{ old_vmid }} from pool {{ _rr.pool }} answered {{ _rr_pool_del.status | default('?') }}:
+          {{ _rr_pool_del.json.message | default(_rr_pool_del.msg | default('')) }}
+      when:
+        - _rr.pool | length > 0
+        - _rr_pool_del.status | default(0) != 200
