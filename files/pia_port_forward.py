@@ -35,6 +35,8 @@ import urllib.request
 from base64 import b64decode
 from datetime import datetime, timezone
 
+import discord_post  # files/discord_post.py, deployed next to this script
+
 CONFIG_PATH = "/mnt/user/appdata/transmission/pia_pf/config.json"
 STATE_PATH = "/mnt/user/appdata/transmission/pia_pf/state.json"
 LOG_PATH = "/mnt/user/appdata/transmission/pia_pf/pia_pf.log"
@@ -53,6 +55,10 @@ PIA_TOKEN_URL = "https://www.privateinternetaccess.com/api/client/v2/token"
 TOKEN_RENEW_MARGIN = 2 * 3600          # token lives 24h; renew with 2h to spare
 PAYLOAD_RENEW_MARGIN = 3 * 86400       # payload lives ~60d; renew with 3d to spare
 LOG_MAX_BYTES = 512 * 1024
+# Live alert (owner decision D25, 2026-12-25): Discord once after this many failed cycles in a row (~30 min at the
+# 15-minute tick; maintain_health CHECK 22b calls 2 trailing errors critical too), and once when a cycle succeeds
+# again. The state file carries fail_count / failing_since / alerted between cycles.
+ALERT_AFTER_FAILURES = 2
 
 
 def log(msg):
@@ -238,14 +244,53 @@ def update_transmission_port(cfg, port):
     return True
 
 
+def notify(cfg, status, detail, fields):
+    """Discord embed in the notify.yaml style (files/discord_post.py). Never fails the cycle."""
+    error = discord_post.post(cfg.get("discord"), "PIA Port Forward", status, detail, fields, "pia_port_forward")
+    if error:
+        log(f"WARNING: Discord notification failed: {error}")
+
+
+def track_alert(cfg, state, error, now):
+    """Alert on a state change only (owner decision D25): once when ALERT_AFTER_FAILURES cycles in a row have failed,
+    once when a cycle succeeds again after that alert. A single failed cycle (a blip) never alerts."""
+    if error is None:
+        if state.get("alerted"):
+            down_min = max(0, (now - state.get("failing_since", now)) // 60)
+            notify(cfg, "successful", f"port {state.get('port')} bound again", [
+                ("Down for", f"about {down_min} min ({state.get('fail_count', 0)} failed cycles)", True),
+                ("Port", str(state.get("port")), True),
+            ])
+        for key in ("fail_count", "failing_since", "alerted"):
+            state.pop(key, None)
+        return
+    if not state.get("fail_count"):
+        state["failing_since"] = now
+    state["fail_count"] = state.get("fail_count", 0) + 1
+    if state["fail_count"] >= ALERT_AFTER_FAILURES and not state.get("alerted"):
+        notify(cfg, "failed", f"{state['fail_count']} refreshes in a row failed", [
+            ("Last error", error[:1000], False),
+            ("Effect", "the forwarded port lapses; Transmission is not connectable until this recovers", False),
+            ("Where", "pia_pf.log on liberty; maintain_health CHECK 22b reports it too", False),
+        ])
+        state["alerted"] = True
+
+
 def main():
     cfg = read_json(CONFIG_PATH)
     if not cfg:
-        log(f"FATAL: missing or unreadable config at {CONFIG_PATH}")
+        log(f"FATAL: missing or unreadable config at {CONFIG_PATH}")  # no config = no webhook either
         return 1
     state = read_json(STATE_PATH, {}) or {}
     now = int(time.time())
+    rc, error = cycle(cfg, state, now)
+    track_alert(cfg, state, error, now)
+    write_state(state)
+    return rc
 
+
+def cycle(cfg, state, now):
+    """One refresh. Returns (exit code, error text or None); the caller writes the state."""
     try:
         gateway_ip = current_gateway_ip(cfg)
         if state.get("gateway_ip") == gateway_ip and state.get("gateway_cn"):
@@ -266,7 +311,7 @@ def main():
             state["gateway_region"] = region
     except Exception as exc:
         log(f"FATAL: gateway discovery failed: {exc}")
-        return 1
+        return 1, f"gateway discovery failed: {exc}"
 
     try:
         if not state.get("token") or state.get("token_expires", 0) - now < TOKEN_RENEW_MARGIN:
@@ -284,8 +329,7 @@ def main():
         log(f"bind refreshed: port {state['port']} ({msg})")
     except Exception as exc:
         log(f"ERROR: PIA refresh failed: {exc}")
-        write_state(state)
-        return 1
+        return 1, f"PIA refresh failed: {exc}"
 
     port = state["port"]
     changed = []
@@ -296,14 +340,12 @@ def main():
             changed.append("transmission")
     except Exception as exc:
         log(f"ERROR: propagating port {port} failed: {exc}")
-        write_state(state)
-        return 1
+        return 1, f"propagating port {port} failed: {exc}"
 
     state["applied_port"] = port
-    write_state(state)
     if changed:
         log(f"port {port} propagated to: {', '.join(changed)}")
-    return 0
+    return 0, None
 
 
 if __name__ == "__main__":

@@ -62,7 +62,9 @@ import sys
 import time
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime
+
+import discord_post  # files/discord_post.py, deployed next to this script
 
 CONFIG_PATH = "/mnt/user/appdata/transmission/pia_pf/config.json"
 STATE_PATH = "/mnt/user/appdata/transmission/pia_pf/wg_state.json"
@@ -301,27 +303,9 @@ def notify(cfg, status, detail, fields):
     author. Colors and images come from group_vars via config.json "discord".
     fields: (name, value, inline) tuples.
     """
-    style = cfg.get("discord") or {}
-    if not style.get("webhook_id"):
-        return
-    icon = style.get("icon", "")
-    embed = {
-        "title": "PIA VPN Rotation",
-        "description": f"{status.capitalize()} — {detail}",
-        "color": int(style["color_success"] if status == "successful" else style["color_failure"]),
-        "fields": [{"name": n, "value": v, "inline": i} for n, v, i in fields],
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-        "author": {"name": style.get("author", "liberty"), "icon_url": icon},
-        "thumbnail": {"url": style.get("thumbnail", "")},
-    }
-    url = f"https://discord.com/api/webhooks/{style['webhook_id']}/{style['webhook_token']}"
-    payload = {"username": "Ansible Bot", "avatar_url": icon, "embeds": [embed]}
-    try:
-        req = urllib.request.Request(url, data=json.dumps(payload).encode(), method="POST",
-                                     headers={"Content-Type": "application/json", "User-Agent": "pia_wg_rotate"})
-        urllib.request.urlopen(req, timeout=15).read()
-    except Exception as exc:
-        log(f"WARNING: Discord notification failed: {exc}")
+    error = discord_post.post(cfg.get("discord"), "PIA VPN Rotation", status, detail, fields, "pia_wg_rotate")
+    if error:
+        log(f"WARNING: Discord notification failed: {error}")
 
 
 # ── Rotation ─────────────────────────────────────────────────────────────────
