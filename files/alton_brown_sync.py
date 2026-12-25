@@ -89,6 +89,10 @@ def list_channel_videos():
         ["sudo", "docker", "exec", "metube", "yt-dlp", "--flat-playlist", "-J", SOURCE_URL],
         capture_output=True, text=True, timeout=120,
     )
+    if out.returncode != 0:
+        # e.g. expired or revoked YouTube cookies: say what yt-dlp said, not a JSONDecodeError (remediation #55)
+        err = (out.stderr or out.stdout or "").strip().splitlines()
+        raise RuntimeError(f"yt-dlp channel listing failed (exit {out.returncode}): {err[-1] if err else ''}")
     data = json.loads(out.stdout)
     videos = []
     for entry in data.get("entries", []):

@@ -90,6 +90,18 @@ class Hub:
         return res["items"]
 
 
+def own_user_settings(records, uid):
+    """The user_settings record of the logged-in user (uid). With SSO more users exist, so the first record is not
+    necessarily ours; none at all is an error (it used to be an IndexError traceback, remediation #55). A lone record
+    without a user field (a hub that does not return it) is taken as ours, as before."""
+    mine = [r for r in records if r.get("user") == uid]
+    if not mine and len(records) == 1 and "user" not in records[0]:
+        mine = records
+    if not mine:
+        raise RuntimeError(f"no user_settings record for the hub user ({len(records)} record(s) visible)")
+    return mine[0]
+
+
 def plan(desired, systems, alerts, defaults):
     """Pure function: compare desired against the hub. Returns the action lists (no I/O)."""
     by_host = {}
@@ -288,7 +300,7 @@ def main():
         uid = hub.login(os.environ["BESZEL_USER"], os.environ["BESZEL_PASSWORD"])
         systems, alerts = hub.list("systems"), hub.list("alerts")
         monitors = hub.list("network_monitors")
-        settings = hub.list("user_settings")[0]
+        settings = own_user_settings(hub.list("user_settings"), uid)
     except (KeyError, RuntimeError, OSError) as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 1
@@ -411,7 +423,8 @@ def main():
         # 3. alerts
         for a in p["alert_creates"]:
             sid = a["system_id"] or created.get(a["system_name"])
-            if not sid:
+            if not sid:  # its system create failed above: say so for the alert too, never drop it silently
+                result["errors"].append(f"alert {a['system_name']}/{a['name']}: skipped, the system was not created")
                 continue
             st, res = hub.call("POST", "/api/collections/alerts/records",
                                {"system": sid, "user": uid, "name": a["name"], "value": a["value"], "min": a["min"]})

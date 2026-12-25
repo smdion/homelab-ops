@@ -245,6 +245,12 @@ def read_download_archive(archive_path, extractor_label):
     return ids
 
 
+def _last_line(text, default):
+    """The last line of a tool's stderr, or default: an error message, never a one-item list (remediation #55)."""
+    lines = (text or "").strip().splitlines()
+    return lines[-1] if lines else default
+
+
 def _probe_args(probe_config):
     """--config-location for probe.conf if it's been rendered, else nothing —
     a missing config degrades to an un-filtered probe rather than crashing."""
@@ -264,7 +270,7 @@ def list_channel_videos(url, probe_config, allow_members=False, timeout=60):
         capture_output=True, text=True, timeout=timeout,
     )
     if proc.returncode != 0:
-        raise RuntimeError((proc.stderr or "yt-dlp enumeration failed").strip().splitlines()[-1:] or "yt-dlp enumeration failed")
+        raise RuntimeError(_last_line(proc.stderr, "yt-dlp enumeration failed"))
     out = []
     for line in proc.stdout.strip().splitlines():
         parts = line.split(maxsplit=2)
@@ -284,7 +290,7 @@ def max_available_height(url, probe_config, timeout=30):
         capture_output=True, text=True, timeout=timeout,
     )
     if proc.returncode != 0:
-        raise RuntimeError((proc.stderr or "yt-dlp -F failed").strip().splitlines()[-1:] or "yt-dlp -F failed")
+        raise RuntimeError(_last_line(proc.stderr, "yt-dlp -F failed"))
     heights = [int(h) for (_, h) in HEIGHT_RE.findall(proc.stdout)]
     return max(heights) if heights else 0
 
@@ -300,7 +306,7 @@ def get_source_duration(url, probe_config, timeout=30):
         capture_output=True, text=True, timeout=timeout,
     )
     if proc.returncode != 0:
-        raise RuntimeError((proc.stderr or "yt-dlp -j failed").strip().splitlines()[-1:] or "yt-dlp -j failed")
+        raise RuntimeError(_last_line(proc.stderr, "yt-dlp -j failed"))
     info = json.loads(proc.stdout.strip().splitlines()[-1])
     return info.get("duration"), bool(info.get("is_live"))
 
@@ -328,7 +334,7 @@ def get_file_duration(path, timeout=30):
         capture_output=True, text=True, timeout=timeout,
     )
     if proc.returncode != 0 or not proc.stdout.strip():
-        raise RuntimeError((proc.stderr or "ffprobe failed").strip().splitlines()[-1:] or "ffprobe failed")
+        raise RuntimeError(_last_line(proc.stderr, "ffprobe failed"))
     return float(proc.stdout.strip())
 
 

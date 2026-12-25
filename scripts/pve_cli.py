@@ -378,8 +378,11 @@ def cmd_vm_start(args, config):
 
 
 def cmd_vm_stop(args, config):
-    """Stop a VM (hard stop)."""
+    """Stop a VM (hard stop; requires --confirm, like semaphore_cli's deletes and db_cli's --write)."""
     node = args.node or find_vm_node(config, args.vmid)
+    if not args.confirm:
+        error("Hard stop requires --confirm flag (or use 'vm shutdown' for a graceful stop)",
+              f"Target: VM {args.vmid} on {node}")
     result = api_post(
         f"/api2/json/nodes/{node}/qemu/{args.vmid}/status/stop", config)
     print(json.dumps({"status": "ok", "vmid": args.vmid, "node": node,
@@ -530,6 +533,7 @@ def build_parser():
     vm_stop = vm_sub.add_parser("stop", help="Stop a VM (hard)")
     vm_stop.add_argument("vmid", type=int, help="VM ID")
     vm_stop.add_argument("--node", help="Node (auto-detected if omitted)")
+    vm_stop.add_argument("--confirm", action="store_true", help="Required: this is a hard stop (power off)")
 
     vm_shutdown = vm_sub.add_parser("shutdown", help="Graceful shutdown")
     vm_shutdown.add_argument("vmid", type=int, help="VM ID")

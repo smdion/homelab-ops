@@ -50,6 +50,18 @@ def _remaining_length(n):
             return bytes(out)
 
 
+def _recv_exact(sock, n):
+    """Up to n bytes: TCP may deliver the 4-byte CONNACK in pieces, so read until n arrive or the peer closes
+    (a single recv(4) could short-read and look like a refusal, remediation #55)."""
+    data = b""
+    while len(data) < n:
+        chunk = sock.recv(n - len(data))
+        if not chunk:
+            break
+        data += chunk
+    return data
+
+
 def publish(cfg, messages):
     """One short MQTT 3.1.1 session: CONNECT (user/pass) -> retained QoS0 PUBLISHes -> DISCONNECT."""
     connect_body = (
@@ -63,7 +75,7 @@ def publish(cfg, messages):
     with socket.create_connection((cfg["host"], int(cfg["port"])), TIMEOUT) as sock:
         sock.settimeout(TIMEOUT)
         sock.sendall(packets[0])
-        connack = sock.recv(4)
+        connack = _recv_exact(sock, 4)
         if len(connack) < 4 or connack[0] != 0x20 or connack[3] != 0:
             raise RuntimeError("broker refused the connection")
         for packet in packets[1:]:
@@ -91,6 +103,8 @@ def _since(cfg):
 
 
 def _running(cfg):
+    # A live PID is taken as a live download. A reused PID could read as running, which only delays the
+    # tracker's OFF until the next reconcile after that process ends: accepted (remediation #55).
     try:
         with open(cfg["state_file"]) as f:
             pid = f.read().strip()
