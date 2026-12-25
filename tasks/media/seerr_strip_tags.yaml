@@ -1,0 +1,120 @@
+---
+# One *arr app's pass of maintain_seerr_tags.yaml: strip the Seerr request tag from every tagged item that has nothing
+# outstanding. Sonarr and Radarr run the same steps; only the item kind and the "delivered" test differ.
+#
+# Caller (maintain_seerr_tags.yaml) loops this file with loop_var _arr:
+#   _arr.name      — "Sonarr" or "Radarr" (labels and the Discord field)
+#   _arr.base      — the app's API base, http://<upstream>:<port>/<app>/api/v3 (from liberty's media proxy locations)
+#   _arr.api_key   — the app's API key (vault)
+#   _arr.resource  — "series" (Sonarr) or "movie" (Radarr): the item endpoint
+#   _seerr_tag_label, _stripped — from the caller
+#
+# Delivered:
+#   series — no monitored episode that has already aired is missing a file (fetched per tagged series)
+#   movie  — the movie has a file
+#
+# Read-only steps run in check mode too; check mode shows what would be stripped and changes nothing.
+
+- name: "Reset the per-app state — {{ _arr.name }}"
+  ansible.builtin.set_fact:
+    _seerr_tag_id: ''
+    _seerr_tagged: []
+    _seerr_delivered: []
+    _seerr_episodes: {results: []}
+    _seerr_strip: {results: []}
+
+- name: "Get the tags — {{ _arr.name }}"
+  ansible.builtin.uri:
+    url: "{{ _arr.base }}/tag"
+    headers:
+      X-Api-Key: "{{ _arr.api_key }}"
+    return_content: true
+  register: _seerr_tags_result
+  check_mode: false
+  no_log: "{{ _no_log }}"
+
+- name: "Resolve the seerr tag id — {{ _arr.name }}"
+  ansible.builtin.set_fact:
+    _seerr_tag_id: >-
+      {{ (_seerr_tags_result.json | selectattr('label', 'equalto', _seerr_tag_label)
+          | map(attribute='id') | list | first) | default('', true) }}
+
+- name: "Find the seerr-tagged items — {{ _arr.name }}"
+  when: _seerr_tag_id != ''
+  block:
+    - name: "Get the item list — {{ _arr.name ~ ' ' ~ _arr.resource }}"
+      ansible.builtin.uri:
+        url: "{{ _arr.base }}/{{ _arr.resource }}"
+        headers:
+          X-Api-Key: "{{ _arr.api_key }}"
+        return_content: true
+      register: _seerr_items_result
+      check_mode: false
+      no_log: "{{ _no_log }}"
+
+    - name: "Select the seerr-tagged items — {{ _arr.name }}"
+      ansible.builtin.set_fact:
+        _seerr_tagged: >-
+          {{ _seerr_items_result.json | default([])
+             | selectattr('tags', 'contains', _seerr_tag_id | int) | list }}
+
+    - name: "Get episodes for each seerr-tagged series — {{ _arr.name }}"
+      ansible.builtin.uri:
+        url: "{{ _arr.base }}/episode?seriesId={{ item.id }}"
+        headers:
+          X-Api-Key: "{{ _arr.api_key }}"
+        return_content: true
+      register: _seerr_episodes
+      loop: "{{ _seerr_tagged }}"
+      loop_control:
+        label: "{{ item.title }}"
+      check_mode: false
+      no_log: "{{ _no_log }}"
+      when: _arr.resource == 'series'
+
+    - name: "Select the fully delivered items — {{ _arr.name }}"
+      ansible.builtin.set_fact:
+        _seerr_delivered: >-
+          {% set result = [] %}
+          {% if _arr.resource == 'series' %}
+          {% for r in _seerr_episodes.results | default([]) %}
+          {% set outstanding = r.json | selectattr('monitored') | selectattr('airDateUtc', 'defined')
+                                | selectattr('airDateUtc', 'lt', ansible_date_time.iso8601)
+                                | rejectattr('hasFile') | list %}
+          {% if outstanding | length == 0 %}
+          {% set _ = result.append(r.item) %}
+          {% endif %}
+          {% endfor %}
+          {% else %}
+          {% set _ = result.extend(_seerr_tagged | selectattr('hasFile') | list) %}
+          {% endif %}
+          {{ result | to_json }}
+
+- name: "Show items that would be stripped (dry-run preview) — {{ _arr.name }}"
+  ansible.builtin.debug:
+    msg: "{{ (_seerr_delivered | from_json if _seerr_delivered is string else _seerr_delivered) | map(attribute='title') | list }}"
+  when: ansible_check_mode
+
+- name: "Strip the seerr tag from fully delivered items — {{ _arr.name }}"
+  ansible.builtin.uri:
+    url: "{{ _arr.base }}/{{ _arr.resource }}/{{ item.id }}"
+    method: PUT
+    headers:
+      X-Api-Key: "{{ _arr.api_key }}"
+    body_format: json
+    body: "{{ item | combine({'tags': item.tags | difference([_seerr_tag_id | int])}) }}"
+    status_code: [200, 202]
+  loop: "{{ _seerr_delivered | from_json if _seerr_delivered is string else _seerr_delivered }}"
+  loop_control:
+    label: "{{ item.title }}"
+  when: not ansible_check_mode
+  register: _seerr_strip
+  no_log: "{{ _no_log }}"  # the API key is in the request headers
+
+- name: "Record the stripped items — {{ _arr.name }}"
+  ansible.builtin.set_fact:
+    _stripped: "{{ _stripped + [{'name': item.item.title, 'value': _arr.name ~ ' — fully delivered', 'inline': true}] }}"
+  loop: "{{ _seerr_strip.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item.title | default('n/a') }}"
+  when: item.status is defined and item.status in [200, 202]
