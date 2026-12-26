@@ -1,0 +1,37 @@
+---
+# Compare each unRAID host's hand-made settings and User Scripts with the definitions (plan PR 20c). REPORT ONLY.
+#   settings       vars/configs/unraid_settings.yaml: Docker, notifications, NUT, Scrutiny
+#   User Scripts   unraid_host.user_scripts in vars/definitions/hosts.yaml: which exist, their schedule, and the
+#                  content of those with a src (deploy_unraid_user_scripts.yaml)
+#
+# Reads (play scope): unraid_settings (vars_files), unraid_host_user_scripts, host_definitions, vm_user.
+# Sets:
+#   _unraid_settings   {drift: ['<host> <what differs>', ...]}
+# Fails when a host cannot be read (drift is not a failure: the caller judges _unraid_settings.drift).
+# files/unraid_settings.py runs on the host and prints only the settings named in the definitions.
+
+- name: Read the settings and User Scripts on each unRAID host
+  ansible.builtin.script:
+    cmd: "files/unraid_settings.py {{ unraid_settings | unraid_settings_for(item) | unraid_settings_request | to_json | quote }}"
+    executable: python3
+  loop: "{{ unraid_host_user_scripts | list }}"
+  register: _unraid_settings_live
+  delegate_to: "{{ host_definitions[item].vm_hostname }}"
+  become: true
+  vars:
+    ansible_user: "{{ vm_user }}"
+  changed_when: false
+  check_mode: false   # a read, so the report also works under --check
+
+# lookup('file') drops the final newline, and so does the deploy: the live scripts have none.
+- name: Compare them with the definitions
+  ansible.builtin.set_fact:
+    _unraid_settings:
+      drift: "{{ _unraid_settings_live.results | unraid_settings_report(unraid_settings, unraid_host_user_scripts, _unraid_script_hashes) }}"
+  vars:
+    _unraid_script_srcs: "{{ unraid_host_user_scripts.values() | map('dict2items') | flatten | map(attribute='value') | selectattr('src', 'defined') | map(attribute='src') | unique }}"
+    _unraid_script_hashes: "{% set h = {} %}{% for s in _unraid_script_srcs %}{% set _ = h.update({s: lookup('ansible.builtin.file', s) | hash('sha256')}) %}{% endfor %}{{ h }}"
+
+- name: Show the unRAID settings report
+  ansible.builtin.debug:
+    msg: "{{ _unraid_settings.drift if _unraid_settings.drift | length > 0 else 'unRAID settings: everything matches the definitions' }}"

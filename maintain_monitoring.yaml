@@ -16,6 +16,8 @@
 # tasks/monitoring/healthchecks_check.yaml.
 # And for the containers on the unRAID hosts (image, network, ports, folders, setting names, devices, start command):
 # vars/definitions/unraid_container_definitions.yaml, tasks/monitoring/unraid_catalog_check.yaml.
+# And for those hosts' User Scripts, Docker, notification, NUT and Scrutiny settings: vars/configs/unraid_settings.yaml,
+# tasks/monitoring/unraid_settings_check.yaml.
 #
 # Optional extra vars:
 #   unifi_apply=true        also write the UniFi client records (create / fix drifted fields; never a CONFLICT entry)
@@ -29,6 +31,7 @@
   gather_subset: ['!all', 'date_time']
   vars_files:
     - vars/configs/healthchecks.yaml
+    - vars/configs/unraid_settings.yaml
     - vars/definitions/unraid_container_definitions.yaml
   vars:
     _mon_failures: []
@@ -220,6 +223,49 @@
         - name: Remember the unRAID catalog failure
           ansible.builtin.set_fact:
             _mon_failures: "{{ _mon_failures + ['unRAID catalog: ' ~ (ansible_failed_result.msg | default('a host could not be read'))] }}"
+
+    # unRAID settings and User Scripts — REPORT ONLY, made by hand in the web UI. Drift = Discord warning + a maintenance
+    # warning row (unRAID / Settings Drift) until a later run finds none.
+    - name: Check the unRAID settings and User Scripts
+      block:
+        - name: Compare the unRAID settings with the definitions (report only)
+          ansible.builtin.include_tasks: tasks/monitoring/unraid_settings_check.yaml
+
+        - name: Warn on Discord about unRAID settings drift
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
+          when:
+            - _unraid_settings.drift | length > 0
+            - _is_semaphore | default(false)
+          vars:
+            discord_name: "unRAID"
+            discord_operation: "Settings Drift"
+            discord_status: "partial"
+            discord_detail: "{{ _unraid_settings.drift | length }} setting(s) differ from the definitions"
+            discord_color: "{{ discord_color_warning }}"
+            discord_url: "{{ semaphore_ext_url | default('') }}"
+            discord_author: "{{ controller_fqdn | default('controller') }}"
+            discord_fields:
+              - name: "⚠️ Drift"
+                value: "{{ _unraid_settings.drift | join('\n') | truncate(1000) }}"
+                inline: false
+              - name: "Detail"
+                value: "Undo it in the unRAID or Scrutiny web UI, or record the wanted value: settings in vars/configs/unraid_settings.yaml, User Scripts in vars/definitions/hosts.yaml. Script content: run Deploy — unRAID [User Scripts]."
+                inline: false
+
+        - name: Log the unRAID settings result
+          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
+          when: not ansible_check_mode
+          vars:
+            log_table: maintenance
+            log_application: "unRAID"
+            log_hostname: "{{ controller_fqdn }}"
+            log_type: "Servers"
+            log_subtype: "Settings Drift"
+            log_status: "{{ 'warning' if _unraid_settings.drift | length > 0 else 'success' }}"
+      rescue:
+        - name: Remember the unRAID settings failure
+          ansible.builtin.set_fact:
+            _mon_failures: "{{ _mon_failures + ['unRAID settings: ' ~ (ansible_failed_result.msg | default('a host could not be read'))] }}"
 
     - name: Report monitoring sync failures on Discord
       ansible.builtin.include_tasks: tasks/common/notify.yaml

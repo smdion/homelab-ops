@@ -14,10 +14,11 @@ entries can only be templated in the plays that define their variables (test-vm 
 play would fail. Generated data keeps per-entry laziness.
 
 Three lists come from the unRAID catalog as well (vars/definitions/unraid_container_definitions.yaml, plan PR 20a): each
-unRAID host's unraid_containers, and backup_exclude_containers / update_exclude_containers. unraid_host_stacks (host ->
-its unRAID stacks) is for the weekly catalog report (PR 20b).
+unRAID host's unraid_containers, and backup_exclude_containers / update_exclude_containers. unraid_host_stacks and
+unraid_host_user_scripts (host -> its unraid_host block's field) are for the weekly unRAID reports (PR 20b, PR 20c).
 """
 import argparse
+import copy
 import os
 import sys
 
@@ -39,6 +40,7 @@ OUTPUTS = {
     'vars/definitions/derived_definitions.yaml': [
         'pve_definitions', 'vip_definitions', 'docker_test_vip_offsets', 'ha_resources', 'pve_pool_exclude_vmids',
         'host_ips', 'backup_exclude_containers', 'update_exclude_containers', 'unraid_host_stacks',
+        'unraid_host_user_scripts',
     ],
 }
 HEADER = """---
@@ -77,8 +79,9 @@ def build_views(model, unraid, *domains):
     views = dv.definitions_views(uc.with_unraid_containers(dv.resolve_profiles(model), unraid), *domains)
     views['backup_exclude_containers'] = uc.names_with_label(unraid, 'homelab.backup.exclude')
     views['update_exclude_containers'] = uc.names_with_label(unraid, 'homelab.update.exclude')
-    views['unraid_host_stacks'] = {k: list(h['unraid_host']['stacks']) for k, h in model['hosts'].items()
-                                   if 'unraid_host' in h}
+    for field in ('stacks', 'user_scripts'):
+        views['unraid_host_' + field] = {k: copy.deepcopy(h['unraid_host'][field]) for k, h in model['hosts'].items()
+                                         if 'unraid_host' in h}
     return views
 
 
