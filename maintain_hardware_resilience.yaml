@@ -17,6 +17,8 @@
 #   systemd     (plain Debian/Ubuntu, PBS) a oneshot unit loads the driver at boot + RuntimeWatchdogSec drop-in
 #   unRAID      report only, never changed (Slackware, no systemd, RAM root)
 #   all         pstore backend (efi_pstore on UEFI), systemd-pstore archiving, lockup -> panic -> reboot sysctls
+#   PVE nodes   the NUT client (tasks/host/nut_client.yaml, settings vars/configs/nut.yaml): nut-client follows the
+#               UPS named in the node's pve_node.ups (hosts.yaml); same report / apply rules as the rest
 # The driver comes from a data-driven list (sp5100_tco AMD, iTCO_wdt Intel, ipmi_watchdog BMC, wdat_wdt ACPI) matched
 # against the hardware, or an already registered non-software watchdog. No hardware watchdog = reported, not failed.
 #
@@ -93,6 +95,11 @@
       block:
         - name: Hardware resilience on this host
           ansible.builtin.include_tasks: tasks/host/hardware_resilience.yaml
+
+        # Proxmox nodes only (pve_definitions): the NUT client that powers the node off when the UPS runs low.
+        - name: NUT client on this Proxmox node
+          ansible.builtin.include_tasks: tasks/host/nut_client.yaml
+          when: inventory_hostname.split('.')[0] in (pve_definitions | default({}))
 
       rescue:
         - name: Set maintenance failed

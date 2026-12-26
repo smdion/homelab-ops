@@ -1,0 +1,177 @@
+---
+# NUT client (upsmon) on one Proxmox node: report, and with _hwr_applied (hw_resilience_apply=true and the node named
+# in hw_resilience_hosts) install nut-client, write nut.conf + upsmon.conf, and restart nut-monitor when they changed.
+# Included by maintain_hardware_resilience.yaml after tasks/host/hardware_resilience.yaml (which sets _hwr_applied).
+# Settings: vars/configs/nut.yaml. What the node follows: pve_definitions[<node>].ups (from hosts.yaml pve_node.ups).
+#
+# Reads:  pve_definitions, host_ips, nut_* (group_vars/all), _hwr_applied
+# Sets:   _nut_result {node, mode, system, package, service, files_changed, ups_status, client_listed, notes}
+#
+# mode null (undecided) or none: report only, nothing is ever written or removed. mode netclient: the full client.
+# Without an apply, the file tasks run in check mode, so the run shows what an apply would change (the upsmon.conf
+# diff is hidden: it holds the password). Proof after an apply: upsc reads the UPS and the server lists this node.
+
+- name: NUT — resolve what this node follows
+  vars:
+    _node: "{{ inventory_hostname.split('.')[0] }}"
+    _want: "{{ ((pve_definitions | default({}))[_node] | default({})).ups | default({}) }}"
+    _key: "{{ (_want.monitor | default('', true)).partition('@')[2] }}"
+  ansible.builtin.set_fact:
+    _nut_node: "{{ _node }}"
+    _nut_want: "{{ _want }}"
+    _nut_server: "{{ (host_ips | default({}))[_key] | default('') if _key else '' }}"
+    _nut_system: >-
+      {{ (_want.monitor | default('', true)).partition('@')[0] ~ '@' ~ ((host_ips | default({}))[_key] | default(_key))
+         if _want.monitor | default('', true) else '' }}
+    _nut_node_ip: "{{ ((pve_definitions | default({}))[_node] | default({})).node_ip | default('') }}"
+
+- name: NUT — refuse a monitor whose host key is unknown
+  ansible.builtin.assert:
+    that: _nut_server | length > 0
+    fail_msg: >-
+      pve_node.ups.monitor '{{ _nut_want.monitor }}' on {{ _nut_node }}: the part after '@' must be a host key of
+      vars/definitions/hosts.yaml with an ip (host_ips)
+    quiet: true
+  when: _nut_want.mode | default(none) == 'netclient'
+
+- name: NUT — report an undecided or disabled node
+  ansible.builtin.set_fact:
+    _nut_result:
+      node: "{{ _nut_node }}"
+      mode: "{{ _nut_want.mode | default(none) }}"
+      notes: ["{{ 'no UPS decided in hosts.yaml (pve_node.ups.mode is null): nothing checked'
+                  if _nut_want.mode | default(none) is none else 'mode ' ~ _nut_want.mode ~ ': reported only, never written' }}"]
+  when: _nut_want.mode | default(none) != 'netclient'
+
+- name: NUT — netclient
+  when: _nut_want.mode | default(none) == 'netclient'
+  block:
+    - name: NUT — is the client package installed
+      ansible.builtin.command: dpkg-query -W -f='${Status}' {{ nut_client_package }}
+      register: _nut_pkg
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: NUT — install the client package
+      ansible.builtin.apt:
+        name: "{{ nut_client_package }}"
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+      when:
+        - _hwr_applied | default(false) | bool
+        - "'install ok installed' not in _nut_pkg.stdout"
+
+    - name: NUT — is the config directory there
+      ansible.builtin.stat:
+        path: "{{ nut_root }}{{ nut_conf_dir }}"
+      register: _nut_dir
+
+    # check_mode follows the apply flag: a report run shows "changed" for a file an apply would rewrite.
+    - name: NUT — write nut.conf
+      ansible.builtin.template:
+        src: templates/nut/nut.conf.j2
+        dest: "{{ nut_root }}{{ nut_conf_dir }}/nut.conf"
+        owner: "{{ nut_conf_owner }}"
+        group: "{{ nut_conf_group }}"
+        mode: "{{ nut_conf_mode }}"
+        backup: true
+      check_mode: "{{ not (_hwr_applied | default(false) | bool) }}"
+      register: _nut_conf
+      when: _nut_dir.stat.exists | default(false)
+
+    # No diff and no log: the file holds the upsd password.
+    - name: NUT — write upsmon.conf
+      ansible.builtin.template:
+        src: templates/nut/upsmon.conf.j2
+        dest: "{{ nut_root }}{{ nut_conf_dir }}/upsmon.conf"
+        owner: "{{ nut_conf_owner }}"
+        group: "{{ nut_conf_group }}"
+        mode: "{{ nut_conf_mode }}"
+        backup: true
+      check_mode: "{{ not (_hwr_applied | default(false) | bool) }}"
+      diff: false
+      no_log: true
+      register: _nut_upsmon
+      when: _nut_dir.stat.exists | default(false)
+
+    - name: NUT — the files that differ (or would)
+      ansible.builtin.set_fact:
+        _nut_changed_files: >-
+          {{ ((['nut.conf'] if _nut_conf is changed else []) + (['upsmon.conf'] if _nut_upsmon is changed else []))
+             if _nut_dir.stat.exists | default(false) else ['nut.conf', 'upsmon.conf'] }}
+
+    - name: NUT — enable nut-monitor and restart it when its files changed
+      ansible.builtin.systemd:
+        name: "{{ nut_client_service }}"
+        enabled: true
+        state: "{{ 'restarted' if _nut_changed_files | length > 0 else 'started' }}"
+      when: _hwr_applied | default(false) | bool
+
+    - name: NUT — read the service state
+      ansible.builtin.systemd:
+        name: "{{ nut_client_service }}"
+      register: _nut_svc
+      failed_when: false
+      check_mode: false
+
+    - name: NUT — read the UPS through the server
+      ansible.builtin.command: upsc {{ _nut_system }} ups.status
+      register: _nut_upsc
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    # LIST CLIENT on the server; the node shows up once its upsmon has logged in. Retried after a restart.
+    - name: NUT — does the server list this node as a client
+      ansible.builtin.shell: |
+        set -o pipefail
+        timeout 5 bash -c 'exec 3<>/dev/tcp/{{ _nut_server }}/{{ nut_server_port }}; printf "LIST CLIENT {{ _nut_system.split("@")[0] }}\r\n" >&3; timeout 3 cat <&3' \
+          | awk '$1 == "CLIENT" {print $3}'
+      args:
+        executable: /bin/bash
+      register: _nut_clients
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      retries: "{{ nut_verify_retries if _hwr_applied | default(false) | bool else 0 }}"
+      delay: "{{ nut_verify_delay }}"
+      until: _nut_node_ip in _nut_clients.stdout_lines | default([]) or not (_hwr_applied | default(false) | bool)
+
+    - name: NUT — result
+      ansible.builtin.set_fact:
+        _nut_result:
+          node: "{{ _nut_node }}"
+          mode: netclient
+          system: "{{ _nut_system }}"
+          package: "{{ 'installed' if 'install ok installed' in _nut_pkg.stdout
+                       else ('installed now' if _hwr_applied | default(false) | bool else 'missing (an apply installs it)') }}"
+          service: "{{ (_nut_svc.status | default({})).ActiveState | default('unknown') }}"
+          files_changed: "{{ _nut_changed_files }}"
+          ups_status: "{{ _nut_upsc.stdout | default('') if _nut_upsc.rc | default(1) == 0 else 'not readable' }}"
+          client_listed: "{{ _nut_node_ip in _nut_clients.stdout_lines | default([]) }}"
+          notes: []
+
+    - name: NUT — fail an apply that did not end with a working client
+      ansible.builtin.assert:
+        that:
+          - _nut_result.service == 'active'
+          - _nut_result.ups_status != 'not readable'
+          - _nut_result.client_listed | bool
+        fail_msg: "NUT client on {{ _nut_node }} is not working after the apply: {{ _nut_result }}"
+        quiet: true
+      when:
+        - _hwr_applied | default(false) | bool
+        - not ansible_check_mode
+
+- name: NUT — report
+  ansible.builtin.debug:
+    msg: >-
+      NUT {{ _nut_result.node }} ({{ 'APPLY' if _hwr_applied | default(false) | bool else 'report only' }}):
+      mode {{ _nut_result.mode }}{% if _nut_result.system is defined %},
+      {{ _nut_result.system }}, package {{ _nut_result.package }}, nut-monitor {{ _nut_result.service }},
+      {{ 'files in sync' if not _nut_result.files_changed else ('changed: ' if _hwr_applied | default(false) | bool
+      else 'an apply would change: ') ~ (_nut_result.files_changed | join(', ')) }},
+      UPS {{ _nut_result.ups_status }}, {{ 'listed' if _nut_result.client_listed else 'NOT listed' }} by the server{% endif %}
+      {{ _nut_result.notes | join('; ') }}

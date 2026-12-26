@@ -1,0 +1,53 @@
+---
+# NUT client (upsmon) on the Proxmox nodes: every setting, in one place. Loaded for every play through
+# group_vars/all/72_nut.yaml.
+#
+# What each node follows is its definition, not this file: `pve_node.ups` in vars/definitions/hosts.yaml
+# ({mode, monitor: '<ups name>@<host key>'}; generated into pve_definitions). Owner decision 2026-12-25: the four
+# Proxmox nodes are on Liberty's UPS (`Liberty@liberty`).
+#
+# Used by:
+#   tasks/host/nut_client.yaml              report, and with hw_resilience_apply=true install + write + restart
+#   maintain_hardware_resilience.yaml       runs it on each Proxmox node (report-only by default, one host at a time)
+#   tasks/pve/pve_cluster_report.yaml       maintain_pve: MODE and MONITOR drift against the definition
+#
+# The NUT SERVER is liberty's unRAID NUT plugin (netserver, UPS "Liberty", upsd user "slaveuser"). It is configured in
+# the unRAID UI, not here; the client task only checks that it answers and lists the node as a client.
+
+# Packages and files on the node (Debian / Proxmox).
+nut_client_package: nut-client
+nut_client_service: nut-monitor
+nut_conf_dir: /etc/nut
+nut_conf_owner: root
+nut_conf_group: nut
+nut_conf_mode: "0640"
+nut_server_port: 3493
+
+# The upsd account the nodes log in with (liberty's upsd.users [slaveuser], upsmon slave).
+nut_monitor_user: slaveuser
+nut_monitor_password: "{{ vault_nut_monitor_password }}"
+# MONITOR <system> <powervalue> <user> <password> <type>. "slave" is the name NUT 2.8 still accepts for a secondary
+# (it also takes "secondary"); kept as the nodes ran it before IaC.
+nut_monitor_power_value: 1
+nut_monitor_type: slave
+
+# upsmon.conf directives, rendered in this order. Values are the nodes' settings from before IaC (2026-12-25).
+# SHUTDOWNCMD runs when the UPS reports on battery + low battery (or upsd's FSD): the node powers off cleanly.
+nut_upsmon_settings:
+  - {key: MINSUPPLIES, value: 1}
+  - {key: SHUTDOWNCMD, value: '"/sbin/shutdown -h +0"'}
+  - {key: POLLFREQ, value: 5}
+  - {key: POLLFREQALERT, value: 5}
+  - {key: HOSTSYNC, value: 15}
+  - {key: DEADTIME, value: 15}
+  - {key: POWERDOWNFLAG, value: /etc/killpower}
+  - {key: RBWARNTIME, value: 43200}
+  - {key: NOCOMMWARNTIME, value: 300}
+  - {key: FINALDELAY, value: 5}
+
+# After a restart: how long to wait for the server to list this node as a client.
+nut_verify_retries: 6
+nut_verify_delay: 5
+
+# Testing only: a scratch root the written paths are prefixed with (tests/test_nut_client.py).
+nut_root: ""
