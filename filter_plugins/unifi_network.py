@@ -95,9 +95,14 @@ VOLATILE_GROUP_MEMBERS = ('Port - PIA Forwarded',)
 PORT_FORWARD_KEYS = ('enabled', 'proto', 'dst_port', 'fwd', 'fwd_port', 'src')
 
 
+# Ids, plus live statistics: the firewall policies carry hit counters (hits, last_hit) that move with traffic and
+# appear after a controller restart (found by the first drift run, task 31775). They are not configuration.
+NOT_CONFIG_KEYS = ('_id', 'site_id', 'id', 'hits', 'last_hit')
+
+
 def _strip_ids(value):
     if isinstance(value, Mapping):
-        return {k: _strip_ids(v) for k, v in value.items() if k not in ('_id', 'site_id', 'id')}
+        return {k: _strip_ids(v) for k, v in value.items() if k not in NOT_CONFIG_KEYS}
     if isinstance(value, list):
         return [_strip_ids(v) for v in value]
     return value
