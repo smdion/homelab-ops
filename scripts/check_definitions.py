@@ -91,7 +91,7 @@ def run(root=ROOT):
                             % rel)
 
     hosts = resolved['hosts']
-    views = dv.definitions_views(resolved, DOMAIN_LOCAL, DOMAIN_EXT)
+    views = gen.build_views(model, gen.load_unraid(root), DOMAIN_LOCAL, DOMAIN_EXT)
     for field in ('vrrp_router_id', 'vrrp_instance'):
         seen = {}
         for key, v in views['vip_definitions'].items():
