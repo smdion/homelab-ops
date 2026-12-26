@@ -1,0 +1,91 @@
+---
+# PBS definitions (plan Phase 3 PR 17, owner decision D7): vars/definitions/pbs_definitions.yaml against the live
+# PBS, through proxmox-backup-manager on the PBS host. Included by maintain_pve.yaml Play 7 (hosts: pbs, become).
+# Report-only unless pbs_apply: then the planned actions run (jobs created or updated, the datastore's gc-schedule
+# and comment updated; filter_plugins/pbs_definitions.py builds each argv) and the state is read back.
+# Datastore creation/moves, job deletion and access are never written (report only).
+#
+# Sets: _pbd_plan (after any apply: the state read back), _pbd_applied (labels of what ran)
+
+- name: Read the live PBS datastores, jobs, users and ACL
+  ansible.builtin.command:
+    argv: "{{ ['proxmox-backup-manager'] + item.split(' ') + ['--output-format', 'json'] }}"
+  loop: &pbd_reads
+    - datastore list
+    - prune-job list
+    - verify-job list
+    - sync-job list
+    - user list
+    - acl list
+  register: _pbd_read
+  changed_when: false
+  check_mode: false
+
+- name: Read the API tokens of each PBS user
+  ansible.builtin.command:
+    argv: [proxmox-backup-manager, user, list-tokens, "{{ item }}", --output-format, json]
+  loop: "{{ (_pbd_read.results[4].stdout | from_json) | map(attribute='userid') | list }}"
+  register: _pbd_tokens
+  changed_when: false
+  check_mode: false
+
+- name: Compare the live PBS with pbs_definitions
+  vars:
+    _pbd_live: &pbd_live
+      datastore: "{{ _pbd_read.results[0].stdout }}"
+      prune-job: "{{ _pbd_read.results[1].stdout }}"
+      verify-job: "{{ _pbd_read.results[2].stdout }}"
+      sync-job: "{{ _pbd_read.results[3].stdout }}"
+      users: "{{ _pbd_read.results[4].stdout }}"
+      acl: "{{ _pbd_read.results[5].stdout }}"
+      tokens: "{{ _pbd_tokens.results | map(attribute='stdout') | map('from_json') | flatten }}"
+  ansible.builtin.set_fact:
+    _pbd_plan: "{{ pbs_definitions | pbs_definitions_plan(_pbd_live) }}"
+    _pbd_applied: []
+
+- name: Show the PBS definitions report
+  ansible.builtin.debug:
+    msg: >-
+      {{ ['PBS definitions: in sync'] if _pbd_plan.in_sync else
+         (_pbd_plan.findings
+          + (['an apply would run: ' ~ (_pbd_plan.actions | map(attribute='label') | join(', '))]
+             if _pbd_plan.actions and not pbs_apply | default(false) | bool else [])
+          + (['report only (never written): ' ~ (_pbd_plan.report_only | length) ~ ' item(s)']
+             if _pbd_plan.report_only else [])) }}
+
+- name: Apply the PBS definitions
+  when:
+    - pbs_apply | default(false) | bool
+    - _pbd_plan.actions | length > 0
+    - not ansible_check_mode
+  block:
+    - name: Run each planned change
+      ansible.builtin.command:
+        argv: "{{ item.argv }}"
+      loop: "{{ _pbd_plan.actions }}"
+      loop_control:
+        label: "{{ item.label }}"
+      changed_when: true
+
+    - name: Record what was applied
+      ansible.builtin.set_fact:
+        _pbd_applied: "{{ _pbd_plan.actions | map(attribute='label') | list }}"
+
+    - name: Read the live PBS back
+      ansible.builtin.command:
+        argv: "{{ ['proxmox-backup-manager'] + item.split(' ') + ['--output-format', 'json'] }}"
+      loop: *pbd_reads
+      register: _pbd_read
+      changed_when: false
+
+    - name: Compare again after applying
+      vars:
+        _pbd_live: *pbd_live
+      ansible.builtin.set_fact:
+        _pbd_plan: "{{ pbs_definitions | pbs_definitions_plan(_pbd_live) }}"
+
+    - name: Fail when an applied change did not take
+      ansible.builtin.assert:
+        that: _pbd_plan.actions | length == 0
+        fail_msg: "PBS still differs after the apply: {{ _pbd_plan.findings }}"
+        quiet: true

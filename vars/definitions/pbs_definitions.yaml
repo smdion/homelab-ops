@@ -1,0 +1,63 @@
+---
+# PBS definitions (plan Phase 3 PR 17, owner decision D7): what the Proxmox Backup Server holds outside the backups
+# themselves. Loaded for every play through group_vars/all/20_pbs_definitions.yaml (a symlink).
+#
+# maintain_pve.yaml Play 7 (tasks/pve/pbs_definitions.yaml, filter_plugins/pbs_definitions.py) reads the live PBS
+# with proxmox-backup-manager and lists every difference: a "PBS / Definitions" maintenance warning (Needs Attention)
+# plus a Discord warning, cleared by the next in-sync run.
+#   APPLY (D7: "apply for ... PBS jobs"), only with -e pbs_apply=true: prune, verify and sync jobs are created when
+#     missing and updated when different; the datastore's gc-schedule and comment are updated.
+#   REPORT ONLY: a datastore that is missing, or whose path differs (a datastore is a mount plus a chunk store; it is
+#     never created, moved or removed by Ansible); jobs present live but not here (never deleted); access (users,
+#     tokens, ACL lines; D7: access stays report-only).
+#   NOT HERE: the datastore's notification-mode is owned by vars/configs/proxmox_notifications.yaml (Play 5).
+#
+# Captured from the live PBS (10.10.10.60, PBS 4.2.16) on 2026-12-25 with `proxmox-backup-manager <type> list`.
+# Comparison rules: only the keys written here are compared, plus keys set live that are not written here (drift,
+# removed by an apply with `--delete`); booleans compare as true/false whatever the CLI prints.
+pbs_definitions:
+  # The datastore the PVE `pbs` storage points at (pve_cluster.yaml storage.pbs and standalone.sentinel take it from
+  # here).
+  pve_storage_datastore: unraid
+
+  datastores:
+    unraid:
+      path: /mnt/unraid          # a virtiofs mount of the unRAID share (report only)
+      gc-schedule: daily
+      comment: ""
+
+  # Prune jobs by id. The ids are the ones PBS generated; a new job may use any id (proxmox-backup-manager prune-job
+  # create <id>). Retention lives here, not on the PVE storage (pve_cluster.yaml: prune-backups keep-all=1).
+  prune_jobs:
+    default-unraid-164d7bba-0083-43b:
+      store: unraid
+      schedule: daily
+      keep-daily: 5
+      keep-weekly: 2
+      keep-monthly: 4
+      keep-yearly: 1
+
+  # Verify jobs by id: re-verify a snapshot when its last verify is older than outdated-after days.
+  verify_jobs:
+    v-c04f038b-cde1:
+      store: unraid
+      schedule: "2,22:30"
+      ignore-verified: true
+      outdated-after: 30
+
+  # Sync jobs by id (none: there is no second PBS; offsite is restic to B2, backup_offsite.yaml).
+  sync_jobs: {}
+
+  # REPORT ONLY (D7). Names only, never secrets: users, API tokens (enable flag) and ACL lines (path, user or token,
+  # role, propagate). The ansible Linux user is not a PBS user.
+  access:
+    users:
+      root@pam: {}
+    tokens:
+      "root@pam!pdm": {}                 # Proxmox Datacenter Manager remote (Audit)
+      "root@pam!homepage": {}            # Homepage PBS widget (Audit)
+      "root@pam!pdm-admin-pdm": {}       # created by PDM 2025-12-06 (Admin)
+    acl:
+      - {path: /, ugid: "root@pam!pdm-admin-pdm", roleid: Admin, propagate: true}
+      - {path: /, ugid: "root@pam!homepage", roleid: Audit, propagate: true}
+      - {path: /, ugid: "root@pam!pdm", roleid: Audit, propagate: true}
