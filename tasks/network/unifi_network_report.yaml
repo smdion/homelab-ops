@@ -19,12 +19,47 @@
   # The response holds the WireGuard clients' private keys: never shown or logged.
   no_log: true
 
-- name: Compare the UniFi networks with network_definitions
+# Part b (PR 18b): firewall policies and groups, port forwards, static DNS, traffic routes. Not secret, but the DNS and
+# route answers carry domains and a public address, so they are not shown either (only the report's counts/hashes).
+- name: Read the UniFi firewall, port forwards, static DNS and routes
+  ansible.builtin.uri:
+    url: "{{ health_unifi_network_url }}/proxy/network/{{ item.value }}"
+    method: GET
+    headers:
+      x-api-key: "{{ vault_unifi_network_api_key }}"
+    validate_certs: false
+    return_content: true
+  loop: "{{ _un_endpoints | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  vars:
+    _un_endpoints:
+      firewall_policies: v2/api/site/default/firewall-policies
+      firewall_groups: api/s/default/rest/firewallgroup
+      port_forwards: api/s/default/rest/portforward
+      static_dns: v2/api/site/default/static-dns
+      traffic_routes: v2/api/site/default/trafficroutes
+  register: _un_config
+  check_mode: false
+  no_log: true
+
+- name: Compare the UniFi networks and config with network_definitions
+  vars:
+    _un_networks: "{{ network_definitions.networks | unifi_network_report(_un_networkconf.json) }}"
+    _un_cfg: >-
+      {{ network_definitions.unifi_config | unifi_config_report(
+           dict(_un_config.results | map(attribute='item.key') | zip(_un_config.results | map(attribute='json')))) }}
   ansible.builtin.set_fact:
-    _un_report: "{{ network_definitions.networks | unifi_network_report(_un_networkconf.json) }}"
+    _un_report:
+      in_sync: "{{ _un_networks.in_sync and _un_cfg.in_sync }}"
+      findings: "{{ _un_networks.findings + _un_cfg.findings }}"
+      counts: "{{ _un_networks.counts }}"
+      fingerprints: "{{ _un_cfg.fingerprints }}"
 
 - name: Show the UniFi networks report
   ansible.builtin.debug:
     msg: >-
-      {{ ['UniFi networks: in sync (' ~ _un_report.counts.live ~ ' networks)'] if _un_report.in_sync
+      {{ ['UniFi networks and config: in sync (' ~ _un_report.counts.live ~ ' networks; '
+          ~ (_un_report.fingerprints | dict2items | map(attribute='value.count') | map('string') | join('/'))
+          ~ ' policies/groups/DNS/routes; port forwards)'] if _un_report.in_sync | bool
          else _un_report.findings }}
