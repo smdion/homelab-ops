@@ -24,10 +24,11 @@ EXPECTED = {
 def test_templates_render_the_live_files(tmp_path):
     play = tmp_path / 'render.yaml'
     play.write_text(
-        '- hosts: localhost\n  gather_facts: false\n  vars_files: [%s]\n  tasks:\n'
+        '- hosts: localhost\n  gather_facts: false\n  vars_files: [%s, %s]\n  tasks:\n'
         '    - ansible.builtin.template: {src: "%s/{{ item }}.j2", dest: "%s/{{ item }}"}\n'
         '      loop: "{{ edge_proxy_files }}"\n'
-        % (ROOT / 'vars' / 'configs' / 'edge_proxy.yaml', ROOT / 'templates' / 'edge_proxy', tmp_path))
+        % (ROOT / 'vars' / 'configs' / 'edge_proxy.yaml', ROOT / 'vars' / 'definitions' / 'network_definitions.yaml',
+           ROOT / 'templates' / 'edge_proxy', tmp_path))
     proc = subprocess.run(['ansible-playbook', '-i', 'localhost,', '-c', 'local', '-e', 'docker_appsdir=/opt',
                            str(play)], capture_output=True, text=True, timeout=180)
     assert proc.returncode == 0, proc.stdout + proc.stderr
