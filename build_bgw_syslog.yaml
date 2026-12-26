@@ -3,9 +3,9 @@
 # Schedule: none
 # Build the BGW syslog collector — LXC CT bgw_ct_vmid (bgw-syslog) on standalone PVE node sentinel.
 # The CT is dual-homed: eth0 on vmbr0 (management) and eth1 on vmbr_bgw, a host bridge over a
-# USB NIC cabled to the AT&T BGW's LAN side. It captures the BGW's firewall syslog (/var/log/bgw/)
-# and runs udmp-monitor, a poller that logs UDMP WAN/WireGuard stats (/var/log/udmp/) and
-# re-resolves the wgclt2 endpoint when its handshake goes stale.
+# USB NIC cabled to the AT&T BGW's LAN side. It captures the BGW's firewall syslog (/var/log/bgw/).
+# udmp-monitor (an SSH poller of UDMP WAN/WireGuard stats) was retired 2026-12-25 (owner): the build stops and
+# removes it; its old CSVs stay in /var/log/udmp/ and in the CT's PBS backups.
 #
 # The CT is a managed host like the VMs:
 #   Play 0 (localhost) stops the build in pre-flight unless inventory.yaml matches its definition
@@ -18,7 +18,7 @@
 #                      SSH key, passwordless sudo
 #   Play 2 (the CT)    over SSH as ansible, like any host: tasks/host/ssh_hardening.yaml (incl. the CrowdSec SSH log
 #                      forward), packages, the unattended-upgrades policy (tasks/host/unattended_upgrades_policy.yaml: never
-#                      reboots, update_systems owns reboots), rsyslog + udmp-monitor files, the Beszel agent
+#                      reboots, update_systems owns reboots), rsyslog files (and the udmp-monitor removal), the Beszel agent
 #                      (tasks/monitoring/beszel_agent_binary.yaml), health check. On a first bootstrap (CT created, or the ansible
 #                      user created, by this run) it also upgrades every package and reboots the CT if needed, as
 #                      bootstrap_vm does for a new VM; -e bootstrap_upgrade=true forces that on a re-run.
@@ -45,8 +45,7 @@
 #   - USB NIC (bgw_bridge_port) plugged into sentinel and cabled to the BGW
 #   - BGW syslog target set to the CT's BGW-side IP (configured on the BGW; survives rebuilds)
 #
-# Required vault vars: vault_udmp_ssh_user, vault_udmp_ssh_password, vault_udmp_wg2_endpoint_host,
-#   vault_ansible_user_ssh_pubkey, vault_docker_beszel_key, vault_vm_core_ip
+# Required vault vars: vault_ansible_user_ssh_pubkey, vault_docker_beszel_key, vault_vm_core_ip
 # Config: vars/configs/bgw_syslog.yaml · Templates: templates/bgw_syslog/
 
 - name: Build BGW syslog collector — inventory check before anything is built
@@ -366,9 +365,6 @@
     _ct_files:
       - { src: 10-bgw.conf.j2, dest: /etc/rsyslog.d/10-bgw.conf, mode: "0644", service: rsyslog }
       - { src: bgw.logrotate.j2, dest: /etc/logrotate.d/bgw, mode: "0644", service: "" }
-      - { src: udmp-cleanup.cron.j2, dest: /etc/cron.d/udmp-cleanup, mode: "0644", service: "" }
-      - { src: poll.sh.j2, dest: /opt/udmp-monitor/poll.sh, mode: "0755", service: udmp-monitor }
-      - { src: udmp-monitor.service.j2, dest: /etc/systemd/system/udmp-monitor.service, mode: "0644", service: udmp-monitor }
 
   tasks:
     - name: Wait for SSH to the CT
@@ -408,7 +404,7 @@
         path: "{{ item }}"
         state: directory
         mode: "0755"
-      loop: [/opt/udmp-monitor, /var/log/bgw, /var/log/udmp]
+      loop: [/var/log/bgw]
 
     - name: Write collector config files
       ansible.builtin.template:
@@ -422,34 +418,42 @@
         label: "{{ item.dest }}"
       register: _files
 
-    - name: Write the UDMP SSH password
-      ansible.builtin.copy:
-        content: "{{ vault_udmp_ssh_password }}"
-        dest: /opt/udmp-monitor/.udmp_pass
-        mode: "0600"
-        owner: root
-        group: root
-      register: _udmp_pass
-      no_log: true
+    # udmp-monitor retired 2026-12-25 (owner): it logged in to the UDMP over SSH with a stored password.
+    # Old CSVs in /var/log/udmp stay (the CT backups keep them too); everything that runs or holds the password goes.
+    - name: Stop and disable the retired udmp-monitor
+      ansible.builtin.systemd:
+        name: udmp-monitor
+        state: stopped
+        enabled: false
+      register: _udmp_stop
+      failed_when:
+        - _udmp_stop is failed
+        - "'could not find' not in (_udmp_stop.msg | default('') | lower)"
+
+    - name: Remove the retired udmp-monitor files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/systemd/system/udmp-monitor.service
+        - /opt/udmp-monitor
+        - /etc/cron.d/udmp-cleanup
+      register: _udmp_removed
 
     - name: Derive services to restart
       ansible.builtin.set_fact:
-        _restart: >-
-          {{ (_files.results | selectattr('changed') | map(attribute='item.service') | select | list
-              + (['udmp-monitor'] if _udmp_pass is changed else [])) | unique | list }}
-        _units_changed: "{{ _files.results | selectattr('changed') | map(attribute='item.dest') | select('match', '/etc/systemd/') | list | length > 0 }}"
+        _restart: "{{ _files.results | selectattr('changed') | map(attribute='item.service') | select | unique | list }}"
 
     - name: Reload systemd
       ansible.builtin.systemd:
         daemon_reload: true
-      when: _units_changed | bool
+      when: _udmp_removed.results | selectattr('item', 'match', '/etc/systemd/') | selectattr('changed') | list | length > 0
 
-    - name: Enable and start rsyslog and udmp-monitor
+    - name: Enable and start rsyslog
       ansible.builtin.systemd:
-        name: "{{ item }}"
+        name: rsyslog
         enabled: true
         state: started
-      loop: [rsyslog, udmp-monitor]
 
     - name: Restart services whose files changed
       ansible.builtin.systemd:
@@ -477,7 +481,6 @@
     - name: Check collector health
       ansible.builtin.shell: |
         echo "rsyslog=$(systemctl is-active rsyslog)"
-        echo "udmp_monitor=$(systemctl is-active udmp-monitor)"
         echo "beszel=$(systemctl is-active beszel-agent)"
         echo "udp514=$(ss -uln | grep -c ':514 ')"
         ping -c2 -W2 -I eth1 {{ bgw_source_ip }} >/dev/null 2>&1 && echo "bgw_reachable=yes" || echo "bgw_reachable=no"
@@ -494,7 +497,6 @@
       ansible.builtin.assert:
         that:
           - _h.rsyslog == 'active'
-          - _h.udmp_monitor == 'active'
           - _h.beszel == 'active'
           - _h.udp514 | int > 0
           - _h.bgw_reachable == 'yes'
@@ -508,7 +510,7 @@
           - "═══ BGW syslog collector — CT {{ bgw_ct_vmid }} ({{ inventory_hostname }}) ═══"
           - "Bootstrap:     {{ 'first (upgraded' ~ (', rebooted' if _reboot_needed | default(false) | bool else '') ~ ')' if _bootstrap | bool else 'existing' }}"
           - "Files changed: {{ _files.results | selectattr('changed') | map(attribute='item.dest') | list | join(', ') or 'none' }}"
-          - "rsyslog={{ _h.rsyslog }} udmp-monitor={{ _h.udmp_monitor }} beszel={{ _h.beszel }} BGW reachable={{ _h.bgw_reachable }}"
+          - "rsyslog={{ _h.rsyslog }} beszel={{ _h.beszel }} BGW reachable={{ _h.bgw_reachable }}"
           - "BGW syslog packets in 15s: {{ _h.bgw_pkts_15s }}{{ '  ← none: check the BGW syslog target is ' + bgw_ct_bgw_ip.split('/')[0] if _h.bgw_pkts_15s | int == 0 else '' }}"
 
 # ═══════════════════════════════════════════════════════════════════
