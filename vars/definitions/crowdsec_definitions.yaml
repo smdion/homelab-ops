@@ -46,6 +46,32 @@ crowdsec:
       listen_port: 514
       type: syslog
 
+  # ── VPS agent (plan E-PR2, #83; owner decisions D14 and 2026-12-26) ─────────
+  # A second CrowdSec engine on the VPS (container `crowdsec-agent`, vpn stack, no local API) reads the NPM logs that
+  # SWAG never sees and sends its alerts to the LAPI above; the decisions it causes are enforced by every bouncer.
+  # Owner 2026-12-26: only those logs: the FreshJams proxy hosts (NPM proxy-host 3 and 4, forwarded straight to its
+  # VM) and NPM's fallback / default-host logs (scanners on the bare address or unknown names). The 4 proxy hosts that
+  # forward to SWAG are NOT read here: SWAG's own engine already sees that traffic, and reading it twice would halve
+  # the ban thresholds. The same IP whitelist (mywhitelists.yaml: RFC 1918 + vault_crowdsec_whitelist_ips, the home
+  # WAN) is rendered on the VPS; the owner-app parser is not (owner apps go through SWAG).
+  # simulation: true = the agent's alerts are marked simulated (Remediation false): no decision, no Discord (the
+  # profile matches only Alert.Remediation == true). D14: 24 h in simulation first; turning it off is a change here.
+  vps_agent:
+    enabled: true
+    container: crowdsec-agent
+    config_dir: /opt/crowdsec/config          # on the VPS; the container's /etc/crowdsec
+    machine_id: vps-agent                      # registered once on the LAPI: cscli machines add vps-agent
+    simulation: true
+    acquisitions:
+      - source: file
+        filenames:
+          - /var/log/npm/proxy-host-3_access.log
+          - /var/log/npm/proxy-host-4_access.log
+          - /var/log/npm/fallback_http_access.log
+          - /var/log/npm/fallback_access.log
+          - /var/log/npm/default-host_access.log
+        type: nginx-proxy-manager
+
   # ── Remediation profile (LAPI) ─────────────────────────────────────────────
   # Escalating ban: each repeat offense multiplies the 4h base. Notify Discord only
   # (the old http_default → VictoriaMetrics notifier was decommissioned, commit 9315d85).

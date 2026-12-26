@@ -2197,6 +2197,49 @@ container_definitions:
       volumes:
         - "${APPSDIR}/beszel_socket:/beszel_socket"
         - "/var/run/docker.sock:/var/run/docker.sock:ro"
+  vpn_crowdsec:
+    # CrowdSec log processor on the VPS (plan E-PR2, #83): no local API, reads the NPM logs SWAG never sees
+    # (crowdsec_definitions.yaml crowdsec.vps_agent) and sends alerts to the LAPI on core over WireGuard (the same path
+    # as the VPS firewall bouncer). With DISABLE_LOCAL_API the image writes local_api_credentials.yaml from
+    # LOCAL_API_URL / AGENT_USERNAME / AGENT_PASSWORD; the machine is registered once on core (cscli machines add).
+    # Its acquis.yaml, whitelist and simulation.yaml are rendered by deploy_crowdsec_configs.yaml (template 129).
+    image: "docker.io/crowdsecurity/crowdsec"
+    tag: "latest"
+    stack: vpn
+    env:
+      CROWDSEC_AGENT_COLLECTIONS: "crowdsecurity/nginx-proxy-manager crowdsecurity/http-cve crowdsecurity/whitelist-good-actors"
+      CROWDSEC_AGENT_HOSTNAME: "vps-agent"
+      CROWDSEC_AGENT_LAPI_URL: "http://{{ vault_vm_core_ip }}:8080"
+      CROWDSEC_AGENT_USER: "vps-agent"
+      CROWDSEC_AGENT_PASSWORD: "{{ vault_docker_crowdsec_vps_agent_password }}"
+    compose:
+      image_var: CROWDSEC_AGENT
+      service_name: crowdsec-agent
+      container_name: crowdsec-agent
+      base: base
+      network_mode: "service:wireguard"
+      depends_on: ["wireguard"]
+      labels:
+        homelab.backup.paths: "/opt/crowdsec"
+      environment:
+        COLLECTIONS: "${CROWDSEC_AGENT_COLLECTIONS}"
+        CUSTOM_HOSTNAME: "${CROWDSEC_AGENT_HOSTNAME}"
+        DISABLE_LOCAL_API: "true"
+        LOCAL_API_URL: "${CROWDSEC_AGENT_LAPI_URL}"
+        AGENT_USERNAME: "${CROWDSEC_AGENT_USER}"
+        AGENT_PASSWORD: "${CROWDSEC_AGENT_PASSWORD}"
+      volumes:
+        - "${APPSDIR}/crowdsec/config:/etc/crowdsec"
+        - "${APPSDIR}/crowdsec/data:/var/lib/crowdsec/data"
+        - "${APPSDIR}/npm/logs:/var/log/npm:ro"
+      security_opt:
+        - "no-new-privileges=true"
+      healthcheck:
+        test: ["CMD", "cscli", "version"]
+        interval: "30s"
+        timeout: "10s"
+        retries: 3
+        start_period: "60s"
   vpn_dozzle_agent:
     image: "amir20/dozzle"
     tag: "latest"

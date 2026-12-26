@@ -8,6 +8,10 @@
 # parsers/s02-enrich/mywhitelists.yaml, parsers/s02-enrich/homelab-owner-apps.yaml (the
 # owner app-traffic whitelist), config.yaml.local (Postgres db_config override), custom
 # scenarios, the swag crowdsec-nginx-bouncer.conf, and the crowdsec log_format in nginx.conf.
+# On the VPS: the firewall bouncer's config and, with crowdsec.vps_agent.enabled (plan E-PR2), the log processor's
+# acquis.yaml (the NPM logs SWAG never sees), the same IP whitelist and simulation.yaml; validated with
+# `docker exec crowdsec-agent crowdsec -t` before the agent restarts. First rollout order: register the machine on
+# the LAPI (cscli machines add vps-agent), deploy the vpn stack (creates crowdsec-agent), then run this playbook.
 # Removes stale config left over from old topology (dead VictoriaMetrics
 # notifier, unused MariaDB alt-configs).
 # Every file it writes or removes is saved first; nginx reloads and CrowdSec / the firewall bouncer restart only
@@ -58,6 +62,17 @@
     # tasks/host/bootstrap_host.yaml / host_definitions.yaml for the package install).
     _vps_host: "vps.{{ vault_domain_ext }}"
     _fw_bouncer_conf: "{{ '/tmp/crowdsec-generated/firewall-bouncer.yaml' if (dry_run | default(false) | bool) else '/etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml' }}"
+    # CrowdSec log processor on the VPS (crowdsec.vps_agent, plan E-PR2): acquis, IP whitelist, simulation.
+    _vps_agent_on: "{{ crowdsec.vps_agent.enabled | default(false) | bool }}"
+    _vps_cs_dir: "{{ '/tmp/crowdsec-generated/vps-agent' if (dry_run | default(false) | bool) else crowdsec.vps_agent.config_dir | default('/opt/crowdsec/config') }}"
+    _vps_agent_files:
+      - { src: acquis.yaml.j2, dest: acquis.yaml }
+      - { src: mywhitelists.yaml.j2, dest: parsers/s02-enrich/mywhitelists.yaml }
+      - { src: simulation.yaml.j2, dest: simulation.yaml }
+    _vps_backup_paths: >-
+      {{ [_fw_bouncer_conf]
+         + ((_vps_agent_files | map(attribute='dest') | map('regex_replace', '^', _vps_cs_dir ~ '/') | list)
+            if _vps_agent_on | bool else []) }}
     # SWAG's persisted nginx.conf — we manage two http-level access_log lines in it:
     # ensure the dedicated CrowdSec file log exists, and remove the /dev/stdout console log.
     _swag_nginx_conf: "/opt/swag/nginx/nginx.conf"
@@ -112,7 +127,7 @@
             - not (dry_run | default(false) | bool)
             - not ansible_check_mode
 
-        - name: Back up the live firewall-bouncer config before writing (vps)
+        - name: Back up the live firewall-bouncer and VPS agent config before writing (vps)
           ansible.builtin.include_tasks:
             file: tasks/docker/config_backup.yaml
             apply:
@@ -122,7 +137,7 @@
             ansible_user: "{{ vm_user }}"
             _cfg_backup_action: save
             _cfg_backup_root: "{{ crowdsec_config_backup_root }}/vps"
-            _cfg_backup_paths: ["{{ _fw_bouncer_conf }}"]
+            _cfg_backup_paths: "{{ _vps_backup_paths }}"
           when:
             - not (dry_run | default(false) | bool)
             - not ansible_check_mode
@@ -233,6 +248,39 @@
           vars:
             ansible_user: "{{ vm_user }}"
 
+        # The VPS log processor (crowdsec.vps_agent): its own acquis.yaml (only the NPM logs SWAG never sees), the same
+        # IP whitelist as the main engine, and simulation.yaml. No profiles / notifications / DB config: it has no LAPI.
+        - name: Ensure the VPS agent config directories exist (vps)
+          ansible.builtin.file:
+            path: "{{ _vps_cs_dir }}/parsers/s02-enrich"
+            state: directory
+            owner: "root"
+            group: "root"
+            mode: "0755"
+          delegate_to: "{{ _vps_host }}"
+          become: true
+          vars:
+            ansible_user: "{{ vm_user }}"
+          when: _vps_agent_on | bool
+
+        - name: Render the VPS agent config (vps)
+          ansible.builtin.template:
+            src: "templates/crowdsec/{{ item.src }}"
+            dest: "{{ _vps_cs_dir }}/{{ item.dest }}"
+            owner: "root"
+            group: "root"
+            mode: "0644"
+          loop: "{{ _vps_agent_files }}"
+          loop_control:
+            label: "{{ item.dest }}"
+          register: _vps_agent_templates
+          delegate_to: "{{ _vps_host }}"
+          become: true
+          vars:
+            ansible_user: "{{ vm_user }}"
+            _acquisitions: "{{ crowdsec.vps_agent.acquisitions }}"
+          when: _vps_agent_on | bool
+
         # SWAG feeds CrowdSec via file acquisition of a dedicated log in the `crowdsec` format:
         # nginx combined with $host first, which crowdsecurity/nginx-logs parses into
         # evt.Meta.target_fqdn (the owner-app whitelist matches on it, owner decision 2026-12-23).
@@ -322,6 +370,7 @@
                  or (_cs_removed.results | default([]) | selectattr('changed') | list | length > 0) }}
             _bouncer_changed: "{{ _bouncer_conf is changed }}"
             _fw_bouncer_changed: "{{ _fw_bouncer is changed }}"
+            _vps_agent_changed: "{{ _vps_agent_templates.results | default([]) | selectattr('changed') | list | length > 0 }}"
             _swag_nginx_changed: >-
               {{ (_swag_cslog is defined and _swag_cslog is changed)
                  or (_swag_csfmt is defined and _swag_csfmt is changed)
@@ -375,6 +424,21 @@
             - not ansible_check_mode
             - _fw_bouncer_changed | bool
 
+        - name: Validate the VPS agent configuration (vps)
+          ansible.builtin.command:
+            cmd: "docker exec {{ crowdsec.vps_agent.container }} crowdsec -t"
+          register: _vps_agent_test
+          changed_when: false
+          failed_when: _vps_agent_test.rc != 0
+          delegate_to: "{{ _vps_host }}"
+          become: true
+          vars:
+            ansible_user: "{{ vm_user }}"
+          when:
+            - not (dry_run | default(false) | bool)
+            - not ansible_check_mode
+            - _vps_agent_changed | bool
+
         # Reload nginx for bouncer.conf AND/OR the access_log changes. Must run BEFORE the
         # crowdsec restart so crowdsec.log exists (nginx opens it on reload) and the bouncer
         # is already stream+bypass — cushioning the restart with fail-open.
@@ -423,12 +487,29 @@
             - _fw_bouncer_changed | bool
             - _fw_bouncer_test is succeeded
 
+        - name: Restart the VPS agent to apply its config (vps)
+          ansible.builtin.command:
+            cmd: "docker restart {{ crowdsec.vps_agent.container }}"
+          register: _vps_agent_restart
+          changed_when: true
+          delegate_to: "{{ _vps_host }}"
+          become: true
+          vars:
+            ansible_user: "{{ vm_user }}"
+          when:
+            - not (dry_run | default(false) | bool)
+            - not ansible_check_mode
+            - _vps_agent_changed | bool
+            - _vps_agent_test is succeeded
+
         - name: Record deploy detail
           ansible.builtin.set_fact:
             _deploy_detail: >-
               crowdsec config {{ 'changed' if _cs_changed | bool else 'unchanged' }} |
               bouncer conf {{ 'changed' if _bouncer_changed | bool else 'unchanged' }} |
-              vps firewall-bouncer conf {{ 'changed' if _fw_bouncer_changed | bool else 'unchanged' }}
+              vps firewall-bouncer conf {{ 'changed' if _fw_bouncer_changed | bool else 'unchanged' }}{{
+              (' | vps agent config ' ~ ('changed' if _vps_agent_changed | bool else 'unchanged')
+               ~ (' (simulation)' if crowdsec.vps_agent.simulation | bool else '')) if _vps_agent_on | bool else '' }}
 
         - name: Report result
           ansible.builtin.debug:
@@ -453,7 +534,7 @@
             _cfg_backup_paths: "{{ _cs_backup_paths }}"
           when: _cs_backup_saved | default(false) | bool
 
-        - name: Restore the previous firewall-bouncer config (vps)
+        - name: Restore the previous firewall-bouncer and VPS agent config (vps)
           ansible.builtin.include_tasks:
             file: tasks/docker/config_backup.yaml
             apply:
@@ -463,8 +544,32 @@
             ansible_user: "{{ vm_user }}"
             _cfg_backup_action: restore
             _cfg_backup_root: "{{ crowdsec_config_backup_root }}/vps"
-            _cfg_backup_paths: ["{{ _fw_bouncer_conf }}"]
+            _cfg_backup_paths: "{{ _vps_backup_paths }}"
           when: _cs_backup_saved | default(false) | bool
+
+        - name: Re-validate and restart the VPS agent with the restored config (vps)
+          ansible.builtin.shell: |
+            set -o pipefail
+            if docker exec {{ crowdsec.vps_agent.container }} crowdsec -t >/dev/null 2>&1; then
+              echo "vps_agent_ok"
+              {{ 'docker restart ' ~ crowdsec.vps_agent.container ~ ' >/dev/null && echo vps_agent_restarted'
+                 if (_vps_agent_restart is defined and _vps_agent_restart is not skipped) else 'true' }}
+            else
+              echo "vps_agent_FAILS"
+            fi
+          args:
+            executable: /bin/bash
+          register: _vps_agent_retest
+          changed_when: "'vps_agent_restarted' in _vps_agent_retest.stdout"
+          failed_when: false  # reported in the detail; the deploy has already failed
+          delegate_to: "{{ _vps_host }}"
+          become: true
+          vars:
+            ansible_user: "{{ vm_user }}"
+          when:
+            - _cs_backup_saved | default(false) | bool
+            - _vps_agent_on | bool
+            - _vps_agent_changed | default(false) | bool
 
         - name: Re-validate the restored config (crowdsec -t, nginx -t)
           ansible.builtin.shell: |
@@ -526,7 +631,8 @@
           ansible.builtin.set_fact:
             _deploy_detail: >-
               {{ _deploy_detail }} | previous config restored
-              ({{ (_cs_retest.stdout | default('re-validation did not run')).split() | join(', ') }})
+              ({{ ((_cs_retest.stdout | default('re-validation did not run')).split()
+                   + (_vps_agent_retest.stdout | default('')).split()) | join(', ') }})
           when: _cs_backup_saved | default(false) | bool
 
       always:
