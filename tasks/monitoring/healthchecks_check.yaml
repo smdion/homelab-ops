@@ -1,0 +1,40 @@
+---
+# Compare the two Healthchecks.io checks with vars/configs/healthchecks.yaml (plan O9). REPORT ONLY: the key is read-only.
+#
+# Reads (play scope): vault_healthchecks_readonly_api_key, healthchecks_api_url, healthchecks_checks.
+# Sets:
+#   _healthchecks   {skipped: bool, drift: ['<label>: <what differs>', ...]}
+# Fails when the API can't be read (drift is not a failure: the caller judges _healthchecks.drift).
+# Skipped when vault_healthchecks_readonly_api_key is unset.
+
+- name: Skip the Healthchecks.io comparison (no API key in the vault)
+  ansible.builtin.set_fact:
+    _healthchecks: {skipped: true, drift: []}
+  when: vault_healthchecks_readonly_api_key | default('') | length == 0
+
+- name: Compare the Healthchecks.io checks with the definitions
+  when: vault_healthchecks_readonly_api_key | default('') | length > 0
+  block:
+    - name: Read the checks from Healthchecks.io
+      ansible.builtin.uri:
+        url: "{{ healthchecks_api_url }}/checks/"
+        headers:
+          X-Api-Key: "{{ vault_healthchecks_readonly_api_key }}"
+        return_content: true
+        timeout: 20
+      register: _healthchecks_api
+      until: _healthchecks_api.status | default(0) == 200
+      retries: 3
+      delay: 10
+      check_mode: false   # a read, so the report also works under --check
+      no_log: true
+
+    - name: Compare them
+      ansible.builtin.set_fact:
+        _healthchecks:
+          skipped: false
+          drift: "{{ _healthchecks_api.json.checks | healthchecks_drift(healthchecks_checks) }}"
+
+    - name: Show the Healthchecks.io report
+      ansible.builtin.debug:
+        msg: "{{ _healthchecks.drift if _healthchecks.drift | length > 0 else 'Healthchecks.io: both checks match the definitions' }}"
