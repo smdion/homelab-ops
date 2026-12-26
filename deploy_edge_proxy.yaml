@@ -1,14 +1,17 @@
 ---
 # Category: Deploy
-# Schedule: none
-# Edge proxy on the VPS: Nginx Proxy Manager's custom nginx files from templates (plan Phase 3 PR 19, part a).
-# Renders templates/edge_proxy/{root_top,http_top,server_proxy}.conf.j2 into /opt/npm/nginx/custom (the container's
-# /data/nginx/custom), settings in vars/configs/edge_proxy.yaml.
+# Schedule: Weekly Sunday 06:30 (report only; an apply is always by hand)
+# Edge proxy on the VPS: Nginx Proxy Manager's custom nginx files from templates (plan Phase 3 PR 19, part a), and a
+# report of NPM's own objects (part b). Settings in vars/configs/edge_proxy.yaml.
 #
-# Report-only by default: the files are compared in check mode and their diff is shown. With -e edge_apply=true the
-# changed files are written (each previous file saved first), `nginx -t` runs in the npm container, and only when it
-# passes is nginx reloaded; a failing test restores the saved files and fails the run. The proxy hosts in NPM's own
-# database are not touched (part b reports them).
+# Play 1 renders templates/edge_proxy/{root_top,http_top,server_proxy}.conf.j2 into /opt/npm/nginx/custom (the
+# container's /data/nginx/custom). Report-only by default: the files are compared in check mode and their diff is
+# shown. With -e edge_apply=true the changed files are written (each previous file saved first), `nginx -t` runs in
+# the npm container, and only when it passes is nginx reloaded; a failing test restores the saved files and fails
+# the run.
+# Play 2 reads NPM's proxy hosts, certificates and other objects through its API and reports drift (a "NPM / Edge
+# Proxy Hosts" warning + Discord): the proxy hosts as count + SHA-256, certificate expiry, objects that must stay
+# empty. It never writes to NPM.
 #
 # Usage:
 #   ansible-playbook deploy_edge_proxy.yaml                     # report: what would change
@@ -115,6 +118,90 @@
           vars:
             finish_log: "{{ _edge_apply }}"
             finish_what: "NPM custom files"
+
+# ═══════════════════════════════════════════════════════════════════
+# Play 2 — NPM proxy hosts, certificates and other objects (plan PR 19 part b; report only)
+# ═══════════════════════════════════════════════════════════════════
+- name: Report NPM objects
+  hosts: localhost
+  gather_facts: true
+  gather_subset: ['!all', 'date_time']
+  vars_files:
+    - vars/configs/edge_proxy.yaml
+  vars:
+    maintenance_name: "NPM"
+    maintenance_type: "Servers"
+    maintenance_subtype: "Edge Proxy Hosts"
+
+  pre_tasks:
+    - name: Assert MariaDB logging database is reachable
+      ansible.builtin.include_tasks: tasks/common/assert_db_connectivity.yaml
+
+  tasks:
+    - name: Resolve Semaphore task URL for notifications
+      ansible.builtin.include_tasks: tasks/common/resolve_semaphore_task.yaml
+
+    - name: Log in to the NPM API
+      ansible.builtin.uri:
+        url: "{{ edge_proxy_npm_api }}/tokens"
+        method: POST
+        body_format: json
+        body:
+          identity: "{{ vault_homepage_npm_username }}"
+          secret: "{{ vault_homepage_npm_password }}"
+      register: _npm_login
+      check_mode: false
+      no_log: true
+
+    # The answers carry domains: not shown or logged; the report shows counts, hashes and certificate ids only.
+    - name: Read the NPM objects
+      ansible.builtin.uri:
+        url: "{{ edge_proxy_npm_api }}/nginx/{{ item }}"
+        headers:
+          Authorization: "Bearer {{ _npm_login.json.token }}"
+      loop: [proxy-hosts, certificates, redirection-hosts, streams, dead-hosts, access-lists]
+      register: _npm_read
+      check_mode: false
+      no_log: true
+
+    - name: Compare the NPM objects with edge_proxy_npm
+      ansible.builtin.set_fact:
+        _npm_report: >-
+          {{ edge_proxy_npm | npm_report(dict(_npm_read.results | map(attribute='item')
+                                              | zip(_npm_read.results | map(attribute='json'))),
+                                         ansible_date_time.epoch) }}
+
+    - name: Show the NPM report
+      ansible.builtin.debug:
+        msg: >-
+          {{ ['NPM objects: in sync (' ~ _npm_report.proxy_hosts.count ~ ' proxy hosts; certificates: '
+              ~ (_npm_report.certificates | map(attribute='days_left') | map('string') | join('/')) ~ ' days left)']
+             if _npm_report.in_sync else _npm_report.findings }}
+
+    - name: Send alert for NPM drift
+      ansible.builtin.include_tasks: tasks/common/notify.yaml
+      when: not _npm_report.in_sync
+      vars:
+        discord_name: "{{ maintenance_name }}"
+        discord_operation: "Edge Proxy Hosts"
+        discord_status: "warning"
+        discord_detail: "{{ _npm_report.findings | length }} finding(s) on the VPS edge proxy (report only)"
+        discord_color: "{{ discord_color_warning }}"
+        discord_url: "{{ semaphore_ext_url }}"
+        discord_author: "{{ controller_fqdn }}"
+        discord_fields:
+          - name: "Findings"
+            value: "{{ _npm_report.findings | join('\n') | truncate(1000) }}"
+
+    - name: Log the NPM report to MariaDB
+      ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
+      vars:
+        log_table: maintenance
+        log_application: "{{ maintenance_name }}"
+        log_hostname: "{{ controller_fqdn }}"
+        log_type: "{{ maintenance_type }}"
+        log_subtype: "{{ maintenance_subtype }}"
+        log_status: "{{ 'success' if _npm_report.in_sync else 'warning' }}"
 
 # ═══════════════════════════════════════════════════════════════════
 # Monitoring — register / clean up in Beszel + Dozzle (best effort, see tasks/monitoring/monitoring_hook.yaml)
