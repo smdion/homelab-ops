@@ -50,7 +50,7 @@ All playbook templates at a glance — what they do and what extra variables the
 | Deploy — Dozzle [Hub] | Make the Dozzle (log viewer) hub match the definitions: every Docker host that declares `dozzle: { role: agent }` | — | <code>dozzle_apply=true</code> |
 | Deploy — Edge Proxy [NPM] | Edge proxy on the VPS: Nginx Proxy Manager's custom nginx files from templates (plan Phase 3 PR 19, part a), and a | — | <code>edge_apply=true</code> |
 | Deploy — Fast Check [User Script] | Deploys files/fast_check.py to the metube host (liberty) and registers ONE | <code>hosts_variable</code> | — |
-| Deploy — Grafana [Dashboard] | Deploy Grafana dashboard and Ansible-Logging datasource via API. | — | — |
+| Deploy — Grafana [Dashboard] | Deploy Grafana dashboard and Ansible-Logging datasource as provisioning files (plan O6). | — | — |
 | Deploy — Homepage [Config] | Generate the Homepage dashboard config (/opt/homepage on the apps host) from definitions. | — | <code>dry_run=true</code> |
 | Deploy — Kometa [Config] | Seeds Kometa's config.yml onto core. Self-contained like download_series.yaml | — | — |
 | Deploy — MariaDB [Config] | Render MariaDB's custom.cnf from definitions-as-code and deploy it to core | — | <code>dry_run=true</code> |

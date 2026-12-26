@@ -1,31 +1,60 @@
 ---
 # Category: Deploy
 # Schedule: none
-# Deploy Grafana dashboard and Ansible-Logging datasource via API.
-# Reads grafana/grafana.json and pushes it to the Grafana instance.
-# Creates the Ansible-Logging MySQL datasource if it doesn't exist.
-# No threshold sync: the Needs Attention row reads the v_attention view, whose thresholds maintain_health.yaml
-# renders from vars/configs/health.yaml.
+# Deploy Grafana dashboard and Ansible-Logging datasource as provisioning files (plan O6).
+# Renders the datasource, the dashboard provider and grafana/grafana.json into /opt/grafana/provisioning on the
+# monitoring-stack host (mounted read-only in the grafana container), has Grafana reload them, then checks the result:
+#   - the datasource is read-only in the UI, connects, and is the only one;
+#   - the dashboard is provisioned and equal to the file;
+#   - every panel query runs through Grafana's own connection.
+# Provisioned objects can't be changed in the UI, so the repo is the only place to change them.
 #
-# Runs from the Semaphore controller (localhost) — no SSH required.
-# Grafana must be reachable via vault_grafana_url from the controller.
+# The datasource password is not in the files: they name an env var of the grafana container. The run stops before
+# writing anything when that variable is missing or old. Then deploy the monitoring stack first
+# (Deploy — Docker [Stacks], stack=monitoring), also after a password change.
+#
+# One threshold is set here: "Last Successful Backup per Host" colours from health_backup_stale_days. The Needs
+# Attention row reads the v_attention view, whose thresholds maintain_health.yaml renders from vars/configs/health.yaml.
 #
 # Required variables (vars/secrets.yaml):
-#   vault_grafana_url, vault_grafana_service_account_token
+#   vault_grafana_url, vault_docker_grafana_admin_password
 #   vault_logging_db_host, vault_logging_db_port, vault_logging_db_user, vault_logging_db_password, vault_logging_db_name
 #   vault_discord_webhook_id, vault_discord_webhook_token
 #
 # Usage:
 #   ansible-playbook deploy_grafana.yaml
+#   ansible-playbook deploy_grafana.yaml --check --diff   # what would change; nothing is written or reloaded
 
 - name: Deploy Grafana dashboard and datasource
   hosts: localhost
+  # No play-level `connection: local` (see deploy_swag_configs.yaml): delegated tasks use ssh.
   gather_facts: true
   gather_subset: ['!all', 'date_time']
+  vars_files:
+    - vars/configs/grafana.yaml
   vars:
+    # The monitoring-stack VM hosts Grafana
+    _grafana_host: >-
+      {%- set ns = namespace(host='') -%}
+      {%- for r, rdef in vm_definitions.items() -%}
+        {%- if rdef.stacks is defined and 'monitoring' in rdef.stacks and not ns.host -%}
+          {%- set ns.host = rdef.vm_ip -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {{ ns.host }}
+    _grafana_dashboard: >-
+      {{ lookup('file', 'grafana/grafana.json') | from_json
+         | grafana_dashboard(grafana_backup_days_warn, grafana_backup_days_crit) }}
     maintenance_name: "Grafana"
     maintenance_type: "Local"
     maintenance_subtype: "Deploy"
+
+  # Reloading provisioning needs a Grafana server admin; a service account can't have that role.
+  module_defaults:
+    ansible.builtin.uri:
+      url_username: admin
+      url_password: "{{ vault_docker_grafana_admin_password }}"
+      force_basic_auth: true
 
   pre_tasks:
     - name: Run standard pre-flight assertions
@@ -41,84 +70,142 @@
         _deploy_detail: ""
 
     - block:
-        # ═══════════════════════════════════════════════════════════════════
-        # DATASOURCE — create Ansible-Logging MySQL datasource if missing
-        # ═══════════════════════════════════════════════════════════════════
-        - name: Check if Ansible-Logging datasource exists
-          ansible.builtin.uri:
-            url: "{{ vault_grafana_url }}/api/datasources/name/Ansible-Logging"
-            method: GET
-            headers:
-              Authorization: "Bearer {{ vault_grafana_service_account_token }}"
-              Accept: "application/json"
-            status_code: [200, 404]
-          register: _ds_check
-          when: not ansible_check_mode
-          no_log: "{{ _no_log }}"
+        # Compared as a hash, so the password is neither printed nor passed on a command line. An empty variable would
+        # leave the reloaded datasource without a password and every panel failing.
+        - name: Read the hash of the datasource password in the grafana container
+          ansible.builtin.command:
+            argv:
+              - docker
+              - exec
+              - "{{ grafana_container }}"
+              - sh
+              - -c
+              - 'printf %s "${{ grafana_datasource_password_env }}" | sha256sum'
+          register: _grafana_env_hash
+          changed_when: false
+          check_mode: false
+          delegate_to: "{{ _grafana_host }}"
+          become: true
+          vars:
+            ansible_user: "{{ vm_user }}"
 
-        - name: Create Ansible-Logging datasource
-          ansible.builtin.uri:
-            url: "{{ vault_grafana_url }}/api/datasources"
-            method: POST
-            headers:
-              Authorization: "Bearer {{ vault_grafana_service_account_token }}"
-              Content-Type: "application/json"
-            body_format: json
-            body:
-              name: "Ansible-Logging"
-              type: "mysql"
-              access: "proxy"
-              url: "{{ vault_logging_db_host }}:{{ vault_logging_db_port }}"
-              database: "{{ vault_logging_db_name }}"
-              user: "{{ vault_logging_db_user }}"
-              secureJsonData:
-                password: "{{ vault_logging_db_password }}"
-              isDefault: false
-            status_code: 200
-          when:
-            - not ansible_check_mode
-            - _ds_check.status == 404
-          no_log: "{{ _no_log }}"
+        - name: Fail when the container lacks the current password (deploy the monitoring stack first)
+          ansible.builtin.assert:
+            that: _grafana_env_hash.stdout.split() | first == vault_logging_db_password | string | hash('sha256')
+            fail_msg: >-
+              {{ grafana_datasource_password_env }} in the {{ grafana_container }} container is missing or old: deploy
+              the monitoring stack, then run this again. Nothing was changed.
+            quiet: true
 
-        - name: Record datasource status
+        # ── Files ──────────────────────────────────────────────────────────
+        - name: Create the provisioning directories
+          ansible.builtin.file:
+            path: "{{ grafana_provisioning_dir }}/{{ item }}"
+            state: directory
+            mode: "0755"
+          loop: [datasources, dashboards]
+          delegate_to: "{{ _grafana_host }}"
+          become: true
+          vars:
+            ansible_user: "{{ vm_user }}"
+
+        - name: Render the datasource and the dashboard provider
+          ansible.builtin.template:
+            src: "templates/grafana/{{ item }}.yaml.j2"
+            dest: "{{ grafana_provisioning_dir }}/{{ item }}/homelab-ops.yaml"
+            mode: "0644"
+          loop: [datasources, dashboards]
+          register: _grafana_files
+          delegate_to: "{{ _grafana_host }}"
+          become: true
+          vars:
+            ansible_user: "{{ vm_user }}"
+
+        - name: Write the dashboard
+          ansible.builtin.copy:
+            content: "{{ _grafana_dashboard | to_nice_json(indent=2) }}\n"
+            dest: "{{ grafana_provisioning_dir }}/dashboards/{{ _grafana_dashboard.uid }}.json"
+            mode: "0644"
+          register: _grafana_dashboard_file
+          delegate_to: "{{ _grafana_host }}"
+          become: true
+          vars:
+            ansible_user: "{{ vm_user }}"
+
+        - name: Record what changed
           ansible.builtin.set_fact:
             _deploy_detail: >-
-              Datasource: {{ 'created' if (_ds_check.status | default(0)) == 404
-              else ('exists' if not ansible_check_mode else 'check mode') }}
+              Files: {{ ((_grafana_files.results | selectattr('changed') | map(attribute='item') | list)
+                         + (['dashboard JSON'] if _grafana_dashboard_file is changed else []))
+                        | join(', ') | default('no', true) }} changed
 
-        # ═══════════════════════════════════════════════════════════════════
-        # DASHBOARD — import grafana/grafana.json
-        # No threshold sync: the alert thresholds live in the v_attention view (maintain_health renders it from
-        # vars/configs/health.yaml), which the Needs Attention row reads.
-        # ═══════════════════════════════════════════════════════════════════
-        - name: Read dashboard JSON
-          ansible.builtin.set_fact:
-            _dashboard_json: "{{ lookup('file', 'grafana/grafana.json') | from_json }}"
-
-        - name: Set dashboard id to null for import
-          ansible.builtin.set_fact:
-            _dashboard_import: "{{ _dashboard_json | combine({'id': none}) }}"
-
-        - name: Import dashboard via API
-          ansible.builtin.uri:
-            url: "{{ vault_grafana_url }}/api/dashboards/db"
-            method: POST
-            headers:
-              Authorization: "Bearer {{ vault_grafana_service_account_token }}"
-              Content-Type: "application/json"
-            body_format: json
-            body:
-              dashboard: "{{ _dashboard_import }}"
-              overwrite: true
-              folderId: 0
-              message: "Deployed via Ansible"
-            status_code: 200
+        - name: Reload and check
           when: not ansible_check_mode
-          no_log: "{{ _no_log }}"
+          block:
+            # Always, not only on a change: a run after a failed reload must still load the files.
+            - name: Reload the provisioning files
+              ansible.builtin.uri:
+                url: "{{ vault_grafana_url }}/api/admin/provisioning/{{ item }}/reload"
+                method: POST
+              loop: [datasources, dashboards]
+              changed_when: false
 
-        - name: Record deploy detail
-          ansible.builtin.set_fact:
-            _deploy_detail: "{{ _deploy_detail }} | Dashboard: imported"
+            - name: Read the datasources
+              ansible.builtin.uri:
+                url: "{{ vault_grafana_url }}/api/datasources"
+              register: _grafana_ds
+
+            - name: Check that the provisioned datasource is the only one
+              ansible.builtin.assert:
+                that:
+                  - _grafana_ds.json | map(attribute='uid') | list == [grafana_datasource.uid]
+                  - _grafana_ds.json[0].readOnly
+                fail_msg: >-
+                  want only {{ grafana_datasource.name }}, provisioned; Grafana has
+                  {{ _grafana_ds.json | map(attribute='name') | join(', ') | default('none', true) }}
+                quiet: true
+
+            - name: Check that the datasource connects
+              ansible.builtin.uri:
+                url: "{{ vault_grafana_url }}/api/datasources/uid/{{ grafana_datasource.uid }}/health"
+
+            - name: Check that the dashboard is provisioned and equal to the file
+              ansible.builtin.uri:
+                url: "{{ vault_grafana_url }}/api/dashboards/uid/{{ _grafana_dashboard.uid }}"
+              register: _grafana_live
+              until: _grafana_live.json | default({}) | grafana_provision_drift(_grafana_dashboard) | length == 0
+              retries: 5
+              delay: 3
+
+            # A failing query makes Grafana answer 400 or 500 for the whole request, with each error in its result.
+            - name: Run every panel query through Grafana
+              ansible.builtin.uri:
+                url: "{{ vault_grafana_url }}/api/ds/query"
+                method: POST
+                body_format: json
+                body: "{{ _grafana_dashboard | grafana_query_body(grafana_datasource.uid) }}"
+                status_code: [200, 207, 400, 500]
+                timeout: 60
+              register: _grafana_query
+              changed_when: false
+
+            - name: Check the panel queries
+              ansible.builtin.assert:
+                that: _query_errors | length == 0
+                fail_msg: "Panel queries failing: {{ _query_errors | join(' | ') | truncate(800) }}"
+                quiet: true
+              vars:
+                _query_errors: "{{ _grafana_query.json | default({}) | grafana_query_errors(_grafana_dashboard) }}"
+
+            - name: Record the checks
+              ansible.builtin.set_fact:
+                _deploy_detail: >-
+                  {{ _deploy_detail }} | Datasource and dashboard provisioned,
+                  {{ _grafana_query.json.results | length }} panel queries ok
+
+        - name: Report
+          ansible.builtin.debug:
+            msg: "{{ _deploy_detail }}{{ ' (check mode)' if ansible_check_mode else '' }}"
 
       rescue:
         - name: Set failure flag
