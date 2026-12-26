@@ -97,7 +97,7 @@ def run(tmp_path, *, mode='netclient', monitor='Liberty@liberty', applied=False,
     grp = subprocess.run(['id', '-gn'], capture_output=True, text=True).stdout.strip()
     extra = dict(CONFIG)
     extra.update({
-        'nut_root': str(root), 'nut_conf_owner': me, 'nut_conf_group': grp, 'nut_server_port': server.port,
+        'nut_root': str(root), 'nut_become': False, 'nut_conf_owner': me, 'nut_conf_group': grp, 'nut_server_port': server.port,
         'nut_monitor_password': 'test-secret', 'nut_verify_retries': 1, 'nut_verify_delay': 0,
         'pve_definitions': {'homeone': {'node_ip': '127.0.0.1', 'ups': {'mode': mode, 'monitor': monitor}}},
         'host_ips': host_ips if host_ips is not None else {'liberty': '127.0.0.1'},
@@ -134,6 +134,15 @@ def body(path):
 
 
 pytestmark = pytest.mark.skipif(not HAVE_ANSIBLE, reason='ansible-playbook not installed')
+
+
+def test_the_writes_run_as_root_outside_tests():
+    """The first live apply (task 31769) failed with "/etc/nut not writable": the block had no become. The tests run
+    without it (scratch root), so the default and the block's use of it are checked here."""
+    assert CONFIG['nut_become'] is True
+    tasks = yaml.safe_load((ROOT / 'tasks' / 'host' / 'nut_client.yaml').read_text())
+    block = next(t for t in tasks if t.get('name') == 'NUT — netclient')
+    assert block['become'] == '{{ nut_become }}'
 
 
 def test_config_lists_every_directive_once():
