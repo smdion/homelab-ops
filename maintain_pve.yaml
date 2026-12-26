@@ -15,6 +15,8 @@
 # vars/configs/proxmox_notifications.yaml): report-only unless pve_notify_apply / pbs_notify_apply.
 # Play 6 reports the PVE cluster against vars/definitions/pve_cluster.yaml and the pve_node blocks of hosts.yaml
 # (tasks/pve/pve_cluster_report.yaml): report only.
+# Play 7 reconciles the PBS datastores and prune / verify / sync jobs with vars/definitions/pbs_definitions.yaml
+# (tasks/pve/pbs_definitions.yaml): report-only unless pbs_apply; access is always report only.
 # The weekly checks that were Plays 3, 4, 6 and 7 (stale snapshots, PBS task errors, unused disks, right-sizing) are
 # maintain_health CHECK 42-45 since remediation #32; they write the same maintenance rows.
 #
@@ -22,6 +24,7 @@
 #   ansible-playbook maintain_pve.yaml
 #   ansible-playbook maintain_pve.yaml -e pve_notify_apply=true -e pbs_notify_apply=true
 #   ansible-playbook maintain_pve.yaml -e pve_notify_apply=true -e pbs_notify_apply=true -e proxmox_notify_rotate_secret=true
+#   ansible-playbook maintain_pve.yaml -e pbs_apply=true
 #
 # Required vault vars: vault_pve_vip, vault_pve_vrrp_password, vault_pve_vrrp_priorities,
 #                       vault_ansible_user_ssh_pubkey
@@ -532,3 +535,58 @@
         log_type: "{{ maintenance_type }}"
         log_subtype: "{{ maintenance_subtype }}"
         log_status: "{{ 'success' if _pc_report.in_sync else 'warning' }}"
+
+# ═══════════════════════════════════════════════════════════════════
+# Play 7 — PBS definitions (plan Phase 3 PR 17, owner decision D7)
+# vars/definitions/pbs_definitions.yaml against the live PBS (tasks/pve/pbs_definitions.yaml): datastores, prune /
+# verify / sync jobs, access by name. Report-only unless -e pbs_apply=true, which creates or updates the jobs and the
+# datastore's gc-schedule / comment; datastore creation, job deletion and access stay report only. Drift = a
+# "PBS / Definitions" maintenance warning + a Discord warning, cleared by the next in-sync run.
+# ═══════════════════════════════════════════════════════════════════
+- name: Reconcile PBS definitions
+  hosts: pbs
+  become: true
+  gather_facts: false
+  vars:
+    maintenance_name: "PBS"
+    maintenance_type: "Appliances"
+    maintenance_subtype: "Definitions"
+
+  pre_tasks:
+    - name: Assert MariaDB logging database is reachable
+      ansible.builtin.include_tasks: tasks/common/assert_db_connectivity.yaml
+
+  tasks:
+    - name: Resolve Semaphore task URL for notifications
+      ansible.builtin.include_tasks: tasks/common/resolve_semaphore_task.yaml
+
+    - name: Reconcile the PBS datastores and jobs
+      ansible.builtin.include_tasks: tasks/pve/pbs_definitions.yaml
+
+    - name: Send alert for PBS definition drift
+      ansible.builtin.include_tasks: tasks/common/notify.yaml
+      when: not _pbd_plan.in_sync
+      vars:
+        discord_name: "{{ maintenance_name }}"
+        discord_operation: "Definitions"
+        discord_status: "warning"
+        discord_detail: >-
+          {{ _pbd_plan.findings | length }} difference(s) from pbs_definitions.yaml{{
+             ' (report only: apply with -e pbs_apply=true)' if _pbd_plan.actions and not pbs_apply | default(false) | bool
+             else '' }}
+        discord_color: "{{ discord_color_warning }}"
+        discord_url: "{{ semaphore_ext_url }}"
+        discord_author: "{{ inventory_hostname }}"
+        discord_fields:
+          - name: "Findings"
+            value: "{{ _pbd_plan.findings | join('\n') | truncate(1000) }}"
+
+    - name: Log PBS definitions check to MariaDB
+      ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
+      vars:
+        log_table: maintenance
+        log_application: "{{ maintenance_name }}"
+        log_hostname: "{{ inventory_hostname }}"
+        log_type: "{{ maintenance_type }}"
+        log_subtype: "{{ maintenance_subtype }}"
+        log_status: "{{ 'success' if _pbd_plan.in_sync else 'warning' }}"
