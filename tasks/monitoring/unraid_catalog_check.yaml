@@ -1,0 +1,34 @@
+---
+# Compare the containers on each unRAID host with vars/definitions/unraid_container_definitions.yaml (plan PR 20b).
+# REPORT ONLY: unRAID owns these containers; nothing here changes one.
+#
+# Reads (play scope): unraid_container_definitions, unraid_stack_definitions (vars_files), unraid_host_stacks,
+#   host_definitions, vm_user.
+# Sets:
+#   _unraid_catalog   {drift: ['<host> <container>: <what differs>', ...]}
+# Fails when a host cannot be read (drift is not a failure: the caller judges _unraid_catalog.drift).
+# files/unraid_containers.py runs on the host and prints setting names only, never values.
+
+- name: Read the containers on each unRAID host
+  ansible.builtin.script:
+    cmd: files/unraid_containers.py
+    executable: python3
+  loop: "{{ unraid_host_stacks | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  register: _unraid_catalog_live
+  delegate_to: "{{ host_definitions[item.key].vm_hostname }}"
+  become: true
+  vars:
+    ansible_user: "{{ vm_user }}"
+  changed_when: false
+  check_mode: false   # a read, so the report also works under --check
+
+- name: Compare them with the catalog
+  ansible.builtin.set_fact:
+    _unraid_catalog:
+      drift: "{{ _unraid_catalog_live.results | unraid_catalog_report(unraid_container_definitions, unraid_stack_definitions) }}"
+
+- name: Show the unRAID catalog report
+  ansible.builtin.debug:
+    msg: "{{ _unraid_catalog.drift if _unraid_catalog.drift | length > 0 else 'unRAID catalog: every container matches' }}"
