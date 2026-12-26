@@ -1,0 +1,117 @@
+---
+# Category: Deploy
+# Schedule: none
+# Edge proxy on the VPS: Nginx Proxy Manager's custom nginx files from templates (plan Phase 3 PR 19, part a).
+# Renders templates/edge_proxy/{root_top,http_top,server_proxy}.conf.j2 into /opt/npm/nginx/custom (the container's
+# /data/nginx/custom), settings in vars/configs/edge_proxy.yaml.
+#
+# Report-only by default: the files are compared in check mode and their diff is shown. With -e edge_apply=true the
+# changed files are written (each previous file saved first), `nginx -t` runs in the npm container, and only when it
+# passes is nginx reloaded; a failing test restores the saved files and fails the run. The proxy hosts in NPM's own
+# database are not touched (part b reports them).
+#
+# Usage:
+#   ansible-playbook deploy_edge_proxy.yaml                     # report: what would change
+#   ansible-playbook deploy_edge_proxy.yaml -e edge_apply=true  # write, test, reload
+
+- name: Edge proxy — NPM custom nginx files
+  hosts: vps
+  become: true
+  gather_facts: false
+  vars_files:
+    - vars/configs/docker_stacks.yaml
+    - vars/configs/edge_proxy.yaml
+  vars:
+    edge_apply: false
+    maintenance_name: "NPM"
+    maintenance_type: "Servers"
+    maintenance_subtype: "Edge Proxy"
+    maintenance_url: ""
+    maintenance_description: "NPM custom nginx files on the VPS"
+
+  pre_tasks:
+    - name: Run standard pre-flight assertions
+      ansible.builtin.include_tasks: tasks/common/pre_task_assertions.yaml
+      vars:
+        pre_playbook: "deploy_edge_proxy.yaml"
+
+  tasks:
+    - name: Initialize maintenance state
+      ansible.builtin.set_fact:
+        maintenance_failed: false
+        _edge_apply: "{{ edge_apply | bool }}"
+
+    - name: Render, test and (with edge_apply) write
+      block:
+        - name: Render the custom files ({{ 'apply' if _edge_apply else 'report only' }})
+          ansible.builtin.template:
+            src: "templates/edge_proxy/{{ item }}.j2"
+            dest: "{{ edge_proxy_custom_dir }}/{{ item }}"
+            owner: ansible
+            group: ansible
+            mode: "0644"
+            backup: true
+          loop: "{{ edge_proxy_files }}"
+          register: _edge_files
+          check_mode: "{{ not _edge_apply }}"
+          diff: true
+
+        - name: List the files that differ (or would)
+          ansible.builtin.set_fact:
+            _edge_changed: "{{ _edge_files.results | selectattr('changed') | map(attribute='item') | list }}"
+            _edge_backups: >-
+              {{ _edge_files.results | selectattr('changed') | selectattr('backup_file', 'defined')
+                 | map(attribute='backup_file') | list }}
+
+        - name: Test the nginx config in the container
+          ansible.builtin.command: docker exec {{ edge_proxy_container }} nginx -t
+          register: _edge_test
+          changed_when: false
+          failed_when: false
+          check_mode: false
+
+        - name: Restore the saved files when the new config fails nginx -t
+          ansible.builtin.copy:
+            src: "{{ item.backup_file }}"
+            dest: "{{ item.dest }}"
+            remote_src: true
+            mode: "0644"
+          loop: "{{ _edge_files.results | selectattr('changed') | selectattr('backup_file', 'defined') | list }}"
+          loop_control:
+            label: "{{ item.dest }}"
+          when:
+            - _edge_apply
+            - _edge_test.rc != 0
+
+        - name: Fail when nginx -t fails
+          ansible.builtin.fail:
+            msg: >-
+              nginx -t failed in {{ edge_proxy_container }}{{ ' (the previous files were restored)' if _edge_apply
+              and _edge_changed else '' }}: {{ _edge_test.stderr | default('') | truncate(600) }}
+          when: _edge_test.rc != 0
+
+        - name: Reload nginx after a change
+          ansible.builtin.command: docker exec {{ edge_proxy_container }} nginx -s reload
+          changed_when: true
+          when:
+            - _edge_apply
+            - _edge_changed | length > 0
+
+        - name: Report
+          ansible.builtin.debug:
+            msg: >-
+              NPM custom files ({{ 'APPLY' if _edge_apply else 'report only' }}):
+              {{ 'all in sync' if not _edge_changed else (('written and reloaded: ' if _edge_apply
+              else 'an apply would change: ') ~ (_edge_changed | join(', '))) }}; nginx -t ok
+
+      rescue:
+        - name: Set maintenance failed
+          ansible.builtin.set_fact:
+            maintenance_failed: true
+
+      always:
+        - name: Finish (alert on failure, log, fail on failure)
+          ansible.builtin.include_tasks: tasks/common/maintenance_finish.yaml
+          vars:
+            finish_log: "{{ _edge_apply }}"
+            finish_what: "NPM custom files"
