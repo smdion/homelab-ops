@@ -51,6 +51,13 @@ def test_ids_and_order_do_not_matter():
     assert unifi_config_report(desired(), state)['in_sync']
 
 
+def test_policy_hit_counters_are_not_drift():
+    """Task 31775: after a controller restart the policies carry hits / last_hit, which move with traffic."""
+    state = live()
+    state['firewall_policies'][0].update(hits=1234, last_hit=1798250000)
+    assert unifi_config_report(desired(), state)['in_sync']
+
+
 def test_pia_port_group_rewrite_is_not_drift():
     state = live()
     state['firewall_groups']['data'][1]['group_members'] = ['60000']
