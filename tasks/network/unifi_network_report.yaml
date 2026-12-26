@@ -1,0 +1,30 @@
+---
+# UniFi networks report (plan Phase 3 PR 18, owner decision D7: UniFi is report only): network_definitions.networks
+# against the controller's networkconf, read with the Network API key. Never writes. Included by maintain_unifi.yaml
+# Play 2 (localhost). Comparison rules: filter_plugins/unifi_network.py.
+#
+# Reads:  network_definitions.networks, health_unifi_network_url (the controller), vault_unifi_network_api_key
+# Sets:   _un_report {in_sync, findings, counts}
+
+- name: Read the UniFi networks
+  ansible.builtin.uri:
+    url: "{{ health_unifi_network_url }}/proxy/network/api/s/default/rest/networkconf"
+    method: GET
+    headers:
+      x-api-key: "{{ vault_unifi_network_api_key }}"
+    validate_certs: false
+    return_content: true
+  register: _un_networkconf
+  check_mode: false
+  # The response holds the WireGuard clients' private keys: never shown or logged.
+  no_log: true
+
+- name: Compare the UniFi networks with network_definitions
+  ansible.builtin.set_fact:
+    _un_report: "{{ network_definitions.networks | unifi_network_report(_un_networkconf.json) }}"
+
+- name: Show the UniFi networks report
+  ansible.builtin.debug:
+    msg: >-
+      {{ ['UniFi networks: in sync (' ~ _un_report.counts.live ~ ' networks)'] if _un_report.in_sync
+         else _un_report.findings }}
