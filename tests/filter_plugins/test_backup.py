@@ -126,8 +126,11 @@ def _repo_config_deps(cfg):
     from conftest import ROOT, as_data, render
 
     config = yaml.safe_load((ROOT / 'vars/configs/{}.yaml'.format(cfg)).read_text())
+    import unraid_catalog as uc
     model = yaml.safe_load((ROOT / 'vars/definitions/hosts.yaml').read_text())['host_model']
-    views = dv.definitions_views(dv.resolve_profiles(model), 'l', 'e')
+    unraid = yaml.safe_load((ROOT / 'vars/definitions/unraid_container_definitions.yaml').read_text())[
+        'unraid_container_definitions']
+    views = dv.definitions_views(uc.with_unraid_containers(dv.resolve_profiles(model), unraid), 'l', 'e')
     variables = {
         'app_definitions': yaml.safe_load((ROOT / 'vars/definitions/app_definitions.yaml').read_text())[
             'app_definitions'],
