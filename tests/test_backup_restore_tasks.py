@@ -162,8 +162,8 @@ LAYOUTS = {
     'monolithic proxmox': (['etc/pve/storage.cfg'], '/', 'etc/pve/storage.cfg'),
     'monolithic pikvm': (['etc/kvmd/override.yaml', 'opt/cmd/run.sh'], '/', 'etc/kvmd/override.yaml'),
     'monolithic unifi_network': (['data/unifi/backup.unf'], '/', 'data/unifi/backup.unf'),
-    'per-stack, detected (opt)': (['opt/stacks/auth/docker-compose.yaml'], None, 'opt/stacks/auth/docker-compose.yaml'),
-    'per-stack, detected (mnt label path)': (['mnt/appdata/auth/x.db', 'opt/stacks/auth/c.yaml'], None,
+    'per-stack, detected (opt)': (['opt/crowdsec/config.yaml'], None, 'opt/crowdsec/config.yaml'),
+    'per-stack, detected (mnt label path)': (['mnt/appdata/auth/x.db', 'opt/crowdsec/c.yaml'], None,
                                              'mnt/appdata/auth/x.db'),
     'monolithic, detected (no root passed)': (['mnt/user/appdata/sonarr/config.xml'], None,
                                               'mnt/user/appdata/sonarr/config.xml'),
@@ -197,6 +197,26 @@ def test_restore_appdata_extract_root(env, tmp_path, case):
     assert expected in landed, (landed, out)
     assert not any(p.startswith('opt/mnt') or p.startswith('opt/boot') or p.startswith('opt/etc')
                    or p.startswith('opt/data') or p.startswith('opt/opt') for p in landed), landed
+
+
+@pytest.mark.parametrize('asked', [False, True])
+def test_restore_keeps_the_live_compose_dir_unless_asked(env, tmp_path, asked):
+    """The archive holds docker-compose.yaml and .env, but the deploy renders both: an old .env can hold old passwords."""
+    archive = make_tar(tmp_path / 'backup.tar.gz', ['opt/crowdsec/x.yaml', 'opt/crowdsec/opt/stacks/keep.txt',
+                                                    'opt/stacks/auth/.env'])
+    live = env.root / 'opt' / 'stacks' / 'auth' / '.env'
+    live.parent.mkdir(parents=True)
+    live.write_text('live')
+    staging = tmp_path / 'staging'
+    staging.mkdir()
+    rc, out = env.run([include('tasks/restore/restore_appdata.yaml', _restore_archive_path=str(archive),
+                               backup_tmp_dir=str(staging), _restore_app_name='auth')],
+                      vars_files=['vars/definitions/app_definitions.yaml'],
+                      extra={'restore_compose_dir': 'yes'} if asked else None)
+    assert rc == 0, out
+    assert (env.root / 'opt' / 'crowdsec' / 'x.yaml').exists()
+    assert (env.root / 'opt' / 'crowdsec' / 'opt' / 'stacks' / 'keep.txt').exists(), 'only the top-level one is left out'
+    assert (live.read_text() == 'live') is not asked
 
 
 def test_restore_appdata_override_root(env, tmp_path):
@@ -445,7 +465,7 @@ def _rollback_stack(env, tmp_path, ages_days, snapshot_age_days):
     (base / 'auth').mkdir(parents=True)
     now = time.time()
     for i, age in enumerate(ages_days):
-        path = make_tar(base / 'auth' / ('backup_auth_appdata_%d.tar.gz' % i), ['opt/stacks/auth/v%d' % i])
+        path = make_tar(base / 'auth' / ('backup_auth_appdata_%d.tar.gz' % i), ['opt/auth/v%d' % i])
         os.utime(path, (now - age * 86400, now - age * 86400))
     staging = tmp_path / 'staging'
     staging.mkdir()
@@ -463,7 +483,7 @@ def test_rollback_stack_picks_newest_backup_before_snapshot(env, tmp_path):
     rc, out = _rollback_stack(env, tmp_path, [5, 2, 1 / 24], 1)
     assert rc == 0, out
     restored = sorted(str(p.relative_to(env.root)) for p in env.root.rglob('*') if p.is_file())
-    assert restored == ['opt/stacks/auth/v1'], restored     # the 2-day-old one, not the newer post-update one
+    assert restored == ['opt/auth/v1'], restored    # the 2-day-old one, not the newer post-update one
     assert 'backup_auth_appdata_1.tar.gz (2.0 days old, 1.0 days before the update)' in out, out
 
 
@@ -650,12 +670,13 @@ def _verify_family_layout(tmp_path, family):
     now = time.time()
     if family == 'per-stack':
         path = lambda n, d: tmp_path / n / ('backup_%s_%s.tar.gz' % (n, d))      # noqa: E731
-        play_vars = {'_target_stacks': ['a', 'b', 'c']}
+        play_vars = {'_target_stacks': ['a', 'b', 'c'], 'stacks_base_path': '/opt/stacks'}
     else:
         path = lambda n, d: tmp_path / 'localhost' / ('backup_amp_%s_%s.tar.gz' % (n, d))      # noqa: E731
         play_vars = {'_amp_verify_instances': ['a', 'b', 'c']}
-    for name, date, files, age in (('a', '2026-12-01', ['x/1'], 5), ('a', '2026-12-05', ['x/1', 'x/2', 'x/3'], 1),
-                                   ('b', '2026-12-05', ['y/1', 'y/2'], 1)):
+    for name, date, files, age in (('a', '2026-12-01', ['x/1'], 5),
+                                   ('a', '2026-12-05', ['x/1', 'x/2', 'opt/stacks/a/docker-compose.yaml'], 1),
+                                   ('b', '2026-12-05', ['y/1', 'opt/stacks/b/docker-compose.yaml'], 1)):
         p = path(name, date)
         p.parent.mkdir(parents=True, exist_ok=True)
         make_tar(p, files)
@@ -676,9 +697,11 @@ def test_verify_family_newest_archive_per_name(env, tmp_path, family, include):
     assert rc == 0, out
     prefix = 'backup_' if family == 'per-stack' else 'backup_amp_'
     files = [prefix + 'a_2026-12-05.tar.gz', prefix + 'b_2026-12-05.tar.gz']     # the newest of a; c has none
-    result = _json_msg(out, 'RESULT=')
-    assert [(r['db_name'], r['source_file'], r['table_count']) for r in result] == [
-        ('a', files[0], '3'), ('b', files[1], '2')]
+    result = [(r['db_name'], r['source_file'], r['table_count'], r['status'], r['problem'])
+              for r in _json_msg(out, 'RESULT=')]
+    # c: every defined stack needs a backup; an AMP instance made since the last backup is skipped
+    missing = [('c', 'none', '0', 'failed', 'no backup found')] if family == 'per-stack' else []
+    assert result == [('a', files[0], '3', 'success', ''), ('b', files[1], '2', 'success', '')] + missing
     assert _json_msg(out, 'PATHS=') == files, 'the age check sees exactly the verified archives'
     assert sorted(os.listdir(tmp_path / 'tmp')) == [], 'staging dirs are removed'
 
@@ -695,8 +718,21 @@ def test_verify_family_zero_file_archive_fails(env, tmp_path, family, include):
                       play_vars=dict(play_vars, backup_base_dir=str(tmp_path), combined_results=[]),
                       env={'TAR_PASSTHROUGH': '1'})
     assert rc == 0, out
-    assert {r['db_name']: (r['status'], r['table_count']) for r in _json_msg(out, 'RESULT=')} == {
-        'a': ('success', '3'), 'b': ('failed', '0')}
+    result = {r['db_name']: (r['status'], r['table_count'], r['problem']) for r in _json_msg(out, 'RESULT=')}
+    assert result['a'] == ('success', '3', '') and result['b'] == ('failed', '0', 'the archive is empty'), result
+
+
+def test_verify_stack_archive_without_its_compose_file_fails(env, tmp_path):
+    """Every stack archive missed its compose dir until 2026-12-27, and every verify passed them."""
+    play_vars = _verify_family_layout(tmp_path, 'per-stack')
+    make_tar(tmp_path / 'b' / 'backup_b_2026-12-05.tar.gz', ['opt/b/data', 'opt/stacks/a/docker-compose.yaml'])
+    rc, out = env.run([_verify_family_include('Verify per-stack config archives'),
+                       debug('RESULT={{ combined_results | to_json }}')],
+                      play_vars=dict(play_vars, backup_base_dir=str(tmp_path), combined_results=[]),
+                      env={'TAR_PASSTHROUGH': '1'})
+    assert rc == 0, out
+    result = {r['db_name']: (r['status'], r['problem']) for r in _json_msg(out, 'RESULT=')}
+    assert result['a'] == ('success', '') and result['b'] == ('failed', 'no compose file in the archive'), result
 
 
 @pytest.mark.parametrize('family,include,msg', [

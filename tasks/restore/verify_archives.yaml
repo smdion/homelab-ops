@@ -7,16 +7,19 @@
 # Runs on the controller (delegate_to localhost). Check mode runs the lookup, the assert and the gzip test only.
 #
 # Required vars (pass with vars: on include_tasks):
-#   _verify_names         - the names to look for (stacks / AMP instances); a name without an archive is skipped
+#   _verify_names         - the names to look for (stacks / AMP instances); a name without an archive is skipped,
+#                           or fails with _verify_all_required
 #   _verify_archive_glob  - the archive glob of one name, templated per name: reference `item`, e.g.
 #                           "{{ backup_base_dir }}/{{ item }}/backup_{{ item }}_*.tar.gz"
 #   _verify_label         - the family in the "none found" failure message ("per-stack", "AMP instance")
+# Optional:
+#   _verify_all_required  - true: a name without an archive gets a failed row (stacks: every defined one is backed up)
+#   _verify_compose_root  - every archive must hold <this>/<name>/docker-compose.yaml (stacks: opt/stacks). The compose
+#                           dir was missing from every stack archive until 2026-12-27 and nothing noticed
 #
 # Results (facts):
-#   combined_results      - one row per verified archive appended: db_name, source_file, table_count (files),
-#                           status (failed when zero files were extracted; a plain expression: the quoted nested
-#                           '{{ ... }}' both copies used is not re-templated by ansible-core 2.19+, so the status was
-#                           that literal string and an empty archive passed)
+#   combined_results      - one row per name appended: db_name, source_file, table_count (files), problem ('' = none),
+#                           status (failed when there is a problem)
 #   _verify_archives      - every archive this run verified (ls results: item = name, stdout = path), across
 #                           families; the playbook's age check reads it
 #
@@ -88,6 +91,19 @@
   changed_when: false
   when: not ansible_check_mode
 
+- name: Look for the compose file in each archive — {{ _verify_label }}
+  ansible.builtin.stat:
+    path: >-
+      {{ backup_base_dir }}/tmp/verify_staging_{{ inventory_hostname }}_{{ item.item }}/{{
+         _verify_compose_root }}/{{ item.item }}/docker-compose.yaml
+  loop: "{{ _verify_family }}"
+  register: _verify_compose
+  delegate_to: localhost
+  become: false
+  when:
+    - _verify_compose_root is defined
+    - not ansible_check_mode
+
 - name: Clean up staging directories — {{ _verify_label }}
   ansible.builtin.file:
     path: "{{ backup_base_dir }}/tmp/verify_staging_{{ inventory_hostname }}_{{ item.item }}"
@@ -103,13 +119,29 @@
         combined_results + [{
           'db_name': _verify_family[_idx].item,
           'source_file': _verify_family[_idx].stdout | basename,
-          'table_count': _verify_counts.results[_idx].stdout | default('0') | trim,
-          'status': ('failed'
-                     if (_verify_counts.results[_idx].stdout | default('0') | trim | int) == 0
-                     else 'success')
+          'table_count': _files,
+          'problem': _problem,
+          'status': 'failed' if _problem else 'success'
         }]
       }}
   loop: "{{ range(0, _verify_family | length) | list }}"
   loop_control:
     loop_var: _idx
+  vars:
+    _files: "{{ _verify_counts.results[_idx].stdout | default('0') | trim }}"
+    _problem: >-
+      {{ 'the archive is empty' if _files | int == 0
+         else 'no compose file in the archive'
+              if _verify_compose_root is defined and not _verify_compose.results[_idx].stat.exists
+         else '' }}
   when: not ansible_check_mode
+
+- name: Fail the names without an archive — {{ _verify_label }}
+  ansible.builtin.set_fact:
+    combined_results: >-
+      {{ combined_results + [{'db_name': item, 'source_file': 'none', 'table_count': '0',
+                              'problem': 'no backup found', 'status': 'failed'}] }}
+  loop: "{{ _verify_names | difference(_verify_family | map(attribute='item') | list) }}"
+  when:
+    - _verify_all_required | default(false) | bool
+    - not ansible_check_mode
