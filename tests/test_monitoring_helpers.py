@@ -131,13 +131,17 @@ class FakeHub:
         return 'me'
 
     def list(self, collection):
+        if collection == 'network_monitors':
+            return [{'id': 'm1', 'system': 's1', 'protocol': 'tcp', 'target': '10.0.0.11', 'port': 25, 'enabled': True},
+                    {'id': 'm2', 'system': 's1', 'protocol': 'icmp', 'target': '1.1.1.1', 'port': 0, 'enabled': True},
+                    {'id': 'm3', 'system': 's2', 'protocol': 'http', 'target': 'https://x/', 'enabled': False}]
         return [{'id': 's1', 'name': 'Core', 'host': '10.0.0.10'}, {'id': 's2', 'name': 'Apps', 'host': '10.0.0.11'}]
 
     def call(self, method, path, body=None):
         self.calls.append((method, path, body))
         if self.fail:
             return 500, {}
-        return {'POST': (200, {}), 'GET': (200, {'items': self.windows}), 'DELETE': (204, None)}[method]
+        return {'POST': (200, {}), 'PATCH': (200, {}), 'GET': (200, {'items': self.windows}), 'DELETE': (204, None)}[method]
 
 
 @pytest.fixture
@@ -172,7 +176,20 @@ def test_quiet_close_deletes_only_its_own_windows(quiet, monkeypatch):
         assert part in calls[0][1]
 
 
+PROBES = json.dumps([{'address': '10.0.0.10', 'protocol': 'tcp', 'target': '10.0.0.11', 'port': 25},
+                     {'address': '10.0.0.11', 'protocol': 'http', 'target': 'https://x/', 'port': 0},
+                     {'address': '10.9.9.9', 'protocol': 'icmp', 'target': '1.1.1.1', 'port': 0}])
+
+
+def test_quiet_pauses_and_resumes_only_the_named_monitors(quiet):
+    path = '/api/collections/network_monitors/records/'
+    # m3 is paused already, 10.9.9.9 is no system, m2 was not asked for; no quiet window without --address
+    assert quiet('--action', 'open', '--monitors', PROBES) == (0, [('PATCH', path + 'm1', {'enabled': False})])
+    assert quiet('--action', 'close', '--monitors', PROBES) == (0, [('PATCH', path + 'm3', {'enabled': True})])
+
+
 def test_quiet_hub_error_is_an_error(quiet, monkeypatch):
     monkeypatch.setattr(FakeHub, 'fail', True)
+    assert quiet('--action', 'open', '--monitors', PROBES)[0] == 1
     assert quiet('--action', 'open', '--address', '10.0.0.10')[0] == 1
     assert quiet('--action', 'close', '--address', '10.0.0.10')[0] == 1
