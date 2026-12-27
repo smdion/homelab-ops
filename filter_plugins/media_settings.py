@@ -1,10 +1,12 @@
-"""The live settings of Sonarr, Radarr, Prowlarr and SABnzbd against vars/configs/media_settings.yaml.
+"""The live settings of the media apps against vars/configs/media_settings.yaml.
 
 Used by tasks/monitoring/media_settings_check.yaml; unit-tested in tests/filter_plugins/test_media_settings.py.
 
 Usage (Ansible):
     {{ media_settings | media_settings_requests(media_fingerprints, media_settings_apps, locations) }}
       [{app, section, url, key}, ...]     one GET per section; `locations` = the proxy locations of the media host
+    {{ app | media_settings_sections(media_settings, media_fingerprints) }}       the sections recorded for one app
+    {{ results | media_settings_dumps(media_settings, media_fingerprints) }}      file dumps as if they were API answers
     {{ results | media_settings_report(media_settings, media_fingerprints) }}
       {drift: ['<app> <section>...: <what differs>', ...], record: {'<app> <section>': {count, sha256}}}
 
@@ -31,10 +33,27 @@ def media_settings_requests(settings, prints, apps, locations):
         if where is None:
             raise AnsibleFilterError('media_settings: no proxy location for %s' % app)
         slash = '' if '?' in conf['api'] else '/'
-        for section in list(settings[app]) + list(prints.get(app, {})):
+        for section in media_settings_sections(app, settings, prints):
             out.append({'app': app, 'section': section, 'key': conf.get('key', ''),
                         'url': 'http://%s:%s%s%s%s' % (where['upstream_app'], where['port'], conf['api'], slash, section)})
     return out
+
+
+def media_settings_dumps(results, settings, prints):
+    """The outputs of files/app_settings_dump.py (loop item: the app's name) in the form of the API answers.
+
+    A section the app no longer has is empty, so its recorded values are reported as gone.
+    """
+    out = []
+    for result in results:
+        app, found = result['item'], json.loads(result['stdout'])
+        out += [{'item': {'app': app, 'section': section}, 'json': found.get(section, {})}
+                for section in media_settings_sections(app, settings, prints)]
+    return out
+
+
+def media_settings_sections(app, settings, prints):
+    return list(dict.fromkeys(list(settings.get(app, {})) + list(prints.get(app, {}))))
 
 
 def _fields(item):
@@ -54,7 +73,7 @@ def _live(result):
 
 
 def _by_name(items):
-    return {str(x.get('name') or x.get('path') or x.get('id')): x for x in items}
+    return {str(x.get('name') or x.get('friendly_name') or x.get('path') or x.get('id')): x for x in items}
 
 
 def _compare(want, have, where):
@@ -75,6 +94,7 @@ def _strip(value):
 
 
 def fingerprint(items):
+    items = [items] if isinstance(items, dict) else items
     rows = sorted(json.dumps(_strip(x), sort_keys=True) for x in items)
     return {'count': len(rows), 'sha256': hashlib.sha256('\n'.join(rows).encode()).hexdigest()}
 
@@ -118,4 +138,5 @@ def media_settings_report(results, settings, prints):
 
 class FilterModule:
     def filters(self):
-        return {'media_settings_requests': media_settings_requests, 'media_settings_report': media_settings_report}
+        return {'media_settings_requests': media_settings_requests, 'media_settings_sections': media_settings_sections,
+                'media_settings_dumps': media_settings_dumps, 'media_settings_report': media_settings_report}
