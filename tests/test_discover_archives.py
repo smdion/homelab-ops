@@ -56,20 +56,35 @@ def result(out):
 
 def stacks_base(tmp_path):
     base = tmp_path / 'backup'
-    touch(base / 'auth' / 'backup_auth_appdata_2026-12-01.tar.gz', 21)
-    touch(base / 'auth' / 'backup_auth_appdata_2026-12-08.tar.gz', 14)    # newest auth
-    touch(base / 'media' / 'backup_media_appdata_2026-12-08.tar.gz', 14)
-    touch(base / 'media' / 'backup_media_appdata_2026-12-15.tar.gz', 7)   # newest media
+    core = base / 'core' / 'appdata'
+    touch(core / 'core_appdata_auth_2026-12-01_020000.tar.gz', 21)
+    touch(core / 'core_appdata_auth_2026-12-08_020000.tar.gz', 14)    # newest auth
+    touch(core / 'core_appdata_media_2026-12-08_020000.tar.gz', 14)
+    touch(core / 'core_appdata_media_2026-12-15_020000.tar.gz', 7)   # newest media
     return base
+
+
+def test_only_the_archive_of_the_asked_host(env, tmp_path):
+    # core, apps and dev all run infra: a host never gets another one's archive, unless told to (a moved stack)
+    base = stacks_base(tmp_path)
+    core = touch(base / 'core' / 'appdata' / 'core_appdata_infra_2026-12-15_020000.tar.gz', 7)
+    dev = touch(base / 'dev' / 'appdata' / 'dev_appdata_infra_2026-12-22_020000.tar.gz', 1)
+    rc, out = discover(env, base, discover_stacks=['infra'], discover_host='core.example.lan')
+    assert rc == 0 and result(out)['files'] == [core.name], out
+    rc, out = discover(env, base, discover_stacks=['infra'], discover_host='apps')
+    assert rc != 0 and 'No backup archive for stack infra' in out, out
+    rc, out = discover(env, base, discover_stacks=['infra'], discover_host='apps', restore_source_host='dev')
+    assert rc == 0 and result(out)['files'] == [dev.name], out
 
 
 def test_all_stacks_present_picks_newest(env, tmp_path):
     rc, out = discover(env, stacks_base(tmp_path), discover_stacks=['auth', 'media'])
     assert rc == 0, out
-    assert 'backup_auth_appdata_2026-12-08.tar.gz' in out and 'backup_media_appdata_2026-12-15.tar.gz' in out, out
     r = result(out)
     assert r['summary'] == 'stacks 2/2, DBs 0/0', r
-    assert r['files'] == ['backup_auth_appdata_2026-12-08.tar.gz', 'backup_media_appdata_2026-12-15.tar.gz'], r
+    files = ['core_appdata_auth_2026-12-08_020000.tar.gz', 'core_appdata_media_2026-12-15_020000.tar.gz']
+    assert r['files'] == files, r
+    assert all('stack' in line and f in line for f, line in zip(files, re.findall(r'"stack .*"', out), strict=True)), out
 
 
 def test_missing_stack_fails_clearly(env, tmp_path):
@@ -99,16 +114,16 @@ def test_restore_date_picks_that_day(env, tmp_path):
     rc, out = discover(env, stacks_base(tmp_path), discover_stacks=['auth'], restore_date='2026-12-01')
     assert rc == 0, out
     r = result(out)
-    assert r['files'] == ['backup_auth_appdata_2026-12-01.tar.gz'], r
+    assert r['files'] == ['core_appdata_auth_2026-12-01_020000.tar.gz'], r
     assert r['summary'] == 'stacks 1/1, DBs 0/0 (date 2026-12-01)', r
 
 
 def db_base(tmp_path):
     base = tmp_path / 'backup'
-    dbs = base / 'databases'
-    touch(dbs / 'backup_authentik_2026-12-07.sql.gz', 15)
-    touch(dbs / 'backup_authentik_2026-12-14.sql.gz', 8)   # newest authentik
-    touch(dbs / 'backup_semaphore_2026-12-14.sql', 8)      # plain .sql is accepted by default
+    dbs = base / 'core' / 'database'
+    touch(dbs / 'core_database_postgres.authentik_2026-12-07_020000.sql.gz', 15)
+    touch(dbs / 'core_database_postgres.authentik_2026-12-14_020000.sql.gz', 8)   # newest authentik
+    touch(dbs / 'core_database_mariadb.semaphore_2026-12-14_010000.sql', 8)       # plain .sql is accepted by default
     return base
 
 
@@ -117,7 +132,8 @@ def test_db_dumps_present(env, tmp_path):
     assert rc == 0, out
     r = result(out)
     assert r['summary'] == 'stacks 0/0, DBs 2/2', r
-    assert sorted(r['db_files']) == ['backup_authentik_2026-12-14.sql.gz', 'backup_semaphore_2026-12-14.sql'], r
+    assert sorted(r['db_files']) == ['core_database_mariadb.semaphore_2026-12-14_010000.sql',
+                                     'core_database_postgres.authentik_2026-12-14_020000.sql.gz'], r
 
 
 def test_missing_db_dump_fails_clearly(env, tmp_path):
@@ -156,8 +172,7 @@ def test_db_scope_follows_container_definitions(env, tmp_path):
     # Remediation #1: the scope used to come from `container_name:` lines in stacks/<s>/docker-compose.yaml, which
     # are generation stubs, so no database was ever in scope. Now: container_definitions[<db container>].stack.
     base = tmp_path / 'backup'
-    (base / 'databases').mkdir(parents=True)
-    touch(base / 'databases' / 'backup_databases_appdata_2026-12-14.tar.gz', 1)
+    touch(base / 'core' / 'appdata' / 'core_appdata_databases_2026-12-14_020000.tar.gz', 1)
     tasks_vars = {'discover_stacks': [], 'discover_db_configs': CONFIGS, 'allow_missing': 'x'}
     # databases is restored: postgres + mariadb in scope (postgres-immich is not a catalog container yet)
     rc, out = env.run(
@@ -184,14 +199,14 @@ def test_db_scope_follows_container_definitions(env, tmp_path):
 
 # ── PostgreSQL roles files (tasks/db/db_dump_pg_roles.yaml) ────────────────────────────────────────────────────
 # The dumps carry no roles, so a database owned by its own role (zipline) fails on a fresh server without the
-# roles file: discovery finds pg_roles_<container>_<date>.sql.gz and fails without it, like any other archive.
+# roles file: discovery finds the dbroles backup of the server and fails without it, like any other archive.
 
 def roles_base(tmp_path):
     base = db_base(tmp_path)
-    dbs = base / 'databases'
-    touch(dbs / 'pg_roles_postgres_2026-12-07.sql.gz', 15)
-    touch(dbs / 'pg_roles_postgres_2026-12-14.sql.gz', 8)          # newest
-    touch(dbs / 'pg_roles_postgres-immich_2026-12-14.sql.gz', 8)  # another server: never picked for postgres
+    touch(base / 'core' / 'dbroles' / 'core_dbroles_postgres_2026-12-07_020000.sql.gz', 15)
+    touch(base / 'core' / 'dbroles' / 'core_dbroles_postgres_2026-12-14_020000.sql.gz', 8)          # newest
+    # another server: never picked for postgres
+    touch(base / 'nas' / 'dbroles' / 'nas_dbroles_postgres-immich_2026-12-14_040000.sql.gz', 8)
     return base
 
 
@@ -213,7 +228,7 @@ def test_roles_file_present_picks_newest_of_that_server(env, tmp_path):
                              discover_pg_roles_containers=['postgres'])
     assert rc == 0, out
     r = result(out)
-    assert r['roles'] == ['postgres'] and r['roles_files'] == ['pg_roles_postgres_2026-12-14.sql.gz'], r
+    assert r['roles'] == ['postgres'] and r['roles_files'] == ['core_dbroles_postgres_2026-12-14_020000.sql.gz'], r
     assert r['summary'] == 'stacks 0/0, DBs 1/1, roles 1/1', r
 
 
@@ -221,7 +236,7 @@ def test_roles_list_given_as_text(env, tmp_path):
     # restore_app / test_backup_restore build the list with a multi-line template, which can arrive as text
     rc, out = roles_discover(env, roles_base(tmp_path), discover_pg_roles_containers="['postgres-immich']")
     assert rc == 0, out
-    assert result(out)['roles_files'] == ['pg_roles_postgres-immich_2026-12-14.sql.gz'], out
+    assert result(out)['roles_files'] == ['nas_dbroles_postgres-immich_2026-12-14_040000.sql.gz'], out
 
 
 def test_missing_roles_file_fails_clearly(env, tmp_path):
@@ -251,7 +266,7 @@ def test_no_roles_asked_keeps_the_summary(env, tmp_path):
 def test_db_scope_adds_the_postgres_roles_file(env, tmp_path):
     # The restore test passes discover_db_configs: the in-scope PostgreSQL server needs its roles file, MariaDB none
     base = tmp_path / 'backup'
-    touch(base / 'databases' / 'backup_databases_appdata_2026-12-14.tar.gz', 1)
+    touch(base / 'core' / 'appdata' / 'core_appdata_databases_2026-12-14_020000.tar.gz', 1)
     rc, out = env.run(
         [{'name': 'discover', 'ansible.builtin.include_tasks': 'tasks/restore/discover_archives.yaml',
           'vars': {'discover_stacks': ['databases'], 'discover_db_configs': CONFIGS}}],

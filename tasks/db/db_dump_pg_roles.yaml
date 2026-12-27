@@ -3,7 +3,7 @@
 #
 # Why: per-database pg_dump files carry no roles, so a dump with `OWNER TO <role>` (zipline) fails on a fresh server
 # (found by Test — Restore [Core], 2026-12-22). The restore paths apply this file first
-# (tasks/db/db_restore_pg_roles.yaml); tasks/restore/discover_archives.yaml finds it as pg_roles_<container>.
+# (tasks/db/db_restore_pg_roles.yaml); tasks/restore/discover_archives.yaml finds it (backup kind dbroles).
 #
 # The file holds the roles' password hashes (SCRAM), like the database dumps hold their data: it is written 0600 on
 # the controller, beside the dumps, so the same retention and offsite copy apply. The bootstrap superuser
@@ -41,6 +41,13 @@
   changed_when: false
   check_mode: false
   no_log: true  # the output carries the role password hashes
+
+- name: "Ensure the directory of the roles file — {{ _db_container }}"
+  ansible.builtin.file:  # noqa: risky-file-permissions existing backup share dir on the controller; its permissions are owned by the share
+    path: "{{ _db_dest_file | dirname }}"
+    state: directory
+  delegate_to: localhost
+  become: false
 
 - name: "Write PostgreSQL roles SQL — {{ _db_container }}"
   ansible.builtin.copy:

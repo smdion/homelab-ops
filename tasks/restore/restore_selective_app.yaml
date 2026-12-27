@@ -4,7 +4,7 @@
 # Extracted from restore_hosts.yaml.
 #
 # App config is read from app_definitions.yaml (containers, db_config,
-# db_host, db_stack, db_names).
+# db_host, db_names).
 #
 # Expects (from caller scope):
 #   restore_app            — app name to restore
@@ -29,16 +29,13 @@
       Selective restore requires containers to stop/start.
 
 - block:
-    # Glob by subtype: several configs share /backup/<host>/ (docker_run Appdata and unraid_os Config on unRAID)
+    # The kind is the config's backup_subtype: unRAID has two, docker_run (Appdata) and unraid_os (Config)
     - name: Find backup archive on controller
-      ansible.builtin.shell: >
-        ls -t {{ backup_base_dir }}/{{ inventory_hostname }}/backup_{{ _backup_id | default(inventory_hostname) }}_{{ backup_subtype | lower }}_*{{ restore_date | default('') }}*.tar.gz
-        2>/dev/null | head -1
-      register: _archive_file
-      delegate_to: localhost
-      become: false
-      changed_when: false
-      check_mode: false
+      ansible.builtin.set_fact:
+        _archive_file:
+          stdout: >-
+            {{ backup_base_dir | backup_latest(backup_subtype, config_file, host=inventory_hostname,
+                                               date=restore_date | default(''), exts=['tar.gz']) }}
 
     - name: Assert backup archive exists
       ansible.builtin.assert:
@@ -89,15 +86,12 @@
         - _app_cfg.db_config is defined
 
     - name: Find DB backup files on controller
-      ansible.builtin.shell: >
-        ls -t {{ backup_base_dir }}/{{ _app_cfg.db_stack }}/backup_{{ item }}_{{ restore_date | default('*') }}.{{ _db_vars.backup_ext | default('sql.gz') }}
-        2>/dev/null | head -1
-      loop: "{{ _app_cfg.db_names }}"
-      register: _db_backup_files
-      delegate_to: localhost
-      become: false
-      changed_when: false
-      check_mode: false
+      ansible.builtin.set_fact:
+        _db_backup_files:
+          results: >-
+            {{ backup_base_dir | backup_latest_each(_app_cfg.db_names, 'database', server=_db_vars.db_container_name,
+                                                    date=restore_date | default(''),
+                                                    exts=[_db_vars.backup_ext | default('sql.gz')]) }}
       when:
         - with_databases | default('') == 'yes'
         - _app_cfg.db_names is defined

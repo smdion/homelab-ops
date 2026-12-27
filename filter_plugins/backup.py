@@ -60,9 +60,8 @@ def archive_pick(results, allow_missing=''):
 def backup_retention_group(path):
     """Retention group of a backup file: its directory plus its name with every date/time/version stamp replaced.
 
-    /backup/auth/backup_auth_appdata_2026-12-01.tar.gz -> ('/backup/auth', 'backup_auth_appdata_#.tar.gz')
-    Files of different apps or subtypes in one directory (all DB dumps sit in /backup/databases, docker_run and
-    unraid_os archives share /backup/<host>) stay in separate groups.
+    /backup/core/appdata/core_appdata_auth_2026-12-01_020000.tar.gz -> ('/backup/core/appdata', 'core_appdata_auth_#.tar.gz')
+    Different stacks, databases or instances in one directory stay in separate groups.
     """
     return os.path.dirname(path), _STAMP_RE.sub('#', os.path.basename(path))
 

@@ -43,22 +43,12 @@
         pre_hostname: "{{ controller_fqdn }}"
 
   tasks:
-    - name: Discover instances with backups on controller
-      ansible.builtin.shell: |
-        ls {{ backup_base_dir }}/{{ restore_target }}/backup_amp_*_*.tar.gz 2>/dev/null \
-          | sed 's|.*backup_amp_\(.*\)_[a-z][a-z]*_[0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}\.tar\.gz|\1|; s|.*backup_amp_\(.*\)_[0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}\.tar\.gz|\1|' | sort -u
-      args:
-        executable: /bin/bash
-      register: _amp_controller_instances
-      become: false
-      changed_when: false
-      check_mode: false
-
-    - name: Set instance list to restore
+    - name: Set instance list to restore (default every instance with a backup)
       ansible.builtin.set_fact:
         _restore_instances: >-
           {{ [amp_instance_filter] if amp_instance_filter is defined
-             else (_amp_controller_instances.stdout_lines | default([])) }}
+             else (backup_base_dir | backup_files('game', host=restore_target)
+                   | map(attribute='name') | unique | sort | list) }}
 
     - name: Assert at least one instance to restore
       ansible.builtin.assert:
@@ -66,14 +56,9 @@
         fail_msg: "No AMP backup archives found for {{ restore_target }} on controller"
 
     - name: Find latest archive for each instance
-      ansible.builtin.shell: >
-        ls -t {{ backup_base_dir }}/{{ restore_target }}/backup_amp_{{ item }}_*.tar.gz
-        2>/dev/null | head -1
-      loop: "{{ _restore_instances }}"
-      register: _amp_archive_results
-      become: false
-      changed_when: false
-      check_mode: false
+      ansible.builtin.set_fact:
+        _amp_archive_results:
+          results: "{{ backup_base_dir | backup_latest_each(_restore_instances, 'game', host=restore_target) }}"
 
     - name: Assert archive found for each instance
       ansible.builtin.assert:

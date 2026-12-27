@@ -48,7 +48,7 @@
     - name: Assert sufficient disk space on controller
       ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml
       vars:
-        assert_disk_path: "{{ backup_base_dir }}/{{ backup_stack | default(inventory_hostname) }}"
+        assert_disk_path: "{{ backup_base_dir }}"
         assert_disk_min_gb: "{{ controller_assert_disk_min_gb | default(2) }}"
         assert_disk_delegate_to: localhost
         assert_disk_become: false
@@ -75,6 +75,8 @@
       ansible.builtin.set_fact:
         combined_results: []
         backup_db_failed: false
+        # Grants (MariaDB) or roles (PostgreSQL) of this server
+        _roles_file: "{{ inventory_hostname | backup_name('dbroles', db_container_name, ansible_facts.date_time.epoch) }}"
 
     - block:
         - name: Back up each database
@@ -90,18 +92,19 @@
             _db_container: "{{ db_container_name }}"
             _db_username: "{{ db_username }}"
             _db_password: "{{ db_password | default('') }}"
-            _db_dest_file: "{{ backup_tmp_dir }}/grants_{{ ansible_facts.date_time.date }}.sql.gz"
+            _db_dest_file: "{{ backup_tmp_dir }}/{{ _roles_file }}"
           when:
             - is_mariadb | default(false) | bool
             - not ansible_check_mode
 
-        - name: Fetch MariaDB grants to controller
-          ansible.builtin.fetch:
-            src: "{{ backup_tmp_dir }}/grants_{{ ansible_facts.date_time.date }}.sql.gz"
-            dest: "{{ backup_base_dir }}/{{ backup_stack | default(inventory_hostname) }}/grants_{{ ansible_facts.date_time.date }}.sql.gz"
-            flat: true
-          become: false
-          when: is_mariadb | default(false) | bool
+        - name: Store MariaDB grants on the controller
+          ansible.builtin.include_tasks: tasks/backup/store_backup.yaml
+          vars:
+            _store_src: "{{ backup_tmp_dir }}/{{ _roles_file }}"
+            _store_file: "{{ _roles_file }}"
+          when:
+            - is_mariadb | default(false) | bool
+            - not ansible_check_mode
 
         # The server roles (tasks/db/db_dump_pg_roles.yaml): the database dumps carry none, so a restore of a
         # database owned by its own role (zipline) needs this file first. Written straight to the controller.
@@ -110,9 +113,7 @@
           vars:
             _db_container: "{{ db_container_name }}"
             _db_username: "{{ db_username }}"
-            _db_dest_file: >-
-              {{ backup_base_dir }}/{{ backup_stack | default(inventory_hostname) }}/pg_roles_{{
-                 db_container_name }}_{{ ansible_facts.date_time.date }}.sql.gz
+            _db_dest_file: "{{ backup_base_dir | backup_path(_roles_file) }}"
           when:
             - is_postgres | default(false) | bool
             - not ansible_check_mode

@@ -18,38 +18,27 @@
   vars:
     _rb_cutoff_stack: "{{ _rollback_stack }}"
 
-# Prints three lines: path, mtime (epoch), age in seconds. Nothing when no archive predates the snapshot.
+# Newest first; empty when no archive of this host predates the snapshot
 - name: Find newest per-stack backup archive older than the snapshot for {{ _rollback_stack }}
-  ansible.builtin.shell: |
-    now=$(date +%s)
-    for f in $(ls -t {{ backup_base_dir }}/{{ _rollback_stack }}/backup_{{ _rollback_stack }}_{{ restore_date | default('') }}*.tar.gz 2>/dev/null); do
-      m=$(stat -c %Y "$f")
-      if [ "$m" -lt {{ _rb_snapshot_epoch | int }} ]; then
-        printf '%s\n%s\n%s\n' "$f" "$m" "$((now - m))"
-        exit 0
-      fi
-    done
-  register: _rb_archive_file
-  delegate_to: localhost
-  become: false
-  changed_when: false
-  check_mode: false
+  ansible.builtin.set_fact:
+    _rb_archives: >-
+      {{ backup_base_dir | backup_files('appdata', _rollback_stack, host=inventory_hostname,
+                                        date=restore_date | default(''), before=_rb_snapshot_epoch) }}
 
 - name: Assert archive exists for {{ _rollback_stack }}
   ansible.builtin.assert:
-    that: _rb_archive_file.stdout_lines | length == 3
+    that: _rb_archives | length > 0
     fail_msg: >-
       No backup archive for stack '{{ _rollback_stack }}' older than its rollback snapshot ({{ _rb_snapshot_ts }}).
       Restoring a newer one could bring back data the updated version already migrated.
 
 - name: Record the archive used for {{ _rollback_stack }}
   ansible.builtin.set_fact:
-    _rb_archive_path: "{{ _rb_archive_file.stdout_lines[0] }}"
+    _rb_archive_path: "{{ _rb_archives[0].path }}"
     _rollback_backups_used: >-
       {{ _rollback_backups_used | default([])
-         + [(_rb_archive_file.stdout_lines[0] | basename) ~ ' ('
-            ~ ((_rb_archive_file.stdout_lines[2] | int) / 86400) | round(1) ~ ' days old, '
-            ~ (((_rb_snapshot_epoch | int) - (_rb_archive_file.stdout_lines[1] | int)) / 86400) | round(1)
+         + [_rb_archives[0].file ~ ' (' ~ _rb_archives[0].age_days ~ ' days old, '
+            ~ (((_rb_snapshot_epoch | int) - _rb_archives[0].mtime) / 86400) | round(1)
             ~ ' days before the update)'] }}
 
 - name: Verify archive integrity for {{ _rollback_stack }}
