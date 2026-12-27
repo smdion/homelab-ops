@@ -9,6 +9,8 @@ Rules:
   * its inventory name is its FQDN: `fqdn` if set, else hostname + "." + the domain (local or ext);
   * `inventory: {ansible_host: true}` sets ansible_host to the host's `ip`;
   * every role in `roles:` also puts the host in a `role_<role>` group (D12: the legacy names stay as aliases);
+  * a group's hosts are in the order of hosts.yaml, which decides the host a serial play takes first, unless
+    host_model.inventory.group_order gives the group its own order;
   * host_model.inventory adds groups of groups (group_children), known empty groups and non-machine hosts (localhost).
 
 Domains are passed in (the vault values at run time), so nothing here holds a domain name.
@@ -40,10 +42,11 @@ def build_inventory(host_model, domain_local, domain_ext, role_groups=True):
         if host not in groups[group]:
             groups[group].append(host)
 
+    names = {}
     for key, e in (model.get('hosts') or {}).items():
         if not e.get('groups') or e.get('unmanaged'):
             continue
-        name = _fqdn(e, domain_local, domain_ext)
+        name = names[key] = _fqdn(e, domain_local, domain_ext)
         hvars = {}
         if (e.get('inventory') or {}).get('ansible_host'):
             if not e.get('ip'):
@@ -60,6 +63,14 @@ def build_inventory(host_model, domain_local, domain_ext, role_groups=True):
         hosts[name] = copy.deepcopy(x.get('vars') or {})
         for g in x.get('groups') or []:
             add(g, name)
+
+    for g, keys in (inv_cfg.get('group_order') or {}).items():
+        # A host missing here comes last and a stale name is skipped: neither may cost every playbook its inventory.
+        # tests/filter_plugins/test_inventory_model.py fails on both.
+        members = groups.get(g, [])
+        order = [names[key] for key in dict.fromkeys(keys) if names.get(key) in members]
+        if members:
+            groups[g] = order + [h for h in members if h not in order]
 
     for g in inv_cfg.get('empty_groups') or []:
         groups.setdefault(g, [])
