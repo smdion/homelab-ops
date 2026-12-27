@@ -1,0 +1,29 @@
+---
+# firewall role: UFW with SSH, the caller's list of rules, and default deny incoming.
+# Caller: tasks/vm/bootstrap_vm.yaml. Inputs: meta/argument_specs.yaml. The caller sets become.
+# Rules are only ever added: one taken out of a definition stays on the host until it is removed by hand.
+
+# The rules first, then the switch: UFW stores them while it is off. A new VM is then never up with default deny and
+# no SSH rule, where a dropped connection would lock Ansible out.
+- name: Allow SSH through UFW
+  community.general.ufw:
+    rule: allow
+    port: "{{ firewall_ssh_port }}"
+    proto: tcp
+
+- name: Apply the UFW rules
+  community.general.ufw:
+    rule: "{{ item.rule | default('allow') }}"
+    port: "{{ item.port }}"
+    proto: "{{ item.proto | default('tcp') }}"
+    src: "{{ item.src | default(omit) }}"
+    comment: "{{ item.comment | default(omit) }}"
+  loop: "{{ firewall_rules }}"
+  loop_control:
+    label: "{{ item.port }}/{{ item.proto | default('tcp') }}{{ ' ' ~ item.comment if item.comment is defined else '' }}"
+
+- name: Enable UFW with default deny incoming
+  community.general.ufw:
+    state: enabled
+    default: deny
+    direction: incoming

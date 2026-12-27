@@ -1,0 +1,53 @@
+---
+# nfs role: export folders from this host, and mount folders from others. Does nothing for an empty list.
+# Caller: tasks/vm/bootstrap_vm.yaml. Inputs: meta/argument_specs.yaml. The caller sets become.
+# Opening the firewall for the export clients is the caller's part (the firewall role's rules).
+# Exports are only ever added or changed: one taken out of a definition stays in /etc/exports until removed by hand.
+
+- name: Install NFS server
+  ansible.builtin.apt:
+    name: nfs-kernel-server
+    state: present
+  when: nfs_exports | length > 0
+
+- name: Configure NFS exports
+  ansible.builtin.lineinfile:
+    path: /etc/exports
+    line: "{{ item.path }} {{ item.clients }}"
+    regexp: "^{{ item.path | regex_escape }}\\s"
+    create: true
+    mode: "0644"
+  loop: "{{ nfs_exports }}"
+  loop_control:
+    label: "{{ item.path }}"
+  register: _nfs_exports_file
+
+- name: Reload NFS exports
+  ansible.builtin.command: exportfs -ra
+  changed_when: true
+  when: nfs_exports | length > 0 and _nfs_exports_file.changed  # noqa: no-handler must run before the mounts below
+
+- name: Verify NFS server reachable
+  ansible.builtin.wait_for:
+    host: "{{ item.src.split(':')[0] }}"
+    port: "{{ nfs_port }}"
+    timeout: 10
+    state: started
+    msg: >-
+      NFS server {{ item.src.split(':')[0] }} port {{ nfs_port }} unreachable after 10s.
+      Verify the NFS server is running (systemctl status nfs-kernel-server)
+      and the IP is correct in vault.
+  loop: "{{ nfs_mounts }}"
+  loop_control:
+    label: "{{ item.src.split(':')[0] }}"
+
+- name: Configure NFS mounts
+  ansible.posix.mount:
+    path: "{{ item.path }}"
+    src: "{{ item.src }}"
+    fstype: nfs
+    opts: "{{ item.opts | default('defaults,_netdev') }}"
+    state: mounted
+  loop: "{{ nfs_mounts }}"
+  loop_control:
+    label: "{{ item.path }}"

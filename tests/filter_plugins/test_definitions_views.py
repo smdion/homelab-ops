@@ -184,6 +184,34 @@ def test_schema_rejects_unknown_field():
     assert _errors(_one(vm_cores=4))
 
 
+def test_schema_rejects_a_misspelled_firewall_or_nfs_key():
+    """`source:` for `src:` used to pass, and the port was then open to everyone."""
+    def firewall(rule):
+        return _errors(_one(roles=['firewall'], firewall={'rules': [rule]}))
+
+    def nfs(mount):
+        return _errors(_one(roles=['nfs'], nfs={'mounts': [mount]}))
+
+    rule = {'port': '80', 'src': '192.0.2.0/24', 'proto': 'tcp', 'comment': 'x'}
+    mount = {'src': 'h:/x', 'path': '/x', 'opts': 'ro'}
+    assert firewall(rule) == [] and nfs(mount) == []
+    assert firewall({'port': '80', 'source': '192.0.2.0/24'})
+    assert firewall({**rule, 'proto': 'TCP'})
+    assert nfs({'src': 'h:/x', 'path': '/x', 'options': 'ro'})
+
+
+def test_the_firewall_and_nfs_roles_know_the_keys_of_the_schema():
+    props = SCHEMA['$defs']['host']['properties']
+
+    def spec(role, option):
+        options = yaml.safe_load((ROOT / 'roles' / role / 'meta' / 'argument_specs.yaml').read_text())
+        return set(options['argument_specs']['main']['options'][option]['options'])
+
+    assert spec('firewall', 'firewall_rules') == set(props['firewall']['properties']['rules']['items']['properties'])
+    for key in ('exports', 'mounts'):
+        assert spec('nfs', 'nfs_' + key) == set(props['nfs']['properties'][key]['items']['properties'])
+
+
 def test_schema_rejects_unknown_role():
     assert _errors(_one(roles=['bootstrap']))
 

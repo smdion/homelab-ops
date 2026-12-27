@@ -426,38 +426,19 @@
         group: "{{ vm_user }}"
         mode: "0600"
 
-- name: Enable UFW with default deny incoming
-  community.general.ufw:
-    state: enabled
-    default: deny
-    direction: incoming
-
-- name: Allow SSH through UFW
-  community.general.ufw:
-    rule: allow
-    port: "{{ ansible_port | default('22') }}"
-    proto: tcp
-
-- name: Apply additional UFW rules
-  community.general.ufw:
-    rule: "{{ item.rule | default('allow') }}"
-    port: "{{ item.port }}"
-    proto: "{{ item.proto | default('tcp') }}"
-    src: "{{ item.src | default(omit) }}"
-    comment: "{{ item.comment | default(omit) }}"
-  loop: "{{ _vm.ufw_rules }}"
-  loop_control:
-    label: "{{ item.port }}/{{ item.proto | default('tcp') }}"
-  when: _vm.ufw_rules is defined
-
-- name: Allow the Beszel hub to reach this VM's monitoring agent
-  community.general.ufw:
-    rule: allow
-    port: "{{ beszel_agent_port }}"
-    proto: tcp
-    src: "{{ beszel_hub_source }}"
-    comment: "Beszel hub -> agent"
-  when: (_vm.beszel | default({})).agent | default('none') != 'none'
+# One list for the firewall role: the definition's own rules, the Beszel hub to this VM's agent, and NFS from each
+# export client (the part of `clients` before its options).
+- name: Set up the firewall
+  ansible.builtin.include_role:
+    name: firewall
+  vars:
+    _firewall_beszel: >-
+      {{ [{'port': beszel_agent_port, 'src': beszel_hub_source, 'comment': 'Beszel hub -> agent'}]
+         if (_vm.beszel | default({})).agent | default('none') != 'none' else [] }}
+    _firewall_nfs: >-
+      {{ _vm.nfs_exports | default([]) | map(attribute='clients') | map('split', '(') | map('first')
+         | map('community.general.dict_kv', 'src') | map('combine', {'port': nfs_port}) | list }}
+    firewall_rules: "{{ _vm.ufw_rules | default([]) + _firewall_beszel + _firewall_nfs }}"
 
 - name: Install the Beszel monitoring agent (binary hosts)
   ansible.builtin.include_role:
@@ -466,69 +447,13 @@
     beszel_agent_extra_filesystems: "{{ (_vm.beszel | default({})).extra_filesystems | default('') }}"
   when: (_vm.beszel | default({})).agent | default('none') == 'binary'
 
-- name: Allow NFS through UFW from export clients
-  community.general.ufw:
-    rule: allow
-    port: "{{ nfs_port }}"
-    proto: tcp
-    src: "{{ item.clients.split('(')[0] }}"
-  loop: "{{ _vm.nfs_exports }}"
-  loop_control:
-    label: "{{ item.clients.split('(')[0] }}"
-  when: _vm.nfs_exports is defined
-
-- name: Install NFS server
-  ansible.builtin.apt:
-    name: nfs-kernel-server
-    state: present
-  when: _vm.nfs_exports is defined
-
-- name: Configure NFS exports
-  ansible.builtin.lineinfile:
-    path: /etc/exports
-    line: "{{ item.path }} {{ item.clients }}"
-    regexp: "^{{ item.path | regex_escape }}\\s"
-    create: true
-    mode: "0644"
-  loop: "{{ _vm.nfs_exports }}"
-  loop_control:
-    label: "{{ item.path }}"
-  register: _nfs_exports
-  when: _vm.nfs_exports is defined
-
-- name: Reload NFS exports
-  ansible.builtin.command: exportfs -ra
-  changed_when: true
-  when:
-    - _vm.nfs_exports is defined
-    - _nfs_exports.changed
-
-- name: Verify NFS server reachable
-  ansible.builtin.wait_for:
-    host: "{{ item.src.split(':')[0] }}"
-    port: "{{ nfs_port }}"
-    timeout: 10
-    state: started
-    msg: >-
-      NFS server {{ item.src.split(':')[0] }} port {{ nfs_port }} unreachable after 10s.
-      Verify the NFS server is running (systemctl status nfs-kernel-server)
-      and the IP is correct in vault.
-  loop: "{{ _vm.nfs_mounts }}"
-  loop_control:
-    label: "{{ item.src.split(':')[0] }}"
-  when: _vm.nfs_mounts is defined
-
-- name: Configure NFS mounts
-  ansible.posix.mount:
-    path: "{{ item.path }}"
-    src: "{{ item.src }}"
-    fstype: nfs
-    opts: "{{ item.opts | default('defaults,_netdev') }}"
-    state: mounted
-  loop: "{{ _vm.nfs_mounts }}"
-  loop_control:
-    label: "{{ item.path }}"
-  when: _vm.nfs_mounts is defined
+- name: Set up NFS exports and mounts
+  ansible.builtin.include_role:
+    name: nfs
+  vars:
+    nfs_exports: "{{ _vm.nfs_exports | default([]) }}"
+    nfs_mounts: "{{ _vm.nfs_mounts | default([]) }}"
+  when: _vm.nfs_exports is defined or _vm.nfs_mounts is defined
 
 - name: Configure loopback IP aliases (production host IPs)
   ansible.builtin.template:
