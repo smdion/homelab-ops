@@ -78,6 +78,18 @@ all_definitions: >-
   {{ vm_definitions
      | combine(host_definitions | default({})) }}
 
+# Sonarr and Radarr as scripts on liberty itself reach them: the ports come from liberty's media proxy locations
+# (vars/definitions/hosts.yaml). Used by deploy_download_cleaner.yaml and vars/configs/alton_brown.yaml.
+# Output shape: {"sonarr": "http://localhost:<port>/sonarr", "radarr": "http://localhost:<port>/radarr"}
+arr_local_urls: >-
+  {%- set media = host_definitions.liberty.proxy | selectattr('subdomain', 'equalto', 'media') | first -%}
+  {%- set out = {} -%}
+  {%- for app in ['sonarr', 'radarr'] -%}
+  {%- set loc = media.locations | selectattr('path', 'equalto', '^~ /' ~ app) | first -%}
+  {%- set _ = out.update({app: 'http://localhost:' ~ loc.port ~ '/' ~ app}) -%}
+  {%- endfor -%}
+  {{ out }}
+
 # ── Dozzle (central log viewer) ──────────────────────────────────────────────────────────────
 # Every Docker host declares `dozzle: { role: hub | agent | none [, address, name] }`. The hub (apps) lists every
 # agent in DOZZLE_REMOTE_AGENT, generated below — so a new Docker host is picked up by adding its block, never by
