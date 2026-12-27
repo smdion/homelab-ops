@@ -1,0 +1,46 @@
+---
+# Wait until one container is back after a restart, and fail when it is not. Include it right after every
+# "docker restart": the command succeeds as soon as the process starts, even when the container then dies or never
+# answers.
+#
+# Back means healthy. A container without a health check must be running and stay running with the same start time
+# over two looks, so one that keeps restarting does not count.
+#
+# Vars:
+#   _wait_container  container name
+# Optional:
+#   _wait_seconds    how long to wait (default 210). A container may need its start period plus interval x retries
+#                    before Docker calls it healthy: about 150 s for the slowest here, SWAG and CrowdSec.
+#   _wait_poll       seconds between looks (default 3)
+# The caller picks the host: include_tasks with apply: {delegate_to, become} (and connection vars) as needed.
+
+- name: "Wait for the container to be back — {{ _wait_container }}"
+  ansible.builtin.shell: |
+    waited=0
+    before=""
+    while :; do
+      state=$(docker inspect --format '{% raw %}{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}nocheck {{.State.StartedAt}}{{end}}{% endraw %}' {{ _wait_container | quote }} 2>&1)
+      case "$state" in
+        "running healthy") echo "$state"; exit 0 ;;
+        "running nocheck "*) [ "$state" = "$before" ] && { echo "$state"; exit 0; } ;;
+      esac
+      before="$state"
+      [ "$waited" -ge {{ _wait_seconds | default(210) | int }} ] && break
+      sleep {{ _wait_poll | default(3) | int }}
+      waited=$((waited + {{ _wait_poll | default(3) | int }}))
+    done
+    echo "$state"
+    exit 1
+  register: _wait_container_state
+  changed_when: false
+  failed_when: false  # the next task fails with the container's last state in the message
+  when: not ansible_check_mode
+
+- name: "Fail when the container did not come back — {{ _wait_container }}"
+  ansible.builtin.fail:
+    msg: >-
+      {{ _wait_container }} did not come back within {{ _wait_seconds | default(210) }} s of its restart
+      (last state: {{ _wait_container_state.stdout | default('unknown') | trim }})
+  when:
+    - not ansible_check_mode
+    - _wait_container_state.rc | default(1) != 0
