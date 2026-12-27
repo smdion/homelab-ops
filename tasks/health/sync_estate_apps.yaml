@@ -1,0 +1,81 @@
+---
+# Sync what this host has to back up now (setup for Needs Attention). Play 2 of maintain_health.yaml, after CHECK 41, on
+# the docker_stacks, docker_run and amp hosts.
+# Checks: nothing by itself. Replaces the host's rows in estate_apps, so v_attention and CHECK 3 stop judging the last
+#         backup of something that was removed. One list per backup level, each the list its backup runs from:
+#           stack     stack_assignments (the definitions)
+#           db        db_names of the combined_db_configs files whose db_host is this host (the definitions)
+#           instance  the AMP instance directories on the host
+# Reads:  stack_assignments, combined_db_configs, _dbcov_cfg_<config> (CHECK 41), vars/configs/amp.yaml
+# Sets:   writes estate_apps; a row in host_health_issues only when it fails (value check_error). An empty list is never
+#         written, and a list older than 2 days is ignored, so a failure here can't hide a stale backup for long.
+
+- name: Sync what this host has to back up now
+  block:
+    # Under a name of its own: the file sets generic names (backup_name, backup_type) this play must not take over
+    - name: Load the AMP settings
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/vars/configs/amp.yaml"
+        name: _amp_cfg
+      when: inventory_hostname in (groups['amp'] | default([]))
+
+    - name: List the AMP instance directories
+      become: true
+      ansible.builtin.find:
+        paths: "{{ _amp_cfg.amp_home }}/.ampdata/instances"
+        file_type: directory
+        recurse: false
+      register: _amp_dirs
+      when: inventory_hostname in (groups['amp'] | default([]))
+
+    - name: Refuse an empty AMP server list (ADS01 always exists)
+      ansible.builtin.assert:
+        that: _amp_dirs.files | length > 0
+        fail_msg: "No AMP instance directory found, not replacing the list"
+        quiet: true
+      when: inventory_hostname in (groups['amp'] | default([]))
+
+    # The names are the ones backup_hosts.yaml logs: <stack>, <database>-db, "<AMP backup_name> — <instance>"
+    - name: Work out the applications per backup level
+      ansible.builtin.set_fact:
+        _estate_apps:
+          stack: "{{ stack_assignments[inventory_hostname] | default([]) | list }}"
+          db: >-
+            {{ query('ansible.builtin.vars', *(combined_db_configs | map('regex_replace', '^', '_dbcov_cfg_')), default={})
+               | selectattr('db_host', 'defined') | selectattr('db_host', 'equalto', inventory_hostname)
+               | map(attribute='db_names') | flatten | unique | map('regex_replace', '$', '-db') | list }}
+          instance: >-
+            {{ _amp_dirs.files | default([]) | map(attribute='path') | map('basename')
+               | map('regex_replace', '^', (_amp_cfg.backup_name | default('')) ~ ' — ') | list }}
+
+    - name: Replace this host's lists in estate_apps
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+        _levels: "{{ _estate_apps | dict2items | selectattr('value') | list }}"
+      ansible.mariadb.mariadb_query:
+        login_host: "{{ vault_logging_db_host }}"
+        login_port: "{{ vault_logging_db_port }}"
+        login_user: "{{ vault_logging_db_user }}"
+        login_password: "{{ vault_logging_db_password }}"
+        login_db: "{{ vault_logging_db_name }}"
+        query:
+          - >-
+            DELETE FROM estate_apps WHERE hostname = '{{ inventory_hostname }}'
+            AND backup_level IN ({% for l in _levels %}'{{ l.key }}'{% if not loop.last %}, {% endif %}{% endfor %})
+          - >-
+            INSERT INTO estate_apps (hostname, backup_level, application, synced_at) VALUES
+            {% for l in _levels %}{% set last = loop.last %}{% for a in l.value %}('{{ inventory_hostname }}', '{{ l.key }}', '{{ a | regex_replace("[^A-Za-z0-9._ —-]", "") }}', UTC_TIMESTAMP()){% if not (last and loop.last) %}, {% endif %}{% endfor %}{% endfor %}
+        single_transaction: true
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      no_log: "{{ _no_log }}"
+      when:
+        - _levels | length > 0
+        - not ansible_check_mode
+
+  rescue:
+    - name: Record the list error
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{ host_health_issues + [{'check_name': 'estate_apps', 'status': 'warning', 'value': 'check_error', 'detail': 'could not list what this host has to back up (Needs Attention)'}] }}
