@@ -178,12 +178,15 @@
                   {%- else %}ok{% endif %}
 
           rescue:
-            - name: Set maintenance failed (version check error)
+            # In checks 2, 3 and 5 an outage of the outside service (web_outage filter) is "not checked", a yellow
+            # embed, not a failed run: nothing here can fix it. Any other error still fails the run.
+            - name: Set the ansible-core check result (not checked on a PyPI outage, else failed)
               ansible.builtin.set_fact:
-                maintenance_failed: true
+                _core_status: "unchecked"
+                maintenance_failed: "{{ maintenance_failed or not (ansible_failed_result | web_outage) }}"
             - name: Log version check failure
               ansible.builtin.debug:
-                msg: "CHECK 2 FAILED: ansible-core version check error"
+                msg: "CHECK 2 NOT DONE: ansible-core version check error (PyPI down: {{ ansible_failed_result | web_outage }})"
 
         # ── CHECK 3: Collection pins vs Galaxy latest ──────────────────────────
         # Report only: a pin behind Galaxy (minor or major) is bumped by hand in galaxy-requirements.yaml (a PR;
@@ -232,12 +235,13 @@
                   {%- else %}ok{% endif %}
 
           rescue:
-            - name: Set maintenance failed (collection check error)
+            - name: Set the collection check result (not checked on a Galaxy outage, else failed)
               ansible.builtin.set_fact:
-                maintenance_failed: true
+                _collections_status: "unchecked"
+                maintenance_failed: "{{ maintenance_failed or not (ansible_failed_result | web_outage) }}"
             - name: Log collection check failure
               ansible.builtin.debug:
-                msg: "CHECK 3 FAILED: Galaxy collection check error"
+                msg: "CHECK 3 NOT DONE: collection check error (Galaxy down: {{ ansible_failed_result | web_outage }})"
 
         # ── CHECK 4: Stuck Semaphore tasks ─────────────────────────────────────
         - name: Check for stuck Semaphore tasks
@@ -389,12 +393,15 @@
                 update_subtype: "Container"
 
           rescue:
-            - name: Set maintenance failed (Semaphore version check error)
+            # The first request goes to our own Semaphore; until it answered (_semaphore_current), an error is ours.
+            - name: Set the Semaphore check result (not checked on a Docker Hub outage, else failed)
               ansible.builtin.set_fact:
-                maintenance_failed: true
+                _semaphore_status: "unchecked"
+                maintenance_failed: >-
+                  {{ maintenance_failed or _semaphore_current == 'unknown' or not (ansible_failed_result | web_outage) }}
             - name: Log Semaphore version check failure
               ansible.builtin.debug:
-                msg: "CHECK 5 FAILED: Semaphore version check error"
+                msg: "CHECK 5 NOT DONE: Semaphore version check error (Docker Hub down: {{ ansible_failed_result | web_outage }})"
 
       always:
 
@@ -424,8 +431,9 @@
               {{ _dep_status == 'red' or _stuck_status == 'red' or _runner_deps_status == 'red' }}
             _any_yellow: >-
               {{ _dep_status == 'yellow' or
-                 _collections_status in ['red', 'yellow'] or
-                 _semaphore_status in ['red', 'yellow'] }}
+                 _core_status == 'unchecked' or
+                 _collections_status != 'ok' or
+                 _semaphore_status != 'ok' }}
           ansible.builtin.set_fact:
             _embed_color: >-
               {{ discord_color_failure if (_any_red or maintenance_failed)
@@ -439,7 +447,7 @@
                   {{ '❌' if _warn_report.actionable | length >= 4 else ('⚠️' if _warn_report.actionable | length >= 1 else '✅') }}
                   Deprecations and future breakage ({{ _warn_report.actionable | length }})
                 value: "{{ _dep_field_value | truncate(900, False) }}"
-              - name: "✅ ansible-core"
+              - name: "{{ '⚠️' if _core_status == 'unchecked' else '✅' }} ansible-core"
                 value: "{{ _core_current }} installed / {{ _core_latest }} latest"
                 inline: true
               - name: "{{ '❌' if _runner_deps_status == 'red' else '✅' }} Runner dependencies"
@@ -449,11 +457,12 @@
                      else ('Installed: ' ~ _runner_deps_installed | join(', ') ~ '; now as pinned')
                      if _runner_deps_installed | length > 0
                      else ('As pinned' if _runner_deps.applicable | default(false) else 'Not on the Semaphore runner') }}
-              - name: "{{ '⚠️' if _collections_status in ['red', 'yellow'] else '✅' }} Collection pins vs Galaxy"
+              - name: "{{ '⚠️' if _collections_status != 'ok' else '✅' }} Collection pins vs Galaxy"
                 value: >-
-                  {{ ('Bump in galaxy-requirements.yaml: ' ~ _collections_outdated | join(', '))
+                  {{ 'Not checked: no usable answer from Galaxy' if _collections_status == 'unchecked'
+                     else ('Bump in galaxy-requirements.yaml: ' ~ _collections_outdated | join(', '))
                      if _collections_outdated | length > 0 else 'All current' }}
-              - name: "{{ '⚠️' if _semaphore_status in ['red', 'yellow'] else '✅' }} Semaphore"
+              - name: "{{ '⚠️' if _semaphore_status != 'ok' else '✅' }} Semaphore"
                 value: >-  # noqa: jinja[spacing] the space before {%- is a YAML folding artifact that {%- strips
                   {{ _semaphore_current }} installed / {{ _semaphore_latest }} latest
                   {%- if _semaphore_image_stale | bool %} — image update available{% endif %}
