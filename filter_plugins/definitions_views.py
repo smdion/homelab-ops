@@ -67,6 +67,7 @@ VM_FIELDS = {
     'vnc_display': ('pve_guest', 'vnc_display'),
     'deploy_ssh_key': ('base', 'deploy_ssh_key'), 'extra_apt_packages': ('base', 'extra_packages'),
     'install_docker': ('base', 'install_docker'), 'install_desktop': ('base', 'install_desktop'),
+    'editor': ('base', 'editor'),
     'ufw_rules': ('firewall', 'rules'),
     'nfs_exports': ('nfs', 'exports'), 'nfs_mounts': ('nfs', 'mounts'),
     'node_version': ('node_runtime', 'node_version'), 'pnpm_version': ('node_runtime', 'pnpm_version'),

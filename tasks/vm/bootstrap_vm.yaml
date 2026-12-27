@@ -1,15 +1,14 @@
 ---
-# Bootstrap an Ubuntu VM with security hardening, base packages, and optionally Docker + VIPs.
-# Extracted from build_ubuntu.yaml Play 2. Caller must set become: true.
+# Set up an Ubuntu VM: the list of roles and steps, each driven by the VM's definition.
+# Callers (6): apply_role, build_ubuntu, bootstrap_amp, dr_rebuild, test_backup_restore, verify_isolation. They set
+# become: true.
 #
 # Expects:
 #   vm_user   — user account for group membership
 # Optional:
-#   _vm              — dict from vm_definitions; enables NFS mounts and UFW rules
-#                      when _vm.nfs_mounts or _vm.ufw_rules are defined; installs
-#                      _vm.extra_apt_packages and stops/disables _vm.disabled_services; with
-#                      _vm.postgres_test_db ({ role, db, password, optional port (5432), version (16) })
-#                      runs the distro PostgreSQL cluster on localhost with that login role and database
+#   _vm              — dict from vm_definitions. Every field is optional: install_desktop, node_version, pnpm_version,
+#                      extra_apt_packages, editor, postgres_test_db, ufw_rules, nfs_exports, nfs_mounts,
+#                      deploy_ssh_key, beszel
 #   _install_docker  — install Docker + keepalived (default: true)
 
 - name: Wait for cloud-init to finish
@@ -52,242 +51,25 @@
     base_user: "{{ vm_user }}"
 
 - name: Install desktop environment
+  ansible.builtin.include_tasks: tasks/vm/desktop.yaml
   when: _vm.install_desktop | default(false) | bool
-  block:
-    - name: Install ubuntu-desktop-minimal and spice agent
-      ansible.builtin.apt:
-        name:
-          - ubuntu-desktop-minimal
-          - spice-vdagent
-        state: present
-      environment:
-        DEBIAN_FRONTEND: noninteractive
-
-    - name: Set graphical target as default
-      ansible.builtin.command: systemctl set-default graphical.target
-      changed_when: true
-
-    - name: Check display manager status
-      ansible.builtin.command: systemctl is-active display-manager  # noqa: command-instead-of-module read-only probe of the display-manager alias
-      register: _dm_status
-      changed_when: false
-      failed_when: false
-
-    - name: Reboot to start display manager
-      ansible.builtin.reboot:
-        reboot_timeout: 300
-      when: _dm_status.rc != 0
-
-- name: Install dev tools
-  when: _vm.vm_name == 'dev'
-  block:
-    - name: Install MySQL client and Ansible
-      ansible.builtin.apt:
-        name:
-          - mysql-client
-          - ansible-core
-          - nano
-        state: present
-
-    - name: Set nano as default ansible-vault editor
-      ansible.builtin.lineinfile:
-        path: "/home/{{ vm_user }}/.bashrc"
-        line: 'export EDITOR=nano'
-        regexp: '^export EDITOR='
-        state: present
-      become: true  # callers already set become: true (see header); stated here so become_user is not partial
-      become_user: "{{ vm_user }}"
 
 - name: Install Node.js and pnpm (VMs with node_version set, e.g. ledgr-test)
+  ansible.builtin.include_tasks: tasks/vm/node_runtime.yaml
   when: _vm.node_version is defined
-  block:
-    - name: Install build tools for native npm modules
-      ansible.builtin.apt:
-        name:
-          - git
-          - xz-utils
-          - build-essential
-          - python3
-        state: present
 
-    - name: Download the pinned Node.js release, checked against nodejs.org SHASUMS256
-      ansible.builtin.get_url:
-        url: "https://nodejs.org/dist/v{{ _vm.node_version }}/node-v{{ _vm.node_version }}-linux-x64.tar.xz"
-        dest: "/tmp/node-v{{ _vm.node_version }}-linux-x64.tar.xz"
-        checksum: "sha256:https://nodejs.org/dist/v{{ _vm.node_version }}/SHASUMS256.txt"
-        mode: "0644"
-
-    - name: Unpack Node.js into /opt
-      ansible.builtin.unarchive:
-        src: "/tmp/node-v{{ _vm.node_version }}-linux-x64.tar.xz"
-        dest: /opt
-        remote_src: true
-        creates: "/opt/node-v{{ _vm.node_version }}-linux-x64/bin/node"
-
-    - name: Link node, npm and npx into /usr/local/bin
-      ansible.builtin.file:
-        src: "/opt/node-v{{ _vm.node_version }}-linux-x64/bin/{{ item }}"
-        dest: "/usr/local/bin/{{ item }}"
-        state: link
-        force: true
-      loop: [node, npm, npx]
-
-    # A Node bump (ledgr_node_version) leaves the previous release in /opt and its tarball in /tmp: remove every
-    # Node release except the pinned one, so only one Node exists on the VM.
-    - name: Find Node.js releases other than the pinned one
-      ansible.builtin.find:
-        paths: [/opt, /tmp]
-        patterns: ["node-v*-linux-x64", "node-v*-linux-x64.tar.xz"]
-        excludes: ["node-v{{ _vm.node_version }}-linux-x64", "node-v{{ _vm.node_version }}-linux-x64.tar.xz"]
-        file_type: any
-      register: _old_node_releases
-
-    - name: Remove Node.js releases other than the pinned one
-      ansible.builtin.file:
-        path: "{{ item.path }}"
-        state: absent
-      loop: "{{ _old_node_releases.files }}"
-      loop_control:
-        label: "{{ item.path }}"
-
-    # Node 25+ no longer bundles corepack, so pnpm comes from npm, pinned.
-    - name: Install the pinned pnpm globally
-      ansible.builtin.shell: |
-        set -eu
-        if [ "$(/usr/local/bin/pnpm --version 2>/dev/null || true)" = "{{ _vm.pnpm_version }}" ]; then
-          echo unchanged
-        else
-          /usr/local/bin/npm install --global --prefix /usr/local "pnpm@{{ _vm.pnpm_version }}"
-          echo installed
-        fi
-      register: _pnpm_install
-      changed_when: "'installed' in _pnpm_install.stdout"
-      when: _vm.pnpm_version is defined
-
-- name: Extra packages of this VM, and the services it must not run (e.g. ledgr-test)
+- name: Extra packages of this VM and its default editor
   ansible.builtin.include_role:
     name: base
     tasks_from: extra_packages
   vars:
+    base_user: "{{ vm_user }}"
     base_extra_packages: "{{ _vm.extra_apt_packages | default([]) }}"
-    base_disabled_services: "{{ _vm.disabled_services | default([]) }}"
+    base_editor: "{{ _vm.editor | default('') }}"
 
-# Test PostgreSQL (VMs with postgres_test_db set, e.g. the Ledgr runners, owner decision Q-PG-ON-RUNNER 2026-12-02):
-# the distro cluster postgresql@<version>-main runs, listens on localhost only, and has one superuser login role
-# that owns one database, as the postgres service in Ledgr CI does. The password is a fixed test value, not a secret.
-# Every step converges, so a re-run on an existing VM (build template re-run) is safe and changes nothing.
 - name: Run the local test PostgreSQL cluster (VMs with postgres_test_db set, e.g. ledgr-test)
+  ansible.builtin.include_tasks: tasks/vm/postgres_test.yaml
   when: _vm.postgres_test_db is defined
-  vars:
-    _pg: "{{ _vm.postgres_test_db }}"
-    _pg_version: "{{ _vm.postgres_test_db.version | default(16) }}"
-    _pg_port: "{{ _vm.postgres_test_db.port | default(5432) }}"
-    _pg_cluster: "postgresql@{{ _vm.postgres_test_db.version | default(16) }}-main"
-  block:
-    - name: Check the postgres_test_db definition
-      ansible.builtin.assert:
-        that:
-          - (_pg.role | default('')) is match('^[a-z_][a-z0-9_]*$')
-          - (_pg.db | default('')) is match('^[a-z_][a-z0-9_]*$')
-          - (_pg.password | default('') | string | length) > 0
-          - (_vm.disabled_services | default([]) | select('match', '^postgresql') | list | length) == 0
-        fail_msg: >-
-          postgres_test_db needs role and db (lower-case identifiers) and a password, and the VM must not list a
-          postgresql unit in disabled_services (it would stop the cluster this block starts).
-        quiet: true
-
-    - name: Install the PostgreSQL server
-      ansible.builtin.apt:
-        name: "postgresql-{{ _pg_version }}"
-        state: present
-      environment:
-        DEBIAN_FRONTEND: noninteractive
-
-    - name: Listen on localhost only, on the test port
-      ansible.builtin.copy:
-        content: |
-          # Managed by homelab-ops (tasks/vm/bootstrap_vm.yaml, postgres_test_db). Test cluster: localhost only.
-          listen_addresses = 'localhost'
-          port = {{ _pg_port }}
-        dest: "/etc/postgresql/{{ _pg_version }}/main/conf.d/90-test-db.conf"
-        owner: postgres
-        group: postgres
-        mode: "0644"
-      register: _pg_conf
-
-    - name: Start the cluster at boot (start.conf auto)
-      ansible.builtin.lineinfile:
-        path: "/etc/postgresql/{{ _pg_version }}/main/start.conf"
-        regexp: '^\s*(auto|manual|disabled)\s*$'
-        line: auto
-      register: _pg_start_conf
-
-    - name: Enable and start PostgreSQL and the cluster
-      ansible.builtin.systemd:
-        name: "{{ item }}"
-        enabled: true
-        state: started
-        daemon_reload: "{{ _pg_start_conf.changed }}"
-      loop:
-        - postgresql
-        - "{{ _pg_cluster }}"
-
-    - name: Restart the cluster after a config change
-      ansible.builtin.systemd:
-        name: "{{ _pg_cluster }}"
-        state: restarted
-      when: _pg_conf.changed  # noqa: no-handler must run right away, before the next task; a handler would defer it
-
-    - name: Wait until the cluster accepts connections on localhost
-      ansible.builtin.command: pg_isready -h 127.0.0.1 -p {{ _pg_port }}
-      register: _pg_ready
-      until: _pg_ready.rc == 0
-      retries: 20
-      delay: 3
-      changed_when: false
-      when: not ansible_check_mode
-
-    # Role and database: created when missing, the role altered when it is not a superuser login or the password
-    # no longer works over TCP, the database owner fixed when it differs. Ends with a password login over TCP, the
-    # path the tests use. Values reach psql as variables, so no quoting is built by hand.
-    - name: Ensure the test role and database
-      ansible.builtin.shell: |
-        set -euo pipefail
-        q() {
-          runuser -u postgres -- psql -X -q -t -A -v ON_ERROR_STOP=1 -p "$PG_PORT" -d postgres \
-            -v role="$PG_ROLE" -v db="$PG_DB" -v pw="$PG_PW"
-        }
-        tcp_login() {
-          PGPASSWORD="$PG_PW" psql -X -q -t -A -h 127.0.0.1 -p "$PG_PORT" -U "$PG_ROLE" -d "$1" -c "SELECT 1"
-        }
-        changed=""
-        if [ "$(echo "SELECT 1 FROM pg_roles WHERE rolname = :'role'" | q)" != "1" ]; then
-          echo "CREATE ROLE :\"role\" LOGIN SUPERUSER PASSWORD :'pw'" | q
-          changed="$changed role-created"
-        elif [ "$(echo "SELECT rolsuper AND rolcanlogin FROM pg_roles WHERE rolname = :'role'" | q)" != "t" ] \
-          || ! tcp_login postgres >/dev/null 2>&1; then
-          echo "ALTER ROLE :\"role\" LOGIN SUPERUSER PASSWORD :'pw'" | q
-          changed="$changed role-updated"
-        fi
-        owner="$(echo "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = :'db'" | q)"
-        if [ -z "$owner" ]; then
-          echo "CREATE DATABASE :\"db\" OWNER :\"role\"" | q
-          changed="$changed db-created"
-        elif [ "$owner" != "$PG_ROLE" ]; then
-          echo "ALTER DATABASE :\"db\" OWNER TO :\"role\"" | q
-          changed="$changed db-owner"
-        fi
-        tcp_login "$PG_DB" >/dev/null
-        echo "changed:${changed:- none}"
-      args:
-        executable: /bin/bash
-      environment:
-        PG_ROLE: "{{ _pg.role }}"
-        PG_DB: "{{ _pg.db }}"
-        PG_PW: "{{ _pg.password }}"
-        PG_PORT: "{{ _pg_port }}"
-      register: _pg_role_db
-      changed_when: "'changed: none' not in _pg_role_db.stdout"
 
 - name: Configure Docker and VIPs
   when: _install_docker | default(true) | bool

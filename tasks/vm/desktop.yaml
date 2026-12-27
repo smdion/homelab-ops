@@ -1,0 +1,34 @@
+---
+# The desktop of a VM with install_desktop: true (sandbox, the desktop templates).
+# Caller: tasks/vm/bootstrap_vm.yaml, which sets become. Takes no input.
+
+- name: Install ubuntu-desktop-minimal and spice agent
+  ansible.builtin.apt:
+    name:
+      - ubuntu-desktop-minimal
+      - spice-vdagent
+    state: present
+  environment:
+    DEBIAN_FRONTEND: noninteractive
+
+- name: Read the default target
+  ansible.builtin.command: systemctl get-default
+  register: _desktop_target
+  changed_when: false
+  check_mode: false
+
+- name: Set graphical target as default
+  ansible.builtin.command: systemctl set-default graphical.target
+  changed_when: true
+  when: _desktop_target.stdout != 'graphical.target'
+
+- name: Check display manager status
+  ansible.builtin.command: systemctl is-active display-manager  # noqa: command-instead-of-module read-only probe of the display-manager alias
+  register: _dm_status
+  changed_when: false
+  failed_when: false
+
+- name: Reboot to start display manager
+  ansible.builtin.reboot:
+    reboot_timeout: 300
+  when: _dm_status.rc != 0
