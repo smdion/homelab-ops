@@ -89,12 +89,10 @@ class Facts:
 def new_name(path, mtime, facts):
     """(new relative path, '') or (None, reason) for one old file; reason '' = not a backup file."""
     folder, _, filename = path.rpartition('/')
-    for pattern, kind, name, whose in OLD:
-        m = pattern.fullmatch(filename)
-        if m:
-            break
-    else:
+    match = next(((m, *rest) for m, *rest in ((o[0].fullmatch(filename), *o[1:]) for o in OLD) if m), None)
+    if not match:
         return None, ''
+    m, kind, name, whose = match
     name = name or m.group('name')
     short = folder.split('.')[0].lower()
     if whose == 'folder':
