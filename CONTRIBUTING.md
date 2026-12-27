@@ -63,7 +63,7 @@ pins on the runner. Health CHECK 39 (`runner_dependencies`) warns until it has.
 
 `main` is protected: the `checks` job must pass before merging. Run the same locally before pushing (copy
 `vars/secrets.yaml.example` / `inventory.example.yaml` over the vault files in a scratch checkout, and never commit
-them).
+them). `ansible-lint` needs `ANSIBLE_INVENTORY=inventory.yaml` in its environment.
 
 ### Dry-run (check mode)
 
