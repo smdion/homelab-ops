@@ -9,29 +9,30 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts'))
 import check_backup_coverage as cov  # noqa: E402
 import check_nested_templates as nest  # noqa: E402
 
-O, C = '{' + '{', '}' + '}'       # joined here so that this file holds no template
+OP, CL = '{' + '{', '}' + '}'       # joined here so that this file holds no template
 
 
 @pytest.mark.parametrize('text', [
-    "p: >-\n  %s a\n  + ['%s base %s/' + stack] %s" % (O, O, C, C),
-    'p: "%s x if \'%s y %s\' else z %s"' % (O, O, C, C),
-    "p: \"{%%- set a = '%s b %s/c' -%%}\"" % (O, C),
+    "p: >-\n  %s a\n  + ['%s base %s/' + stack] %s" % (OP, OP, CL, CL),
+    'p: "%s x if \'%s y %s\' else z %s"' % (OP, OP, CL, CL),
+    "p: \"{%%- set a = '%s b %s/c' -%%}\"" % (OP, CL),
 ])
 def test_a_template_in_a_string_of_a_template_is_found(text):
     assert len(nest.nested(text)) == 1, nest.nested(text)
 
 
 def test_the_line_is_reported():
-    assert nest.nested("a: 1\np: >-\n  %s a\n  + ['%s base %s/'] %s" % (O, O, C, C)) == [(4, O + ' base ' + C)]
+    text = "a: 1\np: >-\n  %s a\n  + ['%s base %s/'] %s" % (OP, OP, CL, CL)
+    assert nest.nested(text) == [(4, OP + ' base ' + CL)]
 
 
 @pytest.mark.parametrize('text', [
-    "p: \"%s base ~ '/' ~ stack %s\"" % (O, C),
-    "p: \"%s base %s/%s stack %s\"" % (O, C, O, C),                                  # two templates side by side
-    "c: docker version --format '%s '%s' %s.Server%s '%s' %s'" % (O, O, C, O, C, C),   # escaped braces
-    "c: --notes \"%s '%sguestname%s' %s\"" % (O, O, C, C),                             # vzdump fills it in
-    "c: \"{%% raw %%}%s index '%s x %s' %s{%% endraw %%}\"" % (O, O, C, C),
-    "# p: %s ['%s base %s/'] %s" % (O, O, C, C),
+    "p: \"%s base ~ '/' ~ stack %s\"" % (OP, CL),
+    "p: \"%s base %s/%s stack %s\"" % (OP, CL, OP, CL),                                    # two templates side by side
+    "c: docker version --format '%s '%s' %s.Server%s '%s' %s'" % (OP, OP, CL, OP, CL, CL),   # escaped braces
+    "c: --notes \"%s '%sguestname%s' %s\"" % (OP, OP, CL, CL),                               # vzdump fills it in
+    "c: \"{%% raw %%}%s index '%s x %s' %s{%% endraw %%}\"" % (OP, OP, CL, CL),
+    "# p: %s ['%s base %s/'] %s" % (OP, OP, CL, CL),
 ])
 def test_the_forms_that_work_pass(text):
     assert nest.nested(text) == []
