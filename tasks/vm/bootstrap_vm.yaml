@@ -50,14 +50,6 @@
   vars:
     base_user: "{{ vm_user }}"
 
-- name: Install desktop environment
-  ansible.builtin.include_tasks: tasks/vm/desktop.yaml
-  when: _vm.install_desktop | default(false) | bool
-
-- name: Install Node.js and pnpm (VMs with node_version set, e.g. ledgr-test)
-  ansible.builtin.include_tasks: tasks/vm/node_runtime.yaml
-  when: _vm.node_version is defined
-
 - name: Extra packages of this VM and its default editor
   ansible.builtin.include_role:
     name: base
@@ -67,31 +59,7 @@
     base_extra_packages: "{{ _vm.extra_apt_packages | default([]) }}"
     base_editor: "{{ _vm.editor | default('') }}"
 
-- name: Run the local test PostgreSQL cluster (VMs with postgres_test_db set, e.g. ledgr-test)
-  ansible.builtin.include_tasks: tasks/vm/postgres_test.yaml
-  when: _vm.postgres_test_db is defined
-
-- name: Configure Docker and VIPs
-  when: _install_docker | default(true) | bool
-  block:
-    - name: Docker engine, daemon defaults, docker group, mDNS reflector
-      ansible.builtin.include_role:
-        name: docker_host
-      vars:
-        docker_host_user: "{{ vm_user }}"
-
-    # The vip role (Docker flavor): keepalived validated with keepalived -t before it replaces the live config, a
-    # changed config restarted one host at a time, then the VIP checked (plan B4, PR 9).
-    - name: Configure keepalived (VIP management)
-      ansible.builtin.include_role:
-        name: vip
-      vars:
-        vip_flavor: docker
-      when:
-        - host_roles is defined
-        - inventory_hostname in host_roles
-        - host_roles[inventory_hostname] in (vip_definitions | default({}))
-
+# SSH and the firewall come before Docker and everything after it: a build that fails there leaves a closed VM.
 - name: Harden SSH and configure passwordless sudo
   ansible.builtin.include_role:
     name: base
@@ -122,6 +90,27 @@
          | map('community.general.dict_kv', 'src') | map('combine', {'port': nfs_port}) | list }}
     firewall_rules: "{{ _vm.ufw_rules | default([]) + _firewall_beszel + _firewall_nfs }}"
 
+- name: Configure Docker and VIPs
+  when: _install_docker | default(true) | bool
+  block:
+    - name: Docker engine, daemon defaults, docker group, mDNS reflector
+      ansible.builtin.include_role:
+        name: docker_host
+      vars:
+        docker_host_user: "{{ vm_user }}"
+
+    # The vip role (Docker flavor): keepalived validated with keepalived -t before it replaces the live config, a
+    # changed config restarted one host at a time, then the VIP checked (plan B4, PR 9).
+    - name: Configure keepalived (VIP management)
+      ansible.builtin.include_role:
+        name: vip
+      vars:
+        vip_flavor: docker
+      when:
+        - host_roles is defined
+        - inventory_hostname in host_roles
+        - host_roles[inventory_hostname] in (vip_definitions | default({}))
+
 - name: Install the Beszel monitoring agent (binary hosts)
   ansible.builtin.include_role:
     name: beszel_agent
@@ -136,6 +125,18 @@
     nfs_exports: "{{ _vm.nfs_exports | default([]) }}"
     nfs_mounts: "{{ _vm.nfs_mounts | default([]) }}"
   when: _vm.nfs_exports is defined or _vm.nfs_mounts is defined
+
+- name: Install desktop environment
+  ansible.builtin.include_tasks: tasks/vm/desktop.yaml
+  when: _vm.install_desktop | default(false) | bool
+
+- name: Install Node.js and pnpm (VMs with node_version set, e.g. ledgr-test)
+  ansible.builtin.include_tasks: tasks/vm/node_runtime.yaml
+  when: _vm.node_version is defined
+
+- name: Run the local test PostgreSQL cluster (VMs with postgres_test_db set, e.g. ledgr-test)
+  ansible.builtin.include_tasks: tasks/vm/postgres_test.yaml
+  when: _vm.postgres_test_db is defined
 
 # A first bootstrap upgrades a months-old cloud image, which usually brings a new kernel. Reboot now, so a new VM
 # does not start life with a reboot pending (ledgr-test2 had one within 1.5 h of its build). Same detection as
