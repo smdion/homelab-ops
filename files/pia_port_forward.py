@@ -106,10 +106,23 @@ def http_json(url, method="GET", headers=None, data=None, insecure=False):
     return json.loads(raw) if raw.strip() else {}
 
 
-def in_tunnel_curl(args, timeout=25):
-    """Run curl inside the Transmission container to borrow the PIA tunnel."""
-    cmd = ["docker", "exec", CONTAINER, "curl", "-s", "--max-time", "15"] + args
-    out = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+def curl_config(options):
+    """
+    Render (option, value) pairs as a curl config file, for `curl --config -`.
+
+    Anything passed as an argument is readable by every user of the host in the
+    process list while curl runs, so the password, tokens and signatures go to
+    curl on stdin instead. In a quoted value curl reads \\\\, \\", \\t, \\n, \\r, \\v.
+    """
+    escapes = str.maketrans({"\\": "\\\\", '"': '\\"', "\t": "\\t", "\n": "\\n", "\r": "\\r", "\v": "\\v"})
+    return "".join(f'{name} = "{value.translate(escapes)}"\n' for name, value in options)
+
+
+def in_tunnel_curl(args, secrets, timeout=25):
+    """Run curl inside the Transmission container to borrow the PIA tunnel; `secrets` go in on stdin."""
+    # -i keeps stdin open, so curl in the container can read its config from it
+    cmd = ["docker", "exec", "-i", CONTAINER, "curl", "-s", "--max-time", "15", "--config", "-"] + args
+    out = subprocess.run(cmd, input=curl_config(secrets), capture_output=True, text=True, timeout=timeout)
     if out.returncode != 0:
         raise RuntimeError(f"curl in container failed rc={out.returncode}: {out.stderr.strip()}")
     return out.stdout
@@ -161,11 +174,10 @@ def resolve_cn(gateway_ip, attempts=4):
 
 
 def get_token(cfg):
-    resp = in_tunnel_curl([
-        "-u", f"{cfg['pia_user']}:{cfg['pia_pass']}",
-        "--data-urlencode", f"username={cfg['pia_user']}",
-        "--data-urlencode", f"password={cfg['pia_pass']}",
-        PIA_TOKEN_URL,
+    resp = in_tunnel_curl([PIA_TOKEN_URL], [
+        ("user", f"{cfg['pia_user']}:{cfg['pia_pass']}"),
+        ("data-urlencode", f"username={cfg['pia_user']}"),
+        ("data-urlencode", f"password={cfg['pia_pass']}"),
     ])
     token = json.loads(resp)["token"]
     return token, int(time.time()) + 24 * 3600
@@ -175,9 +187,8 @@ def get_signature(token, gateway_ip, cn):
     resp = in_tunnel_curl([
         "-G", "--connect-to", f"{cn}::{gateway_ip}:",
         "--cacert", CONTAINER_CA_PATH,
-        "--data-urlencode", f"token={token}",
         f"https://{cn}:19999/getSignature",
-    ])
+    ], [("data-urlencode", f"token={token}")])
     data = json.loads(resp)
     if data.get("status") != "OK":
         raise RuntimeError(f"getSignature returned: {data}")
@@ -194,10 +205,8 @@ def bind_port(payload, signature, gateway_ip, cn):
     resp = in_tunnel_curl([
         "-G", "--connect-to", f"{cn}::{gateway_ip}:",
         "--cacert", CONTAINER_CA_PATH,
-        "--data-urlencode", f"payload={payload}",
-        "--data-urlencode", f"signature={signature}",
         f"https://{cn}:19999/bindPort",
-    ])
+    ], [("data-urlencode", f"payload={payload}"), ("data-urlencode", f"signature={signature}")])
     data = json.loads(resp)
     if data.get("status") != "OK":
         raise RuntimeError(f"bindPort returned: {data}")

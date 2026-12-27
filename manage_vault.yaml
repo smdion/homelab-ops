@@ -1,11 +1,12 @@
 ---
 # Category: Utilities
 # Schedule: none
-# Vault management utility — check status, decrypt, encrypt, change, or validate secrets.yaml.
-# Runs on localhost. No inventory or Semaphore template needed.
+# Vault management utility — check status, decrypt, encrypt, or validate secrets.yaml.
+# Runs on localhost. No inventory or Semaphore template needed. decrypt and encrypt rewrite the vault file, so they
+# refuse to run under Semaphore: there they would change (or leave in plaintext) the runner's own checkout.
 #
 # Optional extra vars:
-#   action=status|change|decrypt|encrypt|validate  — vault operation (default: status)
+#   action=status|decrypt|encrypt|validate  — vault operation (default: status)
 #   vault_pass_file=<path>  — overrides which password file the action itself uses. It cannot unlock the vault on
 #                             its own: group_vars/all/10_secrets.yaml makes every play (this one included) decrypt
 #                             vars/secrets.yaml while loading vars, before any task runs, so a local run with only
@@ -15,12 +16,13 @@
 #
 # Usage (every action, status included, needs the password while the vault is encrypted):
 #   ANSIBLE_VAULT_PASSWORD_FILE=~/.vault_pass ansible-playbook manage_vault.yaml
-#   ANSIBLE_VAULT_PASSWORD_FILE=~/.vault_pass ansible-playbook manage_vault.yaml -e action=change
 #   ANSIBLE_VAULT_PASSWORD_FILE=~/.vault_pass ansible-playbook manage_vault.yaml -e action=decrypt
 #   ANSIBLE_VAULT_PASSWORD_FILE=~/.vault_pass ansible-playbook manage_vault.yaml -e action=encrypt
 #   ANSIBLE_VAULT_PASSWORD_FILE=~/.vault_pass ansible-playbook manage_vault.yaml -e action=validate
 #
-# Interactive commands (not wrapped — use ansible-vault directly):
+# Interactive commands (not wrapped — run ansible-vault yourself, in a real terminal). Editing was wrapped once
+# (action=change), but a task never has a terminal, so the editor cannot work from a playbook (remediation #13):
+#   ansible-vault edit vars/secrets.yaml --ask-vault-pass
 #   ansible-vault view vars/secrets.yaml --ask-vault-pass
 #   ansible-vault rekey vars/secrets.yaml --ask-vault-pass   # then update Semaphore Key Store id=30
 
@@ -59,9 +61,16 @@
 
     - name: Assert valid action
       ansible.builtin.assert:
-        that: action in ['status', 'change', 'decrypt', 'encrypt', 'validate']
-        fail_msg: "Invalid action '{{ action }}'. Valid: status, change, decrypt, encrypt, validate"
+        that: action in ['status', 'decrypt', 'encrypt', 'validate']
+        fail_msg: "Invalid action '{{ action }}'. Valid: status, decrypt, encrypt, validate"
         quiet: true
+
+    - name: Refuse to rewrite the vault file under Semaphore
+      ansible.builtin.assert:
+        that: not _is_semaphore
+        fail_msg: "action={{ action }} rewrites the vault file and only runs from a shell, never under Semaphore."
+        quiet: true
+      when: action in ['decrypt', 'encrypt']
 
     - name: Assert vault password file is provided
       ansible.builtin.assert:
@@ -70,7 +79,7 @@
           Vault password file required for '{{ action }}' action.
           Set the ANSIBLE_VAULT_PASSWORD_FILE env var (or pass -e vault_pass_file=/path alongside it).
         quiet: true
-      when: action in ['change', 'decrypt', 'encrypt', 'validate']
+      when: action in ['decrypt', 'encrypt', 'validate']
 
     # ── Action: status (default) ────────────────────────────────────
 
@@ -83,39 +92,6 @@
           Owner:      {{ _vault_stat.stat.pw_name }}:{{ _vault_stat.stat.gr_name }}
           Size:       {{ _vault_stat.stat.size }} bytes
       when: action == 'status'
-
-    # ── Action: change (decrypt → $EDITOR → re-encrypt) ────────────
-
-    - name: Assert vault is encrypted before change
-      ansible.builtin.assert:
-        that: _is_encrypted
-        fail_msg: "Vault is already decrypted — encrypt first, then use change"
-        quiet: true
-      when: action == 'change'
-
-    - name: Open vault in editor
-      ansible.builtin.command:
-        cmd: ansible-vault edit "{{ vault_file }}" --vault-password-file "{{ _pass_file }}"
-      when: action == 'change'
-
-    - name: Verify vault is still encrypted after change
-      ansible.builtin.command:
-        cmd: head -1 "{{ vault_file }}"
-      register: _post_change_header
-      changed_when: false
-      when: action == 'change'
-
-    - name: Assert vault re-encrypted after change
-      ansible.builtin.assert:
-        that: _post_change_header.stdout is search('\\$ANSIBLE_VAULT')
-        fail_msg: "Vault is NOT encrypted after edit — investigate immediately"
-        quiet: true
-      when: action == 'change'
-
-    - name: Report change success
-      ansible.builtin.debug:
-        msg: "Vault edited and re-encrypted successfully"
-      when: action == 'change'
 
     # ── Action: decrypt ─────────────────────────────────────────────
 
@@ -131,10 +107,10 @@
         cmd: ansible-vault decrypt "{{ vault_file }}" --vault-password-file "{{ _pass_file }}"
       when: action == 'decrypt'
 
-    - name: Set vault file permissions
+    - name: Keep the decrypted file readable by its owner only
       ansible.builtin.file:
         path: "{{ vault_file }}"
-        mode: "0644"
+        mode: "0600"
       when: action == 'decrypt'
 
     - name: Warn about decrypted state

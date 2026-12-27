@@ -26,15 +26,41 @@
     group: beszel
     mode: "0755"
 
-- name: Download the agent binary (only when absent — the update timer keeps it current afterwards)
-  ansible.builtin.unarchive:
-    src: "https://github.com/henrygd/beszel/releases/latest/download/beszel-agent_linux_{{ 'arm64' if ansible_architecture in ['aarch64', 'arm64'] else 'amd64' }}.tar.gz"
-    dest: /opt/beszel-agent
-    remote_src: true
-    owner: beszel
-    group: beszel
-    mode: "0755"
-    creates: /opt/beszel-agent/beszel-agent
+- name: Check whether the agent binary is already installed
+  ansible.builtin.stat:
+    path: /opt/beszel-agent/beszel-agent
+    get_checksum: false
+  register: _beszel_binary
+
+# The first install is a fixed release checked against its sha256 (beszel_agent_first_install, vars/configs/beszel.yaml).
+# A host that already has an agent is never touched here: the update timer keeps it on the latest release.
+- name: Install the agent binary (only when absent — the update timer keeps it current afterwards)
+  when: not _beszel_binary.stat.exists
+  vars:
+    _beszel_arch: "{{ 'arm64' if ansible_architecture in ['aarch64', 'arm64'] else 'amd64' }}"
+    _beszel_archive: "/opt/beszel-agent/beszel-agent_linux_{{ _beszel_arch }}.tar.gz"
+  block:
+    - name: Download the agent release and verify its checksum
+      ansible.builtin.get_url:
+        url: "https://github.com/henrygd/beszel/releases/download/v{{ beszel_agent_first_install.version }}/beszel-agent_linux_{{ _beszel_arch }}.tar.gz"
+        dest: "{{ _beszel_archive }}"
+        checksum: "sha256:{{ beszel_agent_first_install.sha256[_beszel_arch] }}"
+        mode: "0644"
+
+    - name: Unpack the agent binary
+      ansible.builtin.unarchive:
+        src: "{{ _beszel_archive }}"
+        dest: /opt/beszel-agent
+        remote_src: true
+        owner: beszel
+        group: beszel
+        mode: "0755"
+      when: not ansible_check_mode   # check mode downloads nothing to unpack
+
+    - name: Remove the downloaded archive
+      ansible.builtin.file:
+        path: "{{ _beszel_archive }}"
+        state: absent
 
 - name: Install the agent unit (carries the hub public key)
   ansible.builtin.template:
