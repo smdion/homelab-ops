@@ -1,0 +1,202 @@
+---
+# The settings of Sonarr, Radarr, Prowlarr and SABnzbd that make the download pipeline work. REPORT ONLY: they are changed
+# in each app's own UI, and nothing here writes to them. maintain_monitoring compares them weekly
+# (tasks/monitoring/media_settings_check.yaml).
+#
+# media_settings: only the values listed here are compared, so a new setting in an update is no drift. Lists (root folders,
+# download clients, categories) are keyed by name, and an entry that isn't listed is drift.
+# media_fingerprints: this repo is public, so indexers, notifications and accounts are a count plus a SHA-256. After a change
+# you wanted, copy the new value from the report.
+# Not here: quality profiles and custom formats (Profilarr writes them), API keys and passwords.
+
+# One entry per app; the address comes from its proxy location in host_definitions (liberty, media subdomain).
+media_settings_apps:
+  sonarr: {api: /sonarr/api/v3, key: "{{ vault_sonarr_api_key }}"}
+  radarr: {api: /radarr/api/v3, key: "{{ vault_radarr_api_key }}"}
+  prowlarr: {api: /prowlarr/api/v1, key: "{{ vault_homepage_prowlarr_key }}"}
+  sabnzbd: {api: "/sabnzbd/api?output=json&mode=get_config&apikey={{ vault_homepage_sabnzbd_key }}&section="}
+
+media_settings:
+  sonarr:
+    rootfolder:
+      /tv: {}
+    downloadclient:
+      SABnzbd: &sonarr_sab
+        enable: true
+        priority: 2
+        removeCompletedDownloads: true
+        removeFailedDownloads: true
+        tags: []
+        fields: {tvCategory: tv, recentTvPriority: 1, olderTvPriority: -100}
+      # The Seerr clients take requests first (the seerr tag), at Force priority.
+      SABnzbd - Seerr:
+        <<: *sonarr_sab
+        priority: 1
+        tags: [7]
+        fields: {tvCategory: tv, recentTvPriority: 2, olderTvPriority: 2}
+      Transmission: &sonarr_transmission
+        enable: true
+        priority: 2
+        removeCompletedDownloads: true
+        removeFailedDownloads: true
+        tags: []
+        fields: {tvCategory: TV, recentTvPriority: 1, olderTvPriority: 0, addPaused: false}
+      Transmission - Seerr:
+        <<: *sonarr_transmission
+        priority: 1
+        tags: [7]
+        fields: {tvCategory: TV, recentTvPriority: 1, olderTvPriority: 1, addPaused: false}
+    config/naming:
+      renameEpisodes: true
+      replaceIllegalCharacters: false
+      colonReplacementFormat: 4
+      multiEpisodeStyle: 5
+      standardEpisodeFormat: "{Series TitleYear} - S{season:00}E{episode:00} - {Episode CleanTitle} {[Custom Formats]}{[Quality Full]}{[MediaInfo VideoDynamicRangeType]}{[Mediainfo AudioCodec}{ Mediainfo AudioChannels]}{[MediaInfo VideoCodec]}{-Release Group}"
+      dailyEpisodeFormat: "{Series TitleYear} - {Air-Date} - {Episode CleanTitle} {[Custom Formats]}{[Quality Full]}{[MediaInfo VideoDynamicRangeType]}{[Mediainfo AudioCodec}{ Mediainfo AudioChannels]}{[MediaInfo VideoCodec]}{-Release Group}"
+      seriesFolderFormat: "{Series TitleYear} {tvdb-{TvdbId}}"
+      seasonFolderFormat: "Season {season:00}"
+      specialsFolderFormat: Specials
+    config/mediamanagement: &arr_media
+      recycleBin: ""
+      downloadPropersAndRepacks: doNotPrefer
+      deleteEmptyFolders: true
+      fileDate: none
+      rescanAfterRefresh: always
+      setPermissionsLinux: true
+      chmodFolder: "775"
+      chownGroup: "100"
+      skipFreeSpaceCheckWhenImporting: false
+      minimumFreeSpaceWhenImporting: 10000
+      copyUsingHardlinks: false
+      useScriptImport: false
+      importExtraFiles: true
+      extraFileExtensions: srt
+    config/downloadclient: &arr_handling
+      enableCompletedDownloadHandling: true
+      autoRedownloadFailed: true
+      autoRedownloadFailedFromInteractiveSearch: true
+    config/indexer: {minimumAge: 0, retention: 0, maximumSize: 0, rssSyncInterval: 15}
+    delayprofile: &arr_delay
+      1:
+        enableUsenet: true
+        enableTorrent: true
+        preferredProtocol: usenet
+        usenetDelay: 45
+        torrentDelay: 900
+        bypassIfHighestQuality: false
+        bypassIfAboveCustomFormatScore: false
+    config/host: &arr_host
+      branch: develop
+      authenticationMethod: forms
+      authenticationRequired: disabledForLocalAddresses
+      updateAutomatically: false
+      backupInterval: 7
+      backupRetention: 28
+
+  radarr:
+    rootfolder:
+      /movies: {}
+    downloadclient:
+      SABnzbd: &radarr_sab
+        enable: true
+        priority: 2
+        removeCompletedDownloads: true
+        removeFailedDownloads: true
+        tags: []
+        fields: {movieCategory: movies, recentMoviePriority: 1, olderMoviePriority: -100}
+      SABnzbd - Seerr:
+        <<: *radarr_sab
+        priority: 1
+        tags: [5]
+        fields: {movieCategory: movies, recentMoviePriority: 2, olderMoviePriority: 2}
+      Transmission: &radarr_transmission
+        enable: true
+        priority: 2
+        removeCompletedDownloads: true
+        removeFailedDownloads: true
+        tags: []
+        fields: {movieCategory: Movies, recentMoviePriority: 1, olderMoviePriority: 0, addPaused: false}
+      Transmission - Seerr:
+        <<: *radarr_transmission
+        priority: 1
+        tags: [5]
+        fields: {movieCategory: Movies, recentMoviePriority: 1, olderMoviePriority: 1, addPaused: false}
+    config/naming:
+      renameMovies: true
+      replaceIllegalCharacters: false
+      colonReplacementFormat: smart
+      standardMovieFormat: "{Movie CleanTitle} {(Release Year)}  {[MediaInfo VideoDynamicRangeType]}"
+      movieFolderFormat: "{Movie Title} ({Release Year}) {tmdb-{TmdbId}}"
+    config/mediamanagement:
+      <<: *arr_media
+      deleteEmptyFolders: false
+      autoRenameFolders: false
+    config/downloadclient: *arr_handling
+    config/indexer: {minimumAge: 0, retention: 0, maximumSize: 0, rssSyncInterval: 30, availabilityDelay: 0}
+    delayprofile: *arr_delay
+    config/host:
+      <<: *arr_host
+      branch: master
+
+  prowlarr:
+    downloadclient:
+      SABnzbd:
+        enable: true
+        priority: 1
+        fields: {category: prowlarr, priority: -100}
+      Transmission:
+        enable: true
+        priority: 2
+        fields: {priority: 0, addPaused: false}
+    config/host: *arr_host
+
+  sabnzbd:
+    categories:
+      "*": {pp: "3", script: Default, dir: "", priority: 0}
+      audio: &sab_category {pp: "", script: Default, dir: "", priority: -100}
+      movies: *sab_category
+      tv: *sab_category
+      prowlarr: *sab_category
+    misc:
+      download_dir: /downloads/nzb/incomplete
+      complete_dir: /downloads/nzb/complete
+      dirscan_dir: /downloads/nzb/watch
+      download_free: 50G
+      complete_free: 50G
+      fulldisk_autoresume: true
+      permissions: "777"
+      bandwidth_max: 150M
+      bandwidth_perc: 20
+      cache_limit: 1G
+      inet_exposure: 0
+      url_base: /sabnzbd
+      pre_check: 0
+      top_only: true
+      fail_hopeless_jobs: 1
+      fast_fail: 1
+      direct_unpack: 0
+      flat_unpack: 0
+      propagation_delay: 5
+      pause_on_pwrar: 1
+      no_dupes: 0
+      no_smart_dupes: 4
+      ignore_samples: true
+      deobfuscate_final_filenames: 1
+      unwanted_extensions: []
+      history_retention_option: days-delete
+      history_retention_number: 30
+
+# Recorded 2026-12-26. The apps mask API keys and passwords, so a changed one alone is not noticed.
+media_fingerprints:
+  sonarr:
+    indexer: {count: 5, sha256: ebf1ee3f9c80d2514e9555d20f34fc83ee3bfa3796492592ed1a7034c8d87004}
+    notification: {count: 5, sha256: ebe7d76fb346258817130865bfa9edc7d59c592d67f6d2b0b2b1e367179593a8}
+  radarr:
+    indexer: {count: 5, sha256: 3d3cd1fb04845519fbc1b5fa95b8947fcec761fed7ea7eba184c7e728f4387d5}
+    notification: {count: 4, sha256: c9bc1d5dbcf0d507d1e2a25dbf7ecdd677c2b8b8c52fb688d96fa0795b258e43}
+  prowlarr:
+    indexer: {count: 5, sha256: 05afddd0d126e00f290a24ae7414d2403697a62cc03bda61008dd345835aed0c}
+    applications: {count: 2, sha256: 3df966d37baf70fbad58612140daca72233c731fadf00667a6991453526a3d7f}
+    notification: {count: 1, sha256: 4e900ae3f0d451213a2711fee267fb1b04d1782e319435ee73fdd17e99b7cac4}
+  sabnzbd:
+    servers: {count: 3, sha256: 2d54afc2815cc20c7b24d301571deccd279dcfc892185be9012bd43732aab42e}
