@@ -15,7 +15,7 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-for _d in ('files', 'filter_plugins'):
+for _d in ('files/pia', 'filter_plugins'):
     if str(ROOT / _d) not in sys.path:
         sys.path.insert(0, str(ROOT / _d))
 
@@ -156,8 +156,8 @@ def test_the_first_beszel_install_is_a_fixed_checked_release():
     pin = yaml.safe_load((ROOT / 'vars/configs/beszel.yaml').read_text())['beszel_agent_first_install']
     assert set(pin['sha256']) == {'amd64', 'arm64'}
     assert all(len(digest) == 64 for digest in pin['sha256'].values())
-    tasks = yaml.safe_load((ROOT / 'tasks/monitoring/beszel_agent_binary.yaml').read_text())
+    tasks = yaml.safe_load((ROOT / 'roles/beszel_agent/tasks/main.yaml').read_text())
     install = next(t for t in tasks if 'block' in t)
-    assert install['when'] == 'not _beszel_binary.stat.exists'  # an installed agent is left to its update timer
+    assert install['when'] == 'not _beszel_agent_binary.stat.exists'  # an installed agent is left to its update timer
     download = install['block'][0]['ansible.builtin.get_url']
     assert '/latest/' not in download['url'] and download['checksum'].startswith('sha256:')
