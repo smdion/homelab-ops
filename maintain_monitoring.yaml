@@ -91,39 +91,17 @@
             _unifi_write: false
             _unifi_clear: false
 
-        - name: Warn on Discord about UniFi client drift
-          ansible.builtin.include_tasks: tasks/common/notify.yaml
-          when:
-            - _unifi_sync.drift | length > 0
-            - _is_semaphore | default(false)
+        - name: Report UniFi client drift
+          ansible.builtin.include_tasks: tasks/monitoring/drift_report.yaml
           vars:
-            discord_name: "UniFi"
-            discord_operation: "Client Drift"
-            discord_status: "partial"
-            discord_detail: "{{ _unifi_sync.drift | length }} VM(s) differ from the definitions"
-            discord_color: "{{ discord_color_warning }}"
-            discord_url: "{{ semaphore_ext_url | default('') }}"
-            discord_author: "{{ controller_fqdn | default('controller') }}"
-            discord_fields:
-              - name: "⚠️ Drift"
-                value: "{{ (_unifi_sync['items'] | selectattr('key', 'in', _unifi_sync.drift) | map(attribute='action') | zip(_unifi_sync.drift) | map('join', ' ') | join('\n')) | truncate(1000) }}"
-                inline: false
-              - name: "Detail"
-                value: "CREATE/UPDATE: run Maintain — Monitoring [Sync] with -e unifi_apply=true (optionally -e unifi_vm_names=<vm>). CONFLICT: the IP or DNS name belongs to another MAC; fix the definition or the UniFi record by hand."
-                inline: false
-
-        - name: Log the UniFi client drift result
-          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
-          when:
-            - not (_unifi_sync.skipped | default(false))
-            - not ansible_check_mode
-          vars:
-            log_table: maintenance
-            log_application: "UniFi"
-            log_hostname: "{{ controller_fqdn }}"
-            log_type: "Appliances"
-            log_subtype: "Client Drift"
-            log_status: "{{ 'warning' if _unifi_sync.drift | length > 0 else 'success' }}"
+            _drift_name: "UniFi"
+            _drift_subtype: "Client Drift"
+            _drift_type: "Appliances"
+            _drift_items: "{{ _unifi_sync.drift }}"
+            _drift_lines: "{{ _unifi_sync['items'] | selectattr('key', 'in', _unifi_sync.drift) | map(attribute='action') | zip(_unifi_sync.drift) | map('join', ' ') | list }}"
+            _drift_skipped: "{{ _unifi_sync.skipped | default(false) }}"
+            _drift_what: "VM(s) differ from the definitions"
+            _drift_help: "CREATE/UPDATE: run Maintain — Monitoring [Sync] with -e unifi_apply=true (optionally -e unifi_vm_names=<vm>). CONFLICT: the IP or DNS name belongs to another MAC; fix the definition or the UniFi record by hand."
 
         # A build whose UniFi step failed logs "UniFi / Client Sync: warning" (tasks/vm/post_build.yaml) and points here.
         # No drift on any record = that record is right now, so clear it.
@@ -149,39 +127,16 @@
         - name: Compare the Healthchecks.io checks with the definitions (report only)
           ansible.builtin.include_tasks: tasks/monitoring/healthchecks_check.yaml
 
-        - name: Warn on Discord about Healthchecks.io drift
-          ansible.builtin.include_tasks: tasks/common/notify.yaml
-          when:
-            - _healthchecks.drift | length > 0
-            - _is_semaphore | default(false)
+        - name: Report Healthchecks.io drift
+          ansible.builtin.include_tasks: tasks/monitoring/drift_report.yaml
           vars:
-            discord_name: "Healthchecks.io"
-            discord_operation: "Check Drift"
-            discord_status: "partial"
-            discord_detail: "{{ _healthchecks.drift | length }} setting(s) differ from the definitions"
-            discord_color: "{{ discord_color_warning }}"
-            discord_url: "{{ semaphore_ext_url | default('') }}"
-            discord_author: "{{ controller_fqdn | default('controller') }}"
-            discord_fields:
-              - name: "⚠️ Drift"
-                value: "{{ _healthchecks.drift | join('\n') | truncate(1000) }}"
-                inline: false
-              - name: "Detail"
-                value: "Fix it in the Healthchecks.io UI, or change vars/configs/healthchecks.yaml if the new value is wanted."
-                inline: false
-
-        - name: Log the Healthchecks.io result
-          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
-          when:
-            - not _healthchecks.skipped
-            - not ansible_check_mode
-          vars:
-            log_table: maintenance
-            log_application: "Healthchecks.io"
-            log_hostname: "{{ controller_fqdn }}"
-            log_type: "Appliances"
-            log_subtype: "Check Drift"
-            log_status: "{{ 'warning' if _healthchecks.drift | length > 0 else 'success' }}"
+            _drift_name: "Healthchecks.io"
+            _drift_subtype: "Check Drift"
+            _drift_type: "Appliances"
+            _drift_items: "{{ _healthchecks.drift }}"
+            _drift_skipped: "{{ _healthchecks.skipped }}"
+            _drift_what: "setting(s) differ from the definitions"
+            _drift_help: "Fix it in the Healthchecks.io UI, or change vars/configs/healthchecks.yaml if the new value is wanted."
       rescue:
         - name: Remember the Healthchecks.io failure
           ansible.builtin.set_fact:
@@ -194,37 +149,14 @@
         - name: Compare the unRAID containers with the catalog (report only)
           ansible.builtin.include_tasks: tasks/monitoring/unraid_catalog_check.yaml
 
-        - name: Warn on Discord about unRAID catalog drift
-          ansible.builtin.include_tasks: tasks/common/notify.yaml
-          when:
-            - _unraid_catalog.drift | length > 0
-            - _is_semaphore | default(false)
+        - name: Report unRAID catalog drift
+          ansible.builtin.include_tasks: tasks/monitoring/drift_report.yaml
           vars:
-            discord_name: "unRAID"
-            discord_operation: "Catalog Drift"
-            discord_status: "partial"
-            discord_detail: "{{ _unraid_catalog.drift | length }} difference(s) between the containers and the catalog"
-            discord_color: "{{ discord_color_warning }}"
-            discord_url: "{{ semaphore_ext_url | default('') }}"
-            discord_author: "{{ controller_fqdn | default('controller') }}"
-            discord_fields:
-              - name: "⚠️ Drift"
-                value: "{{ _unraid_catalog.drift | join('\n') | truncate(1000) }}"
-                inline: false
-              - name: "Detail"
-                value: "If the change was wanted, record it in vars/definitions/unraid_container_definitions.yaml. If not, undo it on the unRAID Docker page."
-                inline: false
-
-        - name: Log the unRAID catalog result
-          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
-          when: not ansible_check_mode
-          vars:
-            log_table: maintenance
-            log_application: "unRAID"
-            log_hostname: "{{ controller_fqdn }}"
-            log_type: "Servers"
-            log_subtype: "Catalog Drift"
-            log_status: "{{ 'warning' if _unraid_catalog.drift | length > 0 else 'success' }}"
+            _drift_name: "unRAID"
+            _drift_subtype: "Catalog Drift"
+            _drift_items: "{{ _unraid_catalog.drift }}"
+            _drift_what: "difference(s) between the containers and the catalog"
+            _drift_help: "If the change was wanted, record it in vars/definitions/unraid_container_definitions.yaml. If not, undo it on the unRAID Docker page."
       rescue:
         - name: Remember the unRAID catalog failure
           ansible.builtin.set_fact:
@@ -237,37 +169,14 @@
         - name: Compare the unRAID settings with the definitions (report only)
           ansible.builtin.include_tasks: tasks/monitoring/unraid_settings_check.yaml
 
-        - name: Warn on Discord about unRAID settings drift
-          ansible.builtin.include_tasks: tasks/common/notify.yaml
-          when:
-            - _unraid_settings.drift | length > 0
-            - _is_semaphore | default(false)
+        - name: Report unRAID settings drift
+          ansible.builtin.include_tasks: tasks/monitoring/drift_report.yaml
           vars:
-            discord_name: "unRAID"
-            discord_operation: "Settings Drift"
-            discord_status: "partial"
-            discord_detail: "{{ _unraid_settings.drift | length }} setting(s) differ from the definitions"
-            discord_color: "{{ discord_color_warning }}"
-            discord_url: "{{ semaphore_ext_url | default('') }}"
-            discord_author: "{{ controller_fqdn | default('controller') }}"
-            discord_fields:
-              - name: "⚠️ Drift"
-                value: "{{ _unraid_settings.drift | join('\n') | truncate(1000) }}"
-                inline: false
-              - name: "Detail"
-                value: "Undo it in the unRAID or Scrutiny web UI, or record the wanted value: settings in vars/configs/unraid_settings.yaml, User Scripts in vars/definitions/hosts.yaml. Script content: run Deploy — unRAID [User Scripts]."
-                inline: false
-
-        - name: Log the unRAID settings result
-          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
-          when: not ansible_check_mode
-          vars:
-            log_table: maintenance
-            log_application: "unRAID"
-            log_hostname: "{{ controller_fqdn }}"
-            log_type: "Servers"
-            log_subtype: "Settings Drift"
-            log_status: "{{ 'warning' if _unraid_settings.drift | length > 0 else 'success' }}"
+            _drift_name: "unRAID"
+            _drift_subtype: "Settings Drift"
+            _drift_items: "{{ _unraid_settings.drift }}"
+            _drift_what: "setting(s) differ from the definitions"
+            _drift_help: "Undo it in the unRAID or Scrutiny web UI, or record the wanted value: settings in vars/configs/unraid_settings.yaml, User Scripts in vars/definitions/hosts.yaml. Script content: run Deploy — unRAID [User Scripts]."
       rescue:
         - name: Remember the unRAID settings failure
           ansible.builtin.set_fact:
@@ -280,40 +189,18 @@
         - name: Compare Authentik with the recorded fingerprints (report only)
           ansible.builtin.include_tasks: tasks/monitoring/authentik_check.yaml
 
-        - name: Warn on Discord about Authentik drift
-          ansible.builtin.include_tasks: tasks/common/notify.yaml
-          when:
-            - _authentik.drift | length > 0
-            - _is_semaphore | default(false)
+        - name: Report Authentik drift
+          ansible.builtin.include_tasks: tasks/monitoring/drift_report.yaml
           vars:
-            discord_name: "Authentik"
-            discord_operation: "Config Drift"
-            discord_status: "partial"
-            discord_detail: "{{ _authentik.drift | length }} section(s) differ from what was recorded"
-            discord_color: "{{ discord_color_warning }}"
-            discord_url: "{{ semaphore_ext_url | default('') }}"
-            discord_author: "{{ controller_fqdn | default('controller') }}"
-            discord_fields:
-              - name: "⚠️ Drift"
-                value: "{{ _authentik.drift | join('\n') | truncate(1000) }}"
-                inline: false
+            _drift_name: "Authentik"
+            _drift_subtype: "Config Drift"
+            _drift_items: "{{ _authentik.drift }}"
+            _drift_what: "section(s) differ from what was recorded"
+            _drift_fields:
               - name: "Changes in the last {{ authentik_change_log_days }} days"
                 value: "{{ (_authentik.changes | join('\n') | truncate(1000)) or 'None in the Authentik event log (an Authentik update can also cause this)' }}"
                 inline: false
-              - name: "Detail"
-                value: "If you made the change, record the new values from the task output in vars/configs/authentik.yaml. If not, undo it in Authentik."
-                inline: false
-
-        - name: Log the Authentik result
-          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
-          when: not ansible_check_mode
-          vars:
-            log_table: maintenance
-            log_application: "Authentik"
-            log_hostname: "{{ controller_fqdn }}"
-            log_type: "Servers"
-            log_subtype: "Config Drift"
-            log_status: "{{ 'warning' if _authentik.drift | length > 0 else 'success' }}"
+            _drift_help: "If you made the change, record the new values from the task output in vars/configs/authentik.yaml. If not, undo it in Authentik."
       rescue:
         - name: Remember the Authentik failure
           ansible.builtin.set_fact:
@@ -326,37 +213,14 @@
         - name: Compare the media and smart-home apps with the recorded settings (report only)
           ansible.builtin.include_tasks: tasks/monitoring/media_settings_check.yaml
 
-        - name: Warn on Discord about app settings drift
-          ansible.builtin.include_tasks: tasks/common/notify.yaml
-          when:
-            - _media_settings.drift | length > 0
-            - _is_semaphore | default(false)
+        - name: Report app settings drift
+          ansible.builtin.include_tasks: tasks/monitoring/drift_report.yaml
           vars:
-            discord_name: "App Settings"
-            discord_operation: "Config Drift"
-            discord_status: "partial"
-            discord_detail: "{{ _media_settings.drift | length }} setting(s) differ from what was recorded"
-            discord_color: "{{ discord_color_warning }}"
-            discord_url: "{{ semaphore_ext_url | default('') }}"
-            discord_author: "{{ controller_fqdn | default('controller') }}"
-            discord_fields:
-              - name: "⚠️ Drift"
-                value: "{{ _media_settings.drift | join('\n') | truncate(1000) }}"
-                inline: false
-              - name: "Detail"
-                value: "If you made the change, record it in vars/configs/media_settings.yaml (new values are in the task output). If not, undo it in the app."
-                inline: false
-
-        - name: Log the app settings result
-          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
-          when: not ansible_check_mode
-          vars:
-            log_table: maintenance
-            log_application: "App Settings"
-            log_hostname: "{{ controller_fqdn }}"
-            log_type: "Servers"
-            log_subtype: "Config Drift"
-            log_status: "{{ 'warning' if _media_settings.drift | length > 0 else 'success' }}"
+            _drift_name: "App Settings"
+            _drift_subtype: "Config Drift"
+            _drift_items: "{{ _media_settings.drift }}"
+            _drift_what: "setting(s) differ from what was recorded"
+            _drift_help: "If you made the change, record it in vars/configs/media_settings.yaml (new values are in the task output). If not, undo it in the app."
       rescue:
         - name: Remember the app settings failure
           ansible.builtin.set_fact:
