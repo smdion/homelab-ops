@@ -23,6 +23,10 @@
 # Protection flag: on VMs whose definition sets vm_protection, a different live `protection` is drift too. It is written
 # with the rest under hw_apply and takes effect at once (it never triggers a restart).
 #
+# Settings only a build writes (tasks/vm/provision_vm.yaml): reported, never written here. Start on boot and CPU weight
+# (when the definition sets them), net0's MAC, bridge and VLAN, the QEMU args, the boot disk's storage and size (a disk
+# can only grow), and the node of a guest that HA does not manage. Fix hosts.yaml or change the VM by hand.
+#
 # A changed value is written to the VM config as a PENDING change; the guest only sees it after a restart. With
 # hw_restart the running VM is restarted through the API `status/reboot` call (graceful shutdown, then start; applies
 # pending changes) and the play waits until the pending change is gone. HA-managed VMs stay HA resources throughout.
@@ -278,6 +282,21 @@
               {{ _hw_plan | vm_hardware_left(hw_apply | bool, hw_restart | bool, _hw_restart_list, groups['all'],
                                              _hw_disk_re, pve_disk_flags) }}
 
+        - name: Add the settings only a build writes (report only)
+          ansible.builtin.set_fact:
+            _hw_left: >-
+              {{ _hw_left | vm_build_only_drift(vm_definitions, _hw_reads.results, pve_bridge, pve_storage,
+                                                ha_resources | map(attribute='vmid') | list) }}
+
+        - name: Report the drift left, one line per difference
+          ansible.builtin.debug:
+            msg: "{{ _hw_drift_lines if _hw_drift_lines | length > 0 else 'Every VM matches its definition' }}"
+          vars:
+            _hw_drift_lines: >-
+              {%- set out = [] -%}
+              {%- for p in _hw_left -%}{%- for l in p.lines -%}{%- set _ = out.append(p.name ~ ': ' ~ l) -%}{%- endfor -%}{%- endfor -%}
+              {{ out }}
+
         # Coverage rule: the warning is recorded (maintenance row, Needs Attention), not only sent to Discord.
         # Alert on change: one Discord alert per VM whose drift is new or changed, one "recovered" message per run;
         # unchanged drift is recorded in alert_log only (tasks/pve/drift_alerts.yaml). Before the log task below:
@@ -291,9 +310,10 @@
             _da_kind: "VM"
             _da_detail: "VM {{ _drift_item.vmid }} on {{ _drift_item.node }} ({{ _drift_item.status }}) differs from its definition"
             _da_fix: >-
-              maintain_vm_hardware.yaml -e hw_vm_names={{ _drift_item.name }} -e hw_apply=true
-              {{ '-e hw_restart=true (restarts the VM: pick the time)' if _drift_item.status == 'running'
-                 else '(it is stopped: the change applies at its next start)' }}
+              {{ 'correct hosts.yaml, or change the VM in Proxmox by hand (a disk can only grow)' if not _drift_item.apply_helps
+                 else 'maintain_vm_hardware.yaml -e hw_vm_names=' ~ _drift_item.name ~ ' -e hw_apply=true '
+                      ~ ('-e hw_restart=true (restarts the VM: pick the time)' if _drift_item.status == 'running'
+                         else '(it is stopped: the change applies at its next start)') }}
 
         - name: Log each VM's drift state
           ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
