@@ -240,6 +240,72 @@ def vm_hardware_left(plan, apply, restart, restart_list, inventory_hosts, disk_r
     return out
 
 
+def _options(value):
+    """{'virtio': '<mac>', 'bridge': 'vmbr0', ...} from a net0 / drive string; a part without '=' is left out."""
+    return dict(part.split('=', 1) for part in str(value or '').split(',') if '=' in part)
+
+
+def _size_gb(value):
+    """GiB of a Proxmox drive size ('64G', '3584M', '1T'), or None when it has none."""
+    m = re.match(r'^([0-9.]+)([KMGT])$', str(value or ''))
+    return float(m.group(1)) * {'K': 1 / 1048576, 'M': 1 / 1024, 'G': 1, 'T': 1024}[m.group(2)] if m else None
+
+
+def _qemu_args(d):
+    """The args option tasks/vm/provision_vm.yaml writes: pve_args, plus -vnc when vnc_display is set."""
+    vnc = '-vnc 0.0.0.0:%s' % d['vnc_display'] if 'vnc_display' in d else ''
+    return ' '.join(part for part in (str(d.get('pve_args') or ''), vnc) if part)
+
+
+def vm_build_only_drift(left, vm_definitions, reads, bridge, storage, ha_vmids):
+    """Adds the settings only a build writes to the drift list (remediation #56). Report only: hw_apply never
+    writes them, because each is either a move, a grow-only resize or a change of the guest's network identity.
+
+    left           -- vm_hardware_left output; entries with no vm_definitions entry (PDM) get no extra check
+    reads          -- the config reads of vm_hardware_plan
+    bridge/storage -- pve_bridge / pve_storage, the build's defaults
+    ha_vmids       -- VMIDs of HA guests: HA may run them on any node, so their node is not compared
+
+    Compared: onboot and cpuunits when the definition sets them (like the CPU type); net0's MAC when set, its bridge
+    and VLAN tag; QEMU args; the storage and size of the boot disk scsi0; the node of a non-HA guest unless
+    pve_target_node is empty or 'auto'. Each difference adds a key to ``left`` and a line to ``lines``.
+    Every entry also gets ``apply_helps``: True when some of its drift is what hw_apply / a restart fixes.
+    """
+    out = []
+    for p in left:
+        p = dict(p, apply_helps=bool(p['left']))
+        d = vm_definitions.get(p['name'])
+        if not isinstance(d, Mapping):
+            out.append(p)
+            continue
+        cfg = _vm_read(reads, p['vmid'], 'config')
+        found = []                                                     # (key, live, wanted)
+        if 'vm_onboot' in d:
+            found.append(('onboot', _to_int(cfg.get('onboot', 0)), 1 if _to_bool(d['vm_onboot']) else 0))
+        if 'vm_cpu_units' in d:
+            found.append(('cpuunits', _to_int(cfg.get('cpuunits', 100)), _to_int(d['vm_cpu_units'])))
+        net = _options(cfg.get('net0'))
+        if d.get('vm_mac'):
+            macs = [v.upper() for v in net.values() if re.match('^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$', v)]
+            found.append(('net0 MAC', macs[0] if macs else 'none', str(d['vm_mac']).upper()))
+        found.append(('net0 bridge', net.get('bridge', 'none'), str(bridge)))
+        found.append(('net0 VLAN', net.get('tag', 'none'), str(d.get('vm_vlan_tag') or 'none')))
+        found.append(('args', str(cfg.get('args') or 'none').strip(), _qemu_args(d) or 'none'))
+        if 'scsi0' in cfg:
+            disk = str(cfg['scsi0'])
+            found.append(('scsi0 storage', disk.split(':', 1)[0], str(d.get('pve_storage') or storage)))
+            size = _size_gb(_options(disk).get('size'))
+            if 'vm_disk_gb' in d and size is not None:
+                found.append(('scsi0 size', '%g GB' % size, '%g GB' % float(d['vm_disk_gb'])))
+        node = str(d.get('pve_target_node') or 'auto')
+        if node != 'auto' and str(p['vmid']) not in [str(v) for v in ha_vmids]:
+            found.append(('node', p['node'], node))
+        drift = [f for f in found if f[1] != f[2]]
+        out.append(dict(p, left=p['left'] + [k for k, _, _ in drift],
+                        lines=p['lines'] + ['%s: %s, definition says %s (not written by hw_apply)' % f for f in drift]))
+    return out
+
+
 # ── maintain_vm_hardware.yaml: LXC guests ───────────────────────────────────────
 
 
@@ -525,6 +591,7 @@ class FilterModule(object):
             'vm_hardware_plan': vm_hardware_plan,
             'vm_disk_flag_report': vm_disk_flag_report,
             'vm_hardware_left': vm_hardware_left,
+            'vm_build_only_drift': vm_build_only_drift,
             'lxc_config_plan': lxc_config_plan,
             'lxc_config_left': lxc_config_left,
             'drift_alert_plan': drift_alert_plan,

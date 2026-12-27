@@ -244,6 +244,61 @@ def test_vm_hardware_left_unit():
     assert [p['left'] for p in restarted if p['name'] == 'apps'] == [[]]
 
 
+# ── vm_build_only_drift ─────────────────────────────────────────────────────────
+
+BUILD_DEF = {'vm_id': 410, 'vm_cores': 8, 'vm_mac': '02:00:00:00:00:0a', 'vm_disk_gb': 40, 'vm_onboot': True,
+             'vm_cpu_units': 50, 'vnc_display': 80, 'pve_target_node': 'pve1'}
+BUILD_CFG = {'net0': 'virtio=02:00:00:00:00:0A,bridge=vmbr0,firewall=1', 'onboot': 1, 'cpuunits': '50',
+             'args': '-vnc 0.0.0.0:80', 'scsi0': 'ceph:vm-410-disk-0,discard=on,size=40G,ssd=1'}
+
+
+def _build_drift(cfg=None, definition=None, ha=(), left=()):
+    item = {'name': 'runner', 'vmid': 410, 'node': 'pve1', 'left': list(left), 'lines': ['x'] * len(left)}
+    live = {k: v for k, v in dict(BUILD_CFG, **(cfg or {})).items() if v is not None}
+    want = {k: v for k, v in dict(BUILD_DEF, **(definition or {})).items() if v is not None}
+    reads = [{'item': {'vmid': 410, 'what': 'config'}, 'json': {'data': live}}]
+    return pve.vm_build_only_drift([item], {'runner': want}, reads, 'vmbr0', 'ceph', list(ha))[0]
+
+
+def test_vm_build_only_drift_in_sync():
+    assert _build_drift() == {'name': 'runner', 'vmid': 410, 'node': 'pve1', 'left': [], 'lines': [],
+                              'apply_helps': False}
+
+
+@pytest.mark.parametrize('cfg,definition,key', [
+    ({'onboot': None}, None, 'onboot'),
+    ({'cpuunits': None}, None, 'cpuunits'),
+    ({'net0': 'virtio=02:00:00:00:00:0B,bridge=vmbr0'}, None, 'net0 MAC'),
+    ({'net0': 'virtio=02:00:00:00:00:0A,bridge=vmbr1'}, None, 'net0 bridge'),
+    ({'net0': 'virtio=02:00:00:00:00:0A,bridge=vmbr0,tag=12'}, None, 'net0 VLAN'),
+    (None, {'vm_vlan_tag': 12}, 'net0 VLAN'),
+    ({'args': None}, None, 'args'),
+    (None, {'vnc_display': None}, 'args'),
+    ({'scsi0': 'local:vm-410-disk-0,size=40G'}, None, 'scsi0 storage'),
+    ({'scsi0': 'ceph:vm-410-disk-0,size=3584M'}, None, 'scsi0 size'),
+    (None, {'pve_target_node': 'pve2'}, 'node'),
+])
+def test_vm_build_only_drift_finds_each_setting(cfg, definition, key):
+    got = _build_drift(cfg, definition)
+    assert got['left'] == [key]
+    assert len(got['lines']) == 1 and got['lines'][0].startswith(key + ': ')
+    assert got['apply_helps'] is False
+
+
+def test_vm_build_only_drift_leaves_out_what_is_not_managed():
+    # unset in the definition: start on boot and CPU weight stay the VM's own; 'auto' and HA guests may run anywhere
+    assert _build_drift({'onboot': 1, 'cpuunits': 10}, {'vm_onboot': None, 'vm_cpu_units': None})['left'] == []
+    assert _build_drift(None, {'pve_target_node': 'auto'})['left'] == []
+    assert _build_drift(None, {'pve_target_node': 'pve2'}, ha=['410'])['left'] == []
+
+
+def test_vm_build_only_drift_keeps_the_hardware_drift():
+    got = _build_drift({'args': None}, left=['cores'])
+    assert got['left'] == ['cores', 'args'] and got['apply_helps'] is True
+    pdm = {'name': 'pdm', 'vmid': 602, 'node': 'pve2', 'left': [], 'lines': []}       # a host, not in vm_definitions
+    assert pve.vm_build_only_drift([pdm], {}, [], 'vmbr0', 'ceph', []) == [dict(pdm, apply_helps=False)]
+
+
 # ── lxc_config_plan / lxc_config_left ──────────────────────────────────────────
 
 APPLY_KEYS = ['cores', 'memory', 'swap', 'onboot', 'hostname', 'nameserver']
