@@ -1,0 +1,37 @@
+---
+# Compare Authentik's configuration with the fingerprints in vars/configs/authentik.yaml. REPORT ONLY.
+#
+# Reads (play scope): the authentik_* settings (vars/configs/authentik.yaml), vm_definitions, vm_user.
+# Sets:
+#   _authentik   {drift: ['<section>: <what differs>', ...], changes: ['<date> changed <section>: <object> by <user>', ...],
+#                 record: {<section>: {count, sha256}} for the sections that differ}
+# Fails when Authentik can't be read (drift is not a failure: the caller judges _authentik.drift).
+# files/authentik_fingerprint.py runs inside the worker container and returns no setting and no secret.
+
+- name: Fingerprint the live Authentik configuration (read-only, about 30 s)
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - -e
+      - "AK_DAYS={{ authentik_change_log_days }}"
+      - "{{ authentik_worker_container }}"
+      - ak
+      - shell
+      - -c
+      - "{{ lookup('ansible.builtin.file', playbook_dir ~ '/files/authentik_fingerprint.py') }}"
+  register: _authentik_live
+  delegate_to: "{{ vm_definitions[authentik_host_key].vm_hostname }}"
+  become: true
+  vars:
+    ansible_user: "{{ vm_user }}"
+  changed_when: false
+  check_mode: false   # a read, so the report also works under --check
+
+- name: Compare it with the recorded fingerprints
+  ansible.builtin.set_fact:
+    _authentik: "{{ _authentik_live.stdout | authentik_report(authentik_sections) }}"
+
+- name: Show the Authentik report
+  ansible.builtin.debug:
+    msg: "{{ _authentik if _authentik.drift | length > 0 else 'Authentik: every section matches' }}"
