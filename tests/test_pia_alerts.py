@@ -1,4 +1,4 @@
-"""Live PIA alerts (plan O-PIA, owner decision D25) and the shared Discord post (files/discord_post.py).
+"""Live PIA alerts (plan O-PIA, owner decision D25) and the shared Discord post (files/pia/discord_post.py).
 
 pia_port_forward.py alerts on a state change only: once when ALERT_AFTER_FAILURES cycles in a row have failed and
 once when a cycle succeeds after that alert. pia_wg_rotate.py posts through the same helper, which clamps the embed
@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-for _d in ('files', 'filter_plugins'):
+for _d in ('files/pia', 'filter_plugins'):
     if str(ROOT / _d) not in sys.path:
         sys.path.insert(0, str(ROOT / _d))
 
@@ -121,7 +121,7 @@ def test_deploy_copies_the_helpers_before_the_scripts():
     plays = yaml.safe_load((ROOT / 'deploy_pia_port_forward.yaml').read_text())
     names = [t.get('name', '') for t in plays[0]['tasks']]
     helpers = next(t for t in plays[0]['tasks'] if 'Discord helpers' in t.get('name', ''))
-    assert helpers['loop'] == ['filter_plugins/discord_embed.py', 'files/discord_post.py']
+    assert helpers['loop'] == ['filter_plugins/discord_embed.py', 'files/pia/discord_post.py']
     first_script = min(names.index('Deploy pia_port_forward.py'), names.index('Deploy pia_wg_rotate.py'))
     assert names.index(helpers['name']) < first_script
 

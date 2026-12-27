@@ -60,7 +60,7 @@
 #     TAUTULLI_CLEANUP_LOG_FILE come from the "media" stack's own
 #     docker-compose .env, defined in this repo at
 #     vars/definitions/container_definitions.yaml (tautulli.env /
-#     tautulli.compose.environment) and rendered by templates/env.j2 —
+#     tautulli.compose.environment) and rendered by roles/docker_stacks/templates/env.j2 —
 #     the same mechanism every other container's custom env vars use.
 #     For manual/CLI testing outside the container, just export these
 #     seven vars yourself before running.

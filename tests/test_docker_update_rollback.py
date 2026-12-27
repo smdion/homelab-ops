@@ -1,6 +1,6 @@
 """Plan B5: Docker update holds and rollback by digest, under a stub `docker` (tests/update_stubs/docker.py).
 
-files/update_stack.sh and files/update_unraid.sh run as they do on a host, with the stub first on PATH and the
+files/docker/update_stack.sh and files/docker/update_unraid.sh run as they do on a host, with the stub first on PATH and the
 helpers dir pointed at a scratch dir (the real pull_with_retry.sh, a get_push_epoch.sh that reads the stub state).
 tasks/docker/rollback_images.yaml runs through ansible-playbook against localhost (become off).
 
@@ -45,7 +45,7 @@ class Host:
             target.chmod(0o755)
         self.helpers = tmp_path / 'helpers'
         self.helpers.mkdir()
-        shutil.copy(ROOT / 'files' / 'pull_with_retry.sh', self.helpers / 'pull_with_retry.sh')
+        shutil.copy(ROOT / 'files' / 'docker' / 'pull_with_retry.sh', self.helpers / 'pull_with_retry.sh')
         (self.helpers / 'get_push_epoch.sh').write_text(
             'get_push_epoch() {\n'
             '  "%s" -c \'import json,os,sys; s=json.load(open(os.environ["DOCKER_STATE"])); '
@@ -64,7 +64,7 @@ class Host:
         return json.loads(self.state_file.read_text())
 
     def run(self, script, *args):
-        r = subprocess.run(['/bin/bash', str(ROOT / 'files' / script)] + [str(a) for a in args],
+        r = subprocess.run(['/bin/bash', str(ROOT / 'files' / 'docker' / script)] + [str(a) for a in args],
                            cwd=self.stack_dir, env=self.env, capture_output=True, text=True, timeout=60)
         return r, (json.loads(r.stdout) if r.stdout.strip().startswith('[') else None)
 

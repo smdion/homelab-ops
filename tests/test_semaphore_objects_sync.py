@@ -1,4 +1,4 @@
-"""files/semaphore_templates_sync.py project objects (plan PR 21): views, inventories, environments, keys, repository.
+"""files/semaphore/semaphore_templates_sync.py project objects (plan PR 21): views, inventories, environments, keys, repository.
 
 Report-first: every run compares the registry objects with live and reports drift; only --apply-objects writes, and
 then only views, inventories and environments, in place, never a delete, never a key, the repository or a secret.
@@ -16,7 +16,7 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-_spec = importlib.util.spec_from_file_location('semaphore_templates_sync', ROOT / 'files' / 'semaphore_templates_sync.py')
+_spec = importlib.util.spec_from_file_location('semaphore_templates_sync', ROOT / 'files' / 'semaphore' / 'semaphore_templates_sync.py')
 sync = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(sync)
 

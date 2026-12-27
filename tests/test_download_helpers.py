@@ -25,7 +25,7 @@ def _prune(tmp_path, batch, archive=None, *args):
     b.write_text(batch)
     if archive is not None:
         a.write_text(archive)
-    res = _run('prune_batch_file.py', b, a, *args)
+    res = _run('metube/prune_batch_file.py', b, a, *args)
     assert res.returncode == 0, res.stderr
     assert not (tmp_path / 'batch.txt.tmp').exists()
     return b.read_text(), res.stdout.strip()
@@ -58,7 +58,7 @@ def test_prune_cap_keeps_the_newest(tmp_path):
 def test_prune_without_an_archive_or_batch_file(tmp_path):
     batch = 'https://youtu.be/dQw4w9WgXcQ\n'
     assert _prune(tmp_path, batch) == (batch, 'nothing to prune')
-    assert _run('prune_batch_file.py', tmp_path / 'none.txt', tmp_path / 'archive.txt').stdout.strip() == 'no batch file'
+    assert _run('metube/prune_batch_file.py', tmp_path / 'none.txt', tmp_path / 'archive.txt').stdout.strip() == 'no batch file'
     assert not (tmp_path / 'none.txt').exists()
 
 
@@ -70,7 +70,7 @@ def _strict(tmp_path, stub, name='ffmpeg'):
     for d in (wrap, real):
         d.mkdir()
     for tool in ('ffmpeg', 'ffprobe'):
-        (wrap / tool).write_bytes((FILES / 'ffmpeg_strict.py').read_bytes())
+        (wrap / tool).write_bytes((FILES / 'metube/ffmpeg_strict.py').read_bytes())
         (real / tool).write_text('#!/bin/sh\n' + stub)
         os.chmod(real / tool, 0o755)
     path = os.pathsep.join([str(wrap), str(real), os.environ['PATH']])
@@ -114,7 +114,7 @@ def test_sweep_message(tmp_path, manifest, message):
     path = tmp_path / 'manifest'
     if manifest is not None:
         path.write_text(manifest)
-    res = _run('build_sweep_message.py', path, 12, 1)
+    res = _run('metube/build_sweep_message.py', path, 12, 1)
     assert json.loads(res.stdout) == {'template_id': 12, 'project_id': 1, 'message': message}
 
 
@@ -123,7 +123,7 @@ def test_sweep_message(tmp_path, manifest, message):
     (['It\'s "50%" $HOME', 'Ann & Bob'], 'It\'s "50%" $HOME (Ann & Bob)'),
 ])
 def test_capture_message(args, message):
-    res = _run('build_capture_message.py', 12, 1, *args)
+    res = _run('metube/build_capture_message.py', 12, 1, *args)
     assert json.loads(res.stdout) == {'template_id': 12, 'project_id': 1, 'message': message}
 
 
@@ -136,7 +136,7 @@ def alton(tmp_path):
     conf.write_text('[config]\nsonarr_key = k\nseries_id = 7\nseries_folder = Show\nsource_url = https://yt/@x\n'
                     f'tv_root = {tmp_path}\n'
                     'manual_overrides = [{"season": 0, "episode": 3, "url": "https://yt/special"}]\n')
-    source = (FILES / 'alton_brown_sync.py').read_text()
+    source = (FILES / 'sonarr/alton_brown_sync.py').read_text()
     marker = 'Path("/mnt/user/appdata/scripts/alton_brown_sync.conf")'
     assert marker in source
     module = importlib.util.module_from_spec(importlib.util.spec_from_loader('alton_under_test', loader=None))

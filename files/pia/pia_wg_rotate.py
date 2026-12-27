@@ -64,7 +64,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime
 
-import discord_post  # files/discord_post.py, deployed next to this script
+import discord_post  # files/pia/discord_post.py, deployed next to this script
 from pia_port_forward import curl_config  # deployed first, next to this script
 
 CONFIG_PATH = "/mnt/user/appdata/transmission/pia_pf/config.json"

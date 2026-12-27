@@ -1,4 +1,4 @@
-"""files/semaphore_templates_sync.py --apply-descriptions-only (maintain_health CHECK 34).
+"""files/semaphore/semaphore_templates_sync.py --apply-descriptions-only (maintain_health CHECK 34).
 
 Runs the script's real main() against a fake Semaphore API on a local HTTP server; no real Semaphore is ever called.
 The mode must write ONLY template descriptions: each PUT is the live template exactly as the API returned it with just
@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-_spec = importlib.util.spec_from_file_location('semaphore_templates_sync', ROOT / 'files' / 'semaphore_templates_sync.py')
+_spec = importlib.util.spec_from_file_location('semaphore_templates_sync', ROOT / 'files' / 'semaphore' / 'semaphore_templates_sync.py')
 sync = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(sync)
 

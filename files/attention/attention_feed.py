@@ -17,7 +17,7 @@ and the container's healthcheck (file older than ~3 x INTERVAL) turns unhealthy.
 
 Env: DB_HOST, DB_PORT (default 3306), DB_USER, DB_PASSWORD, DB_NAME, INTERVAL (default 60), OUT (default
 /data/attention.json). Needs PyMySQL (the driver ansible.mariadb.mariadb_query uses for the health task), installed
-hash-pinned at container start from files/attention_feed.requirements.txt.
+hash-pinned at container start from files/attention/attention_feed.requirements.txt.
 """
 import datetime
 import json

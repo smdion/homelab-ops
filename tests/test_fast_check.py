@@ -1,4 +1,4 @@
-"""files/fast_check.py (remediation #19, #28).
+"""files/metube/fast_check.py (remediation #19, #28).
 
 `--dry-run` must change nothing: it used to record never-sent videos as dispatched (8 h later the reconciler
 re-queued them and alerted "failed to download"), freeze a new channel's baseline (the real run then skipped
@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-_spec = importlib.util.spec_from_file_location('fast_check', ROOT / 'files' / 'fast_check.py')
+_spec = importlib.util.spec_from_file_location('fast_check', ROOT / 'files' / 'metube' / 'fast_check.py')
 fc = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(fc)
 

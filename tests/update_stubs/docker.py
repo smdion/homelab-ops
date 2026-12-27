@@ -1,6 +1,6 @@
 """Stub `docker` for tests/test_docker_update_rollback.py (the test prepends a shebang and puts it first on PATH).
 
-Plays images, tags, a registry and containers for files/update_stack.sh, files/update_unraid.sh and
+Plays images, tags, a registry and containers for files/docker/update_stack.sh, files/docker/update_unraid.sh and
 tasks/docker/rollback_images.yaml. State is a JSON file ($DOCKER_STATE), rewritten after every call:
   images      {image id: {"repo_digests": [...]}}          on disk; a pruned image is absent
   tags        {image ref: image id}                        what a tag points at locally

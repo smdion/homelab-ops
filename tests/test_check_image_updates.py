@@ -1,4 +1,4 @@
-"""files/check_image_updates.py (remediation #18, #28).
+"""files/docker/check_image_updates.py (remediation #18, #28).
 
 A pin whose upstream tags have a different number of version components used to be reported as
 `newer: false` ("up to date"): `26.8.1` never saw `27.0`, and `mosquitto:2` never saw a `3.0.1`. Tags are now
@@ -16,7 +16,7 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-_spec = importlib.util.spec_from_file_location('check_image_updates', ROOT / 'files' / 'check_image_updates.py')
+_spec = importlib.util.spec_from_file_location('check_image_updates', ROOT / 'files' / 'docker' / 'check_image_updates.py')
 ciu = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ciu)
 

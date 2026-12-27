@@ -10,8 +10,9 @@ import pytest
 FILES = Path(__file__).resolve().parents[1] / 'files'
 
 
-def _load(name):
-    spec = importlib.util.spec_from_file_location(name + '_under_test', FILES / (name + '.py'))
+def _load(path):
+    name = path.rsplit('/', 1)[-1]
+    spec = importlib.util.spec_from_file_location(name + '_under_test', FILES / (path + '.py'))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -19,7 +20,7 @@ def _load(name):
 
 # --- expected_containers ---------------------------------------------------------------------------------------------
 
-ec = _load('expected_containers')
+ec = _load('docker/expected_containers')
 
 
 def _problems(**host):
@@ -55,7 +56,7 @@ def amp(monkeypatch, tmp_path):
     for key, value in {'AMP_URL': 'http://amp/', 'AMP_USERNAME': 'u', 'AMP_PASSWORD': 'p',
                        'OUT': str(tmp_path / 'amp.json')}.items():
         monkeypatch.setenv(key, value)
-    return _load('amp_feed')
+    return _load('amp/amp_feed')
 
 
 def _instance(name, running=True, state=20, game='Valheim', friendly=None):
@@ -146,7 +147,7 @@ class FakeHub:
 
 @pytest.fixture
 def quiet(monkeypatch):
-    module = _load('beszel_quiet')
+    module = _load('beszel/beszel_quiet')
     monkeypatch.setattr(module, 'Hub', FakeHub)
     monkeypatch.setattr(FakeHub, 'windows', [])
     monkeypatch.setattr(FakeHub, 'fail', False)
