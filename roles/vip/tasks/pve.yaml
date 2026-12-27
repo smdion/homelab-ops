@@ -4,9 +4,10 @@
 #
 # Validated restarts (plan B4, LR-S10): the rendered config is checked with keepalived -t before it replaces the live
 # one (roles/vip/files/keepalived_config_test.sh, installed as vip_config_test_bin), so a bad render never
-# lands and keepalived is never restarted onto it. A changed config restarts keepalived explicitly, one node at a
-# time (throttle: 1), and each restart waits until the VIP answers before the next node goes; a VIP that does not
-# come back fails that node and stops the restarts.
+# lands and keepalived is never restarted onto it. A changed config restarts keepalived one node at a time
+# (pve_restart_node.yaml), and each node checks itself, since the VIP answers as long as any node holds it. The first
+# node that is not healthy stops the rest: it goes back to its old config, the nodes after it keep running on theirs,
+# and all of them fail.
 #
 # Reads:  vault_pve_vip, vault_pve_vrrp_password, vault_pve_vrrp_priorities, pve_vrrp_interface (via the template),
 #         vip_config_test_bin, vip_keepalived_conf_path, vip_wait_seconds (roles/vip/defaults/main.yaml)
@@ -36,6 +37,7 @@
     group: root
     mode: "0640"
     validate: "{{ vip_config_test_bin }} %s"
+    backup: true  # put back when a restart fails; removed at the end (stays, same rights, when the validation fails)
   register: _vip_keepalived_conf
 
 - name: Enable and start keepalived
@@ -44,24 +46,60 @@
     state: started
     enabled: true
 
-# One node at a time; the next node restarts only after the VIP answers again, so the VIP never goes away on two
-# nodes at once.
-- name: Restart keepalived (one node at a time) and wait for the VIP
-  ansible.builtin.shell:  # noqa: command-instead-of-module restart and VIP wait are one throttled step per node
-    cmd: |
-      systemctl restart keepalived
-      tries=$(( {{ vip_wait_seconds | int }} / 2 ))
-      i=0
-      while [ "$i" -lt "$tries" ]; do
-        if ping -c 1 -W 1 {{ vault_pve_vip }} >/dev/null 2>&1; then
-          echo "VIP {{ vault_pve_vip }} answers after the keepalived restart on {{ inventory_hostname }}"
-          exit 0
-        fi
-        i=$((i + 1))
-        sleep 2
-      done
-      echo "VIP {{ vault_pve_vip }} did not answer within {{ vip_wait_seconds }} s after restarting keepalived on {{ inventory_hostname }}" >&2
-      exit 1
-  throttle: 1
-  changed_when: true
-  when: _vip_keepalived_conf is changed  # noqa: no-handler explicit, ordered restart with a VIP check per node (B4)
+- name: Forget the restart result of an earlier run of this role
+  ansible.builtin.set_fact:
+    _vip_restarted: false
+    _vip_restart_error: ""
+
+# throttle: 1 is not enough here: it runs one node at a time but does not stop at a failed one.
+- name: Restart keepalived node by node
+  ansible.builtin.include_tasks: pve_restart_node.yaml
+  loop: >-
+    {%- set out = [] -%}
+    {%- for h in ansible_play_hosts_all if (hostvars[h]._vip_keepalived_conf | default({})).changed | default(false) -%}
+      {%- set _ = out.append(h) -%}
+    {%- endfor -%}
+    {{ out }}
+  loop_control:
+    loop_var: _vip_turn
+  when: not ansible_check_mode
+
+- name: Finish a changed keepalived config
+  when:
+    - _vip_keepalived_conf is changed
+    - not ansible_check_mode
+  vars:
+    _vip_old_conf: "{{ _vip_keepalived_conf.backup_file | default('') }}"
+  block:
+    # Also on the nodes that were not restarted: with the new file in place, the next run would see no change and
+    # never restart them.
+    - name: Put the old keepalived config back
+      ansible.builtin.copy:
+        remote_src: true
+        src: "{{ _vip_old_conf }}"
+        dest: "{{ vip_keepalived_conf_path }}"
+        mode: preserve
+      when:
+        - not _vip_restarted
+        - _vip_old_conf != ''
+
+    - name: Restart keepalived on its old config
+      ansible.builtin.systemd:
+        name: keepalived
+        state: restarted
+      when:
+        - _vip_restart_error != ''
+        - _vip_old_conf != ''
+
+    - name: Remove the copy of the old keepalived config
+      ansible.builtin.file:
+        path: "{{ _vip_old_conf }}"
+        state: absent
+      when: _vip_old_conf != ''
+
+    - name: Fail when the keepalived change did not go through
+      ansible.builtin.fail:
+        msg: >-
+          {{ _vip_restart_error ~ (' (the old config is back)' if _vip_old_conf != '' else '') if _vip_restart_error != ''
+             else 'not restarted, old config kept: an earlier node is not healthy on the new one' }}
+      when: not _vip_restarted
