@@ -1,0 +1,76 @@
+---
+# AMP: one archive per game server instance, then start them all again. Called by backup_hosts.yaml, not in check mode.
+#
+# Expects (vars/configs/amp.yaml): amp_home, amp_user, amp_web_port; _amp_backup_results (a list, from the caller)
+# Optional: amp_instance_filter — back up this instance only
+# Sets: _amp_backup_results (one entry per instance), backup_failed
+
+# Read as root (the home folder is protected), then written on the controller
+- name: Slurp instances.json registry
+  become: true
+  ansible.builtin.slurp:
+    src: "{{ amp_home }}/.ampdata/instances.json"
+  register: _amp_instances_json
+  ignore_errors: true  # non-fatal — per-instance backups must still run
+
+- name: Save instances.json registry to controller
+  ansible.builtin.include_tasks: tasks/backup/store_text.yaml
+  vars:
+    _store_text: "{{ _amp_instances_json.content | b64decode }}"
+    _store_file: "{{ inventory_hostname | backup_name('inventory', 'amp_registry', ansible_facts.date_time.epoch) }}"
+  when: _amp_instances_json is succeeded
+
+- name: Discover AMP instances
+  become: true
+  ansible.builtin.find:
+    paths: "{{ amp_home }}/.ampdata/instances"
+    file_type: directory
+    recurse: false
+  register: _amp_instances_found
+
+- name: Set AMP instance list
+  ansible.builtin.set_fact:
+    _amp_instances: "{{ _amp_instances_found.files | map(attribute='path') | map('basename') | sort | list }}"
+
+- name: Save AMP instance inventory to controller
+  ansible.builtin.include_tasks: tasks/backup/store_text.yaml
+  vars:
+    _store_text: "{{ _amp_instances | to_nice_json }}"
+    _store_file: "{{ inventory_hostname | backup_name('inventory', 'amp_instances', ansible_facts.date_time.epoch) }}"
+
+- name: Back up AMP instances
+  ansible.builtin.include_tasks: tasks/backup/backup_single_amp_instance.yaml
+  loop: "{{ _amp_instances }}"
+  loop_control:
+    loop_var: _amp_instance
+  when: amp_instance_filter is not defined or _amp_instance == amp_instance_filter
+
+- name: Kill stale AMP tmux sessions before restart
+  become: true
+  ansible.builtin.shell: sudo su -l {{ amp_user }} -c 'tmux kill-server' || true
+  args:
+    executable: /bin/bash
+  changed_when: false
+  failed_when: false  # best-effort — stale tmux sessions may not exist
+
+- name: Start all AMP instances after backup
+  become: true
+  ansible.builtin.shell: sudo su -l {{ amp_user }} -c 'ampinstmgr startall'
+  args:
+    executable: /bin/bash
+  async: 300
+  poll: 10
+  changed_when: true
+  failed_when: false  # best-effort — AMP restart after backup; notification covers status
+
+- name: Wait for AMP web panel
+  ansible.builtin.wait_for:
+    port: "{{ amp_web_port }}"
+    host: 0.0.0.0
+    timeout: 120
+    state: started
+  failed_when: false  # best-effort — AMP web panel may take longer than timeout
+
+- name: Set failed flag if AMP instance backups failed
+  ansible.builtin.set_fact:
+    backup_failed: "{{ _amp_backup_results | selectattr('failed') | list | length > 0 }}"

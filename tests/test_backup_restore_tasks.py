@@ -450,7 +450,7 @@ def test_combined_single_dump_failure_sets_flag(env, tmp_path):
 def test_backup_hosts_final_fail_includes_combined_flag():
     task = playbook_task('backup_hosts.yaml', 'Fail play if backup failed')
     assert '_combined_db_failed' in task['when']
-    notify = playbook_task('backup_hosts.yaml', 'Send combined DB backup notification')
+    notify = yaml.safe_load((ROOT / 'tasks/backup/report_combined_db.yaml').read_text())[0]
     assert '_combined_db_failed' in notify['vars']['discord_status']
 
 

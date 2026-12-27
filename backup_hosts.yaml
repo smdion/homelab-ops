@@ -6,6 +6,14 @@
 # Other hosts: monolithic archive (stop Docker, archive all paths, restart).
 # Sends notification + logs each backup to MariaDB.
 #
+# This file decides what a host needs and handles failure, reporting and cleanup. How each kind is backed up:
+#   Docker stacks    tasks/backup/backup_single_stack.yaml, per stack
+#   AMP              tasks/backup/amp.yaml, per game server
+#   UniFi Protect    tasks/backup/unifi_protect.yaml, over its API
+#   everything else  tasks/backup/host_paths.yaml, one archive of src_raw_files; first unifi_network.yaml,
+#                    collect_unraid_system.yaml, unraid_file_index.yaml or pbs_export.yaml where they apply
+#   databases        tasks/backup/combined_db.yaml (with_databases=yes)
+#
 # Required extra vars:
 #   hosts_variable  — inventory group to target (pre-filled by Semaphore environment)
 #
@@ -34,6 +42,19 @@
     - vars/configs/{{ config_file }}.yaml
   vars:
     config_file: "{{ hosts_variable }}"
+    # What kind of host this is
+    _is_docker_stacks: "{{ inventory_hostname in groups['docker_stacks'] | default([]) }}"
+    _is_docker_run: "{{ inventory_hostname in groups['docker_run'] | default([]) }}"
+    _is_amp: "{{ inventory_hostname in groups['amp'] | default([]) }}"
+    _is_unifi_network: "{{ inventory_hostname in groups['unifi_network'] | default([]) }}"
+    _is_unifi_protect: "{{ inventory_hostname in groups['unifi_protect'] | default([]) }}"
+    _is_unraid: "{{ inventory_hostname in groups['unraid'] | default([]) }}"
+    _is_pbs: "{{ inventory_hostname in groups['pbs'] | default([]) }}"
+    _is_pikvm: "{{ inventory_hostname in groups['pikvm'] | default([]) }}"
+    # The backup is one file for the whole host, reported as one line
+    _is_one_archive: "{{ not (_is_docker_stacks | bool or _is_amp | bool) }}"
+    # An unRAID host is backed up twice, with its own config_file each time: only the appdata one stops the containers
+    _backup_stops_docker: "{{ _is_docker_run | bool and not _is_docker_stacks | bool and config_file == 'docker_run' }}"
   hosts: "{{ hosts_variable }}"
 
   pre_tasks:
@@ -43,7 +64,7 @@
     - name: Put PiKVM device in RW mode (for backup)
       ansible.builtin.raw: rw
       when:
-        - inventory_hostname in groups["pikvm"]
+        - _is_pikvm | bool
         - not ansible_check_mode
 
     - name: Assert sufficient disk space on remote backup dir
@@ -71,15 +92,15 @@
         path: /usr/local/emhttp/plugins/dynamix.docker.manager/include/DockerClient.php
       register: _unraid_docker_client
       when:
-        - inventory_hostname in groups["docker_run"] | default([])
-        - inventory_hostname in groups["unraid"] | default([])
+        - _is_docker_run | bool
+        - _is_unraid | bool
 
     - name: Fail if DockerClient.php missing on unRAID
       ansible.builtin.fail:
         msg: "unRAID DockerClient.php not found — Dynamix Docker Manager plugin may not be installed"
       when:
-        - inventory_hostname in groups["docker_run"] | default([])
-        - inventory_hostname in groups["unraid"] | default([])
+        - _is_docker_run | bool
+        - _is_unraid | bool
         - not (_unraid_docker_client.stat.exists | default(false))
 
   tasks:
@@ -94,42 +115,12 @@
         state: directory
         path: "{{ backup_tmp_dir }}"
 
-    - name: Find old Unifi backup files exceeding retention
-      become: true
-      ansible.builtin.find:
-        paths: "{{ item }}"
-        age: "{{ unifi_backup_retention }}"
-        age_stamp: mtime
-        recurse: false
-      register: _old_backups
-      loop: "{{ src_raw_files }}"
-      when: inventory_hostname in groups["unifi_network"]
-
-    - name: Delete old Unifi backup files exceeding retention
-      become: true
-      ansible.builtin.file:
-        path: "{{ _found_file.path }}"
-        state: absent
-      loop: "{{ _old_backups.results | default([]) | map(attribute='files') | flatten }}"
-      loop_control:
-        loop_var: _found_file
-      when: inventory_hostname in groups["unifi_network"]
-
-    - name: Extract WireGuard VPS config
-      become: true
-      ansible.builtin.shell: >
-        awk -v addr="{{ vps_address }}" '$0 ~ "\"address\": \"" addr "\"," {found=1; count=0} found && count<8 {gsub(/^[ \t]+/, "", $0); print; count++}'
-        {{ unifi_state_file }} > {{ src_raw_files | first }}/{{ wg_config_file }}
-      when: inventory_hostname in groups["unifi_network"]
-
     - name: Initialize backup state
       ansible.builtin.set_fact:
         file_size: {stat: {size: 0}}
         backup_failed: false
         _stack_backup_results: []
         _amp_backup_results: []
-        _original_backup_name: "{{ backup_name }}"
-        _original_backup_url: "{{ backup_url }}"
         _target_stacks: >-
           {{ [stack] if stack is defined
              else backup_stack_order[inventory_hostname]
@@ -144,17 +135,18 @@
           host_roles_for_host: "{{ host_roles[inventory_hostname] | default('UNDEFINED') }}"
           host_roles_keys: "{{ host_roles | default({}) | dict2items | map(attribute='key') | list }}"
           stack_roles_keys: "{{ stack_roles | default({}) | dict2items | map(attribute='key') | list }}"
-      when: inventory_hostname in groups["docker_stacks"] | default([])
+      when: _is_docker_stacks | bool
 
-    - block:
-        # ===== PER-STACK BACKUP (docker_stacks hosts) =====
+    - name: Back up this host
+      block:
+        # ===== DOCKER STACKS: one archive per stack =====
         # The stacks stop one by one: pause the Beszel probes other systems run against this host (resumed in always).
         - name: Pause the Beszel probes of this host
           ansible.builtin.include_tasks: tasks/monitoring/beszel_quiet.yaml
           vars:
             beszel_quiet_action: open
             beszel_quiet_window: false
-          when: inventory_hostname in groups["docker_stacks"] | default([])
+          when: _is_docker_stacks | bool
 
         - name: Back up per-stack archives
           ansible.builtin.include_tasks: tasks/backup/backup_single_stack.yaml
@@ -162,514 +154,86 @@
           loop_control:
             loop_var: _backup_stack
           when:
-            - inventory_hostname in groups["docker_stacks"] | default([])
+            - _is_docker_stacks | bool
             - not ansible_check_mode
 
         - name: Set failed flag if per-stack backups failed
           ansible.builtin.set_fact:
             backup_failed: "{{ _stack_backup_results | selectattr('failed') | list | length > 0 }}"
-          when: inventory_hostname in groups["docker_stacks"] | default([])
+          when: _is_docker_stacks | bool
 
-        # ===== MONOLITHIC BACKUP (non-docker_stacks hosts) =====
-        # ===== CAPTURE IMAGE VERSIONS (before stop — containers must exist) =====
-        - name: Capture image versions for monolithic Docker backup
-          ansible.builtin.include_tasks: tasks/docker/capture_image_versions.yaml
-          vars:
-            _versions_filter: ""
-            _versions_label: "{{ config_file }}"
+        # ===== AMP: one archive per game server =====
+        - name: Back up the AMP game servers
+          ansible.builtin.include_tasks: tasks/backup/amp.yaml
           when:
-            - inventory_hostname not in groups["docker_stacks"] | default([])
-            - inventory_hostname in groups["docker_run"] | default([])
-            - config_file == 'docker_run'
-
-        # ===== STOP DOCKER =====
-        - ansible.builtin.include_tasks: tasks/docker/docker_stop.yaml
-          vars:
-            # No default: a missing list must fail here, not stop the Semaphore container running this play.
-            _docker_exclude_containers: "{{ backup_exclude_containers }}"
-          when:
-            - inventory_hostname not in groups["docker_stacks"] | default([])
-            - inventory_hostname in groups["docker_run"] | default([])
-            - config_file == 'docker_run'
-
-        # ===== UNVR PROTECT BACKUP VIA API (cookie auth) =====
-        # UNVR does NOT support x-api-key. Auth flow:
-        #   1. POST /api/auth/login → TOKEN cookie + X-CSRF-Token header
-        #   2. POST /proxy/protect/api/backups → trigger backup (returns metadata with id)
-        #   3. GET  /proxy/protect/api/backup/{id} → download backup as application/zip
-        - name: Login to UNVR Protect API
-          ansible.builtin.uri:
-            url: "https://{{ inventory_hostname }}{{ unifi_protect_api_login_path }}"
-            method: POST
-            body_format: json
-            body:
-              username: "{{ vault_unvr_user }}"
-              password: "{{ vault_unvr_password }}"
-            validate_certs: false  # UNVR uses a self-signed cert
-            status_code: 200
-          register: _unvr_login
-          delegate_to: localhost
-          no_log: true
-          when:
-            - inventory_hostname in groups["unifi_protect"]
+            - _is_amp | bool
             - not ansible_check_mode
 
-        - name: Set UNVR auth headers
-          ansible.builtin.set_fact:
-            _unvr_cookie: "{{ _unvr_login.cookies_string }}"
-            _unvr_csrf: "{{ _unvr_login.x_updated_csrf_token | default(_unvr_login.x_csrf_token, true) | default('') }}"
+        # ===== EVERY OTHER HOST: one archive =====
+        - name: Back up UniFi Protect over its API
+          ansible.builtin.include_tasks: tasks/backup/unifi_protect.yaml
           when:
-            - inventory_hostname in groups["unifi_protect"]
-            - _unvr_login is defined
-            - not (_unvr_login.failed | default(false))
+            - _is_unifi_protect | bool
             - not ansible_check_mode
 
-        - name: Trigger UNVR backup
-          ansible.builtin.uri:
-            url: "https://{{ inventory_hostname }}{{ unifi_protect_api_backup_trigger_path }}"
-            method: POST
-            validate_certs: false
-            headers:
-              Cookie: "{{ _unvr_cookie }}"
-              X-CSRF-Token: "{{ _unvr_csrf }}"
-            status_code: 200
-          register: _unvr_backup
-          no_log: "{{ _no_log }}"  # the session cookie and CSRF token are in the request
-          delegate_to: localhost
-          when:
-            - inventory_hostname in groups["unifi_protect"]
-            - _unvr_cookie is defined
-            - not ansible_check_mode
+        - name: Prepare the UniFi gateway
+          ansible.builtin.include_tasks: tasks/backup/unifi_network.yaml
+          when: _is_unifi_network | bool
 
-        - name: Download UNVR backup file
-          ansible.builtin.uri:
-            url: "https://{{ inventory_hostname }}{{ unifi_protect_api_backup_download_path }}/{{ _unvr_backup.json.id }}"
-            method: GET
-            dest: "{{ unifi_protect_temp_file }}"
-            validate_certs: false
-            headers:
-              Cookie: "{{ _unvr_cookie }}"
-              X-CSRF-Token: "{{ _unvr_csrf }}"
-            status_code: 200
-          delegate_to: localhost
-          register: _unvr_download
-          no_log: "{{ _no_log }}"  # the session cookie and CSRF token are in the request
-          when:
-            - inventory_hostname in groups["unifi_protect"]
-            - _unvr_backup is defined
-            - not (_unvr_backup.failed | default(false))
-            - not ansible_check_mode
-
-        - name: Ensure run-scoped temp directory exists on controller
-          ansible.builtin.file:
-            mode: "0755"
-            state: directory
-            path: "{{ backup_tmp_dir }}"
-          delegate_to: localhost
-          when:
-            - inventory_hostname in groups["unifi_protect"]
-            - _unvr_download is defined
-            - not (_unvr_download.failed | default(false))
-            - not ansible_check_mode
-
-        - name: Copy UNVR Protect backup to staging directory
-          ansible.builtin.copy:
-            src: "{{ unifi_protect_temp_file }}"
-            dest: "{{ backup_tmp_file }}"
-            mode: "0600"
-          delegate_to: localhost
-          when:
-            - inventory_hostname in groups["unifi_protect"]
-            - _unvr_download is defined
-            - not (_unvr_download.failed | default(false))
-            - not ansible_check_mode
-
-        # ===== UNVR: camera inventory export =====
-        - name: Export Unifi Protect camera inventory
-          ansible.builtin.uri:
-            url: "https://{{ inventory_hostname }}{{ unifi_protect_api_cameras_path }}"
-            method: GET
-            validate_certs: false
-            headers:
-              Cookie: "{{ _unvr_cookie }}"
-              X-CSRF-Token: "{{ _unvr_csrf }}"
-            status_code: 200
-          register: _protect_cameras
-          no_log: "{{ _no_log }}"  # the session cookie and CSRF token are in the request
-          delegate_to: localhost
-          when:
-            - inventory_hostname in groups["unifi_protect"]
-            - _unvr_cookie is defined
-            - not ansible_check_mode
-
-        - name: Save camera inventory to controller
-          ansible.builtin.include_tasks: tasks/backup/store_text.yaml
-          vars:
-            _store_text: "{{ _protect_cameras.json | to_nice_json }}"
-            _store_file: "{{ inventory_hostname | backup_name('inventory', 'protect_cameras', ansible_facts.date_time.epoch) }}"
-          when:
-            - inventory_hostname in groups["unifi_protect"]
-            - _protect_cameras is defined
-            - not (_protect_cameras.failed | default(false))
-            - not ansible_check_mode
-
-        # ===== Unifi Network: device inventory export =====
-        - name: Export Unifi Network device inventory
-          ansible.builtin.uri:
-            url: "https://{{ inventory_hostname }}/proxy/network/api/s/default/stat/device"
-            method: GET
-            validate_certs: false  # UDM uses a self-signed cert
-            headers:
-              x-api-key: "{{ vault_unifi_network_api_key }}"
-            status_code: 200
-          register: _unifi_devices
-          no_log: "{{ _no_log }}"  # the API key is in the request headers
-          delegate_to: localhost
-          ignore_errors: true  # best-effort — device inventory export is supplementary to backup
-          when:
-            - inventory_hostname in groups["unifi_network"]
-            - not ansible_check_mode
-
-        - name: Save Unifi Network device inventory to controller
-          ansible.builtin.include_tasks: tasks/backup/store_text.yaml
-          vars:
-            _store_text: "{{ _unifi_devices.json | to_nice_json }}"
-            _store_file: "{{ inventory_hostname | backup_name('inventory', 'unifi_devices', ansible_facts.date_time.epoch) }}"
-          when:
-            - inventory_hostname in groups["unifi_network"]
-            - _unifi_devices is defined
-            - not (_unifi_devices.failed | default(false))
-            - not ansible_check_mode
-
-        # ===== AMP PER-INSTANCE BACKUP =====
-        # Step 1: slurp instances.json (become: true to read root-protected home dir)
-        # then copy to controller via delegate_to (avoids fetch + FUSE mount issue)
-        - name: Slurp instances.json registry
-          become: true
-          ansible.builtin.slurp:
-            src: "{{ amp_home }}/.ampdata/instances.json"
-          register: _amp_instances_json
-          ignore_errors: true  # non-fatal — per-instance backups must still run
-          when:
-            - inventory_hostname in groups["amp"] | default([])
-            - not ansible_check_mode
-
-        - name: Save instances.json registry to controller
-          ansible.builtin.include_tasks: tasks/backup/store_text.yaml
-          vars:
-            _store_text: "{{ _amp_instances_json.content | b64decode }}"
-            _store_file: "{{ inventory_hostname | backup_name('inventory', 'amp_registry', ansible_facts.date_time.epoch) }}"
-          when:
-            - inventory_hostname in groups["amp"] | default([])
-            - _amp_instances_json is defined
-            - not (_amp_instances_json.failed | default(false))
-            - not ansible_check_mode
-
-        # Step 2: discover and back up each instance
-        - name: Discover AMP instances
-          become: true
-          ansible.builtin.find:
-            paths: "{{ amp_home }}/.ampdata/instances"
-            file_type: directory
-            recurse: false
-          register: _amp_instances_found
-          when:
-            - inventory_hostname in groups["amp"] | default([])
-            - not ansible_check_mode
-
-        - name: Set AMP instance list
-          ansible.builtin.set_fact:
-            _amp_instances: "{{ _amp_instances_found.files | map(attribute='path') | map('basename') | sort | list }}"
-          when:
-            - inventory_hostname in groups["amp"] | default([])
-            - not ansible_check_mode
-
-        - name: Save AMP instance inventory to controller
-          ansible.builtin.include_tasks: tasks/backup/store_text.yaml
-          vars:
-            _store_text: "{{ _amp_instances | default([]) | to_nice_json }}"
-            _store_file: "{{ inventory_hostname | backup_name('inventory', 'amp_instances', ansible_facts.date_time.epoch) }}"
-          when:
-            - inventory_hostname in groups["amp"] | default([])
-            - _amp_instances is defined
-            - not ansible_check_mode
-
-        - name: Back up AMP instances
-          ansible.builtin.include_tasks: tasks/backup/backup_single_amp_instance.yaml
-          loop: "{{ _amp_instances | default([]) }}"
-          loop_control:
-            loop_var: _amp_instance
-          when:
-            - inventory_hostname in groups["amp"] | default([])
-            - not ansible_check_mode
-            - amp_instance_filter is not defined or _amp_instance == amp_instance_filter
-
-        - name: Kill stale AMP tmux sessions before restart
-          become: true
-          ansible.builtin.shell: sudo su -l {{ amp_user }} -c 'tmux kill-server' || true
-          args:
-            executable: /bin/bash
-          changed_when: false
-          failed_when: false  # best-effort — stale tmux sessions may not exist
-          when:
-            - inventory_hostname in groups["amp"] | default([])
-            - _amp_instances is defined
-
-        - name: Start all AMP instances after backup
-          become: true
-          ansible.builtin.shell: sudo su -l {{ amp_user }} -c 'ampinstmgr startall'
-          args:
-            executable: /bin/bash
-          async: 300
-          poll: 10
-          changed_when: true
-          failed_when: false  # best-effort — AMP restart after backup; notification covers status
-          when:
-            - inventory_hostname in groups["amp"] | default([])
-            - _amp_instances is defined
-
-        - name: Wait for AMP web panel
-          ansible.builtin.wait_for:
-            port: "{{ amp_web_port }}"
-            host: 0.0.0.0
-            timeout: 120
-            state: started
-          failed_when: false  # best-effort — AMP web panel may take longer than timeout
-          when:
-            - inventory_hostname in groups["amp"] | default([])
-            - _amp_instances is defined
-
-        - name: Set failed flag if AMP instance backups failed
-          ansible.builtin.set_fact:
-            backup_failed: "{{ _amp_backup_results | selectattr('failed') | list | length > 0 }}"
-          when: inventory_hostname in groups["amp"] | default([])
-
-        # ===== CREATE BACKUP (non-docker_stacks, non-UNVR, non-AMP hosts) =====
-        - name: Filter backup paths to only existing directories
-          become: true
-          ansible.builtin.stat:
-            path: "{{ item }}"
-          loop: "{{ src_raw_files }}"
-          register: _backup_paths_stat
-          when:
-            - inventory_hostname not in groups["docker_stacks"] | default([])
-            - inventory_hostname not in groups["unifi_protect"]
-            - inventory_hostname not in groups["amp"] | default([])
-
-        - name: Set validated backup paths
-          ansible.builtin.set_fact:
-            _validated_backup_paths: >-
-              {{ _backup_paths_stat.results | default([])
-                 | selectattr('stat', 'defined')
-                 | selectattr('stat.exists')
-                 | map(attribute='item') | list }}
-          when:
-            - inventory_hostname not in groups["docker_stacks"] | default([])
-            - inventory_hostname not in groups["unifi_protect"]
-            - inventory_hostname not in groups["amp"] | default([])
-
-        - name: Assert backup paths exist
-          ansible.builtin.assert:
-            that: (_validated_backup_paths | default([])) | length > 0
-            fail_msg: >-
-              No valid backup paths found on {{ inventory_hostname }}.
-              Expected: {{ src_raw_files | join(', ') }}.
-              Check that the filesystem is mounted and paths exist.
-          when:
-            - inventory_hostname not in groups["docker_stacks"] | default([])
-            - inventory_hostname not in groups["unifi_protect"]
-            - inventory_hostname not in groups["amp"] | default([])
-
-        - name: Check backup source directories have content
-          become: true
-          ansible.builtin.shell: |
-            for dir in {{ _validated_backup_paths | default(src_raw_files) | join(' ') }}; do
-              count=$(find -L "$dir" -maxdepth 1 -mindepth 1 2>/dev/null | wc -l)
-              echo "$dir: $count top-level entries"
-            done
-          register: _src_dir_content
-          changed_when: false
-          check_mode: false
-          when:
-            - inventory_hostname not in groups["docker_stacks"] | default([])
-            - inventory_hostname not in groups["unifi_protect"]
-            - inventory_hostname not in groups["amp"] | default([])
-
-        - name: Assert backup source directories are not empty
-          ansible.builtin.assert:
-            that: "_src_dir_content.stdout_lines | select('search', ': 0 top-level') | list | length == 0"
-            fail_msg: >-
-              Backup source directories are empty: {{ _src_dir_content.stdout }}.
-              Docker data may not be accessible. Check FUSE mounts and share settings.
-          when:
-            - _src_dir_content is defined
-            - _src_dir_content.stdout is defined
-
-        # === unRAID: VM/libvirt state + hardware snapshot (added to the /boot archive as unraid-system/) ===
-        # Read-only on the host: VM XML (virsh dumpxml --inactive), /etc/libvirt/qemu (raw XML,
-        # nvram, TPM state), libvirt.img, dmidecode/lscpu/lspci/IOMMU, disks.ini. Verified before
-        # archiving; a missing or invalid item fails the backup. Check mode previews only.
+        # VM/libvirt state + hardware snapshot, added to the /boot archive as unraid-system/. Read-only on the host, and
+        # verified: a missing or invalid item fails the backup. Check mode previews only.
         - name: Collect unRAID VM/libvirt + hardware snapshot
           ansible.builtin.include_tasks: tasks/backup/collect_unraid_system.yaml
           when:
-            - inventory_hostname in groups['unraid'] | default([])
+            - _is_unraid | bool
             - config_file == 'unraid_os'
 
-        # === unRAID: file inventory of all array shares (monthly — pass -e run_tree_index=yes) ===
-        - name: Assert find command is available (tree index)
-          ansible.builtin.shell: command -v find
-          changed_when: false
-          register: _find_check
-          failed_when: _find_check.rc != 0
-          check_mode: false
+        - name: List every file on the unRAID array (monthly)
+          ansible.builtin.include_tasks: tasks/backup/unraid_file_index.yaml
           when:
-            - inventory_hostname in groups['unraid'] | default([])
+            - _is_unraid | bool
             - run_tree_index | default(false) | bool
 
-        - name: Generate unRAID file inventory of all array shares
-          ansible.builtin.shell: |
-            set -eo pipefail
-            umask 077
-            mkdir -p "$(dirname "$INDEX")"
-            for f in /mnt/user/*/; do find "$f"; done | sort > "$INDEX.partial"
-            mv -f "$INDEX.partial" "$INDEX"
-          args:
-            executable: /bin/bash
-          environment:
-            # On the array of the host itself (one file for all shares), named like every other backup
-            INDEX: >-
-              {{ '/mnt/user/Backup' | backup_path(inventory_hostname | backup_name('inventory', 'file_index',
-                                                                                   ansible_facts.date_time.epoch, 'txt')) }}
-          changed_when: true
+        - name: Export the PBS job and datastore settings
+          ansible.builtin.include_tasks: tasks/backup/pbs_export.yaml
           when:
-            - inventory_hostname in groups['unraid'] | default([])
-            - run_tree_index | default(false) | bool
+            - _is_pbs | bool
             - not ansible_check_mode
 
-        # === PBS: export job and datastore configs into /etc so they're included in the archive ===
-        - name: Create PBS DR export directory for config backup
-          become: true
-          ansible.builtin.file:
-            path: /etc/proxmox-backup/dr-export
-            state: directory
-            mode: "0700"
+        - name: Archive the folders of this host
+          ansible.builtin.include_tasks: tasks/backup/host_paths.yaml
           when:
-            - inventory_hostname in groups['pbs'] | default([])
-            - not ansible_check_mode
+            - _is_one_archive | bool
+            - not _is_unifi_protect | bool
 
-        - name: Export PBS job and datastore configurations
-          become: true
-          ansible.builtin.shell: |
-            for job_type in sync-job backup-job prune-job verify-job; do
-              proxmox-backup-manager ${job_type} list --output-format json \
-                > /etc/proxmox-backup/dr-export/${job_type}-list.json 2>/dev/null || true
-            done
-            proxmox-backup-manager datastore list --output-format json \
-              > /etc/proxmox-backup/dr-export/datastore-list.json 2>/dev/null || true
-          args:
-            executable: /bin/bash
-          changed_when: true
-          when:
-            - inventory_hostname in groups['pbs'] | default([])
-            - not ansible_check_mode
-
-        - name: Create compressed backup archive
-          become: true
-          ansible.builtin.shell: |
-            {{ _gz_detect }}
-            tar -I "$_gz -1" -h -cf "{{ backup_tmp_file }}" \
-              {% for excl in (backup_exclude_dirs | default([])) %}
-              --exclude='{{ excl }}' \
-              {% endfor %}
-              -C / \
-              {{ (_validated_backup_paths | default(src_raw_files, true)) | map('regex_replace', '^/', '') | join(' ') }}
-              {%- if _unraid_sys_dir | default('') | length > 0 %} \
-              -C {{ _unraid_sys_dir | dirname }} {{ _unraid_sys_dir | basename }}
-              {%- endif %}
-          register: _tar_result
-          failed_when: _tar_result.rc > 1
-          timeout: 3600
-          when:
-            - inventory_hostname not in groups["docker_stacks"] | default([])
-            - inventory_hostname not in groups["unifi_protect"]
-            - inventory_hostname not in groups["amp"] | default([])
-
-        - name: Get backup archive file size
-          ansible.builtin.stat:
-            path: "{{ backup_tmp_file }}"
-          register: file_size
-          changed_when: false
-          delegate_to: "{{ 'localhost' if inventory_hostname in groups['unifi_protect'] else omit }}"
-          when:
-            - inventory_hostname not in groups["docker_stacks"] | default([])
-            - inventory_hostname not in groups["amp"] | default([])
-
-        - name: Assert backup archive is non-empty
-          ansible.builtin.assert:
-            that: file_size.stat.size | default(0) | int > 1024
-            fail_msg: >-
-              Backup archive is only {{ (file_size.stat.size | default(0) | int / 1024) | round(1) }} KB
-              (expected much larger). The source paths may have been empty or inaccessible.
-          when:
-            - inventory_hostname not in groups["docker_stacks"] | default([])
-            - inventory_hostname not in groups["amp"] | default([])
-            - not ansible_check_mode  # the archive is not built in check mode
-
-        - name: Count unRAID system snapshot files in the archive
-          become: true
-          ansible.builtin.shell: |
-            set -o pipefail
-            {{ _gz_detect }}
-            tar -I "$_gz" -tvf "{{ backup_tmp_file }}" | awk '$1 ~ /^-/ && $NF ~ /^unraid-system\// {n++} END {print n+0}'
-          args:
-            executable: /bin/bash
-          register: _unraid_sys_archived
-          changed_when: false
-          when:
-            - _unraid_sys_dir | default('') | length > 0
-            - not ansible_check_mode
-
-        - name: Assert unRAID system snapshot is complete in the archive
-          ansible.builtin.assert:
-            that: _unraid_sys_archived.stdout | trim | int == _unraid_sys_files | int
-            fail_msg: >-
-              Archive holds {{ _unraid_sys_archived.stdout | trim }} unraid-system/ files,
-              staging had {{ _unraid_sys_files }}.
-          when:
-            - _unraid_sys_dir | default('') | length > 0
-            - not ansible_check_mode
-
-        # ===== START DOCKER =====
-        - ansible.builtin.include_tasks: tasks/docker/docker_start.yaml
+        - name: Check the archive and store it on the controller
+          when: _is_one_archive | bool
           vars:
-            _docker_wait_ssh: true
-          when:
-            - inventory_hostname not in groups["docker_stacks"] | default([])
-            - inventory_hostname in groups["docker_run"] | default([])
-            - config_file == 'docker_run'
+            # The UNVR backup was downloaded to the controller already, so it is stored from there
+            _archive_host: "{{ 'localhost' if _is_unifi_protect | bool else inventory_hostname }}"
+          block:
+            - name: Get backup archive file size
+              ansible.builtin.stat:
+                path: "{{ backup_tmp_file }}"
+              register: file_size
+              changed_when: false
+              delegate_to: "{{ _archive_host }}"
 
-        # ===== FETCH AND CLEANUP =====
-        # The UNVR backup was downloaded to the controller already, so it is stored from there
-        - name: Store the backup archive on the controller
-          ansible.builtin.include_tasks: tasks/backup/store_backup.yaml
-          vars:
-            _store_src: "{{ backup_tmp_file }}"
-            _store_file: "{{ backup_file }}"
-            _store_delegate_host: "{{ 'localhost' if inventory_hostname in groups['unifi_protect'] else inventory_hostname }}"
-          when:
-            - inventory_hostname not in groups["docker_stacks"] | default([])
-            - inventory_hostname not in groups["amp"] | default([])
-            - not ansible_check_mode
+            - name: Assert backup archive is non-empty
+              ansible.builtin.assert:
+                that: file_size.stat.size | default(0) | int > 1024
+                fail_msg: >-
+                  Backup archive is only {{ (file_size.stat.size | default(0) | int / 1024) | round(1) }} KB
+                  (expected much larger). The source paths may have been empty or inaccessible.
+              when: not ansible_check_mode  # the archive is not built in check mode
 
-        - name: Delete source backup
-          become: true
-          ansible.builtin.file:
-            path: "{{ backup_tmp_file }}"
-            state: absent
-          when:
-            - inventory_hostname not in groups["docker_stacks"] | default([])
-            - inventory_hostname not in groups["amp"] | default([])
-            - inventory_hostname not in groups["unifi_protect"]
+            - name: Store the backup archive on the controller
+              ansible.builtin.include_tasks: tasks/backup/store_backup.yaml
+              vars:
+                _store_src: "{{ backup_tmp_file }}"
+                _store_file: "{{ backup_file }}"
+                _store_delegate_host: "{{ _archive_host }}"
+              when: not ansible_check_mode
 
       rescue:
         - name: Set backup failed flag
@@ -678,12 +242,11 @@
 
       always:
         # ===== SAFETY NET: ENSURE DOCKER IS RUNNING =====
-        - ansible.builtin.include_tasks: tasks/docker/docker_start.yaml
+        - name: Make sure the containers run again
+          ansible.builtin.include_tasks: tasks/docker/docker_start.yaml
           vars:
             _docker_ignore_errors: true  # best-effort — safety net to restart Docker in always block
-          when:
-            - inventory_hostname in groups["docker_run"] | default([])
-            - config_file == 'docker_run'
+          when: _backup_stops_docker | bool
 
         - name: Resume the Beszel probes of this host
           ansible.builtin.include_tasks: tasks/monitoring/beszel_quiet.yaml
@@ -709,122 +272,37 @@
           retries: 40
           delay: 10
           until: _mariadb_post_restart is succeeded
-          when: inventory_hostname in groups["docker_stacks"] or inventory_hostname in groups["docker_run"]
+          when: _is_docker_stacks | bool or _is_docker_run | bool
           changed_when: false
           no_log: "{{ _no_log }}"
           check_mode: false
           ignore_errors: true  # best-effort — logging DB may still be starting; backup result already captured
 
-        # ===== COMBINED DB BACKUP (when with_databases=yes) =====
-        - name: Initialize combined DB backup state (when with_databases)
-          ansible.builtin.set_fact:
-            _db_combined_results: []
-            _combined_db_failed: false
+        # ===== DATABASES (with_databases=yes): once per run, with the first host =====
+        - name: Back up the databases
+          ansible.builtin.include_tasks: tasks/backup/combined_db.yaml
           when:
             - with_databases | default('') == 'yes'
-            - inventory_hostname in groups["docker_stacks"] | default([]) or
-              inventory_hostname in groups["docker_run"] | default([])
+            - _is_docker_stacks | bool or _is_docker_run | bool
+            - not (hostvars['localhost']['_combined_db_done'] | default(false))
+            - not ansible_check_mode
 
-        # Evaluate the guard once as a local fact. Block when: is re-evaluated
-        # per task — if the flag-set were inside the block, subsequent tasks
-        # would see _combined_db_done=true and skip.
-        - name: Check if combined DB backup should run on this batch
-          ansible.builtin.set_fact:
-            _should_run_combined_db: >-
-              {{ with_databases | default('') == 'yes'
-                 and (inventory_hostname in groups["docker_stacks"] | default([])
-                      or inventory_hostname in groups["docker_run"] | default([]))
-                 and not (hostvars['localhost']['_combined_db_done'] | default(false))
-                 and not ansible_check_mode }}
-
-        - name: Mark combined DB backup as started
-          ansible.builtin.set_fact:
-            _combined_db_done: true
-          delegate_to: localhost
-          delegate_facts: true
-          when: _should_run_combined_db | bool
-
-        - name: Run combined database backups (all groups)
-          when: _should_run_combined_db | bool
-          block:
-            # Each group rescues its own failure (recorded as failed rows + _combined_db_failed) so one
-            # unreachable DB host does not stop the other groups.
-            - name: Back up all database groups
-              ansible.builtin.include_tasks: tasks/backup/backup_combined_db_group.yaml
-              loop: "{{ combined_db_configs }}"
-              loop_control:
-                loop_var: _db_config_file
-
-          rescue:
-            - name: Set combined DB backup failed flag (rescue)
-              ansible.builtin.set_fact:
-                _combined_db_failed: true
-
-        - name: Set combined DB failed flag from the results
-          ansible.builtin.set_fact:
-            _combined_db_failed: >-
-              {{ (_combined_db_failed | default(false) | bool)
-                 or (_db_combined_results | default([]) | selectattr('backup_rc', 'ne', 0) | list | length > 0) }}
-          when: _should_run_combined_db | default(false) | bool
-
-        # ===== REPORTING (per-stack) =====
-        - name: Build per-stack notification fields for backup results
-          ansible.builtin.set_fact:
-            _stack_discord_fields: >-
-              {{ (_stack_discord_fields | default([])) +
-                 [{'name': ('❌ ' if item.failed else '✅ ') + item.stack,
-                   'value': ('not in the backup: ' ~ item.missing | join(', ')) if item.missing | default([])
-                            else 'FAILED' if item.failed else ('empty' if item.file_size == 0 else ((item.file_size / 1024 / 1024) | round(2) | string + ' MB')),
-                   'inline': true}] }}
-          loop: "{{ _stack_backup_results }}"
-          when: inventory_hostname in groups["docker_stacks"] | default([])
-
-        - name: Send per-stack backup notification
-          ansible.builtin.include_tasks: tasks/common/notify.yaml
+        # ===== REPORTING: alert + MariaDB rows =====
+        - name: Report the stacks
+          ansible.builtin.include_tasks: tasks/backup/report_items.yaml
           vars:
-            discord_name: "{{ _original_backup_name }}"
-            discord_operation: "Backup"
-            discord_status: >-
-              {{ 'successful' if not (backup_failed | bool)
-                 else ('failed' if (_stack_backup_results | rejectattr('failed') | list | length == 0)
-                       else 'partial') }}
-            discord_color: >-
-              {{ discord_color_success if not (backup_failed | bool)
-                 else (discord_color_failure if (_stack_backup_results | rejectattr('failed') | list | length == 0)
-                       else discord_color_warning) }}
-            discord_url: "{{ _original_backup_url }}"
-            discord_fields: "{{ _stack_discord_fields }}"
-          when: inventory_hostname in groups["docker_stacks"] | default([])
+            _report_items: "{{ _stack_backup_results }}"
+            _report_key: stack
+          when: _is_docker_stacks | bool
 
-        # ===== REPORTING (per-AMP-instance) =====
-        - name: Build per-instance AMP notification fields for backup results
-          ansible.builtin.set_fact:
-            _amp_discord_fields: >-
-              {{ (_amp_discord_fields | default([])) +
-                 [{'name': ('❌ ' if item.failed else '✅ ') + item.instance,
-                   'value': 'FAILED' if item.failed else ('empty' if item.file_size == 0 else ((item.file_size / 1024 / 1024) | round(2) | string + ' MB')),
-                   'inline': true}] }}
-          loop: "{{ _amp_backup_results }}"
-          when: inventory_hostname in groups["amp"] | default([])
-
-        - name: Send per-instance AMP backup notification
-          ansible.builtin.include_tasks: tasks/common/notify.yaml
+        - name: Report the AMP game servers
+          ansible.builtin.include_tasks: tasks/backup/report_items.yaml
           vars:
-            discord_name: "{{ backup_name }}"
-            discord_operation: "Backup"
-            discord_status: >-
-              {{ 'successful' if not (backup_failed | bool)
-                 else ('failed' if (_amp_backup_results | rejectattr('failed') | list | length == 0)
-                       else 'partial') }}
-            discord_color: >-
-              {{ discord_color_success if not (backup_failed | bool)
-                 else (discord_color_failure if (_amp_backup_results | rejectattr('failed') | list | length == 0)
-                       else discord_color_warning) }}
-            discord_url: "{{ _original_backup_url }}"
-            discord_fields: "{{ _amp_discord_fields }}"
-          when: inventory_hostname in groups["amp"] | default([])
+            _report_items: "{{ _amp_backup_results }}"
+            _report_key: instance
+            _report_prefix: "{{ backup_name }} — "
+          when: _is_amp | bool
 
-        # ===== REPORTING (monolithic) =====
         - name: Send monolithic backup notification
           ansible.builtin.include_tasks: tasks/common/notify.yaml
           vars:
@@ -832,112 +310,13 @@
             discord_operation: "Backup"
             discord_status: "{{ 'failed' if backup_failed else 'successful' }}"
             discord_color: "{{ discord_color_failure if backup_failed else discord_color_success }}"
-            discord_url: "{{ _original_backup_url }}"
+            discord_url: "{{ backup_url }}"
             discord_fields: >-
               [{"name": "{{ '❌ ' if backup_failed else '✅ ' }}{{ backup_name }}",
                 "value": "{{ 'FAILED' if backup_failed else ((file_size.stat.size / 1024 / 1024) | round(2) | string + ' MB') }}",
                 "inline": true}]
-          when:
-            - inventory_hostname not in groups["docker_stacks"] | default([])
-            - inventory_hostname not in groups["amp"] | default([])
+          when: _is_one_archive | bool
 
-        - name: Send Docker recovery failure alert
-          ansible.builtin.include_tasks: tasks/common/notify.yaml
-          when:
-            - backup_failed | bool
-            - (_docker_start_stacks is defined and _docker_start_stacks is failed) or
-              (_docker_start_containers is defined and _docker_start_containers is failed)
-          vars:
-            discord_name: "{{ _original_backup_name }}"
-            discord_operation: "Backup"
-            discord_status: "failed"
-            discord_detail: "containers could not be restarted"
-            discord_color: "{{ discord_color_failure }}"
-            discord_url: "{{ _original_backup_url }}"
-            discord_fields:
-              - name: "Docker Recovery"
-                value: "Manual intervention required"
-
-        # ===== REPORTING (combined DB) =====
-        - name: Build combined DB notification fields for backup results
-          ansible.builtin.set_fact:
-            _db_discord_fields: >-
-              {{ (_db_discord_fields | default([])) +
-                 [{'name': ('❌ ' if item.backup_rc != 0 else '✅ ') + item.db_name,
-                   'value': 'FAILED' if item.backup_rc != 0 else ((item.file_size / 1024 / 1024) | round(2) | string + ' MB'),
-                   'inline': true}] }}
-          loop: "{{ _db_combined_results | default([]) }}"
-          when: _db_combined_results | default([]) | length > 0
-
-        - name: Send combined DB backup notification
-          ansible.builtin.include_tasks: tasks/common/notify.yaml
-          vars:
-            discord_name: "Database"
-            discord_operation: "Backup"
-            discord_author: "Databases"
-            discord_status: >-
-              {{ 'successful' if not (_combined_db_failed | default(false) | bool)
-                 else ('failed' if (_db_combined_results | selectattr('backup_rc', 'eq', 0) | list | length == 0)
-                       else 'partial') }}
-            discord_color: >-
-              {{ discord_color_success if not (_combined_db_failed | default(false) | bool)
-                 else (discord_color_failure if (_db_combined_results | selectattr('backup_rc', 'eq', 0) | list | length == 0)
-                       else discord_color_warning) }}
-            discord_url: "https://sql.{{ vault_domain_ext }}"
-            discord_fields: "{{ _db_discord_fields }}"
-          when: _db_combined_results | default([]) | length > 0
-
-        - name: Send combined DB unhandled failure notification
-          ansible.builtin.include_tasks: tasks/common/notify.yaml
-          when:
-            - _combined_db_failed | default(false)
-            - _db_combined_results | default([]) | length == 0
-          vars:
-            discord_name: "Database"
-            discord_operation: "Backup"
-            discord_status: "failed"
-            discord_detail: "check Semaphore logs"
-            discord_color: "{{ discord_color_failure }}"
-            discord_url: "https://sql.{{ vault_domain_ext }}"
-
-        - name: Clean up UNVR temp backup file
-          ansible.builtin.file:
-            path: "{{ unifi_protect_temp_file }}"
-            state: absent
-          delegate_to: localhost
-          when: inventory_hostname in groups["unifi_protect"]
-
-        # ===== MARIADB LOGGING (per-stack — one row per stack) =====
-        - name: Log per-stack backups to MariaDB
-          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
-          loop: "{{ _stack_backup_results }}"
-          loop_control:
-            loop_var: _stack_result
-          vars:
-            log_table: backups
-            log_application: "{{ _stack_result.stack }}"
-            log_hostname: "{{ inventory_hostname }}"
-            log_file_name: "{{ ('FAILED_' if _stack_result.failed else '') + _stack_result.file }}"
-            log_file_size: "{{ (_stack_result.file_size / 1024 / 1024) | round(2) }}"
-            log_backup_level: "stack"
-          when: inventory_hostname in groups["docker_stacks"] | default([])
-
-        # ===== MARIADB LOGGING (per-AMP-instance — one row per instance) =====
-        - name: Log per-instance AMP backups to MariaDB
-          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
-          loop: "{{ _amp_backup_results }}"
-          loop_control:
-            loop_var: _amp_result
-          vars:
-            log_table: backups
-            log_application: "{{ backup_name }} — {{ _amp_result.instance }}"
-            log_hostname: "{{ inventory_hostname }}"
-            log_file_name: "{{ ('FAILED_' if _amp_result.failed else '') + _amp_result.file }}"
-            log_file_size: "{{ (_amp_result.file_size / 1024 / 1024) | round(2) }}"
-            log_backup_level: "instance"
-          when: inventory_hostname in groups["amp"] | default([])
-
-        # ===== MARIADB LOGGING (monolithic — single row) =====
         - name: Log monolithic backup to MariaDB
           ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
           vars:
@@ -947,29 +326,30 @@
             log_file_name: "{{ ('FAILED_' if backup_failed else '') + backup_file }}"
             log_file_size: "{{ (file_size.stat.size / 1024 / 1024) | round(2) }}"
             log_backup_level: "host"
+          when: _is_one_archive | bool
+
+        - name: Send Docker recovery failure alert
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
           when:
-            - inventory_hostname not in groups["docker_stacks"] | default([])
-            - inventory_hostname not in groups["amp"] | default([])
-
-        # ===== MARIADB LOGGING (combined DB — one row per database) =====
-        - name: Log combined DB backup results to MariaDB
-          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
-          loop: "{{ _db_combined_results | default([]) }}"
-          loop_control:
-            loop_var: _db_result
+            - backup_failed | bool
+            - (_docker_start_stacks is defined and _docker_start_stacks is failed) or
+              (_docker_start_containers is defined and _docker_start_containers is failed)
           vars:
-            log_table: backups
-            log_application: "{{ _db_result.db_name }}-db"
-            log_hostname: "{{ _db_result.db_host }}"
-            log_file_name: "{{ ('FAILED_' if _db_result.backup_rc != 0 else '') + _db_result.file_name }}"
-            log_file_size: "{{ (_db_result.file_size / 1024 / 1024) | round(2) if _db_result.backup_rc == 0 else 0 }}"
-            log_backup_level: "db"
-            # the DB config values, recorded per row (the configs are no longer loaded into play scope)
-            backup_type: "{{ _db_result.backup_type | default('Servers', true) }}"  # every db_* config says Servers
-            backup_subtype: "{{ _db_result.backup_subtype | default('Database', true) }}"
-          when: _db_combined_results | default([]) | length > 0
+            discord_name: "{{ backup_name }}"
+            discord_operation: "Backup"
+            discord_status: "failed"
+            discord_detail: "containers could not be restarted"
+            discord_color: "{{ discord_color_failure }}"
+            discord_url: "{{ backup_url }}"
+            discord_fields:
+              - name: "Docker Recovery"
+                value: "Manual intervention required"
 
-        # ===== CLEANUP RUN-SCOPED TEMP DIRECTORY =====
+        - name: Report the databases
+          ansible.builtin.include_tasks: tasks/backup/report_combined_db.yaml
+          when: _db_combined_results is defined
+
+        # ===== CLEANUP =====
         - name: Remove run-scoped temp directory
           become: true
           ansible.builtin.file:
@@ -977,11 +357,20 @@
             path: "{{ backup_tmp_dir }}"
           when: "'/run_' in backup_tmp_dir"
 
+        - name: Remove run-scoped temp directory on the controller (the UNVR backup is downloaded there)
+          ansible.builtin.file:
+            state: absent
+            path: "{{ backup_tmp_dir }}"
+          delegate_to: localhost
+          when:
+            - _is_unifi_protect | bool
+            - "'/run_' in backup_tmp_dir"
+
         # ===== PiKVM: RETURN TO READ-ONLY =====
         - name: Put PiKVM device back in RO mode (post-backup)
           ansible.builtin.raw: ro
           when:
-            - inventory_hostname in groups["pikvm"]
+            - _is_pikvm | bool
             - not ansible_check_mode
 
         - name: Fail play if backup failed

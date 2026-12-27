@@ -1,0 +1,23 @@
+---
+# Proxmox Backup Server: write its job and datastore settings under /etc, so the archive of /etc holds them for a
+# rebuild. Called by backup_hosts.yaml, not in check mode.
+
+- name: Create PBS DR export directory for config backup
+  become: true
+  ansible.builtin.file:
+    path: /etc/proxmox-backup/dr-export
+    state: directory
+    mode: "0700"
+
+- name: Export PBS job and datastore configurations
+  become: true
+  ansible.builtin.shell: |
+    for job_type in sync-job backup-job prune-job verify-job; do
+      proxmox-backup-manager ${job_type} list --output-format json \
+        > /etc/proxmox-backup/dr-export/${job_type}-list.json 2>/dev/null || true
+    done
+    proxmox-backup-manager datastore list --output-format json \
+      > /etc/proxmox-backup/dr-export/datastore-list.json 2>/dev/null || true
+  args:
+    executable: /bin/bash
+  changed_when: true
