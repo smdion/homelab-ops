@@ -91,3 +91,17 @@ def test_dashboard_variable_and_container_match_the_config():
     base = CONFIG['grafana_provisioning_dir'].replace('/opt/', '${APPSDIR}/')
     for sub in ('datasources', 'dashboards'):
         assert '%s/%s:/etc/grafana/provisioning/%s:ro' % (base, sub, sub) in grafana['compose']['volumes']
+
+
+def test_homepage_links_to_the_dashboard():
+    links = re.findall(r'https://grafana\.[^"]*/d/([^"/]+)', (ROOT / 'vars' / 'configs' / 'homepage.yaml').read_text())
+    assert links and set(links) == {REPO['uid']}
+
+
+def test_a_changed_uid_removes_the_old_file_before_its_dashboard():
+    text = (ROOT / 'deploy_grafana.yaml').read_text()
+    steps = ['Write the dashboard', 'Find dashboards of an earlier uid', 'Remove the files of an earlier uid',
+             'Reload the provisioning files', 'Delete the dashboards of an earlier uid', 'Make the dashboard the home page']
+    where = [text.index('- name: ' + s + '\n') for s in steps]
+    assert where == sorted(where)
+    assert 'excludes: "{{ _grafana_dashboard.uid }}.json"' in text   # never the current one

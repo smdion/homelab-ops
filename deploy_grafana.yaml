@@ -7,6 +7,8 @@
 #   - the datasource is read-only in the UI, connects, and is the only one;
 #   - the dashboard is provisioned and equal to the file;
 #   - every panel query runs through Grafana's own connection.
+# It also makes the dashboard Grafana's home page, and removes the one it wrote under an earlier uid. The uid is the
+# link: /d/<uid> (Homepage uses it, vars/configs/homepage.yaml). Grafana adds the title after it by itself.
 # Provisioned objects can't be changed in the UI, so the repo is the only place to change them.
 #
 # The datasource password is not in the files: they name an env var of the grafana container. The run stops before
@@ -132,12 +134,37 @@
           vars:
             ansible_user: "{{ vm_user }}"
 
+        # The file is named after the dashboard's uid, so a changed uid leaves the old file and dashboard behind. This
+        # playbook owns the directory: any other JSON file is a dashboard it wrote under an earlier uid.
+        - name: Find dashboards of an earlier uid
+          ansible.builtin.find:
+            paths: "{{ grafana_provisioning_dir }}/dashboards"
+            patterns: "*.json"
+            excludes: "{{ _grafana_dashboard.uid }}.json"
+          register: _grafana_retired
+          delegate_to: "{{ _grafana_host }}"
+          become: true
+          vars:
+            ansible_user: "{{ vm_user }}"
+
+        - name: Remove the files of an earlier uid
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop: "{{ _grafana_retired.files | map(attribute='path') | list }}"
+          delegate_to: "{{ _grafana_host }}"
+          become: true
+          vars:
+            ansible_user: "{{ vm_user }}"
+
         - name: Record what changed
           ansible.builtin.set_fact:
             _deploy_detail: >-
               Files: {{ ((_grafana_files.results | selectattr('changed') | map(attribute='item') | list)
                          + (['dashboard JSON'] if _grafana_dashboard_file is changed else []))
-                        | join(', ') | default('no', true) }} changed
+                        | join(', ') | default('no', true) }} changed{{
+                        ' | Removed old dashboard: ' ~ (_grafana_retired.files | map(attribute='path') | map('basename')
+                                                        | join(', ')) if _grafana_retired.files else '' }}
 
         - name: Reload and check
           when: not ansible_check_mode
@@ -176,6 +203,35 @@
               until: _grafana_live.json | default({}) | grafana_provision_drift(_grafana_dashboard) | length == 0
               retries: 5
               delay: 3
+
+            # The provider has disableDeletion, so a dashboard whose file is gone stays until it is deleted here. Grafana
+            # refuses (400) until the reload has released it.
+            - name: Delete the dashboards of an earlier uid
+              ansible.builtin.uri:
+                url: "{{ vault_grafana_url }}/api/dashboards/uid/{{ item }}"
+                method: DELETE
+                status_code: [200, 404]
+              loop: "{{ _grafana_retired.files | map(attribute='path') | map('basename') | map('splitext') | map('first') | list }}"
+              register: _grafana_deleted
+              until: _grafana_deleted is succeeded
+              retries: 5
+              delay: 5
+              changed_when: _grafana_deleted.status == 200
+
+            # The plain Grafana address opens the dashboard (owner, 2026-12-27). A user's own home setting wins over it.
+            - name: Read the organization preferences
+              ansible.builtin.uri:
+                url: "{{ vault_grafana_url }}/api/org/preferences"
+              register: _grafana_prefs
+
+            - name: Make the dashboard the home page
+              ansible.builtin.uri:
+                url: "{{ vault_grafana_url }}/api/org/preferences"
+                method: PATCH
+                body_format: json
+                body: {homeDashboardUID: "{{ _grafana_dashboard.uid }}"}
+              when: _grafana_prefs.json.homeDashboardUID | default('') != _grafana_dashboard.uid
+              changed_when: true
 
             # A failing query makes Grafana answer 400 or 500 for the whole request, with each error in its result.
             - name: Run every panel query through Grafana
