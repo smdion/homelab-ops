@@ -17,6 +17,9 @@
 #                            with tar -C / plus the source paths, e.g. mnt/user/appdata/..., boot/..., etc/...).
 #                            Per-stack callers leave it unset and the root is detected (see below).
 #   restore_extract_root   — extra-var override of the detected root (e.g. -e restore_extract_root=/opt)
+#   restore_compose_dir    — extra-var: yes = a full extract also puts back the stack's compose dir (docker-compose.yaml,
+#                            .env). Default no: the deploy renders both from the definitions, and an old .env can hold
+#                            passwords that have changed since
 # Sets:
 #   _restore_detail fact for caller's logging
 #
@@ -147,7 +150,11 @@
 - name: Extract full appdata archive
   ansible.builtin.shell: |
     {{ _gz_detect }}
-    tar -I "$_gz" -xf {{ backup_tmp_dir }}/restore.tar.gz -C {{ _archive_extract_root }}
+    tar -I "$_gz" {{ _restore_exclude }} -xf {{ backup_tmp_dir }}/restore.tar.gz -C {{ _archive_extract_root }}
+  vars:
+    _restore_exclude: >-
+      {{ '' if restore_compose_dir | default(false) | bool
+         else '--anchored --exclude=' ~ (stacks_base_path | default('/opt/stacks') | regex_replace('^/', '') | quote) }}
   become: true
   when:
     - _restore_extract_path | default('') | length == 0

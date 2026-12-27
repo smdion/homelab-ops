@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -19,10 +20,12 @@ DOCKER = '''#!/bin/sh
 case "$1" in
   ps) case "$*" in
         *Names*) cat "$RUNNING" ;;
+        *homelab.backup.paths*) [ -z "$PATHS" ] || echo id1 ;;
         *homelab*) ;;
         *) echo id1 ;;
       esac ;;
   inspect) case "$*" in
+             *homelab.backup.paths*) echo "$PATHS" ;;
              *Health*) n=$(cat "$HEALTH_LEFT"); echo "health" >> "$LOG"
                        if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$HEALTH_LEFT"; echo starting; else echo healthy; fi
                        echo ;;
@@ -44,7 +47,8 @@ CONTAINERS = {'postgres': {'stack': 'databases'},
               'seerr': {'stack': 'media', 'compose': {'labels': {'homelab.restore.app': 'seerr'}}}}
 
 
-def _run(tmp_path, stack, running=('postgres', 'authentik', 'crowdsec'), unhealthy_polls=0, tar_fails=False):
+def _run(tmp_path, stack, running=('postgres', 'authentik', 'crowdsec'), unhealthy_polls=0, tar_fails=False,
+         paths=(), real_tar=False):
     play = tmp_path / 'play'
     play.mkdir()
     for name in ('vars', 'filter_plugins'):
@@ -61,12 +65,15 @@ def _run(tmp_path, stack, running=('postgres', 'authentik', 'crowdsec'), unhealt
     (bindir / 'docker').write_text(DOCKER)
     (bindir / 'tar').write_text('#!/bin/sh\necho archive >> "$LOG"\n'
                                 + ('exit 2\n' if tar_fails else 'for a; do case "$p" in -cf) : > "$a";; esac; p=$a; done\n'))
+    if real_tar:
+        (bindir / 'tar').unlink()
     for tool in bindir.iterdir():
         tool.chmod(0o755)
     log.write_text('')
     (tmp_path / 'running').write_text(''.join(c + '\n' for c in running))
     (tmp_path / 'health').write_text(str(unhealthy_polls))
     (tmp_path / 'stacks' / stack).mkdir(parents=True)
+    (tmp_path / 'stacks' / stack / 'docker-compose.yaml').write_text('services: {}\n')
     (tmp_path / 'tmp').mkdir()
     app = {name: {'stack': d['stack'], 'db_config': 'db_primary_postgres', 'db_names': [name]}
            for name, d in CONTAINERS.items() if name != 'postgres'}
@@ -82,16 +89,43 @@ def _run(tmp_path, stack, running=('postgres', 'authentik', 'crowdsec'), unhealt
         'name': 'test', 'hosts': 'docker_stacks', 'gather_facts': True, 'gather_subset': ['!all', 'date_time'],
         'vars': play_vars,      # not -e: extra vars would win over the set_fact the tasks record results with
         'tasks': [{'name': 'Back up', 'ansible.builtin.include_tasks': 'tasks/backup/backup_single_stack.yaml'},
-                  {'name': 'Result', 'ansible.builtin.debug': {'msg': 'FAILED={{ _stack_backup_results[0].failed }}'}}],
+                  {'name': 'Result', 'ansible.builtin.debug': {'msg': 'FAILED={{ _stack_backup_results[0].failed }} '
+                                                                          'MISSING={{ _stack_backup_results[0].missing'
+                                                                          ' | default([]) | join(",") }}.'}}],
     }]))
     (tmp_path / 'inv').write_text('[docker_stacks]\nlocalhost ansible_connection=local\n')
     env = dict(os.environ, PATH='%s:%s' % (bindir, os.environ['PATH']), LOG=str(log), RUNNING=str(tmp_path / 'running'),
-               HEALTH_LEFT=str(tmp_path / 'health'), ANSIBLE_NOCOLOR='1', ANSIBLE_FORCE_COLOR='0')
+               HEALTH_LEFT=str(tmp_path / 'health'), PATHS=','.join(paths), ANSIBLE_NOCOLOR='1', ANSIBLE_FORCE_COLOR='0')
     env.pop('ANSIBLE_CONFIG', None)
     res = subprocess.run([PLAYBOOK_BIN, '-i', str(tmp_path / 'inv'), 'play.yaml'],
                          cwd=play, env=env, capture_output=True, text=True, timeout=120, check=False)
     assert res.returncode == 0, res.stdout + res.stderr
+    (tmp_path / 'result').write_text(res.stdout[res.stdout.index('FAILED='):])
     return log.read_text().splitlines(), 'FAILED=True' in res.stdout
+
+
+def _archived(tmp_path):
+    """The members of the one archive the run stored, without the leading tmp_path."""
+    archive, = (tmp_path / 'out').rglob('*.tar.gz')
+    with tarfile.open(archive) as tar:
+        return sorted(os.path.relpath('/' + n, tmp_path) for n in tar.getnames())
+
+
+def test_every_stack_archive_holds_its_compose_dir(tmp_path):
+    # Until 2026-12-27 it was left out of every archive: the path was the literal text '{{ stacks_base_path }}/<stack>'
+    _, failed = _run(tmp_path, 'media', real_tar=True)      # no container of it declares a path
+    assert not failed
+    assert _archived(tmp_path) == ['stacks/media', 'stacks/media/docker-compose.yaml']
+
+
+def test_a_declared_path_that_is_missing_fails_the_stack_but_keeps_the_rest(tmp_path):
+    (tmp_path / 'data').mkdir()
+    (tmp_path / 'data' / 'f').write_text('x')
+    gone = str(tmp_path / 'gone')
+    _, failed = _run(tmp_path, 'media', real_tar=True, paths=[str(tmp_path / 'data'), gone])
+    assert failed
+    assert 'MISSING=%s.' % gone in (tmp_path / 'result').read_text()
+    assert _archived(tmp_path) == ['data', 'data/f', 'stacks/media', 'stacks/media/docker-compose.yaml']
 
 
 def test_apps_stop_before_their_database_and_start_when_it_is_healthy(tmp_path):

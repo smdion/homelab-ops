@@ -528,14 +528,18 @@
 
         - name: Generate unRAID file inventory of all array shares
           ansible.builtin.shell: |
-            SAVEPATH="/mnt/user/Backup/{{ inventory_hostname }}/tree/array"
-            for f in /mnt/user/*/; do
-              share=$(basename "$f")
-              mkdir -p "$SAVEPATH/$share"
-              find "$f" | sort > "$SAVEPATH/$share/$(date +%Y%m%d).txt"
-            done
+            set -eo pipefail
+            umask 077
+            mkdir -p "$(dirname "$INDEX")"
+            for f in /mnt/user/*/; do find "$f"; done | sort > "$INDEX.partial"
+            mv -f "$INDEX.partial" "$INDEX"
           args:
             executable: /bin/bash
+          environment:
+            # On the array of the host itself (one file for all shares), named like every other backup
+            INDEX: >-
+              {{ '/mnt/user/Backup' | backup_path(inventory_hostname | backup_name('inventory', 'file_index',
+                                                                                   ansible_facts.date_time.epoch, 'txt')) }}
           changed_when: true
           when:
             - inventory_hostname in groups['unraid'] | default([])
@@ -769,7 +773,8 @@
             _stack_discord_fields: >-
               {{ (_stack_discord_fields | default([])) +
                  [{'name': ('❌ ' if item.failed else '✅ ') + item.stack,
-                   'value': 'FAILED' if item.failed else ('empty' if item.file_size == 0 else ((item.file_size / 1024 / 1024) | round(2) | string + ' MB')),
+                   'value': ('not in the backup: ' ~ item.missing | join(', ')) if item.missing | default([])
+                            else 'FAILED' if item.failed else ('empty' if item.file_size == 0 else ((item.file_size / 1024 / 1024) | round(2) | string + ' MB')),
                    'inline': true}] }}
           loop: "{{ _stack_backup_results }}"
           when: inventory_hostname in groups["docker_stacks"] | default([])

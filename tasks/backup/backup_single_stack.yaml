@@ -6,6 +6,8 @@
 # then fetches the archive to the controller (stack is back online during transfer).
 # On failure the stack is restarted and the failure is recorded
 # (not re-raised — caller checks _stack_backup_results).
+# A declared path (homelab.backup.paths label, compose dir) that does not exist fails the stack too, with the rest of it
+# archived: its result carries the paths in `missing`.
 # When the stack holds a database server, the running apps on this host that use it (stack_db_dependents, from
 # app_definitions) are stopped first and started once the databases are healthy again.
 #
@@ -96,11 +98,14 @@
       changed_when: false
       check_mode: false
 
+    # The compose dir (docker-compose.yaml, .env) is in every stack's archive, so no stack has nothing to back up.
+    # Joined with ~ : a template inside a quoted string stays literal text, and until 2026-12-27 that left the compose
+    # dir out of every archive without a word (scripts/check_nested_templates.py now rejects that form).
     - name: Compute archive paths for {{ _backup_stack }}
       ansible.builtin.set_fact:
         _backup_archive_paths: >-
           {{ (_label_backup_paths.stdout_lines | default([]) | reject('eq', '') | list)
-             + ['{{ stacks_base_path }}/' + _backup_stack] }}
+             + [stacks_base_path ~ '/' ~ _backup_stack] }}
 
     - name: Filter to existing paths for {{ _backup_stack }}
       ansible.builtin.stat:
@@ -115,6 +120,11 @@
              | selectattr('stat', 'defined')
              | selectattr('stat.exists')
              | map(attribute='item') | list }}
+
+    # What exists is still archived and stored; the stack is then reported as failed, naming these (see Record below).
+    - name: Find the declared paths that do not exist for {{ _backup_stack }}
+      ansible.builtin.set_fact:
+        _missing_archive_paths: "{{ _backup_archive_paths | difference(_validated_archive_paths) }}"
 
     - name: Create compressed archive for {{ _backup_stack }}
       become: true
@@ -149,13 +159,14 @@
         _store_src: "{{ backup_tmp_dir }}/{{ _stack_archive_name }}"
         _store_file: "{{ _stack_archive_name }}"
 
-    - name: Record success for {{ _backup_stack }}
+    - name: Record the result for {{ _backup_stack }}
       ansible.builtin.set_fact:
         _stack_backup_results: >-
           {{ _stack_backup_results + [{'stack': _backup_stack,
              'file': _stack_archive_name,
              'file_size': _stack_file_size.stat.size | default(0),
-             'failed': false}] }}
+             'missing': _missing_archive_paths,
+             'failed': _missing_archive_paths | length > 0}] }}
 
   rescue:
     - name: Record failure for {{ _backup_stack }}
