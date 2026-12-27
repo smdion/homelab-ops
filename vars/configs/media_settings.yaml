@@ -1,7 +1,7 @@
 ---
-# The settings of Sonarr, Radarr, Prowlarr and SABnzbd that make the download pipeline work. REPORT ONLY: they are changed
-# in each app's own UI, and nothing here writes to them. maintain_monitoring compares them weekly
-# (tasks/monitoring/media_settings_check.yaml).
+# The settings of Sonarr, Radarr, Prowlarr and SABnzbd that make the download pipeline work, and those of Seerr, Tautulli,
+# Cleanuparr and Immich. REPORT ONLY: they are changed in each app's own UI, and nothing here writes to them.
+# maintain_monitoring compares them weekly (tasks/monitoring/media_settings_check.yaml).
 #
 # media_settings: only the values listed here are compared, so a new setting in an update is no drift. Lists (root folders,
 # download clients, categories) are keyed by name, and an entry that isn't listed is drift.
@@ -15,6 +15,27 @@ media_settings_apps:
   radarr: {api: /radarr/api/v3, key: "{{ vault_radarr_api_key }}"}
   prowlarr: {api: /prowlarr/api/v1, key: "{{ vault_homepage_prowlarr_key }}"}
   sabnzbd: {api: "/sabnzbd/api?output=json&mode=get_config&apikey={{ vault_homepage_sabnzbd_key }}&section="}
+
+# The apps read from their own files on their host (files/app_settings_dump.py explains the kinds).
+media_settings_files:
+  seerr:
+    host: core
+    sources: [{kind: json, path: /opt/jellyseerr/settings.json}]
+  tautulli:
+    host: core
+    sources:
+      - {kind: ini, path: /opt/tautulli/config.ini}
+      - {kind: sqlite, path: /opt/tautulli/tautulli.db}
+  cleanuparr:
+    host: core
+    sources: [{kind: sqlite, path: /opt/cleanuparr/cleanuparr.db}]
+  immich:   # only the settings that differ from Immich's defaults
+    host: redemption
+    sources:
+      - kind: postgres
+        container: postgres-immich
+        database: immich
+        query: select value from system_metadata where key = 'system-config'
 
 media_settings:
   sonarr:
@@ -186,6 +207,60 @@ media_settings:
       history_retention_option: days-delete
       history_retention_number: 30
 
+  seerr:
+    main:
+      defaultPermissions: 7340064   # what a new user may do (Seerr's permission bits)
+      localLogin: false
+      mediaServerLogin: true
+      oidcLogin: true
+      newPlexLogin: true
+      hideAvailable: true
+      partialRequestsEnabled: true
+      enableSpecialEpisodes: true
+    network: {csrfProtection: false, trustProxy: true}
+    metadataSettings: {tv: tmdb, anime: tmdb}
+    # The tags are the ones the "- Seerr" download clients above listen to.
+    sonarr:
+      Sonarr: {activeProfileName: 2160p Balanced, activeDirectory: /tv, tags: [7], isDefault: true, is4k: false, enableSeasonFolders: true, syncEnabled: false, preventSearch: false, tagRequests: false}
+    radarr:
+      Radarr: {activeProfileName: 2160p Balanced, activeDirectory: /movies, tags: [5], isDefault: true, is4k: false, minimumAvailability: released, syncEnabled: false, preventSearch: false, tagRequests: false}
+
+  tautulli:
+    General:
+      http_root: /tautulli
+      http_basic_auth: "0"
+      allow_guest_access: "0"
+      api_enabled: "1"
+      api_sql: "0"
+      backup_interval: "12"
+      backup_days: "1"
+      plexpy_auto_update: "0"
+      group_history_tables: "1"
+    Monitoring:
+      movie_watched_percent: "85"
+      tv_watched_percent: "85"
+      movie_logging_enable: "1"
+      tv_logging_enable: "1"
+      monitoring_interval: "60"
+      logging_ignore_interval: "120"
+      monitor_remote_access: "0"
+    notifiers:   # the watched-file cleanup: this trigger is set by hand in Tautulli (files/tautulli_watched_cleanup.py)
+      YouTube_Twitch Watched Cleanup: {agent_name: scripts, on_watched: 1}
+
+  cleanuparr:
+    general_configs: {dry_run: 0, auth_disable_auth_for_local_addresses: 0, auth_trust_forwarded_headers: 0, status_check_enabled: 1, history_retention_days: 365}
+    queue_cleaner_configs: {enabled: 1, failed_import_max_strikes: 3, failed_import_pattern_mode: include, failed_import_ignore_private: 0, failed_import_delete_private: 0, failed_import_skip_if_not_found_in_client: 1, failed_import_change_category: 0, failed_import_force_import: 0, errored_max_strikes: 0}
+    download_cleaner_configs: {enabled: 0}
+    content_blocker_configs: {enabled: 0}
+    blacklist_sync_configs: {enabled: 0}
+    seeker_configs: {search_enabled: 0, proactive_search_enabled: 0}
+
+  immich:
+    oauth: {enabled: true, autoLaunch: true, defaultStorageQuota: 2}
+    newVersionCheck: {enabled: false}
+    machineLearning: {clip: {modelName: ViT-B-32__openai}}
+    notifications: {smtp: {enabled: true}}
+
 # Recorded 2026-12-26. The apps mask API keys and passwords, so a changed one alone is not noticed.
 media_fingerprints:
   sonarr:
@@ -200,3 +275,18 @@ media_fingerprints:
     notification: {count: 1, sha256: 4e900ae3f0d451213a2711fee267fb1b04d1782e319435ee73fdd17e99b7cac4}
   sabnzbd:
     servers: {count: 3, sha256: 2d54afc2815cc20c7b24d301571deccd279dcfc892185be9012bd43732aab42e}
+  # Read from files, so these include the secrets: a changed key does show.
+  seerr:
+    oidc: {count: 1, sha256: d8fc7c735ddba57ee5528377da8b04db70b6a6fa2eac6eb955b52673d5a0e991}
+    notifications: {count: 1, sha256: 05f82ece1ec833e53070e66145d6e39c043daaf1e4d6e013195d5e7eecd8d4b4}
+  tautulli:
+    notifiers: {count: 1, sha256: 5772515046ac915bb3ab2eb4189606758f13e8cde15bc4a464a025b072cd81eb}
+  cleanuparr:
+    arr_configs: {count: 8, sha256: 84bf126f9b4b71826f09640641497dfa99598e6707fc3831f3ccab385b20689a}
+    arr_instances: {count: 2, sha256: 7d627cb81cd619d8291744ecdbdc9a203c2e99e9e9c5dc35ff14b28b3cc9af12}
+    queue_cleaner_configs: {count: 1, sha256: 322bb9265c02d96677ac024584aa7ac203907e108ab4437907c9e9e55709f178}
+  immich:
+    oauth: {count: 1, sha256: 69ee615eed973dc2775610efd096a78e3e453250b2be4a42c821a9f7814bd60c}
+    passwordLogin: {count: 1, sha256: b86c8ad9a72841ba209d28dccc2e16b35e92522d6d46717658aebb2d1070a705}
+    server: {count: 1, sha256: 0dd894d67a6a56508ec8e67906c0bb5e1065c6c0d9f09d3f784573054773eca9}
+    notifications: {count: 1, sha256: b22dab2b062747269c93685276ee7c8942df1097d2475c1961847e68947caaac}
