@@ -32,6 +32,7 @@ def _server(echo_params):
             task = {'id': 42, 'status': 'waiting'}
             if echo_params and isinstance(payload, dict):
                 task['params'] = payload.get('params', {})
+                task['git_branch'] = payload.get('git_branch')
             data = json.dumps(task).encode()
             self.send_response(201)
             self.send_header('Content-Type', 'application/json')
@@ -77,7 +78,24 @@ def test_plain_run_sends_no_params(tmp_path, api):
     r = _cli(tmp_path, url, 'task', 'run', '90')
     assert r.returncode == 0, r.stderr
     (_, payload), = seen
-    assert 'params' not in payload
+    assert 'params' not in payload and 'git_branch' not in payload
+
+
+def test_branch_is_sent_as_git_branch(tmp_path, api):
+    url, seen = api
+    r = _cli(tmp_path, url, 'task', 'run', '128', '--branch', 'plan/x')
+    assert r.returncode == 0, r.stderr
+    (_, payload), = seen
+    assert payload['git_branch'] == 'plan/x'
+
+
+@pytest.mark.parametrize('api', [False], indirect=True)
+def test_branch_dropped_by_server_stops_the_task(tmp_path, api):
+    """Otherwise a test of unmerged code would run main and look fine."""
+    url, seen = api
+    r = _cli(tmp_path, url, 'task', 'run', '128', '--branch', 'plan/x', '--wait')
+    assert r.returncode == 3 and "not 'plan/x'" in r.stderr
+    assert [p for p, _ in seen] == ['/api/project/1/tasks', '/api/project/1/tasks/42/stop']
 
 
 @pytest.mark.parametrize('api', [False], indirect=True)

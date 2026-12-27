@@ -64,7 +64,8 @@ PLAY = [{
     },
     "tasks": [
         {"name": "VM", "ansible.builtin.include_tasks": "tasks/vm/bootstrap_vm.yaml",
-         "vars": {"_vm": "{{ _vms[0] }}"}, "when": "_vms | length > 0"},
+         "vars": {"_vm": "{{ _vms[0] }}",
+                  "_install_docker": "{{ _vms[0].install_docker | default(true) | bool }}"}, "when": "_vms | length > 0"},
         {"name": "Host", "ansible.builtin.include_tasks": "tasks/host/bootstrap_host.yaml",
          "vars": {"_host": "{{ _hosts[0] }}"}, "when": "_vms | length == 0 and _hosts | length > 0"},
     ],
