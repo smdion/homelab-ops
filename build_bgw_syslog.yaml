@@ -16,9 +16,9 @@
 #                      BGW; node firewall kept off, datacenter switch on), and the bootstrap that needs
 #                      `pct exec` because nothing else can reach a fresh CT: sudo, the ansible user with the vault
 #                      SSH key, passwordless sudo
-#   Play 2 (the CT)    over SSH as ansible, like any host: tasks/host/ssh_hardening.yaml (incl. the CrowdSec SSH log
-#                      forward), packages, the unattended-upgrades policy (tasks/host/unattended_upgrades_policy.yaml: never
-#                      reboots, update_systems owns reboots), rsyslog files (and the udmp-monitor removal), the Beszel agent
+#   Play 2 (the CT)    over SSH as ansible, like any host: the base role's ssh entry point (incl. the CrowdSec SSH
+#                      log forward), packages, the unattended-upgrades policy (base role, updates: never reboots,
+#                      update_systems owns reboots), rsyslog files (and the udmp-monitor removal), the Beszel agent
 #                      (beszel_agent role), health check. On a first bootstrap (CT created, or the ansible
 #                      user created, by this run) it also upgrades every package and reboots the CT if needed, as
 #                      bootstrap_vm does for a new VM; -e bootstrap_upgrade=true forces that on a re-run.
@@ -285,7 +285,7 @@
         state: directory
         mode: "0700"
 
-    # The sudoers line matches tasks/host/ssh_hardening.yaml, which rewrites the file with its comment over SSH in Play 2
+    # The sudoers line matches roles/base/tasks/ssh.yaml, which rewrites the file with its comment over SSH in Play 2
     - name: Stage the bootstrap files
       ansible.builtin.copy:
         content: "{{ item.content }}"
@@ -318,7 +318,7 @@
         --perms 0600 --user ansible --group ansible
       when: (_boot_cmp.results | selectattr('item.name', 'equalto', 'authorized_keys') | first).stdout == 'differ'
 
-    # Only when the file is missing: once present, tasks/host/ssh_hardening.yaml owns it (with its comment), so a re-run
+    # Only when the file is missing: once present, roles/base/tasks/ssh.yaml owns it (with its comment), so a re-run
     # does not flip it back and forth
     - name: Check whether the CT has the ansible sudoers file
       ansible.builtin.command: pct exec {{ bgw_ct_vmid }} -- test -f /etc/sudoers.d/ansible
@@ -376,10 +376,11 @@
 
     # === Same baseline as the VMs ===
     - name: Harden SSH, passwordless sudo, forward SSH auth logs to CrowdSec
-      ansible.builtin.include_tasks: tasks/host/ssh_hardening.yaml
+      ansible.builtin.include_role:
+        name: base
+        tasks_from: ssh
       vars:
-        _ssh_user: ansible
-        _ssh_service_name: ssh
+        base_ssh_user: ansible
 
     - name: Install packages
       ansible.builtin.apt:
@@ -395,7 +396,9 @@
       when: _bootstrap | bool
 
     - name: Set the unattended-upgrades policy (never reboots; update_systems owns reboots)
-      ansible.builtin.include_tasks: tasks/host/unattended_upgrades_policy.yaml
+      ansible.builtin.include_role:
+        name: base
+        tasks_from: updates
 
     # === Collector ===
     - name: Ensure collector directories exist

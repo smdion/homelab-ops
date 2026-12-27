@@ -12,16 +12,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SKIP = ("future/", "docs/", "stacks/")
-# Loose until the role that takes it exists (plan PR 11: base).
-LOOSE_FOR_NOW = {"templates/netplan-loopback-aliases.j2"}
 # A path with a known file type, optionally inside a role: at the start of a word, or after a quote or }} and a slash
 # (added to playbook_dir). Anything longer is another place: a path on a host, a URL.
 REF = re.compile(r"(?:(?<![\w/}.-])|(?<=['\"}]/))((?:roles/[a-z0-9_]+/)?(?:files|templates)/[\w./-]*\w\.(?:py|sh|j2|crt|txt|conf|yaml|yml|json|png|svg))\b")
 
 
 def loose_files(tracked) -> list:
-    """Tracked files directly in files/ or templates/, except the ones a role will take."""
-    return sorted(f for f in tracked if re.fullmatch(r"(?:files|templates)/[^/]+", f) and f not in LOOSE_FOR_NOW)
+    """Tracked files directly in files/ or templates/."""
+    return sorted(f for f in tracked if re.fullmatch(r"(?:files|templates)/[^/]+", f))
 
 
 def missing_refs(rel: str, line: str, tracked) -> list:
@@ -36,7 +34,6 @@ def main() -> int:
     out = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
     tracked = set(out.splitlines())
     errors = [f"{f}: put it in a folder named after its app" for f in loose_files(tracked)]
-    errors += [f"LOOSE_FOR_NOW names {f}, which is gone: remove the entry" for f in sorted(LOOSE_FOR_NOW - tracked)]
     for rel in sorted(tracked):
         path = ROOT / rel
         if rel.startswith(SKIP) or path.is_symlink() or not path.is_file():

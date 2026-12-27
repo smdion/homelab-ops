@@ -1,6 +1,7 @@
 ---
-# Docker daemon defaults (plan O7, audit #75): log-driver and log-opts in /etc/docker/daemon.json, merged into
-# whatever the file already holds, validated with `dockerd --validate` before it replaces the file.
+# docker_host role, entry point daemon_config: Docker daemon defaults (plan O7, audit #75): log-driver and log-opts in
+# /etc/docker/daemon.json, merged into whatever the file already holds, validated with `dockerd --validate` before it
+# replaces the file.
 #
 # NEVER restarts dockerd. Docker reads log-driver and log-opts only when the daemon starts, so this file takes
 # effect at the next dockerd start (the next host reboot, e.g. the weekly OS update), and then only for
@@ -9,21 +10,30 @@
 # CI jobs) and new hosts. Restarting dockerd on dev would stop code-server and every session (and prod Ledgr):
 # never add a handler here.
 #
+# Callers: main.yaml (new Docker hosts) and deploy_stacks.yaml (every stack host).
 # Reads: docker_logging_default (vars/configs/docker_stacks.yaml)
-# Sets:  _docker_daemon_json (the written result)
 
+- name: Look for a Docker daemon config
+  ansible.builtin.stat:
+    path: /etc/docker/daemon.json
+    get_checksum: false
+  register: _docker_host_daemon_file
+  become: true
+
+# Only a missing file counts as empty. A file that is there but cannot be read fails: writing it anew would drop
+# whatever else it holds.
 - name: Read the current Docker daemon config
   ansible.builtin.slurp:
     src: /etc/docker/daemon.json
-  register: _docker_daemon_current
-  failed_when: false  # absent today on every host; treated as {}
+  register: _docker_host_daemon_current
+  when: _docker_host_daemon_file.stat.exists
   become: true
 
 - name: Merge the log defaults into the daemon config
   ansible.builtin.set_fact:
-    _docker_daemon_json: >-
-      {{ ((_docker_daemon_current.content | b64decode | from_json)
-          if _docker_daemon_current.content is defined else {})
+    _docker_host_daemon_json: >-
+      {{ ((_docker_host_daemon_current.content | b64decode | from_json)
+          if _docker_host_daemon_current.content is defined else {})
          | combine({'log-driver': docker_logging_default.driver,
                     'log-opts': docker_logging_default.options}) }}
 
@@ -36,7 +46,7 @@
 
 - name: Write the Docker daemon config (no restart; applies at the next dockerd start)
   ansible.builtin.copy:
-    content: "{{ _docker_daemon_json | to_nice_json }}\n"
+    content: "{{ _docker_host_daemon_json | to_nice_json }}\n"
     dest: /etc/docker/daemon.json
     mode: "0644"
     validate: dockerd --validate --config-file %s

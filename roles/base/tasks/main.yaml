@@ -1,0 +1,40 @@
+---
+# base role: what every VM gets, whatever it is for. Entry points (tasks_from), since the callers need them apart:
+#   main            packages, the update policy, the guest agent, the user in the sudo group
+#   updates         the unattended-upgrades policy alone (also bgw-syslog and every OS update run)
+#   extra_packages  the packages one definition asks for, and the services it does not want running
+#   ssh             SSH hardening, passwordless sudo, the auth log to CrowdSec (also Proxmox nodes and bgw-syslog)
+#   ssh_key         the automation private key, for a machine that itself reaches others
+# Inputs: meta/argument_specs.yaml. Every task sets become itself. Needs no facts beyond the package manager.
+#
+# nfs-common is here and not in the nfs role: every VM has it today, with or without a mount.
+
+- name: Install base packages
+  become: true
+  ansible.builtin.apt:
+    name:
+      - python3-pip
+      - nfs-common
+      - curl
+      - htop
+      - pigz
+      - unattended-upgrades
+      - qemu-guest-agent
+    state: present
+
+- name: Set the unattended-upgrades policy (never reboots; update_systems owns reboots)
+  ansible.builtin.include_tasks: updates.yaml
+
+- name: Enable qemu-guest-agent service
+  become: true
+  ansible.builtin.systemd:
+    name: qemu-guest-agent
+    enabled: true
+    state: started
+
+- name: Add user to sudo group
+  become: true
+  ansible.builtin.user:
+    name: "{{ base_user }}"
+    groups: sudo
+    append: true
