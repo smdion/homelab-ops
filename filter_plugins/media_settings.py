@@ -40,7 +40,7 @@ def media_settings_requests(settings, prints, apps, locations):
 
 
 def media_settings_dumps(results, settings, prints):
-    """The outputs of files/app_settings_dump.py (loop item: the app's name) in the form of the API answers.
+    """The outputs of files/media_settings/app_settings_dump.py (loop item: the app's name) in the form of the API answers.
 
     A section the app no longer has is empty, so its recorded values are reported as gone.
     """

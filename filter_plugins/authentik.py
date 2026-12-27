@@ -17,7 +17,7 @@ MARKER = 'AUTHENTIK_REPORT '
 def authentik_report(stdout, desired):
     line = next((x for x in reversed(str(stdout).splitlines()) if x.startswith(MARKER)), None)
     if line is None:
-        raise AnsibleFilterError('authentik_report: no report in the output of files/authentik_fingerprint.py')
+        raise AnsibleFilterError('authentik_report: no report in the output of files/authentik/authentik_fingerprint.py')
     live = json.loads(line[len(MARKER):])
     drift, record = [], {}
     for name, have in live['sections'].items():

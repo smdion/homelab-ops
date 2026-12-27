@@ -1,4 +1,4 @@
-"""files/completed_download_cleaner.py: the safety model (active and young entries are never touched),
+"""files/sabnzbd/completed_download_cleaner.py: the safety model (active and young entries are never touched),
 --dry-run deletes nothing and posts nothing, and the Discord embed stays within Discord's limits."""
 import importlib.util
 import json
@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SPEC = importlib.util.spec_from_file_location('cdc', ROOT / 'files' / 'completed_download_cleaner.py')
+SPEC = importlib.util.spec_from_file_location('cdc', ROOT / 'files' / 'sabnzbd' / 'completed_download_cleaner.py')
 cdc = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(cdc)
 
@@ -73,7 +73,7 @@ def test_embed_shape_and_limits():
 
 
 def test_repo_script_holds_no_secret():
-    text = (ROOT / 'files' / 'completed_download_cleaner.py').read_text()
+    text = (ROOT / 'files' / 'sabnzbd' / 'completed_download_cleaner.py').read_text()
     assert 'discord.com/api/webhooks/' in text  # only the URL template
     import re
     assert not re.search(r'\b[0-9a-f]{32}\b', text)

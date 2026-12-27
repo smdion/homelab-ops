@@ -1,4 +1,4 @@
-"""The weekly Authentik report: files/authentik_fingerprint.py (in the container) and filter_plugins/authentik.py."""
+"""The weekly Authentik report: files/authentik/authentik_fingerprint.py (in the container) and filter_plugins/authentik.py."""
 
 import json
 import sys
@@ -9,7 +9,7 @@ import yaml
 from ansible.errors import AnsibleFilterError
 
 ROOT = Path(__file__).resolve().parents[1]
-for _d in ('files', 'filter_plugins'):
+for _d in ('files/authentik', 'filter_plugins'):
     sys.path.insert(0, str(ROOT / _d))
 
 import authentik_fingerprint as fp  # noqa: E402

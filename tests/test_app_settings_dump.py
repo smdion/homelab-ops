@@ -1,4 +1,4 @@
-"""files/app_settings_dump.py and its way into the media settings report."""
+"""files/media_settings/app_settings_dump.py and its way into the media settings report."""
 
 import json
 import sqlite3
@@ -10,7 +10,7 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-for _d in ('files', 'filter_plugins'):
+for _d in ('files/media_settings', 'filter_plugins'):
     sys.path.insert(0, str(ROOT / _d))
 
 import app_settings_dump as dumper  # noqa: E402

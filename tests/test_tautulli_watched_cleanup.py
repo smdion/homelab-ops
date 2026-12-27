@@ -1,4 +1,4 @@
-"""files/tautulli_watched_cleanup.py deletes only what its own library section allows (remediation #54).
+"""files/tautulli/tautulli_watched_cleanup.py deletes only what its own library section allows (remediation #54).
 
 Tautulli runs the script per watched event with {rating_key} {section_id}. The argument is only a first filter: the
 item's own section, re-read with get_metadata right before deleting, must be in TAUTULLI_CLEANUP_SECTION_IDS. The
@@ -19,7 +19,7 @@ from ansible.plugins.loader import init_plugin_loader
 from ansible.template import Templar, trust_as_template
 
 ROOT = Path(__file__).resolve().parents[1]
-_spec = importlib.util.spec_from_file_location('tautulli_watched_cleanup', ROOT / 'files' / 'tautulli_watched_cleanup.py')
+_spec = importlib.util.spec_from_file_location('tautulli_watched_cleanup', ROOT / 'files' / 'tautulli' / 'tautulli_watched_cleanup.py')
 twc = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(twc)
 
@@ -224,7 +224,7 @@ CONTAINERS = yaml.safe_load((ROOT / 'vars/definitions/container_definitions.yaml
 def test_definition_copies_script_into_config_scripts():
     tautulli = CONTAINERS['tautulli']
     (entry,) = tautulli['copy_files']
-    assert entry['src'] == 'files/tautulli_watched_cleanup.py' and (ROOT / entry['src']).is_file()
+    assert entry['src'] == 'files/tautulli/tautulli_watched_cleanup.py' and (ROOT / entry['src']).is_file()
     assert entry['restart'] is False
     host_dir, container_dir = next(v.split(':')[:2] for v in tautulli['compose']['volumes'] if v.endswith(':/config'))
     assert container_dir == '/config'

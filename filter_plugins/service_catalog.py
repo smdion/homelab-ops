@@ -11,7 +11,7 @@ Each catalog entry:
     key     — definition key (container / host / vm name, ``_<n>`` suffix for list entries)
     kind    — 'label' | 'proxy_key' | 'host_def' | 'vm_def'
     role    — resolved host role (vm_definitions / host_definitions key), '' if unknown
-    swag    — the SWAG site-conf dict consumed by templates/swag_site.conf.j2
+    swag    — the SWAG site-conf dict consumed by templates/swag/swag_site.conf.j2
     definition / proxy — the raw container definition / proxy entry the entry came from
 
 Semantics mirror the Jinja this replaced in deploy_swag_configs.yaml: a key that
@@ -219,7 +219,7 @@ def service_catalog(container_definitions, vm_definitions, host_definitions=None
 
 
 def swag_proxies(container_definitions, vm_definitions, host_definitions=None, swag_role=''):
-    """The SWAG site-conf dicts from the catalog (input to templates/swag_site.conf.j2)."""
+    """The SWAG site-conf dicts from the catalog (input to templates/swag/swag_site.conf.j2)."""
     return [e['swag'] for e in service_catalog(container_definitions, vm_definitions, host_definitions, swag_role)]
 
 
@@ -526,7 +526,7 @@ def amp_game_tiles(instances, amp_addr, domain='', config=None):
         port = _amp_query_port(inst)
         instance_key = inst.get('InstanceName')
         if cfg.get('feed_url') and instance_key:
-            # AMP's own view of the instance (amp-feed container, files/amp_feed.py): works for every game, public or
+            # AMP's own view of the instance (amp-feed container, files/amp/amp_feed.py): works for every game, public or
             # not — gamedig needs the game to answer queries, and non-public servers don't.
             dash['widget'] = {'type': 'customapi', 'url': cfg['feed_url'],
                               'refreshInterval': cfg.get('refresh_ms', 60000),

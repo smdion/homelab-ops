@@ -1,4 +1,4 @@
-"""The weekly unRAID settings report (plan PR 20c): files/unraid_settings.py prints only what it was asked for, and
+"""The weekly unRAID settings report (plan PR 20c): files/unraid/unraid_settings.py prints only what it was asked for, and
 unraid_settings_report names each kind of difference."""
 
 import copy
@@ -22,7 +22,7 @@ def _load(name, rel):
     return module
 
 
-script = _load('unraid_settings_script', 'files/unraid_settings.py')
+script = _load('unraid_settings_script', 'files/unraid/unraid_settings.py')
 flt = _load('unraid_settings_filter', 'filter_plugins/unraid_settings.py')
 SETTINGS = yaml.safe_load((ROOT / 'vars/configs/unraid_settings.yaml').read_text())['unraid_settings']
 SCRIPTS = yaml.safe_load((ROOT / 'vars/definitions/derived_definitions.yaml').read_text())['unraid_host_user_scripts']

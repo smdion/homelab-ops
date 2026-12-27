@@ -1,4 +1,4 @@
-"""The weekly unRAID catalog report (plan PR 20b): files/unraid_containers.py never prints a setting's value, and
+"""The weekly unRAID catalog report (plan PR 20b): files/unraid/unraid_containers.py never prints a setting's value, and
 unraid_catalog_drift reports each kind of difference and nothing else."""
 
 import importlib.util
@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'filter_plugins'))
 import unraid_catalog as uc  # noqa: E402
 
-spec = importlib.util.spec_from_file_location('unraid_containers', ROOT / 'files/unraid_containers.py')
+spec = importlib.util.spec_from_file_location('unraid_containers', ROOT / 'files/unraid/unraid_containers.py')
 script = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(script)
 

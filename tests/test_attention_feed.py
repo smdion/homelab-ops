@@ -1,4 +1,4 @@
-"""The live Needs Attention feed (files/attention_feed.py) writes EXACTLY what maintain_health writes.
+"""The live Needs Attention feed (files/attention/attention_feed.py) writes EXACTLY what maintain_health writes.
 
 Homepage's counts and Open Items tiles read attention.json; two writers produce it: the attention-feed-writer container
 every minute and tasks/health/report_attention_feed.yaml (maintain_health Play 3, the fallback). Every case here renders
@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 init_plugin_loader()
 filter_loader.add_directory(str(ROOT / 'filter_plugins'))
 
-_spec = importlib.util.spec_from_file_location('attention_feed', ROOT / 'files' / 'attention_feed.py')
+_spec = importlib.util.spec_from_file_location('attention_feed', ROOT / 'files' / 'attention' / 'attention_feed.py')
 feed = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(feed)
 
@@ -267,6 +267,6 @@ def test_env_file():
 
 
 def test_requirements_pinned_by_hash():
-    text = (ROOT / 'files' / 'attention_feed.requirements.txt').read_text()
+    text = (ROOT / 'files' / 'attention' / 'attention_feed.requirements.txt').read_text()
     assert re.search(r'^PyMySQL==\d+\.\d+\.\d+ \\$', text, re.M)
     assert len(re.findall(r'--hash=sha256:[0-9a-f]{64}', text)) >= 1

@@ -1,7 +1,7 @@
 """tasks/monitoring/dozzle_sync.yaml removal floor (plan B6, remediation #11).
 
 The agent-list fix replaces the hub's list with the desired one, so a bad render (an empty or tiny desired list)
-would remove every agent. Like files/beszel_sync.py MIN_DESIRED, a change that removes agents is refused while
+would remove every agent. Like files/beszel/beszel_sync.py MIN_DESIRED, a change that removes agents is refused while
 fewer than dozzle_min_desired_agents (default 3) are desired. The task's own `when:` is rendered here.
 """
 from pathlib import Path

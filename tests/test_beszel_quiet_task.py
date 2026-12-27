@@ -1,4 +1,4 @@
-"""tasks/monitoring/beszel_quiet.yaml run for real, with a stub `docker` and a stub files/beszel_quiet.py that log what
+"""tasks/monitoring/beszel_quiet.yaml run for real, with a stub `docker` and a stub files/beszel/beszel_quiet.py that log what
 they were asked (2026-12-26: a backup of apps made Beszel page a probe that core runs)."""
 import os
 import shutil
@@ -35,11 +35,11 @@ def _step(action, **extra):
 
 def _run(tmp_path, host, tasks):
     play, bindir, log = tmp_path / 'play', tmp_path / 'bin', tmp_path / 'log'
-    (play / 'files').mkdir(parents=True)
+    (play / 'files' / 'beszel').mkdir(parents=True)
     bindir.mkdir()
     for name in ('tasks', 'filter_plugins'):
         (play / name).symlink_to(ROOT / name)
-    (play / 'files' / 'beszel_quiet.py').write_text(HUB)
+    (play / 'files' / 'beszel' / 'beszel_quiet.py').write_text(HUB)
     (bindir / 'docker').write_text(DOCKER)
     (bindir / 'docker').chmod(0o755)
     log.write_text('')

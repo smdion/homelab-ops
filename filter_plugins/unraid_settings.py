@@ -4,7 +4,7 @@ and each host's unraid_host.user_scripts (vars/definitions/hosts.yaml).
 Used by tasks/monitoring/unraid_settings_check.yaml; unit-tested in tests/test_unraid_settings.py.
 
     {{ unraid_settings | unraid_settings_for('redemption') }}   the host's wanted settings (all + its own)
-    {{ wanted | unraid_settings_request }}                      the argument of files/unraid_settings.py
+    {{ wanted | unraid_settings_request }}                      the argument of files/unraid/unraid_settings.py
     {{ results | unraid_settings_report(unraid_settings, unraid_host_user_scripts, script_hashes) }}
                                                                 ['<host> <what differs>', ...]
 """
@@ -61,7 +61,7 @@ def _script_drift(live, wanted, hashes):
 
 
 def unraid_settings_report(results, settings, user_scripts, hashes):
-    """results: loop results of files/unraid_settings.py with item = the host. hashes: {src: sha256 as deployed}."""
+    """results: loop results of files/unraid/unraid_settings.py with item = the host. hashes: {src: sha256 as deployed}."""
     out = []
     for result in results:
         host, live = result['item'], json.loads(result['stdout'])

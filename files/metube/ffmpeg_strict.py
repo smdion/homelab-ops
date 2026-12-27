@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # ffmpeg_strict — the ffmpeg-downloader equivalent of yt-dlp's
 # --abort-on-unavailable-fragments. Twitch VODs go through `--downloader m3u8:ffmpeg`
-# (fMP4 init-segment order, see templates/metube.conf.j2), and ffmpeg's HLS demuxer
+# (fMP4 init-segment order, see templates/metube/metube.conf.j2), and ffmpeg's HLS demuxer
 # never fails on a lost segment: it logs a warning, skips it, and exits 0. yt-dlp
 # then archives a file with a hole in it and never retries.
 #

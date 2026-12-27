@@ -9,10 +9,10 @@ from types import SimpleNamespace
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-# A script run on its host imports its siblings (files/discord_post.py and the filter_plugins/discord_embed.py
+# A script run on its host imports its siblings (files/pia/discord_post.py and the filter_plugins/discord_embed.py
 # deployed next to it) from its own directory, which Python puts first on sys.path; loading it by path here does not,
 # so add those directories once.
-for _d in ('files', 'filter_plugins'):
+for _d in ('files/pia', 'filter_plugins'):
     if str(ROOT / _d) not in sys.path:
         sys.path.insert(0, str(ROOT / _d))
 
@@ -24,10 +24,10 @@ def _load(rel, name):
     return mod
 
 
-beszel = _load('files/beszel_sync.py', 'beszel_sync')
-metube = _load('files/metube_status.py', 'metube_status')
-fast_check = _load('files/fast_check.py', 'fast_check_robustness')
-pia = _load('files/pia_wg_rotate.py', 'pia_wg_rotate')
+beszel = _load('files/beszel/beszel_sync.py', 'beszel_sync')
+metube = _load('files/metube/metube_status.py', 'metube_status')
+fast_check = _load('files/metube/fast_check.py', 'fast_check_robustness')
+pia = _load('files/pia/pia_wg_rotate.py', 'pia_wg_rotate')
 pve_cli = _load('scripts/pve_cli.py', 'pve_cli')
 
 
