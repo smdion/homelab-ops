@@ -12,15 +12,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SKIP = ("future/", "docs/", "stacks/")
-# Loose until the role that takes them exists (plan PR 11: beszel_agent, docker_host, base).
-LOOSE_FOR_NOW = {
-    "files/docker_netns_recover.sh",
-    "templates/beszel-agent-update.service.j2",
-    "templates/beszel-agent-update.timer.j2",
-    "templates/beszel-agent.service.j2",
-    "templates/docker-netns-recover.service.j2",
-    "templates/netplan-loopback-aliases.j2",
-}
+# Loose until the role that takes it exists (plan PR 11: base).
+LOOSE_FOR_NOW = {"templates/netplan-loopback-aliases.j2"}
 # A path with a known file type, optionally inside a role: at the start of a word, or after a quote or }} and a slash
 # (added to playbook_dir). Anything longer is another place: a path on a host, a URL.
 REF = re.compile(r"(?:(?<![\w/}.-])|(?<=['\"}]/))((?:roles/[a-z0-9_]+/)?(?:files|templates)/[\w./-]*\w\.(?:py|sh|j2|crt|txt|conf|yaml|yml|json|png|svg))\b")
