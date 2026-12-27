@@ -11,8 +11,9 @@ EPOCH = 1798358400          # 2026-12-27 08:00 UTC
 
 
 @pytest.fixture(autouse=True)
-def chicago(monkeypatch):
-    monkeypatch.setenv('TZ', 'America/Chicago')
+def utc(monkeypatch):
+    """As under Semaphore: the playbooks run in UTC. The names must be in local time all the same."""
+    monkeypatch.setenv('TZ', 'UTC')
     time.tzset()
     yield
     monkeypatch.undo()
@@ -35,7 +36,7 @@ def touch(path, age_days=0.0):
 ])
 def test_name_and_round_trip(args, want):
     name = bn.backup_name(*args)
-    assert name == want                                   # local time of the controller, not UTC
+    assert name == want                                   # bn.TIMEZONE, not UTC
     p = bn.backup_parse(name)
     assert (p['kind'], p['name']) == (args[1].lower(), args[2])
     path = bn.backup_path('/backup', name)
