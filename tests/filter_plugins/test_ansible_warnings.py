@@ -14,8 +14,9 @@ MARIADB = ('MariaDB has been detected: its support will be dropped in 6.0.0. For
            'ansible.mariadb collection instead.')
 
 
-def row(template, task, text, tag='WARNING'):
-    return {'template_name': template, 'task_id': task, 'line': '%s[%s]: %s%s' % (ANSI, tag, text, RESET)}
+def row(template, task, text, tag='WARNING', ok=None):
+    """ok: the template's latest successful task (None = the run that printed the warning is still its latest)."""
+    return {'template_name': template, 'task_id': task, 'latest_ok_id': ok or task, 'line': '%s[%s]: %s%s' % (ANSI, tag, text, RESET)}
 
 
 def config():
@@ -94,8 +95,8 @@ def test_known_benign_live_warnings_are_listed_with_reason_not_counted():
 def test_benign_patterns_stay_narrow():
     """Another reserved name, or another empty group, is still a warning to review."""
     rows = [row('X', 1, 'Found variable using reserved name: environment'),
-            row('X', 2, 'Could not match supplied host pattern, ignoring: apps'),
-            row('X', 3, "Skipped '/backup' path due to this access issue: '/backup' is not a directory")]
+            row('X', 1, 'Could not match supplied host pattern, ignoring: apps'),
+            row('X', 1, "Skipped '/backup' path due to this access issue: '/backup' is not a directory")]
     r = report(rows)
     assert len(r['other']) == 3 and r['benign'] == []
 
@@ -103,9 +104,9 @@ def test_benign_patterns_stay_narrow():
 def test_live_other_warnings_need_review():
     rows = [row('Backup — Docker Stacks [Combined]', 1,
                 'Docker compose: unknown None: The "EMAIL" variable is not set. Defaulting to a blank string.'),
-            row('Apply — Role [All]', 2, 'Encountered 1 template error.')]
+            row('Apply — Role [All]', 2, 'Encountered 1 template error.')]   # a skipped loop's name: benign
     r = report(rows)
-    assert len(r['other']) == 2 and r['actionable'] == []
+    assert len(r['other']) == 1 and len(r['benign']) == 1 and r['actionable'] == []
 
 
 def test_upstream_unfixable_is_separate_even_though_deprecation():
@@ -113,6 +114,23 @@ def test_upstream_unfixable_is_separate_even_though_deprecation():
     r = report([row('A', 1, text, tag='DEPRECATION WARNING')])
     assert r['actionable'] == []
     assert [e['text'] for e in r['unfixable']] == [text]
+
+
+def test_open_until_most_of_its_templates_ran_clean():
+    def bucket(*rows):
+        return [b for b, entries in report(rows).items() if entries]
+
+    # Its one template ran again without it: fixed. Still the latest run, or no successful run since: open.
+    assert bucket(row('A', 1, 'odd', ok=2)) == ['fixed']
+    assert bucket(row('A', 1, 'odd')) == ['other']
+    assert bucket({**row('A', 5, 'odd'), 'latest_ok_id': None}) == ['other']
+    # A shared cause: B and C ran clean after the last appearance, D has not run for months.
+    shared = [row('A', 9, MARIADB, ok=20), row('B', 8, MARIADB, ok=21), row('C', 3, MARIADB, ok=22), row('D', 2, MARIADB)]
+    assert bucket(*shared) == ['fixed']
+    # One clean run among several proves nothing, and half is not most.
+    assert bucket(row('A', 9, MARIADB, ok=20), row('D', 2, MARIADB)) == ['actionable']
+    # Printed once more, after the others ran clean: open again.
+    assert bucket(*shared, row('D', 30, MARIADB)) == ['actionable']
 
 
 def test_lines_render_note_and_template_list():
@@ -140,5 +158,7 @@ def test_call_site_renders_in_ansible():
 def test_playbook_uses_the_filters():
     text = (ROOT / 'maintain_ansible.yaml').read_text()
     assert 'ansible_warnings_report(ansible_health_warning_future_patterns' in text
-    assert "LIKE '%%[WARNING]%%'" in text
-    assert 'INTERVAL %s DAY' in text
+    query = text.split('SELECT pt.name AS template_name')[1].split('register: _warn_raw')[0]
+    # No positional_args, so a % is a plain % (doubled it would match nothing); no time limit
+    assert "LIKE '%[WARNING]%'" in query and '%%' not in query and 'positional_args' not in query
+    assert 'AS latest_ok_id' in query and 'INTERVAL' not in query

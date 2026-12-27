@@ -101,10 +101,10 @@ for platforms you don't have are automatically skipped.
 | `apt_repo_health` | `[pve]` only | `pve` and `pve_standalone`: enterprise repos still active, the no-subscription repo missing, malformed or duplicate `.sources` entries (CHECK 18) |
 | `unraid_array` | `[unraid]` only | Array state + disabled/missing disks |
 | `pbs_datastore` | `[pbs]` only | PBS datastore accessibility |
-| `semaphore_tasks` | localhost | Failed Semaphore tasks since last check |
+| `semaphore_tasks` | localhost | Failed Semaphore tasks since last check. A failure whose template has succeeded since stays in the record but no longer alerts (homelab-ops #297, 2026-12-27) |
 | `stale_backup` | localhost | Inventory hosts with no backup in 10+ days |
 | `backup_size_anomaly` | localhost | Backups significantly smaller than 30-day average (offline NAS syncs excluded) |
-| `failed_maintenance` | localhost | Failed maintenance runs since last check |
+| `failed_maintenance` | localhost | Failed maintenance runs since last check. Alerts only for those still open, like `semaphore_tasks` |
 | `stale_maintenance` | localhost | Inventory hosts with no maintenance in 8+ days |
 | `mariadb_health` | localhost | Connection count + crashed tables |
 | `wan_connectivity` | localhost | Outbound internet check |
