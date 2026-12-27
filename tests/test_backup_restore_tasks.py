@@ -465,7 +465,7 @@ def _rollback_stack(env, tmp_path, ages_days, snapshot_age_days):
     (base / 'auth').mkdir(parents=True)
     now = time.time()
     for i, age in enumerate(ages_days):
-        path = make_tar(base / 'auth' / ('backup_auth_appdata_%d.tar.gz' % i), ['opt/stacks/auth/v%d' % i])
+        path = make_tar(base / 'auth' / ('backup_auth_appdata_%d.tar.gz' % i), ['opt/auth/v%d' % i])
         os.utime(path, (now - age * 86400, now - age * 86400))
     staging = tmp_path / 'staging'
     staging.mkdir()
@@ -483,7 +483,7 @@ def test_rollback_stack_picks_newest_backup_before_snapshot(env, tmp_path):
     rc, out = _rollback_stack(env, tmp_path, [5, 2, 1 / 24], 1)
     assert rc == 0, out
     restored = sorted(str(p.relative_to(env.root)) for p in env.root.rglob('*') if p.is_file())
-    assert restored == ['opt/stacks/auth/v1'], restored     # the 2-day-old one, not the newer post-update one
+    assert restored == ['opt/auth/v1'], restored    # the 2-day-old one, not the newer post-update one
     assert 'backup_auth_appdata_1.tar.gz (2.0 days old, 1.0 days before the update)' in out, out
 
 
