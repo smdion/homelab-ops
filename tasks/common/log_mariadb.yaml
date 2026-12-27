@@ -32,6 +32,11 @@
 #   backup_type, backup_subtype   (for backups — from vars file)
 #   update_type, update_subtype   (for updates — from vars file)
 #
+# Optional, set by the play:
+#   log_db_continue — true: a database that does not answer ends the logging, not the run (log_db_down.yaml). For plays
+#                     with serial: 1, where a failing log step would leave every later host untouched. The playbook's
+#                     last play must then fail the run on _log_db_down. Default: the failed write fails the host.
+#
 # Contract (remediation #22, #29): the table must be one of _log_mariadb_tables, checked on every run, check mode
 # included. The per-table vars are checked only when the row is written (not skip_db / check mode / dry run): a
 # caller may pass a value built from a result that check mode skipped, and that value is undefined there.
@@ -130,5 +135,12 @@
   retries: 40
   delay: 10
   until: _log_mariadb_result is succeeded
+  ignore_errors: "{{ log_db_continue | default(false) | bool }}"
   when: not (skip_db | default(false) | bool) and not ansible_check_mode and not (_is_dry_run | default(false) | bool)
   no_log: "{{ _no_log }}"
+
+- name: Go on without the logging database
+  ansible.builtin.include_tasks: tasks/common/log_db_down.yaml
+  vars:
+    _log_db_missed: "{{ log_table }} row {{ log_application | default(log_table) }}"
+  when: _log_mariadb_result is failed

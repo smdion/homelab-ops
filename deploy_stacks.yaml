@@ -38,6 +38,7 @@
     - vars/configs/{{ config_file }}.yaml
   vars:
     config_file: "{{ hosts_variable }}"
+    log_db_continue: true   # serial: 1: a logging database that is down must not leave the later hosts undeployed
     maintenance_name: "Docker"
     maintenance_type: "Servers"
     maintenance_subtype: "{{ 'Validate Deploy' if (dry_run | default(false) | bool) else ('Pull Images' if (pull_only | default('') == 'yes') else 'Deploy') }}"
@@ -234,15 +235,22 @@
   hosts: "{{ hosts_variable }}"
   gather_facts: false
   tasks:
-    - name: Fail when a host failed its deploy
+    - name: Fail when a host failed its deploy or the logging database went away
       run_once: true
       ansible.builtin.fail:
-        msg: "Deploy failed on {{ _failed_hosts | length }} host(s): {{ _failed_hosts | join(' | ') }}"
+        msg: >-
+          {{ ((['Deploy failed on ' ~ (_failed_hosts | length) ~ ' host(s): ' ~ (_failed_hosts | join(' | '))]
+               if _failed_hosts else [])
+              + (['The logging database did not answer; nothing was logged from here on: ' ~ (_not_logged | join(' | '))]
+                 if _not_logged else [])) | join('. ') }}
       vars:
+        _not_logged: >-
+          {{ query('inventory_hostnames', hosts_variable) | map('extract', hostvars, '_log_db_down')
+             | select('defined') | list }}
         _failed_hosts: >-
           {%- set out = [] -%}
           {%- for h in query('inventory_hostnames', hosts_variable) if hostvars[h]._deploy_host_failed | default(false) -%}
             {%- set _ = out.append(h ~ ': ' ~ (hostvars[h]._deploy_host_failure | default('failed'))) -%}
           {%- endfor -%}
           {{ out }}
-      when: _failed_hosts | length > 0
+      when: _failed_hosts | length > 0 or _not_logged | length > 0

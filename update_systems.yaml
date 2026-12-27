@@ -64,6 +64,7 @@
     - vars/configs/{{ config_file }}.yaml
   vars:
     config_file: "{{ hosts_variable }}"
+    log_db_continue: true   # serial: 1: a logging database that is down must not leave the later hosts without updates
     _version_scope: >-
       {{ update_scope | default(
            'plugin' if config_file == 'unraid_plugins'
@@ -323,10 +324,12 @@
           no_log: "{{ _no_log }}"
           changed_when: false
           check_mode: false
+          when: not (skip_db | default(false) | bool)
 
         - name: Set previous version fact
           ansible.builtin.set_fact:
             previous_version: "{{ _previous_version_result.query_result[0][0].version | trim if _previous_version_result.query_result[0] | length > 0 else '' }}"
+          when: _previous_version_result is not skipped   # skip_db: stays empty
 
         - name: Clear stale pacman lock if present
           ansible.builtin.file:
@@ -1016,15 +1019,22 @@
   hosts: "{{ hosts_variable }}:!parked"
   gather_facts: false
   tasks:
-    - name: Fail when a host failed its update
+    - name: Fail when a host failed its update or the logging database went away
       run_once: true
       ansible.builtin.fail:
-        msg: "Update failed on {{ _failed_hosts | length }} host(s): {{ _failed_hosts | join(' | ') }}"
+        msg: >-
+          {{ ((['Update failed on ' ~ (_failed_hosts | length) ~ ' host(s): ' ~ (_failed_hosts | join(' | '))]
+               if _failed_hosts else [])
+              + (['The logging database did not answer; nothing was logged from here on: ' ~ (_not_logged | join(' | '))]
+                 if _not_logged else [])) | join('. ') }}
       vars:
+        _not_logged: >-
+          {{ query('inventory_hostnames', hosts_variable) | map('extract', hostvars, '_log_db_down')
+             | select('defined') | list }}
         _failed_hosts: >-
           {%- set out = [] -%}
           {%- for h in query('inventory_hostnames', hosts_variable) if hostvars[h]._update_host_failed | default(false) -%}
             {%- set _ = out.append(h ~ ': ' ~ (hostvars[h]._update_host_failure | default('failed'))) -%}
           {%- endfor -%}
           {{ out }}
-      when: _failed_hosts | length > 0
+      when: _failed_hosts | length > 0 or _not_logged | length > 0

@@ -1,0 +1,19 @@
+---
+# The logging database did not answer, in a playbook that sets log_db_continue: go on without it.
+# Included by log_mariadb.yaml and clear_attention.yaml after their retries. Never include it anywhere else.
+#
+# Sets, on every host of the play:  skip_db = true, the existing switch for outages: no host after this one checks the
+#                                   database, waits for it or logs to it
+# Sets, on this host:               _log_db_down = "<host>: <what was not written>"; the playbook's last play reads it
+#                                   and fails the run, so a gap in the log is never silent
+
+- name: Turn off database logging for the rest of this run
+  ansible.builtin.set_fact:
+    skip_db: true
+  loop: "{{ ansible_play_hosts_all }}"
+  delegate_to: "{{ item }}"
+  delegate_facts: true
+
+- name: Record what was not logged (the run fails at the end)
+  ansible.builtin.set_fact:
+    _log_db_down: "{{ inventory_hostname }}: {{ _log_db_missed }}"
