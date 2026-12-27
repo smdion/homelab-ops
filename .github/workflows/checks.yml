@@ -1,7 +1,7 @@
 ---
 # Static checks on every PR and push to main. Needs no vault and touches nothing live:
-# vars/secrets.yaml and inventory.yaml are vault-encrypted, so the job swaps in the committed examples
-# (vars/secrets.yaml.example, inventory.example.yaml) inside the runner before parsing anything.
+# vars/secrets.yaml is vault-encrypted, so the job swaps in the committed example (vars/secrets.yaml.example) inside the
+# runner before parsing anything. The inventory is the real one (built from vars/definitions/hosts.yaml).
 #
 # Tools are pinned in .github/requirements-ci.txt; ansible-core matches the version production runs
 # (the Semaphore container), so syntax-check and lint see what a real template run would.
@@ -100,10 +100,11 @@ jobs:
           git ls-files -z 'scripts/*.sh' 'files/*.sh' 'roles/*/files/*.sh' | xargs -0 shellcheck
           git ls-files -z 'stacks/dev/custom-cont-init.d/*' | xargs -0 shellcheck -s bash
 
-      - name: Use the committed examples instead of the encrypted vault files
-        run: |
-          cp vars/secrets.yaml.example vars/secrets.yaml
-          cp inventory.example.yaml inventory.yaml
+      - name: Use the committed example instead of the encrypted vault file
+        run: cp vars/secrets.yaml.example vars/secrets.yaml
+
+      - name: The inventory loads (example domains)
+        run: ansible-inventory -i inventory.yaml --graph
 
       - name: Repository checks (scripts/check_*.py)
         run: |
@@ -120,7 +121,7 @@ jobs:
         run: |
           rc=0
           for p in *.yaml; do
-            case "$p" in inventory*.yaml|*.example.yaml|galaxy-requirements.yaml) continue ;; esac   # not playbooks / a template / the collection pins
+            case "$p" in inventory.yaml|*.example.yaml|galaxy-requirements.yaml) continue ;; esac   # not playbooks / a template / the collection pins
             out=$(ansible-playbook --syntax-check -i inventory.yaml "$p" \
                   -e hosts_variable=ubuntu -e pve_host=sentinel -e restore_target=core 2>&1) \
               || { echo "FAIL $p"; echo "$out"; rc=1; }

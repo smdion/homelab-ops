@@ -43,7 +43,9 @@ ansible-vault encrypt vars/secrets.yaml    # set a password, then edit with your
 mysql -u root -p < sql/init.sql
 
 # 4. Set up inventory
-cp inventory.example.yaml inventory.yaml   # or configure in Semaphore UI
+# inventory.yaml builds it from vars/definitions/hosts.yaml: replace the hosts there with yours, and set the domains
+# vault_vm_search_domain and vault_domain_ext in the vault
+ansible-inventory -i inventory.yaml --graph --vault-password-file ~/.vault_pass
 
 # 5. Run a backup
 ansible-playbook backup_hosts.yaml \
@@ -224,8 +226,8 @@ SMBIOS UUID (`hardware/system-uuid.txt`). Full steps: `unraid-system/RESTORE.txt
 | `group_vars/all/` | Loaded for every play: `00_main.yaml` plus symlinks to the secrets, every `vars/definitions` file, `pve_platform`, `health`, `beszel`, `health_groups` and `hardware_resilience` (numbered so a later file wins) |
 | `filter_plugins/` | Data transforms as tested Python filters (`tests/filter_plugins/`), instead of long inline Jinja |
 | `tasks/<area>/` | Shared task files by area (common, host, pve, vm, docker, db, backup, restore, monitoring, guacamole, health); include them by full path |
-| `roles/`, `inventory_plugins/` | Host roles and the derived inventory (allowed since 2026-12-22; filled by the structure plan's later PRs) |
-| `inventory.example.yaml` | Expected inventory group structure |
+| `roles/` | Host roles |
+| `inventory.yaml`, `inventory_plugins/` | The inventory, built from `vars/definitions/hosts.yaml` on every run: a host's `groups`, a `role_<name>` group per role, and `host_model.inventory` for groups of groups and host order |
 
 ## Documentation
 

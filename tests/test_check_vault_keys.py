@@ -1,12 +1,14 @@
 """scripts/check_vault_keys.py: vault key hygiene without the vault password (plan PR 3).
 
 A fake repo per test (no git, so the script scans every file under it): the real repo passes; a referenced key
-missing from the example (the seeded vault_foo), a dead example key, a duplicate, a badly named key and an
-unencrypted vault each fail.
+missing from the example (the seeded vault_foo), a dead example key, a duplicate, a badly named key, an
+unencrypted vault and a hand-written inventory each fail.
 """
 
 import importlib.util
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location('check_vault_keys', ROOT / 'scripts' / 'check_vault_keys.py')
@@ -36,7 +38,8 @@ PLAYBOOK = """- hosts: localhost
 """
 
 
-def make_repo(tmp_path, example=EXAMPLE, playbook=PLAYBOOK, allow=ALLOW, secrets=VAULT, inventory=VAULT):
+def make_repo(tmp_path, example=EXAMPLE, playbook=PLAYBOOK, allow=ALLOW, secrets=VAULT,
+              inventory=b'---\nplugin: homelab_definitions\n'):
     (tmp_path / 'vars').mkdir()
     (tmp_path / 'vars' / 'secrets.yaml.example').write_text(example)
     (tmp_path / 'vars' / 'vault_allowlist.yaml').write_text(allow)
@@ -76,9 +79,12 @@ def test_unencrypted_secrets_fails(tmp_path):
     assert any('vars/secrets.yaml: committed without encryption' in p for p in problems)
 
 
-def test_unencrypted_inventory_fails(tmp_path):
-    problems = check.check(make_repo(tmp_path, inventory=b'all:\n  hosts: {}\n'))
-    assert any('inventory.yaml: committed without encryption' in p for p in problems)
+@pytest.mark.parametrize('inventory', [
+    b'all:\n  hosts: {}\n', b'[web]\nweb.example.com\n', b'[local]\nlocalhost ansible_connection=local\n', VAULT,
+    b'plugin: homelab_definitions\nhosts: {web.example.com: {}}\n'])
+def test_hand_written_inventory_fails(tmp_path, inventory):
+    problems = check.check(make_repo(tmp_path, inventory=inventory))
+    assert any('inventory.yaml: must hold only' in p for p in problems)
 
 
 def test_allowlist_entry_missing_from_example_fails(tmp_path):

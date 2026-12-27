@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Render the Ansible inventory from the host model (vars/definitions/hosts.yaml), or compare it with an inventory.
 
-Plan Phase 1 PR 7 (homelab-docs tasks/repo-structure-proposal.md §3.2). The core is filter_plugins/inventory_model.py,
-which the PR 8 inventory plugin will import. The output holds real FQDNs, so it is never committed (the repo is
-public): render it at run time and keep it out of the tree.
+Plan Phase 1 PR 7 (homelab-docs tasks/repo-structure-proposal.md §3.2). Runs load the inventory through the plugin
+(inventory.yaml, inventory_plugins/homelab_definitions.py), which shares filter_plugins/inventory_model.py with this
+script; use this one to see it as INI or to compare it with another. The output holds real FQDNs, so it is never
+committed (the repo is public).
 
     python3 scripts/gen_inventory.py --domain-local D --domain-ext E            # INI on stdout
     python3 scripts/gen_inventory.py ... --format json                          # {hosts, groups, children}

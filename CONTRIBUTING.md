@@ -62,8 +62,8 @@ by hand, read the changelog for a major); after the merge run **Maintain — Ans
 pins on the runner. Health CHECK 39 (`runner_dependencies`) warns until it has.
 
 `main` is protected: the `checks` job must pass before merging. Run the same locally before pushing (copy
-`vars/secrets.yaml.example` / `inventory.example.yaml` over the vault files in a scratch checkout, and never commit
-them). `ansible-lint` needs `ANSIBLE_INVENTORY=inventory.yaml` in its environment.
+`vars/secrets.yaml.example` over `vars/secrets.yaml` in a scratch checkout, and never commit it). `ansible-lint` needs
+`ANSIBLE_INVENTORY=inventory.yaml` in its environment.
 
 ### Dry-run (check mode)
 
@@ -90,7 +90,8 @@ ansible-playbook backup_hosts.yaml -i inventory.yaml \
 ## Adding a New Platform
 
 1. Create `vars/<platform>.yaml` (copy from `vars/example.yaml`)
-2. Add hosts to the appropriate Semaphore inventory under a new group
+2. Add the hosts to `vars/definitions/hosts.yaml` with the new group in `groups`, then run
+   `python3 scripts/gen_definitions.py`
 3. Create a Semaphore variable group: `{"hosts_variable": "<platform>"}`
 4. If the platform has a version command, add it to `_os_version_commands` in `update_systems.yaml`
 5. Platform-specific health checks need `when: "'<platform>' in group_names"` on the check's block in its
