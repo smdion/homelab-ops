@@ -1,0 +1,61 @@
+command "cloud-init status --wait"
+stat path=/etc/cloud/cloud.cfg.d
+command "while fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1; do sleep 5; done"
+apt cache_valid_time=3600 update_cache=true
+apt name=["python3-pip", "nfs-common", "curl", "htop", "pigz", "unattended-upgrades", "qemu-guest-agent"] state=present
+copy content=04d9af1e4a35 dest=/etc/apt/apt.conf.d/52homelab-unattended-upgrades group=root mode=0644 owner=root
+systemd enabled=true name=qemu-guest-agent state=started
+user append=true groups=sudo name=tester
+apt name=["git", "xz-utils", "build-essential", "python3"] state=present
+get_url dest=/tmp/node-v26.15.1-linux-x64.tar.xz mode=0644 url=https://nodejs.org/dist/v26.15.1/node-v26.15.1-linux-x64.tar.xz
+raw "test -e /opt/node-v26.15.1-linux-x64/bin/node"
+file dest=/usr/local/bin/node force=true src=/opt/node-v26.15.1-linux-x64/bin/node state=link
+file dest=/usr/local/bin/npm force=true src=/opt/node-v26.15.1-linux-x64/bin/npm state=link
+file dest=/usr/local/bin/npx force=true src=/opt/node-v26.15.1-linux-x64/bin/npx state=link
+find excludes=["node-v26.15.1-linux-x64", "node-v26.15.1-linux-x64.tar.xz"] file_type=any paths=["/opt", "/tmp"] patterns=["node-v*-linux-x64", "node-v*-linux-x64.tar.xz"]
+command <if [ "$(/usr/local/bin/pnpm --version 2>/dev/null || true)" = "PRIVATE-IP" ]; th ... ff0d139ca579>
+apt name=<["libasound2t64", "libatk-bridge2.0-0t64", "libatk1.0-0t64", "libatspi2.0-0t64", ... 2f1903bdd34d> state=present
+apt name=postgresql-16 state=present
+copy content=bb76897f103b dest=/etc/postgresql/16/main/conf.d/90-test-db.conf group=postgres mode=0644 owner=postgres
+lineinfile line=auto path=/etc/postgresql/16/main/start.conf regexp=^\s*(auto|manual|disabled)\s*$
+systemd daemon_reload=true enabled=true name=postgresql state=started
+systemd daemon_reload=true enabled=true name=postgresql@16-main state=started
+systemd name=postgresql@16-main state=restarted
+command "pg_isready -h 127.0.0.1 -p 5432"
+command <q() { ... a7620f7e4d0d> executable=/bin/bash
+apt name=["docker.io", "docker-compose-v2", "python3-docker"] state=present
+systemd enabled=true name=docker state=started
+user append=true groups=docker name=tester
+apt name=avahi-daemon state=present
+lineinfile line=enable-reflector=yes path=/etc/avahi/avahi-daemon.conf regexp=^#?enable-reflector=
+lineinfile line=disallow-other-stacks=no path=/etc/avahi/avahi-daemon.conf regexp=^#?disallow-other-stacks=
+systemd enabled=true name=avahi-daemon state=started
+systemd name=avahi-daemon state=restarted
+copy content=d837ccc550b7 dest=/etc/sudoers.d/tester group=root mode=0440 owner=root validate="/usr/sbin/visudo -cf %s"
+lineinfile line="PermitRootLogin prohibit-password" path=/etc/ssh/sshd_config regexp=^#?PermitRootLogin state=present validate="/usr/sbin/sshd -t -f %s"
+lineinfile line="PasswordAuthentication no" path=/etc/ssh/sshd_config regexp=^#?PasswordAuthentication state=present validate="/usr/sbin/sshd -t -f %s"
+lineinfile line="PubkeyAcceptedAlgorithms +ssh-rsa" path=/etc/ssh/sshd_config regexp=^#?PubkeyAcceptedAlgorithms state=present validate="/usr/sbin/sshd -t -f %s"
+systemd name=ssh state=restarted
+ping
+apt name=rsyslog state=present
+copy content=16b3549898a8 dest=/etc/rsyslog.d/60-crowdsec-ssh-forward.conf group=root mode=0644 owner=root
+systemd name=rsyslog state=restarted
+file group=tester mode=0700 owner=tester path=/home/tester/.ssh state=directory
+copy content=f76b68fedf4b dest=/home/tester/.ssh/id_ed25519 group=tester mode=0600 owner=tester
+copy content=3a821e1ac3bd dest=/home/tester/.ssh/config group=tester mode=0600 owner=tester
+community.general.ufw port=22 proto=tcp rule=allow
+community.general.ufw comment="Beszel hub -> agent" port=45876 proto=tcp rule=allow src=PRIVATE-IP
+community.general.ufw default=deny direction=incoming state=enabled
+user create_home=false name=beszel shell=/usr/sbin/nologin system=true
+file group=beszel mode=0755 owner=beszel path=/opt/beszel-agent state=directory
+stat path=/opt/beszel-agent/beszel-agent
+get_url dest=/opt/beszel-agent/beszel-agent_linux_amd64.tar.gz mode=0644 url=https://github.com/henrygd/beszel/releases/download/v0.21.2/beszel-agent_linux_amd64.tar.gz
+unarchive dest=/opt/beszel-agent group=beszel mode=0755 owner=beszel remote_src=true src=/opt/beszel-agent/beszel-agent_linux_amd64.tar.gz
+file path=/opt/beszel-agent/beszel-agent_linux_amd64.tar.gz state=absent
+copy content=cfc98700863c dest=/etc/systemd/system/beszel-agent.service mode=0644
+copy content=de6f3b741e6a dest=/etc/systemd/system/beszel-agent-update.service mode=0644
+copy content=004f73750794 dest=/etc/systemd/system/beszel-agent-update.timer mode=0644
+systemd daemon_reload=true
+systemd enabled=true name=beszel-agent state=restarted
+systemd enabled=true name=beszel-agent-update.timer state=started
+wait_for port=45876 timeout=30
