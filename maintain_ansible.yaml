@@ -5,7 +5,7 @@
 # Semaphore host).
 # First installs the pinned runner dependencies (galaxy-requirements.yaml collections into /etc/semaphore/collections,
 # requirements.txt packages into the controller Python) where they differ from the pins. Then checks the warnings
-# of the last week of runs (deprecations and announced future breakage, plus any other warning to review),
+# of all runs that are not fixed yet (deprecations and announced future breakage, plus any other warning to review),
 # ansible-core version currency, collection pins behind Galaxy latest (bump them in a PR), stuck Semaphore tasks
 # and the Semaphore version.
 # Always sends a Discord embed regardless of status (low-noise weekly cadence). Run it right after merging a pin bump.
@@ -20,7 +20,7 @@
     maintenance_subtype: "Health Check"
     maintenance_url: "{{ semaphore_ext_url }}"
     _semaphore_docker_repo: "semaphoreui/semaphore"
-    # CHECK 1 settings (warning window, future-breakage wording, notes, benign and upstream-unfixable lists) live in
+    # CHECK 1 settings (future-breakage wording, notes, benign and upstream-unfixable lists) live in
     # vars/configs/health.yaml (ansible_health_warning_*).
 
   pre_tasks:
@@ -35,7 +35,7 @@
     - name: Initialize state
       ansible.builtin.set_fact:
         maintenance_failed: false
-        _warn_report: {actionable: [], other: [], benign: [], unfixable: []}
+        _warn_report: {actionable: [], other: [], benign: [], unfixable: [], fixed: []}
         _runner_deps: {applicable: false, drift: [], collections_drift: false, pip_drift: false}
         _runner_deps_installed: []
         _runner_deps_status: "ok"
@@ -77,8 +77,8 @@
                 msg: "CONVERGE FAILED: runner dependency install error (Galaxy or PyPI unreachable?)"
 
         # ── CHECK 1: Warnings in recent runs ───────────────────────────────────
-        # Every [WARNING] and [DEPRECATION WARNING] line of the runs of the last ansible_health_warning_days days,
-        # plus each template's latest run (monthly templates), classified by filter_plugins/ansible_warnings.py:
+        # Every [WARNING] and [DEPRECATION WARNING] line of every run on record (about 15 s), classified by
+        # filter_plugins/ansible_warnings.py, which drops what later runs show to be fixed (no time limit):
         # actionable (deprecations and [WARNING]s announcing future breakage), other (listed for review), known
         # benign and upstream-unfixable (listed, never counted). Until 2026-12 this matched [DEPRECATION WARNING]
         # only, so collection notices printed as a plain [WARNING] (ansible.mysql dropping MariaDB in 6.0.0, in 67
@@ -87,7 +87,7 @@
         # old REGEXP_REPLACE never matched them.
         - name: Check for warnings in recent runs
           block:
-            - name: Query warning lines from recent runs and the latest run of each template
+            - name: Query warning lines from all runs, with the latest successful run of each template
               vars:
                 ansible_python_interpreter: "{{ ansible_playbook_python }}"
               become: false
@@ -99,17 +99,15 @@
                 login_password: "{{ vault_logging_db_password }}"
                 login_db: "{{ semaphore_db_name }}"
                 query: >-
-                  SELECT DISTINCT pt.name AS template_name, t.id AS task_id, o.output AS line
+                  SELECT pt.name AS template_name, t.id AS task_id, lo.id AS latest_ok_id, o.output AS line
                   FROM task__output o
                   JOIN task t ON o.task_id = t.id
                   JOIN project__template pt ON pt.id = t.template_id
+                  LEFT JOIN (SELECT template_id, MAX(id) AS id FROM task WHERE status = 'success'
+                             GROUP BY template_id) lo ON lo.template_id = t.template_id
                   WHERE t.status IN ('success', 'error')
-                  AND (t.start >= UTC_TIMESTAMP() - INTERVAL %s DAY
-                       OR t.id IN (SELECT MAX(id) FROM task WHERE status IN ('success', 'error')
-                                   GROUP BY template_id))
-                  AND (o.output LIKE '%%[WARNING]%%' OR o.output LIKE '%%[DEPRECATION WARNING]%%')
-                positional_args:
-                  - "{{ ansible_health_warning_days | int }}"
+                  AND (o.output LIKE '%[WARNING]%' OR o.output LIKE '%[DEPRECATION WARNING]%')
+                  GROUP BY pt.name, t.id, lo.id, o.output
               register: _warn_raw
               no_log: "{{ _no_log }}"
               changed_when: false
@@ -128,7 +126,8 @@
               ansible.builtin.debug:
                 msg: >-
                   CHECK 1: {{ _warn_report.actionable | length }} actionable, {{ _warn_report.other | length }} other,
-                  {{ _warn_report.benign | length }} benign, {{ _warn_report.unfixable | length }} upstream-unfixable
+                  {{ _warn_report.benign | length }} benign, {{ _warn_report.unfixable | length }} upstream-unfixable,
+                  {{ _warn_report.fixed | length }} fixed
 
           rescue:
             - name: Set maintenance failed (warning check error)
@@ -504,7 +503,7 @@
             discord_author: "{{ controller_fqdn }}"
             discord_fields: "{{ _embed_fields }}"
             discord_footer:
-              text: "Ansible Health — warnings from the last {{ ansible_health_warning_days }} days and each template's latest run"
+              text: "Ansible Health — warnings stay listed until later runs show them fixed"
             discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
 
         - name: Log maintenance to MariaDB
