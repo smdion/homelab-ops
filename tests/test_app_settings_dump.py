@@ -43,10 +43,22 @@ def test_only_the_sections_asked_for(files):
         'notifiers': [{'id': 1, 'friendly_name': 'Clean', 'on_watched': 1}], 'empty': []}
 
 
+def test_yaml_and_lines(tmp_path):
+    (tmp_path / 'z.yaml').write_text('permit_join: false\nadvanced: {channel: 20}\ndevices: {a: {}}\n')
+    (tmp_path / 'm.conf').write_text('# comment\n\nlistener 1883\n  log_type error\nlog_type warning\n')
+    (tmp_path / 'passwd').write_text('user:$7$hash\n')
+    assert dumper.dump({'sections': ['top', 'advanced', 'config', 'passwd'], 'sources': [
+        {'kind': 'yaml', 'path': str(tmp_path / 'z.yaml')},
+        {'kind': 'lines', 'path': str(tmp_path / 'm.conf'), 'section': 'config'},
+        {'kind': 'lines', 'path': str(tmp_path / 'passwd'), 'section': 'passwd'}]}) == {
+            'top': {'permit_join': False}, 'advanced': {'channel': 20},
+            'config': {'listener': '1883', 'log_type': ['error', 'warning']}, 'passwd': {'user:$7$hash': ''}}
+
+
 def test_a_missing_file_is_an_error_and_is_not_created(tmp_path):
-    for kind in ('json', 'ini', 'sqlite'):
+    for kind in ('json', 'yaml', 'lines', 'ini', 'sqlite'):
         with pytest.raises((OSError, sqlite3.OperationalError)):
-            dumper.dump({'sections': ['x'], 'sources': [{'kind': kind, 'path': str(tmp_path / 'none')}]})
+            dumper.dump({'sections': ['x'], 'sources': [{'kind': kind, 'path': str(tmp_path / 'none'), 'section': 'x'}]})
     assert list(tmp_path.iterdir()) == []
 
 
