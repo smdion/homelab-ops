@@ -15,6 +15,8 @@
 #     set their own; PVE nodes' node_ip is this ip.
 #   - D9: one Guacamole connection per node (the guacamole registration below; pve_definitions has none).
 #   - profiles: shared settings a host takes with `profile: <name>`; the host's own fields win, per role block.
+#   - thresholds: a host's own disk / memory / CPU limits, for Beszel and maintain_health together (plan O3). Without
+#     it the shared set in vars/configs/monitoring_thresholds.yaml counts. beszel.alerts holds the other alerts only.
 #   - unmanaged: hosts never built by IaC (builds and syncs skip them) say why.
 host_model:
   profiles:
@@ -25,6 +27,9 @@ host_model:
     # Node pinned to Ledgr's .nvmrc (ledgr_node_version in vars/definitions/definition_views.yaml), pnpm to
     # package.json.
     ledgr_runner:
+      # Four parallel test slots keep all 8 vCPUs near 100 % for an hour or more by design (5-minute load ~1.5x vCPUs):
+      # no Beszel CPU alert, and maintain_health warns only well above that load.
+      thresholds: {cpu: {page: false, load_multiplier: 3}}
       pve_guest:
         cores: 8
         memory_mb: 12288  # owner 2026-11-12: matches the running ledgr-test VM (12 GB); 4 parallel test slots
@@ -800,8 +805,10 @@ host_model:
       - pve_node
       # Temperature 95 (owner, 2026-12-02): a Ryzen 5 5600H (laptop chip, Tjmax 105) that holds Tctl at a flat ~91 C
       # whenever ledgr-test works (20-50% CPU), so 90 fired on normal load. 95 fires only if cooling actually fails.
-      # Memory 95 (owner, 2026-12-05): ledgr-test + sandbox + iventoy hold it at ~90%, so 90 flapped all evening.
-      beszel: {agent: binary, alerts: {Temperature: 95, Memory: 95}}
+      beszel: {agent: binary, alerts: {Temperature: 95}}
+      # Memory 95 (owner, 2026-12-05): ledgr-test + sandbox + iventoy hold it at ~90%, so 90 flapped all evening. The
+      # health check uses the same level, or it would warn about the normal state every day.
+      thresholds: {memory: {warn: 95, page: 95}}
       guacamole: {name: Sentinel, group: Proxmox}
       proxy:
       - subdomain: sentinel
@@ -1371,9 +1378,8 @@ host_model:
       - base
       - node_runtime
       - postgres_test
-      # Binary agent (no Docker here). CPU alert off: four parallel test slots keep all 8 vCPUs near 100 % for
-      # an hour or more by design; Status, Memory and Disk alerts stay on (beszel_alert_defaults).
-      beszel: {agent: binary, name: Ledgr-Test, alerts: {CPU: false}}
+      # Binary agent (no Docker here). The CPU alert is off by the profile's thresholds.
+      beszel: {agent: binary, name: Ledgr-Test}
       pve_guest:
         vmid: 902
         name: ledgr-test
@@ -1403,7 +1409,7 @@ host_model:
       - base
       - node_runtime
       - postgres_test
-      beszel: {agent: binary, name: Ledgr-Test2, alerts: {CPU: false}}  # as ledgr-test (CPU saturated by design)
+      beszel: {agent: binary, name: Ledgr-Test2}
       pve_guest:
         vmid: 200
         name: ledgr-test2
@@ -1431,7 +1437,7 @@ host_model:
       - base
       - node_runtime
       - postgres_test
-      beszel: {agent: binary, name: Ledgr-Test3, alerts: {CPU: false}}  # as ledgr-test (CPU saturated by design)
+      beszel: {agent: binary, name: Ledgr-Test3}
       pve_guest:
         vmid: 201
         name: ledgr-test3
@@ -1459,7 +1465,7 @@ host_model:
       - base
       - node_runtime
       - postgres_test
-      beszel: {agent: binary, name: Ledgr-Test4, alerts: {CPU: false}}  # as ledgr-test (CPU saturated by design)
+      beszel: {agent: binary, name: Ledgr-Test4}
       pve_guest:
         vmid: 202
         name: ledgr-test4

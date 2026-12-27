@@ -62,9 +62,9 @@ def run(root=ROOT):
     model = gen.load_model(root)
 
     for name, profile in (model.get('profiles') or {}).items():
-        extra = sorted(set(profile) - set(dv.ROLE_BLOCKS))
+        extra = sorted(set(profile) - set(dv.ROLE_BLOCKS) - {'thresholds'})
         if extra:
-            problems.append('profile %s: only role settings blocks allowed, found %s' % (name, extra))
+            problems.append('profile %s: only role settings blocks and thresholds allowed, found %s' % (name, extra))
     try:
         resolved = dv.resolve_profiles(model)
     except ValueError as e:

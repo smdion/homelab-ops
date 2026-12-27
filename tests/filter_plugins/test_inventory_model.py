@@ -57,6 +57,17 @@ def test_ansible_host_needs_ip():
         im.build_inventory(bad, 'lan', 'example')
 
 
+def test_thresholds_become_health_vars():
+    model = {'profiles': {'p': {'thresholds': {'cpu': {'page': False, 'load_multiplier': 3}, 'memory': {'warn': 70}}}},
+             'hosts': {'x': {'hostname': 'x', 'groups': ['g'], 'profile': 'p',
+                             'thresholds': {'memory': {'warn': 95, 'page': 96}, 'disk': {'warn': 60, 'page': 65}}},
+                       'y': {'hostname': 'y', 'groups': ['g']}}}
+    hosts = im.build_inventory(model, 'lan', 'example')['hosts']
+    # the host's kind wins over the profile's; memory.page and cpu.page are Beszel's, so they set nothing here
+    assert hosts == {'x.lan': {'health_cpu_load_multiplier': 3, 'health_mem_warn_pct': 95, 'health_disk_warn_pct': 60,
+                               'health_disk_crit_pct': 65}, 'y.lan': {}}
+
+
 def ordered(keys):
     hosts = {k: {'hostname': k, 'groups': ['g']} for k in 'abc'}
     model = {'inventory': {'group_order': {'g': keys, 'nogroup': ['a']}}, 'hosts': hosts}
@@ -146,8 +157,11 @@ def test_real_model_builds():
     assert all(h.endswith(('.lan', '.example')) or h == 'localhost' for h in inv['hosts'])
     for key, e in model['hosts'].items():
         if (e.get('inventory') or {}).get('ansible_host'):
-            assert inv['hosts']['%s.%s' % (e['hostname'], 'example' if e.get('domain') == 'ext' else 'lan')] == {
-                'ansible_host': e['ip']}, key
+            hvars = inv['hosts']['%s.%s' % (e['hostname'], 'example' if e.get('domain') == 'ext' else 'lan')]
+            assert hvars['ansible_host'] == e['ip'], key
+            assert set(hvars) <= {'ansible_host', *im.HEALTH_THRESHOLDS.values()}, key
+    runners = flat['ledgr_runners']
+    assert len(runners) == 4 and all(inv['hosts'][h]['health_cpu_load_multiplier'] == 3 for h in runners)
 
 
 def test_gen_inventory_cli_needs_domains():

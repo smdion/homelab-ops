@@ -22,6 +22,8 @@ v2 shape (validated by scripts/schemas/host_model_v2.schema.json, after resolve_
         "pve_guest": {...}, "pve_lxc": {...}, "pve_hardware": {...}, "pve_node": {...},
         "base": {...}, "firewall": {...}, "nfs": {...}, "vip": {...},
         "node_runtime": {...}, "postgres_test": {...}, "docker_stacks": {...}, "unraid_host": {...},
+        "thresholds": {"disk": {"warn", "page"}, "memory": {"warn", "page"}, "cpu": {"page", "load_multiplier"}},
+                                             # optional: exceptions to vars/configs/monitoring_thresholds.yaml
         # registrations, read by the localhost reconcilers across all hosts (unchanged shapes)
         "beszel": {...}, "dozzle": {...}, "guacamole": {...}, "unifi": {...}, "proxy": {...} | [...], "backup": {...},
     }}}
@@ -49,6 +51,7 @@ ROLE_ORDER = [
 ]
 ROLE_BLOCKS = [r for r in ROLE_ORDER if r != 'docker_host']   # docker_host has no settings yet
 REGISTRATIONS = ['beszel', 'dozzle', 'guacamole', 'unifi', 'proxy', 'backup']
+PAGE_ALERTS = {'cpu': 'CPU', 'memory': 'Memory', 'disk': 'Disk'}   # thresholds.<kind>.page -> beszel.alerts.<name>
 
 # vm_definitions field -> v2 path. Identity fields map to a one-element path; role settings to (block, field).
 VM_FIELDS = {
@@ -103,6 +106,20 @@ def _derived_fqdn(entry):
 # ── Views ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 
+def _registrations(e):
+    """The host's registrations; its thresholds' page levels become the Beszel alerts of the same name (plan O3).
+
+    The other half of `thresholds` (what maintain_health reads) reaches the host as inventory variables:
+    inventory_model.py HEALTH_THRESHOLDS.
+    """
+    out = {r: copy.deepcopy(e[r]) for r in REGISTRATIONS if r in e}
+    pages = {alert: e['thresholds'][kind]['page'] for kind, alert in PAGE_ALERTS.items()
+             if 'page' in e.get('thresholds', {}).get(kind, {})}
+    if pages and 'beszel' in out:
+        out['beszel']['alerts'] = {**out['beszel'].get('alerts', {}), **pages}
+    return out
+
+
 def _vm_view(e):
     out = {'vm_hostname': _derived_fqdn(e)}
     for f, path in VM_FIELDS.items():
@@ -113,9 +130,7 @@ def _vm_view(e):
             cur = cur[p]
         else:
             out[f] = copy.deepcopy(cur)
-    for r in REGISTRATIONS:
-        if r in e:
-            out[r] = copy.deepcopy(e[r])
+    out.update(_registrations(e))
     return out
 
 
@@ -130,9 +145,7 @@ def _host_view(e):
                 out[f] = block
         elif path[0] in e and path[1] in e[path[0]]:
             out[f] = copy.deepcopy(e[path[0]][path[1]])
-    for r in REGISTRATIONS:
-        if r in e:
-            out[r] = copy.deepcopy(e[r])
+    out.update(_registrations(e))
     # D2: a host's ip is stored once; its proxy entries take it as upstream_ip unless they set their own.
     if 'proxy' in out and 'ip' in e:
         for p in (out['proxy'] if isinstance(out['proxy'], list) else [out['proxy']]):
