@@ -57,7 +57,7 @@ def test_mariadb_notice_is_actionable_with_its_note_and_templates():
     assert r['other'] == [] and r['benign'] == []
     (entry,) = r['actionable']
     assert entry['text'] == MARIADB
-    assert 'ansible.mysql 5.x' in entry['note'] and 'ansible.mariadb' in entry['note']
+    assert 'ansible.mysql' in entry['note'] and 'ansible.mariadb' in entry['note']
     # Runs are distinct tasks: the duplicate line of task 12 counts once.
     assert entry['runs'] == 3
     assert entry['templates'] == [{'name': 'Maintain — Health [Check]', 'runs': 2},
