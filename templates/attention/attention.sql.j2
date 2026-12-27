@@ -15,6 +15,24 @@ CREATE TABLE IF NOT EXISTS estate_hosts (
   synced_at  DATETIME     NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
+-- What a host has now, for backup levels whose list is read live (instance = AMP servers, tasks/health/sync_amp_servers.yaml),
+-- replaced on every health run. A backed-up application missing from a current list was deleted, so its last backup is
+-- not stale. A host + level without rows here is judged by age only (attention_backup_retired_days).
+CREATE TABLE IF NOT EXISTS estate_apps (
+  hostname      VARCHAR(255) NOT NULL,
+  backup_level  VARCHAR(20)  NOT NULL,
+  application   VARCHAR(255) NOT NULL,
+  synced_at     DATETIME     NOT NULL,
+  PRIMARY KEY (hostname, backup_level, application)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+{# True unless a list synced in the last 2 days (4 health runs) exists for this backup row's host + level and lacks its app. #}
+{% macro still_exists(b) -%}
+(NOT EXISTS (SELECT 1 FROM estate_apps ea WHERE ea.hostname = {{ b }}.hostname AND ea.backup_level = {{ b }}.backup_level
+                    AND ea.synced_at > UTC_TIMESTAMP() - INTERVAL 2 DAY)
+         OR EXISTS (SELECT 1 FROM estate_apps ea WHERE ea.hostname = {{ b }}.hostname AND ea.backup_level = {{ b }}.backup_level
+                    AND ea.application = {{ b }}.application))
+{%- endmacro %}
 -- Deliberate holds from attention_holds in vars/configs/health.yaml, replaced on every health run.
 -- A held item stays off v_attention until hold_until (NULL = indefinitely). Discord alerts are not affected.
 CREATE TABLE IF NOT EXISTS attention_holds (
@@ -59,7 +77,8 @@ DROP TABLE IF EXISTS container_watch;
 --   failed_backup / failed_update / failed_restore   the latest result per host + app (+ operation) failed
 --   stale_run     maintain_health itself has not completed for attention_health_stale_hours
 --   stale_backup  a host + backup level + application with no successful backup for health_backup_stale_days,
---                 but one within attention_backup_retired_days (older = the app is gone, not stale). Per application,
+--                 but one within attention_backup_retired_days (older = the app is gone, not stale), and not deleted
+--                 according to estate_apps (AMP servers). Per application,
 --                 so the B2 and Synology syncs (both "offline" on redemption) are judged separately.
 --   stale_schedule  an active Semaphore schedule whose template has not run within its interval: monthly
 --                 (day-of-month set) 32 days, weekly (day-of-week set) 8 days, otherwise 36 hours
@@ -199,6 +218,7 @@ FROM (
     MAX(b.timestamp)
   FROM backups b
   WHERE b.file_name NOT LIKE 'FAILED%'
+    AND {{ still_exists('b') }}
   GROUP BY b.hostname, b.backup_level, b.application
   HAVING MAX(b.timestamp) < UTC_TIMESTAMP() - INTERVAL {{ health_backup_stale_days | int }} DAY
      AND MAX(b.timestamp) > UTC_TIMESTAMP() - INTERVAL {{ attention_backup_retired_days | int }} DAY
@@ -244,6 +264,7 @@ FROM (
       SELECT 1 FROM backups b2
       WHERE b2.file_name NOT LIKE 'FAILED%'
         AND b2.hostname IN (SELECT hostname FROM estate_hosts)
+        AND {{ still_exists('b2') }}
       GROUP BY b2.hostname, b2.backup_level, b2.application
       HAVING MAX(b2.timestamp) < UTC_TIMESTAMP() - INTERVAL {{ health_backup_stale_days | int }} DAY
          AND MAX(b2.timestamp) > UTC_TIMESTAMP() - INTERVAL {{ attention_backup_retired_days | int }} DAY))

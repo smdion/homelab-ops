@@ -1,0 +1,59 @@
+---
+# Sync the AMP servers that exist now (setup for Needs Attention). Play 2 of maintain_health.yaml, amp hosts only.
+# Checks: nothing by itself. Lists the instance directories, the same list backup_hosts.yaml backs up, and replaces the
+#         host's `instance` rows in estate_apps, so v_attention stops calling a deleted server's last backup stale.
+# Reads:  vars/configs/amp.yaml (amp_home, backup_name), estate_apps (templates/attention/attention.sql.j2)
+# Sets:   writes estate_apps; a row in host_health_issues only when it fails (value check_error). The view then ignores
+#         the old list after 2 days, so a failure here can never hide a stale backup for long.
+
+- name: Sync the AMP servers that exist now
+  block:
+    # Under a name of its own: the file sets generic names (backup_name, backup_type) this play must not take over
+    - name: Load the AMP settings
+      ansible.builtin.include_vars:
+        file: vars/configs/amp.yaml
+        name: _amp_cfg
+
+    - name: List the AMP instance directories
+      become: true
+      ansible.builtin.find:
+        paths: "{{ _amp_cfg.amp_home }}/.ampdata/instances"
+        file_type: directory
+        recurse: false
+      register: _amp_dirs
+
+    # An empty list would make every AMP server look deleted, so it counts as a failed read (ADS01 always exists)
+    - name: Refuse an empty AMP server list
+      ansible.builtin.assert:
+        that: _amp_dirs.files | length > 0
+        fail_msg: "No AMP instance directory found, not replacing the list"
+        quiet: true
+
+    - name: Replace the AMP servers in estate_apps
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+        _amp_names: "{{ _amp_dirs.files | map(attribute='path') | map('basename') | sort }}"
+      ansible.mariadb.mariadb_query:
+        login_host: "{{ vault_logging_db_host }}"
+        login_port: "{{ vault_logging_db_port }}"
+        login_user: "{{ vault_logging_db_user }}"
+        login_password: "{{ vault_logging_db_password }}"
+        login_db: "{{ vault_logging_db_name }}"
+        # application = what backup_hosts.yaml logs: "<backup_name> — <instance>"
+        query:
+          - "DELETE FROM estate_apps WHERE hostname = '{{ inventory_hostname }}' AND backup_level = 'instance'"
+          - >-
+            INSERT INTO estate_apps (hostname, backup_level, application, synced_at) VALUES
+            {% for n in _amp_names %}('{{ inventory_hostname }}', 'instance', '{{ _amp_cfg.backup_name }} — {{ n | regex_replace("[^A-Za-z0-9._-]", "") }}', UTC_TIMESTAMP()){% if not loop.last %}, {% endif %}{% endfor %}
+        single_transaction: true
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      no_log: "{{ _no_log }}"
+      when: not ansible_check_mode
+
+  rescue:
+    - name: Record the AMP server list error
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{ host_health_issues + [{'check_name': 'amp_server_list', 'status': 'warning', 'value': 'check_error', 'detail': 'could not list the AMP servers for Needs Attention'}] }}
