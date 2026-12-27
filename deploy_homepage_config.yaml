@@ -384,22 +384,6 @@
             _deploy_detail: "{{ _deploy_detail }} | Error: {{ ansible_failed_result.msg | default('unknown') }}"
 
       always:
-        # Quiet on success when nothing changed — this runs daily
-        - name: Send notification
-          ansible.builtin.include_tasks: tasks/common/notify.yaml
-          vars:
-            discord_name: "{{ maintenance_name }}"
-            discord_operation: "Deploy"
-            discord_status: "{{ 'failed' if deploy_failed else 'successful' }}"
-            discord_color: "{{ discord_color_failure if deploy_failed else discord_color_success }}"
-            discord_url: "{{ semaphore_ext_url }}"
-            discord_author: "{{ controller_fqdn }}"
-            discord_fields:
-              - name: "{{ '❌ ' if deploy_failed else '✅ ' }}Deploy"
-                value: "{{ _deploy_detail }}"
-                inline: true
-          when: deploy_failed or (_rendered is defined and _rendered is changed)
-
         # A separate message from the deploy notice: drift persists until someone fixes the
         # declared list or the container, so it repeats daily until then (intended).
         - name: Send unRAID drift warning
@@ -419,16 +403,6 @@
             - not _dry_run
             - _unraid_findings | default([]) | length > 0
 
-        - name: Log to MariaDB
-          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
-          vars:
-            log_table: maintenance
-            log_hostname: "{{ controller_fqdn }}"
-            log_application: "{{ maintenance_name }}"
-            log_type: "{{ maintenance_type }}"
-            log_subtype: "{{ maintenance_subtype }}"
-            log_status: "{{ 'failed' if deploy_failed else 'success' }}"
-
         # Its own row, so unRAID drift (a declared container missing/stopped, or an undeclared one) shows in
         # Needs Attention as "Homepage unRAID Presence: warning" until fixed, not only in the daily Discord message.
         - name: Log unRAID presence to MariaDB
@@ -444,10 +418,12 @@
             - not _dry_run
             - _unraid_findings is defined
 
-        - name: Fail play if deploy errored
-          ansible.builtin.fail:
-            msg: "Homepage config deploy failed — see notification for details"
-          when: deploy_failed
+        # Quiet on success when nothing changed — this runs daily
+        - name: Finish (alert, log, fail on failure)
+          ansible.builtin.include_tasks: tasks/common/deploy_finish.yaml
+          vars:
+            finish_what: "Homepage config deploy"
+            finish_notify: "{{ _rendered is defined and _rendered is changed }}"
 
 # ═══════════════════════════════════════════════════════════════════
 # Monitoring — register / clean up in Beszel + Dozzle (best effort, see tasks/monitoring/monitoring_hook.yaml)
