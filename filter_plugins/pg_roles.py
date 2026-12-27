@@ -3,7 +3,7 @@
 Why (DR gap found by `Test — Restore [Core]`, task 31548, 2026-12-22): the per-database `pg_dump` files carry no
 roles, so a dump that says `OWNER TO zipline` fails under ON_ERROR_STOP on a fresh server where that role does not
 exist. tasks/db/db_dump_pg_roles.yaml queries the roles of a server (the JSON shape is in ROLE_QUERY) and writes the
-SQL this filter returns as pg_roles_<container>_<date>.sql.gz next to the database dumps; the restore paths apply it
+SQL this filter returns as the dbroles backup of the server (backup_names.py); the restore paths apply it
 (tasks/db/db_restore_pg_roles.yaml) before restoring any database of that server.
 
 The generated SQL is idempotent and safe to run against a live server:

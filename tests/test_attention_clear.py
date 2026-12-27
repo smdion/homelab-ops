@@ -226,7 +226,28 @@ def test_update_failure_cleared_by_next_good_run(db, scope, fail_task, ok_task, 
 def _verify_vars(**kw):
     return dict({'inventory_hostname': 'db1.lan', 'backup_name': 'Database', 'backup_type': 'Servers',
                  'backup_subtype': 'Database', '_is_db_verify': True, 'verify_failed': True,
-                 'combined_results': [], 'verify_max_age_days': 8}, **kw)
+                 'combined_results': [], 'verify_max_age_days': 8, '_verify_aborted': False}, **kw)
+
+
+def test_verify_one_bad_archive_leaves_the_good_ones_alone(db):
+    # 2026-12-27: an empty infra archive marked auth, media and databases of the same host failed too
+    results = [{'db_name': 'infra', 'source_file': 'i.tgz', 'table_count': '0', 'status': 'failed',
+                'problem': 'the archive is empty'},
+               {'db_name': 'auth', 'source_file': 'a.tgz', 'table_count': '1700', 'status': 'success', 'problem': ''}]
+    run = _verify_vars(backup_name='Docker', _is_db_verify=False, verify_failed=True, combined_results=results)
+    for r in results:
+        db.write(task('verify_backups.yaml', 'Log verification results to restores table'), run, {'_verify_result': r})
+    assert db.open('restores') == [('db1.lan', 'infra verify')]
+
+
+def test_verify_that_stops_halfway_is_logged_and_not_cleared(db):
+    run = _verify_vars(backup_name='Docker', _is_db_verify=False, verify_failed=True, _verify_aborted=True,
+                       combined_results=[{'db_name': 'auth', 'source_file': 'a.tgz', 'table_count': '1',
+                                          'status': 'success'}])
+    unhandled = task('verify_backups.yaml', 'Log unhandled failure to restores table')
+    assert when(unhandled, run)
+    assert not when(unhandled, dict(run, _verify_aborted=False))
+    assert not when(task('verify_backups.yaml', 'Clear an earlier unhandled verify failure (this run got results)'), run)
 
 
 def test_verify_unhandled_failure_cleared(db):

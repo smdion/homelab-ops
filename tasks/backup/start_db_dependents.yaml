@@ -1,0 +1,29 @@
+---
+# Start the apps tasks/backup/backup_single_stack.yaml stopped because their database server is in the stack being
+# backed up, once that stack's databases answer again. Safe to repeat: starting a running container does nothing.
+#
+# Expects:
+#   _backup_stack        — the stack that was down (its databases are waited for)
+#   _backup_db_dependents — containers to start ([] = nothing to do)
+
+- name: Start the apps that use the databases of {{ _backup_stack }}
+  when: _backup_db_dependents | default([]) | length > 0
+  block:
+    # `docker compose up` returns before a database accepts connections; an app started then exits with an error.
+    - name: Wait for healthy containers in {{ _backup_stack }}
+      become: true
+      ansible.builtin.shell: |
+        docker ps -a -q --filter "label=com.docker.compose.project={{ _backup_stack }}" \
+          | xargs -r docker inspect --format '{% raw %}{{if .State.Health}}{{.State.Health.Status}}{{end}}{% endraw %}'
+      register: _backup_db_health
+      until: _backup_db_health.stdout_lines | reject('in', ['', 'healthy']) | list | length == 0
+      retries: "{{ backup_db_health_retries | default(36) }}"
+      delay: "{{ backup_db_health_delay | default(5) }}"
+      changed_when: false
+      failed_when: false  # start the apps anyway: their restart policy keeps trying, which beats leaving them stopped
+
+    - name: Start them
+      ansible.builtin.include_tasks: tasks/docker/docker_start.yaml
+      vars:
+        _docker_selective_containers: "{{ _backup_db_dependents }}"
+        _docker_ignore_errors: true

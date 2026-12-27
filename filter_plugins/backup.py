@@ -3,7 +3,8 @@
 archive_pick is the newest-archive choice of tasks/restore/discover_archives.yaml (plan PR 2; it replaced
 db_archive_map and the discovery blocks copied in dr_rebuild, build_ubuntu, test_backup_restore and restore_app).
 backup_prune_candidates is new logic (offline retention, backup_offline.yaml). db_container_deps derives the
-restore stop list of each database server config (plan Phase 1 PR 6). All have direct unit tests.
+restore stop list of each database server config (plan Phase 1 PR 6); stack_db_dependents is the same list for the
+backup of one stack. All have direct unit tests.
 
 Pure Python with no Ansible imports.
 
@@ -59,9 +60,8 @@ def archive_pick(results, allow_missing=''):
 def backup_retention_group(path):
     """Retention group of a backup file: its directory plus its name with every date/time/version stamp replaced.
 
-    /backup/auth/backup_auth_appdata_2026-12-01.tar.gz -> ('/backup/auth', 'backup_auth_appdata_#.tar.gz')
-    Files of different apps or subtypes in one directory (all DB dumps sit in /backup/databases, docker_run and
-    unraid_os archives share /backup/<host>) stay in separate groups.
+    /backup/core/appdata/core_appdata_auth_2026-12-01_020000.tar.gz -> ('/backup/core/appdata', 'core_appdata_auth_#.tar.gz')
+    Different stacks, databases or instances in one directory stay in separate groups.
     """
     return os.path.dirname(path), _STAMP_RE.sub('#', os.path.basename(path))
 
@@ -167,6 +167,24 @@ def db_container_deps(app_definitions, db_config, db_container_name, container_d
     return dict(sorted(out.items()))
 
 
+def stack_db_dependents(stack, db_servers, app_definitions, container_definitions, stack_roles, host_definitions):
+    """The containers to stop while ``stack`` is down for its archive, because their database server is in it.
+
+    db_servers -- {db config: database container name} (the combined_db_configs files)
+
+    Same derivation as the restore stop lists (db_container_deps), so only apps on the database's own host. Containers
+    of the stack itself are left out: they stop with it. Empty for a stack without a database server.
+    """
+    own = {c for c, d in (container_definitions or {}).items() if isinstance(d, dict) and d.get('stack') == stack}
+    out = []
+    for config, container in (db_servers or {}).items():
+        if container in own:
+            deps = db_container_deps(app_definitions, config, container, container_definitions, stack_roles,
+                                     host_definitions)
+            out += [c for containers in deps.values() for c in containers if c not in own]
+    return sorted(set(out))
+
+
 class FilterModule(object):
     def filters(self):
         return {
@@ -174,4 +192,5 @@ class FilterModule(object):
             'backup_prune_candidates': backup_prune_candidates,
             'share_floor_violations': share_floor_violations,
             'db_container_deps': db_container_deps,
+            'stack_db_dependents': stack_db_dependents,
         }

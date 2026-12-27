@@ -1,0 +1,33 @@
+---
+# Fetch one finished backup file from a host to the controller, at the place its name says
+# (filter_plugins/backup_names.py backup_path). The one way archives and dumps reach /backup.
+#
+# Expects:
+#   _store_src   — path of the finished file on the host
+#   _store_file  — its backup name (backup_name filter); may differ from the basename of _store_src
+#   backup_base_dir — controller backup root
+# Optional:
+#   _store_delegate_host — host that holds the file (default: inventory_hostname)
+
+- name: Ensure the backup directory on the controller — {{ _store_file }}
+  ansible.builtin.file:  # noqa: risky-file-permissions existing backup share dir on the controller; its permissions are owned by the share
+    path: "{{ backup_base_dir | backup_path(_store_file) | dirname }}"
+    state: directory
+  delegate_to: localhost
+  become: false
+
+- name: Fetch to the controller — {{ _store_file }}
+  ansible.builtin.fetch:
+    src: "{{ _store_src }}"
+    dest: "{{ backup_base_dir | backup_path(_store_file) }}"
+    flat: true
+  become: false
+  delegate_to: "{{ _store_delegate_host | default(inventory_hostname) }}"
+
+# Backups hold credentials and private data
+- name: Make it readable by the backup user only — {{ _store_file }}
+  ansible.builtin.file:
+    path: "{{ backup_base_dir | backup_path(_store_file) }}"
+    mode: "0600"
+  delegate_to: localhost
+  become: false

@@ -28,7 +28,10 @@
 
 - name: "Back up database group — {{ _db_config_file }}"
   vars:
-    _dbcfg_run_dir: "{{ backup_base_dir }}/run_{{ ansible_facts.date_time.iso8601_basic_short }}"
+    _dbcfg_run_dir: "{{ backup_base_dir }}/run_{{ ansible_facts.date_time.iso8601_basic_short }}"  # on the DB host
+    # Grants (MariaDB) or roles (PostgreSQL) of this group's server
+    _dbcfg_roles_file: >-
+      {{ _dbcfg.db_host | backup_name('dbroles', _dbcfg.db_container_name, ansible_facts.date_time.epoch) }}
     # The keys the shared DB tasks read from scope, taken from this group's config only
     _dbcfg_scope: &dbcfg_scope
       db_host: "{{ _dbcfg.db_host }}"
@@ -38,7 +41,6 @@
       is_postgres: "{{ _dbcfg.is_postgres | default(false) }}"
       is_mariadb: "{{ _dbcfg.is_mariadb | default(false) }}"
       backup_ext: "{{ _dbcfg.backup_ext | default('sql.gz') }}"
-      backup_stack: "{{ _dbcfg.backup_stack }}"
       backup_type: "{{ _dbcfg.backup_type }}"
       backup_subtype: "{{ _dbcfg.backup_subtype }}"
   block:
@@ -79,17 +81,16 @@
         _db_container: "{{ _dbcfg.db_container_name }}"
         _db_username: "{{ _dbcfg.db_username }}"
         _db_password: "{{ _dbcfg.db_password }}"
-        _db_dest_file: "{{ _dbcfg_run_dir }}/grants_{{ ansible_facts.date_time.date }}.sql.gz"
+        _db_dest_file: "{{ _dbcfg_run_dir }}/{{ _dbcfg_roles_file }}"
         _db_delegate_host: "{{ _dbcfg.db_host }}"
       when: _dbcfg.is_mariadb | default(false) | bool
 
-    - name: "Fetch MariaDB grants to controller — {{ _db_config_file }}"
-      ansible.builtin.fetch:
-        src: "{{ _dbcfg_run_dir }}/grants_{{ ansible_facts.date_time.date }}.sql.gz"
-        dest: "{{ backup_base_dir }}/{{ _dbcfg.backup_stack | default(inventory_hostname) }}/grants_{{ ansible_facts.date_time.date }}.sql.gz"
-        flat: true
-      become: false
-      delegate_to: "{{ _dbcfg.db_host }}"
+    - name: "Store MariaDB grants on the controller — {{ _db_config_file }}"
+      ansible.builtin.include_tasks: tasks/backup/store_backup.yaml
+      vars:
+        _store_src: "{{ _dbcfg_run_dir }}/{{ _dbcfg_roles_file }}"
+        _store_file: "{{ _dbcfg_roles_file }}"
+        _store_delegate_host: "{{ _dbcfg.db_host }}"
       when: _dbcfg.is_mariadb | default(false) | bool
 
     # The server roles (tasks/db/db_dump_pg_roles.yaml): the database dumps carry none, so a restore of a database
@@ -99,9 +100,7 @@
       vars:
         _db_container: "{{ _dbcfg.db_container_name }}"
         _db_username: "{{ _dbcfg.db_username }}"
-        _db_dest_file: >-
-          {{ backup_base_dir }}/{{ _dbcfg.backup_stack | default(inventory_hostname) }}/pg_roles_{{
-             _dbcfg.db_container_name }}_{{ ansible_facts.date_time.date }}.sql.gz
+        _db_dest_file: "{{ backup_base_dir | backup_path(_dbcfg_roles_file) }}"
         _db_delegate_host: "{{ _dbcfg.db_host }}"
       when: _dbcfg.is_postgres | default(false) | bool
 
@@ -125,8 +124,10 @@
                'db_name': _failed_name,
                'backup_rc': 1,
                'file_size': 0,
-               'file_name': 'backup_' ~ _failed_name ~ '_' ~ ansible_facts.date_time.date ~ '.'
-                            ~ ((_dbcfg.backup_ext | default('sql.gz')) if _dbcfg_loaded | bool else 'sql.gz'),
+               'file_name': ((_dbcfg.db_host if _dbcfg_loaded | bool else 'unknown')
+                             | backup_name('database',
+                                           (_dbcfg.db_container_name ~ '.' if _dbcfg_loaded | bool else '') ~ _failed_name,
+                                           ansible_facts.date_time.epoch)),
                'db_host': _dbcfg.db_host if _dbcfg_loaded | bool else 'unknown',
                'backup_type': _dbcfg.backup_type if _dbcfg_loaded | bool else (backup_type | default('')),
                'backup_subtype': _dbcfg.backup_subtype if _dbcfg_loaded | bool else 'Database'}] }}

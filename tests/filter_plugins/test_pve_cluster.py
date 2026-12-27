@@ -67,6 +67,7 @@ def live_cluster():
             {'id': 'backup-1', 'type': 'vzdump', 'pool': 'production', 'schedule': '01:00', 'storage': 'pbs',
              'mode': 'snapshot', 'enabled': 1, 'prune-backups': {'keep-all': 1}, 'next-run': 1},
         ],
+        '/cluster/backup-info/not-backed-up': [{'vmid': 9000, 'name': 'template', 'type': 'qemu'}],
         '/cluster/options': {'keyboard': 'en-us', 'mac_prefix': 'BC:24:11', 'description': '',
                              'migration': {'type': 'secure', 'network': '10.0.0.0/24'},
                              'crs': {'ha': 'static', 'ha-auto-rebalance': 1, 'ha-rebalance-on-start': 1}},
@@ -116,12 +117,12 @@ def probes():
 HOST_DEFS = {'ct': {'lxc': {'node': 's1'}, 'backup': {'pbs': {'schedule': 'sun 01:00', 'storage': 'pbs'}}}}
 
 
-def report(desired=None, nodes=None, cluster=None, standalone=None, node_probes=None, host_defs=None):
+def report(desired=None, nodes=None, cluster=None, standalone=None, node_probes=None, host_defs=None, vm_defs=None):
     return pc.pve_cluster_report(
         DESIRED if desired is None else desired, NODES if nodes is None else nodes,
         live_cluster() if cluster is None else cluster, live_standalone() if standalone is None else standalone,
-        probes() if node_probes is None else node_probes, HOST_DEFS if host_defs is None else host_defs, {},
-        TARGETS, HOST_IPS)
+        probes() if node_probes is None else node_probes, HOST_DEFS if host_defs is None else host_defs,
+        vm_defs or {}, TARGETS, HOST_IPS)
 
 
 def test_matching_live_state_is_in_sync():
@@ -158,6 +159,17 @@ def test_backup_jobs_by_pool():
                  'backup job backup-x (vmid 999): not in pve_cluster.yaml']
     live['/cluster/backup'] = []
     assert report(cluster=live)['sections']['backup_jobs'] == ['backup job pool production: no job']
+
+
+def test_guests_that_should_be_in_a_backup_job():
+    defs = {'core': {'vm_id': 400, 'backup': {'pbs': 'pool'}}, 'apps': {'vm_id': '401', 'backup': {'pbs': 'pool'}},
+            'runner': {'vm_id': 200, 'backup': {'none': 'disposable'}}, 'plain': {'vm_id': 201}, 'notes': 'text'}
+    live = live_cluster()
+    live['/cluster/backup-info/not-backed-up'] = [{'vmid': 401}, {'vmid': 200}, {'vmid': 201}, {'vmid': 9000}]
+    assert report(cluster=live, vm_defs=defs)['sections']['backup_jobs'] == [
+        'backup of apps (vmid 401): in no backup job, hosts.yaml says pbs: pool']
+    live['/cluster/backup-info/not-backed-up'] = None
+    assert any('could not read /cluster/backup-info' in f for f in report(cluster=live, vm_defs=defs)['findings'])
 
 
 def test_options_compare_only_listed_keys():

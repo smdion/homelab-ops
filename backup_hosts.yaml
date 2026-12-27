@@ -148,6 +148,14 @@
 
     - block:
         # ===== PER-STACK BACKUP (docker_stacks hosts) =====
+        # The stacks stop one by one: pause the Beszel probes other systems run against this host (resumed in always).
+        - name: Pause the Beszel probes of this host
+          ansible.builtin.include_tasks: tasks/monitoring/beszel_quiet.yaml
+          vars:
+            beszel_quiet_action: open
+            beszel_quiet_window: false
+          when: inventory_hostname in groups["docker_stacks"] | default([])
+
         - name: Back up per-stack archives
           ansible.builtin.include_tasks: tasks/backup/backup_single_stack.yaml
           loop: "{{ _target_stacks }}"
@@ -168,8 +176,7 @@
           ansible.builtin.include_tasks: tasks/docker/capture_image_versions.yaml
           vars:
             _versions_filter: ""
-            _versions_label: "{{ inventory_hostname }}"
-            _versions_dest: "{{ backup_base_dir }}/{{ inventory_hostname }}"
+            _versions_label: "{{ config_file }}"
           when:
             - inventory_hostname not in groups["docker_stacks"] | default([])
             - inventory_hostname in groups["docker_run"] | default([])
@@ -277,19 +284,6 @@
             - not (_unvr_download.failed | default(false))
             - not ansible_check_mode
 
-        # ===== Ensure host backup directory on controller =====
-        - name: Ensure backup directory on controller
-          ansible.builtin.file:  # noqa: risky-file-permissions existing backup share dir on the controller; its permissions are owned by the share
-            path: "{{ backup_base_dir }}/{{ inventory_hostname }}"
-            state: directory
-          delegate_to: localhost
-          become: false
-          when:
-            - inventory_hostname in (groups["unifi_protect"] | default([])) +
-                                    (groups["unifi_network"] | default([])) +
-                                    (groups["amp"] | default([]))
-            - not ansible_check_mode
-
         # ===== UNVR: camera inventory export =====
         - name: Export Unifi Protect camera inventory
           ansible.builtin.uri:
@@ -309,12 +303,10 @@
             - not ansible_check_mode
 
         - name: Save camera inventory to controller
-          ansible.builtin.copy:
-            content: "{{ _protect_cameras.json | to_nice_json }}"
-            dest: "{{ backup_base_dir }}/{{ inventory_hostname }}/protect_camera_inventory_{{ ansible_facts.date_time.date }}.json"
-            mode: "0600"
-          delegate_to: localhost
-          become: false
+          ansible.builtin.include_tasks: tasks/backup/store_text.yaml
+          vars:
+            _store_text: "{{ _protect_cameras.json | to_nice_json }}"
+            _store_file: "{{ inventory_hostname | backup_name('inventory', 'protect_cameras', ansible_facts.date_time.epoch) }}"
           when:
             - inventory_hostname in groups["unifi_protect"]
             - _protect_cameras is defined
@@ -339,12 +331,10 @@
             - not ansible_check_mode
 
         - name: Save Unifi Network device inventory to controller
-          ansible.builtin.copy:
-            content: "{{ _unifi_devices.json | to_nice_json }}"
-            dest: "{{ backup_base_dir }}/{{ inventory_hostname }}/unifi_device_inventory_{{ ansible_facts.date_time.date }}.json"
-            mode: "0600"
-          delegate_to: localhost
-          become: false
+          ansible.builtin.include_tasks: tasks/backup/store_text.yaml
+          vars:
+            _store_text: "{{ _unifi_devices.json | to_nice_json }}"
+            _store_file: "{{ inventory_hostname | backup_name('inventory', 'unifi_devices', ansible_facts.date_time.epoch) }}"
           when:
             - inventory_hostname in groups["unifi_network"]
             - _unifi_devices is defined
@@ -365,12 +355,10 @@
             - not ansible_check_mode
 
         - name: Save instances.json registry to controller
-          ansible.builtin.copy:
-            content: "{{ _amp_instances_json.content | b64decode }}"
-            dest: "{{ backup_base_dir }}/{{ inventory_hostname }}/amp_instances_{{ ansible_facts.date_time.date }}.json"
-            mode: "0600"
-          delegate_to: localhost
-          become: false
+          ansible.builtin.include_tasks: tasks/backup/store_text.yaml
+          vars:
+            _store_text: "{{ _amp_instances_json.content | b64decode }}"
+            _store_file: "{{ inventory_hostname | backup_name('inventory', 'amp_registry', ansible_facts.date_time.epoch) }}"
           when:
             - inventory_hostname in groups["amp"] | default([])
             - _amp_instances_json is defined
@@ -397,12 +385,10 @@
             - not ansible_check_mode
 
         - name: Save AMP instance inventory to controller
-          ansible.builtin.copy:
-            content: "{{ _amp_instances | default([]) | to_nice_json }}"
-            dest: "{{ backup_base_dir }}/{{ inventory_hostname }}/amp_instance_inventory_{{ ansible_facts.date_time.date }}.json"
-            mode: "0600"
-          delegate_to: localhost
-          become: false
+          ansible.builtin.include_tasks: tasks/backup/store_text.yaml
+          vars:
+            _store_text: "{{ _amp_instances | default([]) | to_nice_json }}"
+            _store_file: "{{ inventory_hostname | backup_name('inventory', 'amp_instances', ansible_facts.date_time.epoch) }}"
           when:
             - inventory_hostname in groups["amp"] | default([])
             - _amp_instances is defined
@@ -542,14 +528,18 @@
 
         - name: Generate unRAID file inventory of all array shares
           ansible.builtin.shell: |
-            SAVEPATH="/mnt/user/Backup/{{ inventory_hostname }}/tree/array"
-            for f in /mnt/user/*/; do
-              share=$(basename "$f")
-              mkdir -p "$SAVEPATH/$share"
-              find "$f" | sort > "$SAVEPATH/$share/$(date +%Y%m%d).txt"
-            done
+            set -eo pipefail
+            umask 077
+            mkdir -p "$(dirname "$INDEX")"
+            for f in /mnt/user/*/; do find "$f"; done | sort > "$INDEX.partial"
+            mv -f "$INDEX.partial" "$INDEX"
           args:
             executable: /bin/bash
+          environment:
+            # On the array of the host itself (one file for all shares), named like every other backup
+            INDEX: >-
+              {{ '/mnt/user/Backup' | backup_path(inventory_hostname | backup_name('inventory', 'file_index',
+                                                                                   ansible_facts.date_time.epoch, 'txt')) }}
           changed_when: true
           when:
             - inventory_hostname in groups['unraid'] | default([])
@@ -659,34 +649,17 @@
             - config_file == 'docker_run'
 
         # ===== FETCH AND CLEANUP =====
-        - name: Delete prior backup archive on controller
-          ansible.builtin.file:
-            path: "{{ backup_dest_path }}"
-            state: absent
-          delegate_to: localhost
-          become: false
+        # The UNVR backup was downloaded to the controller already, so it is stored from there
+        - name: Store the backup archive on the controller
+          ansible.builtin.include_tasks: tasks/backup/store_backup.yaml
+          vars:
+            _store_src: "{{ backup_tmp_file }}"
+            _store_file: "{{ backup_file }}"
+            _store_delegate_host: "{{ 'localhost' if inventory_hostname in groups['unifi_protect'] else inventory_hostname }}"
           when:
             - inventory_hostname not in groups["docker_stacks"] | default([])
             - inventory_hostname not in groups["amp"] | default([])
-
-        - name: Fetch backup archive to controller
-          ansible.builtin.fetch:
-            src: "{{ backup_tmp_file }}"
-            dest: "{{ backup_dest_path }}"
-            flat: true
-          become: false
-          when:
-            - inventory_hostname not in groups["docker_stacks"] | default([])
-            - inventory_hostname not in groups["amp"] | default([])
-            - inventory_hostname not in groups["unifi_protect"]
-
-        - name: Move UNVR backup from staging to final destination
-          ansible.builtin.command:
-            cmd: "mv {{ backup_tmp_file }} {{ backup_dest_path }}"
-          delegate_to: localhost
-          become: false
-          when:
-            - inventory_hostname in groups["unifi_protect"]
+            - not ansible_check_mode
 
         - name: Delete source backup
           become: true
@@ -711,6 +684,13 @@
           when:
             - inventory_hostname in groups["docker_run"] | default([])
             - config_file == 'docker_run'
+
+        - name: Resume the Beszel probes of this host
+          ansible.builtin.include_tasks: tasks/monitoring/beszel_quiet.yaml
+          vars:
+            beszel_quiet_action: close
+            beszel_quiet_window: false
+          when: _beszel_probes_paused | default(false) | bool
 
         # ===== WAIT FOR MARIADB AFTER DOCKER RESTART =====
         - name: Wait for MariaDB logging database after Docker restart
@@ -793,7 +773,8 @@
             _stack_discord_fields: >-
               {{ (_stack_discord_fields | default([])) +
                  [{'name': ('❌ ' if item.failed else '✅ ') + item.stack,
-                   'value': 'FAILED' if item.failed else ('empty' if item.file_size == 0 else ((item.file_size / 1024 / 1024) | round(2) | string + ' MB')),
+                   'value': ('not in the backup: ' ~ item.missing | join(', ')) if item.missing | default([])
+                            else 'FAILED' if item.failed else ('empty' if item.file_size == 0 else ((item.file_size / 1024 / 1024) | round(2) | string + ' MB')),
                    'inline': true}] }}
           loop: "{{ _stack_backup_results }}"
           when: inventory_hostname in groups["docker_stacks"] | default([])

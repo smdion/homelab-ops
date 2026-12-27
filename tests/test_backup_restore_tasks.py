@@ -25,6 +25,9 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'filter_plugins'))
+from backup_names import backup_parse, backup_path      # noqa: E402
+
 STUBS = Path(__file__).resolve().parent / 'backup_stubs'
 # One password key per DB server (vars/configs/db_*.yaml db_password), never one shared key.
 DB_PASSWORDS = {'vault_docker_mariadb_password': 'pw', 'vault_docker_postgres_password': 'pw',
@@ -162,8 +165,8 @@ LAYOUTS = {
     'monolithic proxmox': (['etc/pve/storage.cfg'], '/', 'etc/pve/storage.cfg'),
     'monolithic pikvm': (['etc/kvmd/override.yaml', 'opt/cmd/run.sh'], '/', 'etc/kvmd/override.yaml'),
     'monolithic unifi_network': (['data/unifi/backup.unf'], '/', 'data/unifi/backup.unf'),
-    'per-stack, detected (opt)': (['opt/stacks/auth/docker-compose.yaml'], None, 'opt/stacks/auth/docker-compose.yaml'),
-    'per-stack, detected (mnt label path)': (['mnt/appdata/auth/x.db', 'opt/stacks/auth/c.yaml'], None,
+    'per-stack, detected (opt)': (['opt/crowdsec/config.yaml'], None, 'opt/crowdsec/config.yaml'),
+    'per-stack, detected (mnt label path)': (['mnt/appdata/auth/x.db', 'opt/crowdsec/c.yaml'], None,
                                              'mnt/appdata/auth/x.db'),
     'monolithic, detected (no root passed)': (['mnt/user/appdata/sonarr/config.xml'], None,
                                               'mnt/user/appdata/sonarr/config.xml'),
@@ -197,6 +200,26 @@ def test_restore_appdata_extract_root(env, tmp_path, case):
     assert expected in landed, (landed, out)
     assert not any(p.startswith('opt/mnt') or p.startswith('opt/boot') or p.startswith('opt/etc')
                    or p.startswith('opt/data') or p.startswith('opt/opt') for p in landed), landed
+
+
+@pytest.mark.parametrize('asked', [False, True])
+def test_restore_keeps_the_live_compose_dir_unless_asked(env, tmp_path, asked):
+    """The archive holds docker-compose.yaml and .env, but the deploy renders both: an old .env can hold old passwords."""
+    archive = make_tar(tmp_path / 'backup.tar.gz', ['opt/crowdsec/x.yaml', 'opt/crowdsec/opt/stacks/keep.txt',
+                                                    'opt/stacks/auth/.env'])
+    live = env.root / 'opt' / 'stacks' / 'auth' / '.env'
+    live.parent.mkdir(parents=True)
+    live.write_text('live')
+    staging = tmp_path / 'staging'
+    staging.mkdir()
+    rc, out = env.run([include('tasks/restore/restore_appdata.yaml', _restore_archive_path=str(archive),
+                               backup_tmp_dir=str(staging), _restore_app_name='auth')],
+                      vars_files=['vars/definitions/app_definitions.yaml'],
+                      extra={'restore_compose_dir': 'yes'} if asked else None)
+    assert rc == 0, out
+    assert (env.root / 'opt' / 'crowdsec' / 'x.yaml').exists()
+    assert (env.root / 'opt' / 'crowdsec' / 'opt' / 'stacks' / 'keep.txt').exists(), 'only the top-level one is left out'
+    assert (live.read_text() == 'live') is not asked
 
 
 def test_restore_appdata_override_root(env, tmp_path):
@@ -357,19 +380,16 @@ def test_safety_dump_names_differ_within_a_day(env, tmp_path):
 # ---------------------------------------------------------------------------------------------------------------------
 
 APPS = {
-    'semaphore': {'stack': 'infra', 'db_stack': 'databases', 'db_config': 'db_primary_mariadb',
-                  'db_names': ['semaphore']},
-    'authentik': {'stack': 'auth', 'db_stack': 'databases', 'db_config': 'db_primary_postgres',
-                  'db_names': ['authentik']},
-    'mealie': {'stack': 'apps', 'db_stack': 'databases', 'db_config': 'db_primary_postgres', 'db_names': ['mealie']},
-    'immich': {'stack': 'media', 'db_stack': 'databases', 'db_config': 'db_secondary_postgres',
-               'db_names': ['immich']},
+    'semaphore': {'stack': 'infra', 'db_config': 'db_primary_mariadb', 'db_names': ['semaphore']},
+    'authentik': {'stack': 'auth', 'db_config': 'db_primary_postgres', 'db_names': ['authentik']},
+    'mealie': {'stack': 'apps', 'db_config': 'db_primary_postgres', 'db_names': ['mealie']},
+    'immich': {'stack': 'media', 'db_config': 'db_secondary_postgres', 'db_names': ['immich']},
 }
 
 
 def _combined(env, tmp_path, extra_env=None):
     base = tmp_path / 'backup'
-    (base / 'databases').mkdir(parents=True)
+    base.mkdir()
     tasks = [
         {'ansible.builtin.set_fact': {'_db_combined_results': [], '_combined_db_failed': False}},
         {'name': 'groups', 'ansible.builtin.include_tasks': 'tasks/backup/backup_combined_db_group.yaml',
@@ -395,9 +415,15 @@ def test_combined_grants_only_from_mariadb(env, tmp_path):
     grants_calls = [c for c in env.docker_calls() if c['argv'][0] == 'exec' and 'sh' in c['argv']
                     and any('SHOW GRANTS' in a for a in c['argv'])]
     assert [c['container'] for c in grants_calls] == ['mariadb'], grants_calls
-    grants = list((base / 'databases').glob('grants_*.sql.gz'))
+    grants = list((base / 'localhost' / 'dbroles').glob('localhost_dbroles_mariadb_*.sql.gz'))
     assert len(grants) == 1
     assert b'GRANT' in gzip.open(grants[0]).read()              # not overwritten with an empty file
+    # every file the run left is one the restore side can find, for its owner only
+    stored = [p for p in base.rglob('*') if p.is_file()]
+    assert sorted(backup_parse(p)['name'] for p in stored) == [
+        'mariadb', 'mariadb.semaphore', 'postgres', 'postgres-immich', 'postgres-immich.immich',
+        'postgres.authentik', 'postgres.mealie'], stored
+    assert all(str(p) == backup_path(base, p.name) and p.stat().st_mode & 0o777 == 0o600 for p in stored), stored
     assert leak == {'is_mariadb': 'unset', 'backup_name': 'unset'}, leak   # nothing leaks into play scope
     assert result['failed'] is False
     assert sorted(r['db_name'] for r in result['rows']) == ['authentik', 'immich', 'mealie', 'semaphore']
@@ -410,7 +436,8 @@ def test_combined_group_failure_is_recorded_and_others_run(env, tmp_path):
     assert result['failed'] is True
     rows = {r['db_name']: r['backup_rc'] for r in result['rows']}
     assert rows == {'semaphore': 0, 'authentik': 1, 'mealie': 1, 'immich': 0}, rows
-    assert list((base / 'databases').glob('backup_immich_*.sql.gz'))   # the group after the failed one still ran
+    # the group after the failed one still ran
+    assert list((base / 'localhost' / 'database').glob('localhost_database_postgres-immich.immich_*.sql.gz'))
 
 
 def test_combined_single_dump_failure_sets_flag(env, tmp_path):
@@ -442,10 +469,11 @@ def _utc(ts):
 
 def _rollback_stack(env, tmp_path, ages_days, snapshot_age_days):
     base = tmp_path / 'backup'
-    (base / 'auth').mkdir(parents=True)
+    (base / 'localhost' / 'appdata').mkdir(parents=True)
     now = time.time()
     for i, age in enumerate(ages_days):
-        path = make_tar(base / 'auth' / ('backup_auth_appdata_%d.tar.gz' % i), ['opt/stacks/auth/v%d' % i])
+        path = make_tar(base / 'localhost' / 'appdata' / ('localhost_appdata_auth_2026-12-01_00000%d.tar.gz' % i),
+                        ['opt/auth/v%d' % i])
         os.utime(path, (now - age * 86400, now - age * 86400))
     staging = tmp_path / 'staging'
     staging.mkdir()
@@ -463,8 +491,8 @@ def test_rollback_stack_picks_newest_backup_before_snapshot(env, tmp_path):
     rc, out = _rollback_stack(env, tmp_path, [5, 2, 1 / 24], 1)
     assert rc == 0, out
     restored = sorted(str(p.relative_to(env.root)) for p in env.root.rglob('*') if p.is_file())
-    assert restored == ['opt/stacks/auth/v1'], restored     # the 2-day-old one, not the newer post-update one
-    assert 'backup_auth_appdata_1.tar.gz (2.0 days old, 1.0 days before the update)' in out, out
+    assert restored == ['opt/auth/v1'], restored    # the 2-day-old one, not the newer post-update one
+    assert 'localhost_appdata_auth_2026-12-01_000001.tar.gz (2.0 days old, 1.0 days before the update)' in out, out
 
 
 def test_rollback_stack_fails_without_an_older_backup(env, tmp_path):
@@ -476,11 +504,11 @@ def test_rollback_stack_fails_without_an_older_backup(env, tmp_path):
 
 def test_rollback_dbs_pick_dump_before_snapshot(env, tmp_path):
     base = tmp_path / 'backup'
-    (base / 'databases').mkdir(parents=True)
+    (base / 'localhost' / 'database').mkdir(parents=True)
     now = time.time()
-    for name, age in (('backup_authentik_2026-12-01.sql.gz', 8), ('backup_authentik_2026-12-07.sql.gz', 2),
-                      ('backup_authentik_2026-12-09.sql.gz', 0.1)):
-        p = base / 'databases' / name
+    name_of = 'localhost_database_postgres.authentik_2026-12-0%d_020000.sql.gz'
+    for name, age in ((name_of % 1, 8), (name_of % 7, 2), (name_of % 9, 0.1)):
+        p = base / 'localhost' / 'database' / name
         p.write_bytes(gzip.compress(('-- %s\n' % name).encode() * 20))
         os.utime(p, (now - age * 86400, now - age * 86400))
     staging = tmp_path / 'staging'
@@ -496,8 +524,8 @@ def test_rollback_dbs_pick_dump_before_snapshot(env, tmp_path):
                       env={'DUMP_MODE': 'ok'})
     assert rc == 0, out
     restored = [c for c in env.docker_calls() if c['argv'][0] == 'cp']
-    assert len(restored) == 1 and 'backup_authentik_2026-12-07.sql.gz' in restored[0]['content_head'], restored
-    assert 'backup_authentik_2026-12-07.sql.gz (2.0 days old, 1.0 days before the update)' in out, out
+    assert len(restored) == 1 and name_of % 7 in restored[0]['content_head'], restored
+    assert name_of % 7 + ' (2.0 days old, 1.0 days before the update)' in out, out
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -518,21 +546,21 @@ def test_offline_retention_keeps_newest_per_backup(env, tmp_path):
     weekly = list(range(0, 70, 7))                      # 0, 7, ..., 63 days old
     layout = {
         # (dir, name prefix, suffix, ages in days)
-        'stack, 10 weekly copies': ('auth', 'backup_auth_appdata_', '.tar.gz', weekly),
-        # docker_run and unraid_os archives share one host dir: separate groups
-        'host appdata': ('redemption', 'backup_redemption_appdata_', '.tar.gz', weekly[:6]),
-        'host config': ('redemption', 'backup_redemption_config_', '.tar.gz', weekly[:6]),
-        # every DB dump sits in /backup/databases: one group per database
-        'db authentik': ('databases', 'backup_authentik_', '.sql.gz', weekly[:6]),
-        'db mealie': ('databases', 'backup_mealie_', '.sql.gz', weekly[:6]),
+        'stack, 10 weekly copies': ('core/appdata', 'core_appdata_auth_', '.tar.gz', weekly),
+        # one group per host, kind and name, also when several share a directory
+        'other host, same stack': ('apps/appdata', 'apps_appdata_auth_', '.tar.gz', weekly[:6]),
+        'host appdata': ('redemption/appdata', 'redemption_appdata_docker_run_', '.tar.gz', weekly[:6]),
+        'host config': ('redemption/config', 'redemption_config_unraid_os_', '.tar.gz', weekly[:6]),
+        'db authentik': ('core/database', 'core_database_postgres.authentik_', '.sql.gz', weekly[:6]),
+        'db mealie': ('core/database', 'core_database_postgres.mealie_', '.sql.gz', weekly[:6]),
         # a job that stopped: every copy is past the age limit
-        'stopped job': ('oldapp', 'backup_oldapp_appdata_', '.tar.gz', [100 + a for a in weekly[:6]]),
+        'stopped job': ('core/appdata', 'core_appdata_oldapp_', '.tar.gz', [100 + a for a in weekly[:6]]),
     }
     for d, prefix, suffix, ages in layout.values():
         (share / d).mkdir(parents=True, exist_ok=True)
         for age in ages:
             mtime = now - age * 86400 - 3600
-            p = share / d / (prefix + time.strftime('%Y-%m-%d', time.gmtime(mtime)) + suffix)
+            p = share / d / (prefix + time.strftime('%Y-%m-%d_%H%M%S', time.gmtime(mtime)) + suffix)
             p.write_text('x')
             os.utime(p, (mtime, mtime))
     tasks = [playbook_task('backup_offline.yaml', n) for n in RETENTION_TASKS]
@@ -543,14 +571,13 @@ def test_offline_retention_keeps_newest_per_backup(env, tmp_path):
     def left(prefix):
         return sorted(p.name for p in share.rglob(prefix + '*'))
     # active backups: everything newer than 31 days stays (0..28 days: 5 copies), older copies go
-    assert len(left('backup_auth_appdata_')) == 5
-    assert len(left('backup_redemption_appdata_')) == 5 and len(left('backup_redemption_config_')) == 5
-    assert len(left('backup_authentik_')) == 5 and len(left('backup_mealie_')) == 5
+    assert {prefix: len(left(prefix)) for _d, prefix, _s, _a in layout.values()} == dict(
+        {prefix: 5 for _d, prefix, _s, _a in layout.values()}, core_appdata_oldapp_=4)
     # the stopped job: all 6 copies are 100+ days old; the newest 4 are kept instead of losing all of them
-    kept = left('backup_oldapp_appdata_')
-    assert len(kept) == 4
-    newest4 = sorted(time.strftime('%Y-%m-%d', time.gmtime(now - (100 + a) * 86400 - 3600)) for a in weekly[:4])
-    assert [n[len('backup_oldapp_appdata_'):-len('.tar.gz')] for n in kept] == newest4
+    kept = left('core_appdata_oldapp_')
+    newest4 = sorted(time.strftime('%Y-%m-%d_%H%M%S', time.gmtime(now - (100 + a) * 86400 - 3600))
+                     for a in weekly[:4])
+    assert [n[len('core_appdata_oldapp_'):-len('.tar.gz')] for n in kept] == newest4
 
 
 def _rsync(env, tmp_path, src_files, dest_files):
@@ -645,18 +672,22 @@ def _verify_family_include(name):
     return {'name': name, 'ansible.builtin.include_tasks': VERIFY_ARCHIVES, 'vars': task['vars']}
 
 
+def _family_archive(tmp_path, family, name, date='2026-12-05'):
+    kind = 'appdata' if family == 'per-stack' else 'game'
+    return tmp_path / 'localhost' / kind / ('localhost_%s_%s_%s_030000.tar.gz' % (kind, name, date))
+
+
 def _verify_family_layout(tmp_path, family):
     """Fixture archives for `family`: names a (old + new archive), b (one), c (none). Returns the play vars."""
     now = time.time()
     if family == 'per-stack':
-        path = lambda n, d: tmp_path / n / ('backup_%s_%s.tar.gz' % (n, d))      # noqa: E731
-        play_vars = {'_target_stacks': ['a', 'b', 'c']}
+        play_vars = {'_target_stacks': ['a', 'b', 'c'], 'stacks_base_path': '/opt/stacks'}
     else:
-        path = lambda n, d: tmp_path / 'localhost' / ('backup_amp_%s_%s.tar.gz' % (n, d))      # noqa: E731
         play_vars = {'_amp_verify_instances': ['a', 'b', 'c']}
-    for name, date, files, age in (('a', '2026-12-01', ['x/1'], 5), ('a', '2026-12-05', ['x/1', 'x/2', 'x/3'], 1),
-                                   ('b', '2026-12-05', ['y/1', 'y/2'], 1)):
-        p = path(name, date)
+    for name, date, files, age in (('a', '2026-12-01', ['x/1'], 5),
+                                   ('a', '2026-12-05', ['x/1', 'x/2', 'opt/stacks/a/docker-compose.yaml'], 1),
+                                   ('b', '2026-12-05', ['y/1', 'opt/stacks/b/docker-compose.yaml'], 1)):
+        p = _family_archive(tmp_path, family, name, date)
         p.parent.mkdir(parents=True, exist_ok=True)
         make_tar(p, files)
         os.utime(p, (now - age * 86400, now - age * 86400))
@@ -674,11 +705,12 @@ def test_verify_family_newest_archive_per_name(env, tmp_path, family, include):
                       play_vars=dict(play_vars, backup_base_dir=str(tmp_path), combined_results=[]),
                       env={'TAR_PASSTHROUGH': '1'})
     assert rc == 0, out
-    prefix = 'backup_' if family == 'per-stack' else 'backup_amp_'
-    files = [prefix + 'a_2026-12-05.tar.gz', prefix + 'b_2026-12-05.tar.gz']     # the newest of a; c has none
-    result = _json_msg(out, 'RESULT=')
-    assert [(r['db_name'], r['source_file'], r['table_count']) for r in result] == [
-        ('a', files[0], '3'), ('b', files[1], '2')]
+    files = [_family_archive(tmp_path, family, n).name for n in 'ab']     # the newest of a; c has none
+    result = [(r['db_name'], r['source_file'], r['table_count'], r['status'], r['problem'])
+              for r in _json_msg(out, 'RESULT=')]
+    # c: every defined stack needs a backup; an AMP instance made since the last backup is skipped
+    missing = [('c', 'none', '0', 'failed', 'no backup found')] if family == 'per-stack' else []
+    assert result == [('a', files[0], '3', 'success', ''), ('b', files[1], '2', 'success', '')] + missing
     assert _json_msg(out, 'PATHS=') == files, 'the age check sees exactly the verified archives'
     assert sorted(os.listdir(tmp_path / 'tmp')) == [], 'staging dirs are removed'
 
@@ -688,15 +720,26 @@ def test_verify_family_newest_archive_per_name(env, tmp_path, family, include):
 def test_verify_family_zero_file_archive_fails(env, tmp_path, family, include):
     """An archive that extracts no files fails (both copies used to set status to a literal '{{ ... }}' string)."""
     play_vars = _verify_family_layout(tmp_path, family)
-    empty = (tmp_path / 'b' / 'backup_b_2026-12-05.tar.gz' if family == 'per-stack'
-             else tmp_path / 'localhost' / 'backup_amp_b_2026-12-05.tar.gz')
-    make_tar(empty, [])
+    make_tar(_family_archive(tmp_path, family, 'b'), [])
     rc, out = env.run([_verify_family_include(include), debug('RESULT={{ combined_results | to_json }}')],
                       play_vars=dict(play_vars, backup_base_dir=str(tmp_path), combined_results=[]),
                       env={'TAR_PASSTHROUGH': '1'})
     assert rc == 0, out
-    assert {r['db_name']: (r['status'], r['table_count']) for r in _json_msg(out, 'RESULT=')} == {
-        'a': ('success', '3'), 'b': ('failed', '0')}
+    result = {r['db_name']: (r['status'], r['table_count'], r['problem']) for r in _json_msg(out, 'RESULT=')}
+    assert result['a'] == ('success', '3', '') and result['b'] == ('failed', '0', 'the archive is empty'), result
+
+
+def test_verify_stack_archive_without_its_compose_file_fails(env, tmp_path):
+    """Every stack archive missed its compose dir until 2026-12-27, and every verify passed them."""
+    play_vars = _verify_family_layout(tmp_path, 'per-stack')
+    make_tar(_family_archive(tmp_path, 'per-stack', 'b'), ['opt/b/data', 'opt/stacks/a/docker-compose.yaml'])
+    rc, out = env.run([_verify_family_include('Verify per-stack config archives'),
+                       debug('RESULT={{ combined_results | to_json }}')],
+                      play_vars=dict(play_vars, backup_base_dir=str(tmp_path), combined_results=[]),
+                      env={'TAR_PASSTHROUGH': '1'})
+    assert rc == 0, out
+    result = {r['db_name']: (r['status'], r['problem']) for r in _json_msg(out, 'RESULT=')}
+    assert result['a'] == ('success', '') and result['b'] == ('failed', 'no compose file in the archive'), result
 
 
 @pytest.mark.parametrize('family,include,msg', [
@@ -711,8 +754,8 @@ def test_verify_family_without_archives_fails(env, tmp_path, family, include, ms
 
 def test_verify_marks_stale_archives(env, tmp_path):
     now = time.time()
-    fresh = tmp_path / 'backup_auth_appdata_2026-12-08.tar.gz'
-    old = tmp_path / 'backup_apps_appdata_2026-11-20.tar.gz'
+    fresh = tmp_path / 'core_appdata_auth_2026-12-08_030000.tar.gz'
+    old = tmp_path / 'apps_appdata_apps_2026-11-20_030000.tar.gz'
     for p, age in ((fresh, 1), (old, 19)):
         p.write_text('x')
         os.utime(p, (now - age * 86400, now - age * 86400))
@@ -736,12 +779,12 @@ def test_verify_marks_stale_archives(env, tmp_path):
     ('verify_backups.yaml', 'Find latest config backup on controller'),
 ])
 def test_monolithic_selection_globs_by_subtype(playbook, task):
-    cmd = playbook_task(playbook, task)['ansible.builtin.shell']
-    assert '_{{ backup_subtype | lower }}_*' in cmd, cmd
+    fact = str(playbook_task(playbook, task)['ansible.builtin.set_fact'])
+    assert 'backup_latest(backup_subtype, config_file, host=inventory_hostname' in fact, fact
 
 
 @pytest.mark.parametrize('path', ['tasks/restore/restore_monolithic.yaml', 'tasks/restore/restore_selective_app.yaml'])
 def test_monolithic_restore_globs_by_subtype(path):
     text = (ROOT / path).read_text()
-    assert '_{{ backup_subtype | lower }}_*{{ restore_date' in text
+    assert 'backup_latest(backup_subtype, config_file, host=inventory_hostname' in text and 'date=restore_date' in text
     assert '_restore_extract_root: "/"' in text
