@@ -1,0 +1,75 @@
+#!/bin/bash
+# Keep `cswap auto` (claude-swap, the Claude Code account switcher) running in code-server, and control it.
+#
+# One script, two roles, told apart by the name it is run under:
+#   run         LSIO custom service: LSIO copies this file to an s6 service's ./run. s6 starts it with the container
+#               and restarts it if it exits.
+#   cswap-auto  the control command, a link in /usr/local/bin that the service makes at start. Needs no root:
+#               cswap-auto status|on|off|restart|log
+#
+# cswap itself is not installed here. It is installed once by hand, as abc, into /config (persistent), with uv's own
+# Python so an image update that changes the system Python cannot break it. Its own uv directories, because
+# custom-cont-init.d/03-install-kimi-cli runs uv as root and owns the default ones. Same command to change version:
+#   export UV_CACHE_DIR=/config/.cache/uv-abc UV_TOOL_DIR=/config/.local/share/uv-abc/tools \
+#     UV_PYTHON_INSTALL_DIR=/config/.local/share/uv-abc/python
+#   uv tool install --managed-python claude-swap==<version>
+# Until it is installed and has a saved account, the service only waits, so setting it up needs no container restart
+# (a restart ends every code-server session).
+
+export HOME=/config
+CSWAP=/config/.local/bin/cswap
+ACCOUNTS=/config/.local/share/claude-swap/sequence.json
+OFF=/config/.cswap-auto.off
+LOG=/config/.cswap-auto.log
+PROC="python[0-9.]* ${CSWAP} auto\$"
+
+ready() { [ -x "$CSWAP" ] && [ -f "$ACCOUNTS" ] && [ ! -e "$OFF" ]; }
+
+serve() {
+  ln -sfn /custom-services.d/cswap-auto /usr/local/bin/cswap-auto
+  cd /config || exit 1
+  # s6 services start without the container's environment: take its time zone, for the times in the log
+  if [ -f /run/s6/container_environment/TZ ]; then TZ=$(< /run/s6/container_environment/TZ); export TZ; fi
+  if ! ready; then
+    echo "[cswap-auto] waiting: cswap is not set up, or is turned off by $OFF"
+    until ready; do sleep 10; done
+  fi
+  sleep 5   # if cswap fails at once, do not let s6 restart it every second
+  echo "[cswap-auto] starting, log in $LOG"
+  # As abc, so the log is abc's too. Trimmed at each start: it grows by a few hundred kB a day.
+  # shellcheck disable=SC2016  # $1 and $2 are for the inner shell
+  exec s6-setuidgid abc bash -c '
+    if [ -f "$2" ]; then tail -n 5000 "$2" > "$2.tmp" && mv -f "$2.tmp" "$2"; fi
+    exec "$1" auto >> "$2" 2>&1' cswap-auto "$CSWAP" "$LOG"
+}
+
+status() {
+  local pids
+  pids=$(pgrep -f "$PROC" | paste -sd' ')
+  if [ -n "$pids" ]; then
+    echo "Auto-switching: running (process $pids)"
+  elif [ -e "$OFF" ]; then
+    echo "Auto-switching: off (turn it on with: cswap-auto on)"
+  else
+    echo "Auto-switching: not running (after on or restart, allow 20 seconds)"
+  fi
+  if [ -x "$CSWAP" ]; then "$CSWAP" status; else echo "cswap is not installed"; fi
+  if [ -f "$LOG" ]; then echo "Last log lines:"; tail -n 4 "$LOG"; fi
+}
+
+control() {
+  case "${1:-status}" in
+    status) status ;;
+    on) rm -f "$OFF" && echo "On: starts within 20 seconds, and with the container" ;;
+    off) touch "$OFF" && { pkill -f "$PROC"; echo "Off: stays off until: cswap-auto on"; } ;;
+    restart)
+      if [ -e "$OFF" ]; then echo "It is off. Turn it on with: cswap-auto on" >&2; exit 1; fi
+      pkill -f "$PROC"
+      echo "Restarting: back within 20 seconds" ;;
+    log) exec tail -n 20 -F "$LOG" ;;
+    *) echo "Usage: cswap-auto status|on|off|restart|log" >&2; exit 2 ;;
+  esac
+}
+
+# By name, not by arguments: s6 may pass ./run an argument of its own.
+if [ "$(basename "$0")" = run ]; then serve; else control "$@"; fi
