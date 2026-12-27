@@ -6,7 +6,7 @@ through include_tasks (most of tasks/) is not read until run time, so a broken t
 writes a throwaway playbook into the repo root with one static `import_tasks` per task file (generated each run, so a
 new file can never be missed), syntax-checks it, and removes it again.
 
-Needs ansible-playbook on PATH and an inventory.yaml (CI copies inventory.example.yaml over it first).
+Needs ansible-playbook on PATH and a readable vars/secrets.yaml, for the inventory (CI copies the example over it first).
 """
 import shutil
 import subprocess
