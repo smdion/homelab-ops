@@ -119,6 +119,18 @@ def test_db_container_deps_db_on_for_an_undefined_db_container():
     assert _deps(apps, container='pg-immich') == {'immich': [], 'sonarr-main': []}, 'unknown host: never stop'
 
 
+def test_stack_db_dependents():
+    apps = {'web': {'stack': 'auth', 'db_config': 'pg', 'db_names': ['web', 'web2']},
+            'mealie': {'stack': 'apps', 'db_config': 'pg', 'db_names': ['mealie']},                     # other VM
+            'admin': {'stack': 'databases', 'db_config': 'pg', 'db_names': ['a'], 'containers': ['postgres']}}
+
+    def dependents(stack, servers):
+        return backup.stack_db_dependents(stack, servers, apps, _CONTAINERS, _ROLES, _HOSTS)
+    assert dependents('databases', {'pg': 'postgres', 'immich': 'pg-immich'}) == ['web']
+    assert dependents('auth', {'pg': 'postgres'}) == []          # no database server in this stack
+    assert dependents('databases', {}) == []
+
+
 def _repo_config_deps(cfg):
     """The repo's own db_container_deps expression, rendered with Ansible's templar over the real definitions."""
     import definitions_views as dv

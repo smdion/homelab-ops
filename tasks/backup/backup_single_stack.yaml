@@ -6,6 +6,8 @@
 # then fetches the archive to the controller (stack is back online during transfer).
 # On failure the stack is restarted and the failure is recorded
 # (not re-raised — caller checks _stack_backup_results).
+# When the stack holds a database server, the running apps on this host that use it (stack_db_dependents, from
+# app_definitions) are stopped first and started once the databases are healthy again.
 #
 # Required (from caller scope):
 #   _backup_stack         — stack name (e.g. 'auth', 'vpn')
@@ -13,13 +15,48 @@
 #   ansible_date_time     — gathered fact
 #   _stack_backup_results — list to append results to (caller initializes to [])
 #   backup_base_dir       — controller-side backup root (for fetch dest)
+#   combined_db_configs   — the database servers (vars/configs/docker_stacks.yaml; unset = none)
+#   app_definitions, container_definitions, stack_roles, host_definitions (group_vars)
 # Notification: caller (caller's always: block sends notification based on results list)
 
 - name: Set archive filename for {{ _backup_stack }}
   ansible.builtin.set_fact:
     _stack_archive_name: "backup_{{ _backup_stack }}_{{ backup_subtype | lower }}_{{ ansible_facts.date_time.date }}.{{ backup_ext | default('tar.gz') }}"
+    _backup_db_dependents: []
 
 - block:
+    # Only the ones running now: a container someone stopped on purpose stays stopped.
+    - name: List the running containers before stopping {{ _backup_stack }}
+      become: true
+      ansible.builtin.command:
+        argv: [docker, ps, --format, "{% raw %}{{.Names}}{% endraw %}"]
+      register: _backup_running
+      changed_when: false
+      check_mode: false
+
+    - name: Find the apps whose database server is in {{ _backup_stack }}
+      ansible.builtin.set_fact:
+        _backup_db_dependents: >-
+          {{ _backup_stack | stack_db_dependents(_backup_db_servers, app_definitions, container_definitions,
+                                                 stack_roles, host_definitions)
+             | intersect(_backup_running.stdout_lines) | sort }}
+      vars:
+        _backup_db_servers: >-
+          {%- set out = {} -%}
+          {%- for c in combined_db_configs | default([]) -%}
+            {%- set cfg = lookup('ansible.builtin.file', playbook_dir ~ '/vars/configs/' ~ c ~ '.yaml') | from_yaml -%}
+            {%- set _ = out.update({c: cfg.db_container_name}) -%}
+          {%- endfor -%}
+          {{ out }}
+
+    # Stopped cleanly here, or they crash when their database goes away: three false crash alerts on every backup of
+    # core (2026-12-26: authentik, authentik_worker, crowdsec).
+    - name: Stop the apps that use the databases of {{ _backup_stack }}
+      ansible.builtin.include_tasks: tasks/docker/docker_stop.yaml
+      vars:
+        _docker_selective_containers: "{{ _backup_db_dependents }}"
+      when: _backup_db_dependents | length > 0
+
     - name: Stop stack — {{ _backup_stack }}
       ansible.builtin.include_tasks: tasks/docker/docker_stop.yaml
       vars:
@@ -104,6 +141,9 @@
         _docker_selective_stacks: ["{{ _backup_stack }}"]
         _docker_ignore_errors: true
 
+    - name: Start the apps stopped with {{ _backup_stack }}
+      ansible.builtin.include_tasks: tasks/backup/start_db_dependents.yaml
+
     - name: Ensure stack backup directory on controller for {{ _backup_stack }}
       ansible.builtin.file:  # noqa: risky-file-permissions existing backup share dir on the controller; its permissions are owned by the share
         path: "{{ backup_base_dir }}/{{ _backup_stack }}"
@@ -148,6 +188,9 @@
       vars:
         _docker_selective_stacks: ["{{ _backup_stack }}"]
         _docker_ignore_errors: true
+
+    - name: Make sure these run again, the apps stopped with {{ _backup_stack }}
+      ansible.builtin.include_tasks: tasks/backup/start_db_dependents.yaml
 
     - name: Delete temp archive for {{ _backup_stack }}
       become: true
