@@ -29,7 +29,8 @@ DESIRED = {
     'metric_servers': [], 'ha_rules': [], 'replication': [],
     'firewall': {'enable': 0, 'rules': [], 'groups': [], 'ipsets': [], 'aliases': []},
     'sdn': {'zones': [], 'vnets': []},
-    'ceph': {'pools': {'replicated': {'size': 3, 'min_size': 2}}},
+    'ceph': {'pools': {'replicated': {'size': 3, 'min_size': 2}},
+             'networks': {'public_network': '10.0.2.0/24', 'cluster_network': '10.0.2.0/24'}},
     'access': {
         'realms': {'pam': 'pam', 'authentik': 'openid'},
         'users': ['root@pam', 'api@pam'],
@@ -49,6 +50,9 @@ NODES = {
                                                                          'monitor': 'ups@redemption'}},
     's1': {'node_ip': '10.0.0.13', 'standalone': True, 'ups': {'mode': 'none'}},
 }
+
+
+CEPH_CFG = '/nodes/n1/ceph/cfg/value?config-keys=global:public_network%3Bglobal:cluster_network'
 
 
 def live_cluster():
@@ -89,6 +93,7 @@ def live_cluster():
         '/nodes/n1/config': {'wakeonlan': 'aa:bb:cc:dd:ee:01'},
         '/nodes/n1/ceph/pool': [{'pool_name': '.mgr', 'size': 3, 'min_size': 2},
                                 {'pool_name': 'replicated', 'size': 3, 'min_size': 2}],
+        CEPH_CFG: {'global': {'public-network': '10.0.2.0/24', 'cluster-network': '10.0.2.0/24'}},
     }
 
 
@@ -205,6 +210,15 @@ def test_ceph_pool_size_and_dot_pools_ignored():
     live = live_cluster()
     live['/nodes/n1/ceph/pool'][1]['min_size'] = 1
     assert report(cluster=live)['sections']['ceph'] == ['ceph pool replicated min_size: 1 (want 2)']
+
+
+def test_ceph_networks():
+    live = live_cluster()
+    live[CEPH_CFG] = {'global': {'public-network': '10.0.0.0/24'}}
+    assert report(cluster=live)['sections']['ceph'] == [
+        'ceph public_network: 10.0.0.0/24 (want 10.0.2.0/24)', 'ceph cluster_network: absent (want 10.0.2.0/24)']
+    live[CEPH_CFG] = None
+    assert any('could not read the Ceph networks' in f for f in report(cluster=live)['findings'])
 
 
 def test_wol_mac():

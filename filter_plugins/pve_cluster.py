@@ -399,6 +399,14 @@ def pve_cluster_report(desired, pve_definitions, cluster, standalone, nodes, hos
                     ceph_items += _diff_fields(spec, live[name], 'ceph pool %s' % name)
             ceph_items += ['ceph pool %s: not in pve_cluster.yaml' % n for n in sorted(live)
                            if n not in desired['ceph']['pools'] and not str(n).startswith('.')]
+    networks = (desired.get('ceph') or {}).get('networks')
+    if networks:
+        value = next((v for k, v in cluster.items() if '/ceph/cfg/value?' in k), None)
+        if value is None:
+            reads.append('ceph: could not read the Ceph networks')
+        else:                                   # ceph.conf [global]; the API answers with public-network
+            live = {str(k).replace('-', '_'): v for k, v in (value.get('global') or {}).items()}
+            ceph_items += _diff_fields(networks, live, 'ceph')
     section('ceph', ceph_items)
     notes = []
     section('access', _access(desired.get('access'), cluster, notes))
