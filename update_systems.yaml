@@ -508,6 +508,18 @@
             - inventory_hostname in groups["docker_stacks"] | default([])
             - inventory_hostname in (stack_assignments | default({}))
 
+        # Recreated containers are down for a moment: pause the Beszel probes other systems run against this host
+        # (resumed in always).
+        - name: Pause the Beszel probes of this host (stack mode)
+          ansible.builtin.include_tasks: tasks/monitoring/beszel_quiet.yaml
+          vars:
+            beszel_quiet_action: open
+            beszel_quiet_window: false
+          when:
+            - _version_scope == 'docker'
+            - inventory_hostname in groups["docker_stacks"] | default([])
+            - inventory_hostname in (stack_assignments | default({}))
+
         # Stack mode: per-stack pull/recreate
         # files/update_stack.sh (plan B5): pull, hold the services update_delay_days keeps back (their tag is put back on
         # the running image, LR-S13), recreate the approved ones with --no-deps, print the JSON results.
@@ -767,6 +779,14 @@
             - not (_pve_maint_enabled is skipped)
 
       always:
+        # After a Docker update, or a reboot that failed before tasks/update/reboot.yaml closed its own window.
+        - name: Resume the Beszel probes of this host
+          ansible.builtin.include_tasks: tasks/monitoring/beszel_quiet.yaml
+          vars:
+            beszel_quiet_action: close
+            beszel_quiet_window: false
+          when: _beszel_probes_paused | default(false) | bool
+
         # A reboot already ended the hold; the pid is checked against the holder chain first, so a pid reused after
         # the reboot is never signalled.
         - name: Release the test-slot hold (idle-gated runners)

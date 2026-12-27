@@ -148,6 +148,14 @@
 
     - block:
         # ===== PER-STACK BACKUP (docker_stacks hosts) =====
+        # The stacks stop one by one: pause the Beszel probes other systems run against this host (resumed in always).
+        - name: Pause the Beszel probes of this host
+          ansible.builtin.include_tasks: tasks/monitoring/beszel_quiet.yaml
+          vars:
+            beszel_quiet_action: open
+            beszel_quiet_window: false
+          when: inventory_hostname in groups["docker_stacks"] | default([])
+
         - name: Back up per-stack archives
           ansible.builtin.include_tasks: tasks/backup/backup_single_stack.yaml
           loop: "{{ _target_stacks }}"
@@ -711,6 +719,13 @@
           when:
             - inventory_hostname in groups["docker_run"] | default([])
             - config_file == 'docker_run'
+
+        - name: Resume the Beszel probes of this host
+          ansible.builtin.include_tasks: tasks/monitoring/beszel_quiet.yaml
+          vars:
+            beszel_quiet_action: close
+            beszel_quiet_window: false
+          when: _beszel_probes_paused | default(false) | bool
 
         # ===== WAIT FOR MARIADB AFTER DOCKER RESTART =====
         - name: Wait for MariaDB logging database after Docker restart

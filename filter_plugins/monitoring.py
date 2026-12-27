@@ -11,6 +11,7 @@ the programs relied on (``bool`` / ``int`` coercion, Jinja's case-insensitive
 Usage (Ansible):
     {{ vm_definitions | inventory_coverage(host_definitions, groups, _ic_names, _ic_reverse_groups) }}
     {{ vm_definitions | beszel_desired(host_definitions, groups['on_demand'] | default([]), ...) | to_json }}
+    {{ beszel_network_monitors | beszel_host_probes(_beszel_desired | from_json, 'core') }}
 """
 
 import re
@@ -212,9 +213,23 @@ def beszel_desired(vm_definitions, host_definitions, on_demand_hosts, alert_defa
     return out
 
 
+def beszel_host_probes(network_monitors, desired, host_key):
+    """The network monitors a planned outage of one host breaks: [{address, protocol, target, port}].
+
+    network_monitors -- beszel_network_monitors; ``hosts`` of a monitor lists the definition keys it depends on
+    desired          -- the beszel_desired list; gives the address of the system that runs each probe
+    """
+    address = {s['key']: s['address'] for s in desired}
+    return [{'address': address[prober], 'protocol': m['protocol'], 'target': m['target'],
+             'port': _to_int(m.get('port', 0))}
+            for prober, monitors in (network_monitors or {}).items() if prober in address
+            for m in monitors if host_key in m.get('hosts', [])]
+
+
 class FilterModule(object):
     def filters(self):
         return {
+            'beszel_host_probes': beszel_host_probes,
             'inventory_coverage': inventory_coverage,
             'beszel_desired': beszel_desired,
         }

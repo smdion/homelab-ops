@@ -11,7 +11,8 @@ import copy
 import monitoring
 import original_jinja as orig
 import pytest
-from conftest import as_data, call_site, inventory_from_definitions, render
+import yaml
+from conftest import ROOT, as_data, call_site, inventory_from_definitions, render
 
 # ── inventory_coverage ──────────────────────────────────────────────────────────
 
@@ -221,6 +222,27 @@ def test_beszel_desired_unit():
         {'protocol': 'tcp', 'target': '10.0.0.41', 'port': 5432, 'interval': 30},
         {'protocol': 'http', 'target': 'https://www.internal/', 'port': 0, 'interval': 60}]
     assert got['bgw_syslog']['parked'] and got['bgw_syslog']['address'] == '10'
+
+
+def test_beszel_host_probes():
+    monitors = {'vps': [{'protocol': 'http', 'target': 'https://auth/', 'hosts': ['apps', 'core']}],
+                'core': [{'protocol': 'tcp', 'target': '10.0.0.41', 'port': '2525', 'hosts': ['apps']},
+                         {'protocol': 'icmp', 'target': '1.1.1.1'}],
+                'gone': [{'protocol': 'icmp', 'target': '10.0.0.41', 'hosts': ['apps']}]}      # not a Beszel system
+    desired = [{'key': 'vps', 'address': '10.8.0.1'}, {'key': 'core', 'address': '10.0.0.40'}]
+    auth = {'address': '10.8.0.1', 'protocol': 'http', 'target': 'https://auth/', 'port': 0}
+    assert monitoring.beszel_host_probes(monitors, desired, 'core') == [auth]
+    assert monitoring.beszel_host_probes(monitors, desired, 'apps') == [
+        auth, {'address': '10.0.0.40', 'protocol': 'tcp', 'target': '10.0.0.41', 'port': 2525}]
+    assert monitoring.beszel_host_probes(monitors, desired, '') == []
+    assert monitoring.beszel_host_probes(None, desired, 'core') == []
+
+
+def test_beszel_probe_hosts_are_definitions():
+    """A typo in `hosts` would silently leave the probe running during that host's planned work."""
+    monitors = yaml.safe_load((ROOT / 'vars/configs/beszel.yaml').read_text())['beszel_network_monitors']
+    named = {h for probes in monitors.values() for m in probes for h in m.get('hosts', [])}
+    assert named and named <= set(monitors)
 
 
 def test_beszel_desired_does_not_mutate_inputs():
