@@ -7,7 +7,7 @@
     kind   one of KINDS below; it fixes the extension
     name   what is in the file: the stack, the config file (docker_run, unraid_os, proxmox...), the AMP instance, the
            database server, or <database server>.<database>
-    stamp  start of the backup run in the controller's local time, so two runs on one day never overwrite each other
+    stamp  start of the backup run in local time (TIMEZONE below), so two runs on one day never overwrite each other
 
 Every job goes through these filters. scripts/check_backup_names.py fails on a backup name or glob written by hand.
 
@@ -24,6 +24,12 @@ backup_files lists directories, on the controller (filters run there). Python st
 import os
 import re
 import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+# Named here, not taken from the environment: Semaphore does not pass its TZ on to the playbooks (they run in UTC), a
+# run from a shell would then give the same backup another time.
+TIMEZONE = ZoneInfo('America/Chicago')
 
 # kind -> the extensions it may have; the first is the default
 KINDS = {
@@ -68,7 +74,7 @@ def backup_name(host, kind, name, epoch, ext=''):
         raise ValueError('backup_name: %r cannot be part of a file name' % name)
     if int(epoch) <= 0:
         raise ValueError('backup_name: no start time')
-    stamp = time.strftime('%Y-%m-%d_%H%M%S', time.localtime(int(epoch)))
+    stamp = datetime.fromtimestamp(int(epoch), TIMEZONE).strftime('%Y-%m-%d_%H%M%S')
     return '%s_%s_%s_%s.%s' % (backup_host(host), kind, name, stamp, ext)
 
 
