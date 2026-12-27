@@ -57,6 +57,27 @@ def test_ansible_host_needs_ip():
         im.build_inventory(bad, 'lan', 'example')
 
 
+def ordered(keys):
+    hosts = {k: {'hostname': k, 'groups': ['g']} for k in 'abc'}
+    model = {'inventory': {'group_order': {'g': keys, 'nogroup': ['a']}}, 'hosts': hosts}
+    inv = im.build_inventory(model, 'lan', 'example')
+    assert 'nogroup' not in inv['groups']
+    return [h[0] for h in inv['groups']['g']]
+
+
+def test_group_order():
+    assert ordered(['c', 'a', 'b']) == ['c', 'a', 'b']
+    assert ordered(['c']) == ['c', 'a', 'b']               # a host that isn't listed comes last, never lost
+    assert ordered(['gone', 'b', 'b']) == ['b', 'a', 'c']  # a stale or doubled name breaks nothing
+
+
+def test_the_real_group_order_names_every_host_of_its_group():
+    model = yaml.safe_load((ROOT / 'vars/definitions/hosts.yaml').read_text())['host_model']
+    for group, keys in model['inventory']['group_order'].items():
+        members = [k for k, e in model['hosts'].items() if group in (e.get('groups') or [])]
+        assert sorted(keys) == sorted(members), group
+
+
 def live_of(inv):
     """What Ansible shows for an inventory: `groups` with all/ungrouped, children expanded; `hostvars`."""
     groups = dict(im.flat_groups(inv))

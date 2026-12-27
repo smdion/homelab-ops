@@ -44,7 +44,7 @@ for role in "${ROLE_LIST[@]}"; do
   echo "════════════════════════════════════════════════════════════════"
   echo " DR Rebuild: role=$role"
   echo "════════════════════════════════════════════════════════════════"
-  ansible-playbook dr_rebuild.yaml -e "role=$role" "$@"
+  ansible-playbook dr_rebuild.yaml -i inventory.yaml -e "role=$role" "$@"
   echo ""
 done
 

@@ -136,6 +136,9 @@ All boolean extra vars use `=yes` (not `=true`). Destructive operations require 
 ### Common examples
 
 ```bash
+# Instead of -i on every command (a run without an inventory fails)
+export ANSIBLE_INVENTORY=inventory.yaml ANSIBLE_VAULT_PASSWORD_FILE=~/.vault_pass
+
 # Backup Docker hosts
 ansible-playbook backup_hosts.yaml -e hosts_variable=docker_stacks
 
