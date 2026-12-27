@@ -472,6 +472,18 @@
             - _cs_changed | bool
             - _cs_test is succeeded
 
+        # crowdsec -t passing does not prove the service starts: a failure here restores the previous config (rescue)
+        - name: Wait for CrowdSec to be back
+          ansible.builtin.include_tasks:
+            file: tasks/docker/wait_container.yaml
+            apply:
+              delegate_to: "{{ _cs_host }}"
+              become: true
+          vars:
+            ansible_user: "{{ vm_user }}"
+            _wait_container: crowdsec
+          when: _cs_restart is not skipped
+
         - name: Restart firewall-bouncer service (config changed)
           ansible.builtin.systemd:
             name: crowdsec-firewall-bouncer
@@ -501,6 +513,17 @@
             - not ansible_check_mode
             - _vps_agent_changed | bool
             - _vps_agent_test is succeeded
+
+        - name: Wait for the VPS agent to be back (vps)
+          ansible.builtin.include_tasks:
+            file: tasks/docker/wait_container.yaml
+            apply:
+              delegate_to: "{{ _vps_host }}"
+              become: true
+          vars:
+            ansible_user: "{{ vm_user }}"
+            _wait_container: "{{ crowdsec.vps_agent.container }}"
+          when: _vps_agent_restart is not skipped
 
         - name: Record deploy detail
           ansible.builtin.set_fact:
@@ -550,10 +573,10 @@
         - name: Re-validate and restart the VPS agent with the restored config (vps)
           ansible.builtin.shell: |
             set -o pipefail
+            {{ 'docker restart ' ~ crowdsec.vps_agent.container ~ ' >/dev/null && echo vps_agent_restarted'
+               if (_vps_agent_restart is defined and _vps_agent_restart is not skipped) else 'true' }}
             if docker exec {{ crowdsec.vps_agent.container }} crowdsec -t >/dev/null 2>&1; then
               echo "vps_agent_ok"
-              {{ 'docker restart ' ~ crowdsec.vps_agent.container ~ ' >/dev/null && echo vps_agent_restarted'
-                 if (_vps_agent_restart is defined and _vps_agent_restart is not skipped) else 'true' }}
             else
               echo "vps_agent_FAILS"
             fi
@@ -571,6 +594,21 @@
             - _vps_agent_on | bool
             - _vps_agent_changed | default(false) | bool
 
+        # A container already restarted on the new files is restarted again, before the re-validation: one that died on
+        # them cannot answer docker exec. The restored files are the ones it ran on before.
+        - name: Restart CrowdSec with the restored config
+          ansible.builtin.command:
+            cmd: docker restart crowdsec
+          changed_when: true
+          failed_when: false  # best effort; reported by the re-validation below
+          delegate_to: "{{ _cs_host }}"
+          become: true
+          vars:
+            ansible_user: "{{ vm_user }}"
+          when:
+            - _cs_backup_saved | default(false) | bool
+            - _cs_restart is defined and _cs_restart is not skipped
+
         - name: Re-validate the restored config (crowdsec -t, nginx -t)
           ansible.builtin.shell: |
             docker exec crowdsec crowdsec -t >/dev/null 2>&1 && echo "crowdsec_ok" || echo "crowdsec_FAILS"
@@ -584,8 +622,8 @@
             ansible_user: "{{ vm_user }}"
           when: _cs_backup_saved | default(false) | bool
 
-        # A reload or restart that already ran used the new files: run it again so the services match the restored
-        # files (only when those validate).
+        # A reload that already ran used the new files: run it again so nginx matches the restored ones (only when
+        # those validate).
         - name: Reload SWAG nginx with the restored config
           ansible.builtin.command:
             cmd: docker exec swag nginx -s reload
@@ -599,20 +637,6 @@
             - _cs_backup_saved | default(false) | bool
             - _cs_nginx_reload is defined and _cs_nginx_reload is not skipped
             - "'nginx_ok' in (_cs_retest.stdout | default(''))"
-
-        - name: Restart CrowdSec with the restored config
-          ansible.builtin.command:
-            cmd: docker restart crowdsec
-          changed_when: true
-          failed_when: false  # best effort; reported by the re-validation above
-          delegate_to: "{{ _cs_host }}"
-          become: true
-          vars:
-            ansible_user: "{{ vm_user }}"
-          when:
-            - _cs_backup_saved | default(false) | bool
-            - _cs_restart is defined and _cs_restart is not skipped
-            - "'crowdsec_ok' in (_cs_retest.stdout | default(''))"
 
         - name: Restart firewall-bouncer with the restored config (vps)
           ansible.builtin.systemd:
