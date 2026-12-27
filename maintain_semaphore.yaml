@@ -2,8 +2,10 @@
 # Category: Maintain
 # Schedule: none
 # Clean up Semaphore task history.
-# Deletes stopped/error tasks from Semaphore DB and prunes old successful download
-# tasks. ansible_logging retention is maintain_logging_db.yaml (retention=yes), not this playbook.
+# Deletes stopped/error tasks and old successful download tasks from Semaphore DB, but never a template's newest run.
+# Needs Attention reads that run: without it a failure nobody fixed disappears (failed_run), and a schedule that did
+# fire looks stuck (stale_schedule). ansible_logging retention is maintain_logging_db.yaml (retention=yes), not this
+# playbook.
 # NOT SCHEDULED — run manually only. Automatic cleanup would delete task output
 # needed for debugging before it can be reviewed.
 
@@ -16,7 +18,7 @@
     maintenance_type: "Local"
     maintenance_subtype: "Cleanup"
     maintenance_url: "{{ semaphore_ext_url }}"
-    maintenance_description: "Delete stopped/error tasks + old download tasks from Semaphore DB"
+    maintenance_description: "Delete superseded stopped/error tasks + old download tasks from Semaphore DB"
 
   pre_tasks:
     - name: Run standard pre-flight assertions
@@ -31,7 +33,7 @@
         maintenance_failed: false
 
     - block:
-        - name: Delete stopped/error tasks from Semaphore DB
+        - name: Delete stopped/error tasks that a newer run of their template supersedes
           vars:
             ansible_python_interpreter: "{{ ansible_playbook_python }}"
           become: false
@@ -43,7 +45,11 @@
             login_user: "{{ vault_logging_db_user }}"
             login_password: "{{ vault_logging_db_password }}"
             login_db: "{{ semaphore_db_name }}"
-            query: "DELETE FROM task WHERE status IN ('stopped', 'error')"
+            # The inner SELECT is wrapped once more because MariaDB can't read the table it deletes from (error 1093).
+            query: >-
+              DELETE FROM task
+              WHERE status IN ('stopped', 'error')
+              AND id NOT IN (SELECT id FROM (SELECT MAX(id) AS id FROM task GROUP BY template_id) AS newest)
           no_log: "{{ _no_log }}"
 
         - name: Delete old successful download and container-watch tasks from Semaphore DB
@@ -64,6 +70,7 @@
               WHERE pt.name LIKE 'Download %%'
               AND t.status = 'success'
               AND t.created < UTC_TIMESTAMP() - INTERVAL %s DAY
+              AND t.id NOT IN (SELECT id FROM (SELECT MAX(id) AS id FROM task GROUP BY template_id) AS newest)
             positional_args:
               - "{{ semaphore_project_id }}"
               - "{{ download_task_retention_days }}"
