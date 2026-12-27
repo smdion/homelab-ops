@@ -65,6 +65,7 @@ import urllib.request
 from datetime import datetime
 
 import discord_post  # files/discord_post.py, deployed next to this script
+from pia_port_forward import curl_config  # deployed first, next to this script
 
 CONFIG_PATH = "/mnt/user/appdata/transmission/pia_pf/config.json"
 STATE_PATH = "/mnt/user/appdata/transmission/pia_pf/wg_state.json"
@@ -260,13 +261,12 @@ def wg_keypair():
 
 def add_key(token, ip, cn, pubkey):
     out = subprocess.run([
-        "curl", "-s", "--max-time", "15", "-G",
+        "curl", "-s", "--max-time", "15", "--config", "-", "-G",
         "--connect-to", f"{cn}::{ip}:",
         "--cacert", HOST_CA_PATH,
-        "--data-urlencode", f"pt={token}",
         "--data-urlencode", f"pubkey={pubkey}",
         f"https://{cn}:1337/addKey",
-    ], capture_output=True, text=True, timeout=25)
+    ], input=curl_config([("data-urlencode", f"pt={token}")]), capture_output=True, text=True, timeout=25)
     if out.returncode != 0:
         raise RuntimeError(f"addKey curl rc={out.returncode}")
     data = json.loads(out.stdout)
