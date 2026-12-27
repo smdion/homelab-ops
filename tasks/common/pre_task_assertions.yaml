@@ -21,6 +21,8 @@
 - name: Assert MariaDB logging database is reachable
   ansible.builtin.include_tasks: tasks/common/assert_db_connectivity.yaml
 
+# By this run's own task id, never "the newest task": several schedules start in the same second, and the newest one is
+# then another job, whose arguments would be logged for this run. No id (a run outside Semaphore): nothing to look up.
 - name: Query Semaphore DB for current task arguments
   vars:
     ansible_python_interpreter: "{{ ansible_playbook_python }}"
@@ -32,11 +34,14 @@
     login_user: "{{ vault_logging_db_user }}"
     login_password: "{{ vault_logging_db_password }}"
     login_db: "{{ semaphore_db_name | default('semaphore') }}"
-    query: "SELECT arguments FROM task ORDER BY id DESC LIMIT 1"
+    query: "SELECT arguments FROM task WHERE id = %s"
+    positional_args:
+      - "{{ _semaphore_task_id }}"
   register: _semaphore_args_result
   failed_when: false  # pre-flight probe — optional state check; downstream handles missing case
   no_log: "{{ not (debug_no_log | default(false) | bool) and (ansible_verbosity | default(0) | int < 3) }}"
   when:
+    - (_semaphore_task_id | default('') | string) is match('^[0-9]+$')
     - not (skip_db | default(false) | bool)
     - not ansible_check_mode
     - vault_logging_db_host is defined

@@ -3,6 +3,10 @@
 # Uses direct SQL against the Semaphore DB for atomic, reliable cleanup.
 # Prevents task-ID inflation from frequently scheduled playbooks.
 #
+# The template is looked up by this run's own task id (_semaphore_task_id, group_vars/all/00_main.yaml), never as "the
+# newest task": schedules start several tasks in the same second, and the newest one is then another template, whose
+# history this would delete. A run outside Semaphore has no id and cleans nothing.
+#
 # Optional variables:
 #   clean_keep: number of recent successful runs to retain (default: 1)
 #
@@ -21,11 +25,14 @@
     login_user: "{{ vault_logging_db_user }}"
     login_password: "{{ vault_logging_db_password }}"
     login_db: "{{ semaphore_db_name | default('semaphore') }}"
-    query: "SELECT template_id FROM task ORDER BY id DESC LIMIT 1"
+    query: "SELECT template_id FROM task WHERE id = %s"
+    positional_args:
+      - "{{ _semaphore_task_id }}"
   register: _clean_tpl_result
   failed_when: false  # pre-flight probe — optional state check; downstream handles missing case
   no_log: "{{ _no_log }}"
   when:
+    - (_semaphore_task_id | default('') | string) is match('^[0-9]+$')
     - not ansible_check_mode
     - vault_logging_db_host is defined
     - vault_logging_db_password is defined
