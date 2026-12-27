@@ -1,0 +1,48 @@
+---
+# Report a backup made of several archives (the stacks of a host, the game servers of AMP): one alert with a line per
+# archive, one MariaDB row per archive. Called by backup_hosts.yaml.
+#
+# Expects:
+#   _report_items  — list of {<_report_key>: name, file, file_size, failed, missing (optional: declared paths not found)}
+#   _report_key    — the key that holds an item's name; also logged as backup_level (stack | instance)
+#   backup_failed, backup_name, backup_url
+# Optional:
+#   _report_prefix — put before the name in the log row
+
+- name: "Send the backup notification — one line per {{ _report_key }}"
+  ansible.builtin.include_tasks: tasks/common/notify.yaml
+  vars:
+    _report_good: "{{ _report_items | rejectattr('failed') | list | length }}"
+    discord_name: "{{ backup_name }}"
+    discord_operation: "Backup"
+    discord_status: >-
+      {{ 'successful' if not (backup_failed | bool) else ('failed' if _report_good | int == 0 else 'partial') }}
+    discord_color: >-
+      {{ discord_color_success if not (backup_failed | bool)
+         else (discord_color_failure if _report_good | int == 0 else discord_color_warning) }}
+    discord_url: "{{ backup_url }}"
+    discord_fields: >-
+      {%- set out = [] -%}
+      {%- for item in _report_items -%}
+        {%- set _ = out.append({
+              'name': ('❌ ' if item.failed else '✅ ') ~ item[_report_key],
+              'value': ('not in the backup: ' ~ item.missing | join(', ')) if item.missing | default([])
+                       else 'FAILED' if item.failed
+                       else 'empty' if item.file_size == 0
+                       else ((item.file_size / 1024 / 1024) | round(2) ~ ' MB'),
+              'inline': true}) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: "Log the backups to MariaDB — one row per {{ _report_key }}"
+  ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
+  loop: "{{ _report_items }}"
+  loop_control:
+    loop_var: _report_item
+  vars:
+    log_table: backups
+    log_application: "{{ _report_prefix | default('') }}{{ _report_item[_report_key] }}"
+    log_hostname: "{{ inventory_hostname }}"
+    log_file_name: "{{ ('FAILED_' if _report_item.failed else '') + _report_item.file }}"
+    log_file_size: "{{ (_report_item.file_size / 1024 / 1024) | round(2) }}"
+    log_backup_level: "{{ _report_key }}"

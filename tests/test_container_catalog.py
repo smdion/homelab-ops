@@ -78,7 +78,7 @@ def test_no_later_file_overrides_the_generated_excludes():
 
 
 def test_a_missing_backup_exclude_list_is_not_an_empty_one():
-    text = (ROOT / 'backup_hosts.yaml').read_text()
+    text = (ROOT / 'tasks/backup/host_paths.yaml').read_text()
     assert '_docker_exclude_containers: "{{ backup_exclude_containers }}"' in text
 
 

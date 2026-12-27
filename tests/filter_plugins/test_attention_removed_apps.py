@@ -96,10 +96,12 @@ def test_lists_use_the_names_the_backup_logs():
     assert _lists(AMP, **amp) == {'stack': [], 'db': [], 'instance': ['AMP — ADS01']}
     # AMP skipped (a skipped task registers a result without files) and no config loaded: nothing is written
     assert not any(_lists('new.lan', _amp_dirs={'skipped': True}).values())
-    logged = (ROOT / 'backup_hosts.yaml').read_text()
-    for name in ('"{{ _stack_result.stack }}"', '"{{ _db_result.db_name }}-db"',
-                 '"{{ backup_name }} — {{ _amp_result.instance }}"'):
-        assert 'log_application: ' + name in logged
+    for path, line in (
+            ('tasks/backup/report_items.yaml',
+             '''log_application: "{{ _report_prefix | default('') }}{{ _report_item[_report_key] }}"'''),
+            ('backup_hosts.yaml', '_report_prefix: "{{ backup_name }} — "'),
+            ('tasks/backup/report_combined_db.yaml', 'log_application: "{{ _db_result.db_name }}-db"')):
+        assert line in (ROOT / path).read_text(), path
 
 
 def test_write_replaces_only_the_levels_that_have_a_list():

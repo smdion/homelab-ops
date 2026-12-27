@@ -1,0 +1,54 @@
+---
+# UniFi gateway, before its archive is made: delete old automatic backups, put the WireGuard VPS settings beside them,
+# and save the device list on the controller. Called by backup_hosts.yaml; the archive itself is host_paths.yaml.
+#
+# Expects (vars/configs/unifi_network.yaml): src_raw_files, unifi_backup_retention, vps_address, unifi_state_file,
+#   wg_config_file
+
+- name: Find old Unifi backup files exceeding retention
+  become: true
+  ansible.builtin.find:
+    paths: "{{ item }}"
+    age: "{{ unifi_backup_retention }}"
+    age_stamp: mtime
+    recurse: false
+  register: _old_backups
+  loop: "{{ src_raw_files }}"
+
+- name: Delete old Unifi backup files exceeding retention
+  become: true
+  ansible.builtin.file:
+    path: "{{ _found_file.path }}"
+    state: absent
+  loop: "{{ _old_backups.results | default([]) | map(attribute='files') | flatten }}"
+  loop_control:
+    loop_var: _found_file
+
+- name: Extract WireGuard VPS config
+  become: true
+  ansible.builtin.shell: >
+    awk -v addr="{{ vps_address }}" '$0 ~ "\"address\": \"" addr "\"," {found=1; count=0} found && count<8 {gsub(/^[ \t]+/, "", $0); print; count++}'
+    {{ unifi_state_file }} > {{ src_raw_files | first }}/{{ wg_config_file }}
+
+- name: Export Unifi Network device inventory
+  ansible.builtin.uri:
+    url: "https://{{ inventory_hostname }}/proxy/network/api/s/default/stat/device"
+    method: GET
+    validate_certs: false  # UDM uses a self-signed cert
+    headers:
+      x-api-key: "{{ vault_unifi_network_api_key }}"
+    status_code: 200
+  register: _unifi_devices
+  no_log: "{{ _no_log }}"  # the API key is in the request headers
+  delegate_to: localhost
+  ignore_errors: true  # best-effort — device inventory export is supplementary to backup
+  when: not ansible_check_mode
+
+- name: Save Unifi Network device inventory to controller
+  ansible.builtin.include_tasks: tasks/backup/store_text.yaml
+  vars:
+    _store_text: "{{ _unifi_devices.json | to_nice_json }}"
+    _store_file: "{{ inventory_hostname | backup_name('inventory', 'unifi_devices', ansible_facts.date_time.epoch) }}"
+  when:
+    - not ansible_check_mode
+    - _unifi_devices is succeeded

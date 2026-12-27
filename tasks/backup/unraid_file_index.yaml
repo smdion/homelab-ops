@@ -1,0 +1,24 @@
+---
+# unRAID: a list of every file on the array shares, kept on the array of the host itself (one file for all shares), named
+# like every other backup. Called by backup_hosts.yaml once a month (run_tree_index=yes).
+
+- name: Assert find command is available (tree index)
+  ansible.builtin.shell: command -v find
+  changed_when: false
+  check_mode: false
+
+- name: Generate unRAID file inventory of all array shares
+  ansible.builtin.shell: |
+    set -eo pipefail
+    umask 077
+    mkdir -p "$(dirname "$INDEX")"
+    for f in /mnt/user/*/; do find "$f"; done | sort > "$INDEX.partial"
+    mv -f "$INDEX.partial" "$INDEX"
+  args:
+    executable: /bin/bash
+  environment:
+    INDEX: >-
+      {{ '/mnt/user/Backup' | backup_path(inventory_hostname | backup_name('inventory', 'file_index',
+                                                                           ansible_facts.date_time.epoch, 'txt')) }}
+  changed_when: true
+  when: not ansible_check_mode

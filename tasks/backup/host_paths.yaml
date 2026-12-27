@@ -1,0 +1,107 @@
+---
+# One archive of a host's own folders (src_raw_files), at backup_tmp_file on that host. Called by backup_hosts.yaml for
+# every host that is not backed up per stack, per game server or over an API.
+#
+# Expects: src_raw_files, backup_tmp_file, config_file; backup_exclude_dirs (optional)
+#   _backup_stops_docker — stop the host's containers while the archive is made (docker_run appdata)
+#   _unraid_sys_dir, _unraid_sys_files (optional, from collect_unraid_system.yaml) — a folder to add as unraid-system/
+
+- name: Check that the backup paths exist
+  become: true
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: "{{ src_raw_files }}"
+  register: _backup_paths_stat
+
+- name: Set validated backup paths
+  ansible.builtin.set_fact:
+    _validated_backup_paths: >-
+      {{ _backup_paths_stat.results | selectattr('stat', 'defined') | selectattr('stat.exists')
+         | map(attribute='item') | list }}
+
+- name: Assert backup paths exist
+  ansible.builtin.assert:
+    that: _validated_backup_paths | length > 0
+    fail_msg: >-
+      No valid backup paths found on {{ inventory_hostname }}.
+      Expected: {{ src_raw_files | join(', ') }}.
+      Check that the filesystem is mounted and paths exist.
+
+- name: Check backup source directories have content
+  become: true
+  ansible.builtin.shell: |
+    for dir in {{ _validated_backup_paths | join(' ') }}; do
+      count=$(find -L "$dir" -maxdepth 1 -mindepth 1 2>/dev/null | wc -l)
+      echo "$dir: $count top-level entries"
+    done
+  register: _src_dir_content
+  changed_when: false
+  check_mode: false
+
+- name: Assert backup source directories are not empty
+  ansible.builtin.assert:
+    that: "_src_dir_content.stdout_lines | select('search', ': 0 top-level') | list | length == 0"
+    fail_msg: >-
+      Backup source directories are empty: {{ _src_dir_content.stdout }}.
+      Docker data may not be accessible. Check FUSE mounts and share settings.
+
+# Before the stop: the containers must exist
+- name: Capture image versions for monolithic Docker backup
+  ansible.builtin.include_tasks: tasks/docker/capture_image_versions.yaml
+  vars:
+    _versions_filter: ""
+    _versions_label: "{{ config_file }}"
+  when: _backup_stops_docker | bool
+
+- name: Stop the containers
+  ansible.builtin.include_tasks: tasks/docker/docker_stop.yaml
+  vars:
+    # No default: a missing list must fail here, not stop the Semaphore container running this play.
+    _docker_exclude_containers: "{{ backup_exclude_containers }}"
+  when: _backup_stops_docker | bool
+
+- name: Create compressed backup archive
+  become: true
+  ansible.builtin.shell: |
+    {{ _gz_detect }}
+    tar -I "$_gz -1" -h -cf "{{ backup_tmp_file }}" \
+      {% for excl in (backup_exclude_dirs | default([])) %}
+      --exclude='{{ excl }}' \
+      {% endfor %}
+      -C / \
+      {{ _validated_backup_paths | map('regex_replace', '^/', '') | join(' ') }}
+      {%- if _unraid_sys_dir | default('') | length > 0 %} \
+      -C {{ _unraid_sys_dir | dirname }} {{ _unraid_sys_dir | basename }}
+      {%- endif %}
+  register: _tar_result
+  failed_when: _tar_result.rc > 1
+  timeout: 3600
+
+- name: Start the containers
+  ansible.builtin.include_tasks: tasks/docker/docker_start.yaml
+  vars:
+    _docker_wait_ssh: true
+  when: _backup_stops_docker | bool
+
+- name: Check the unRAID system snapshot in the archive
+  when:
+    - _unraid_sys_dir | default('') | length > 0
+    - not ansible_check_mode
+  block:
+    - name: Count unRAID system snapshot files in the archive
+      become: true
+      ansible.builtin.shell: |
+        set -o pipefail
+        {{ _gz_detect }}
+        tar -I "$_gz" -tvf "{{ backup_tmp_file }}" | awk '$1 ~ /^-/ && $NF ~ /^unraid-system\// {n++} END {print n+0}'
+      args:
+        executable: /bin/bash
+      register: _unraid_sys_archived
+      changed_when: false
+
+    - name: Assert unRAID system snapshot is complete in the archive
+      ansible.builtin.assert:
+        that: _unraid_sys_archived.stdout | trim | int == _unraid_sys_files | int
+        fail_msg: >-
+          Archive holds {{ _unraid_sys_archived.stdout | trim }} unraid-system/ files,
+          staging had {{ _unraid_sys_files }}.
