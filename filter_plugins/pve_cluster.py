@@ -142,6 +142,15 @@ def _guest_backups(node, host_definitions, vm_definitions):
     return out
 
 
+def _uncovered_guests(vm_definitions, uncovered):
+    """Guests that say `backup: {pbs: pool}` but that Proxmox lists as part of no backup job, for example because they
+    are in no pool, or in the test pool. A defined guest that does not exist is not in that list."""
+    live = {str(g.get('vmid')) for g in uncovered or []}
+    return ['backup of %s (vmid %s): in no backup job, hosts.yaml says pbs: pool' % (name, d.get('vm_id'))
+            for name, d in sorted((vm_definitions or {}).items())
+            if isinstance(d, Mapping) and (d.get('backup') or {}).get('pbs') == 'pool' and str(d.get('vm_id')) in live]
+
+
 def _standalone_jobs(declared, live, label):
     """Each guest-declared backup has an enabled job at its schedule and storage, and no job is undeclared. Which
     VMIDs a job covers is maintain_vm_hardware's LXC play (template 148)."""
@@ -362,8 +371,10 @@ def pve_cluster_report(desired, pve_definitions, cluster, standalone, nodes, hos
     st = _read(cluster, '/storage', 'storage', reads)
     section('storage', _storage(desired.get('storage'), st, 'storage') if st is not None else [])
     jobs = _read(cluster, '/cluster/backup', 'backup_jobs', reads)
-    section('backup_jobs', _pool_jobs(desired.get('backup_jobs'), desired.get('backup_job_defaults'), jobs,
-                                      'backup job') if jobs is not None else [])
+    uncovered = _read(cluster, '/cluster/backup-info/not-backed-up', 'backup_jobs', reads)
+    section('backup_jobs', (_pool_jobs(desired.get('backup_jobs'), desired.get('backup_job_defaults'), jobs,
+                                       'backup job') if jobs is not None else [])
+            + _uncovered_guests(vm_definitions, uncovered))
     opts = _read(cluster, '/cluster/options', 'options', reads)
     section('options', _diff_fields(desired.get('options'), opts, 'option') if opts is not None else [])
     section('metric_servers', _empty(desired.get('metric_servers'),
