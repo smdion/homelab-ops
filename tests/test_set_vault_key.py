@@ -1,4 +1,4 @@
-"""scripts/vault_set.py (plan S4): one key changes, everything else stays, and no value is shown."""
+"""scripts/set_vault_key.py (plan S4): one key changes, everything else stays, and no value is shown."""
 
 import io
 import stat
@@ -12,7 +12,7 @@ from ansible.parsing.vault import VaultLib, VaultSecret
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 
-import vault_set  # noqa: E402
+import set_vault_key  # noqa: E402
 
 TEXT = '''---
 # Domains
@@ -43,7 +43,7 @@ def vault(tmp_path, monkeypatch, capsys):
     def run(*args, stdin=''):
         monkeypatch.setattr('sys.stdin', io.StringIO(stdin))
         before = path.read_bytes()
-        rc = vault_set.main([*args, '--file', str(path), '--vault-password-file', str(tmp_path / 'pass')])
+        rc = set_vault_key.main([*args, '--file', str(path), '--vault-password-file', str(tmp_path / 'pass')])
         out = ''.join(capsys.readouterr())
         if rc:
             assert path.read_bytes() == before  # a refusal never touches the file
@@ -126,11 +126,11 @@ def test_a_wrong_password_or_a_plain_file_is_refused(vault, tmp_path):
     path = tmp_path / 'secrets.yaml'
     args = ['vault_db_password', '--generate', '--file', str(path), '--vault-password-file', str(tmp_path / 'pass')]
     before = path.read_bytes()
-    assert vault_set.main(args) == 1 and path.read_bytes() == before
+    assert set_vault_key.main(args) == 1 and path.read_bytes() == before
     path.write_text(TEXT)
-    assert vault_set.main(args) == 1 and path.read_text() == TEXT
+    assert set_vault_key.main(args) == 1 and path.read_text() == TEXT
 
 
 def test_an_edit_that_touches_another_key_is_refused():
-    with pytest.raises(vault_set.Refused):
-        vault_set.check_edit(TEXT, TEXT.replace('3306', '1').replace("'old-secret'", 'x'), 'vault_db_password', 'x')
+    with pytest.raises(set_vault_key.Refused):
+        set_vault_key.check_edit(TEXT, TEXT.replace('3306', '1').replace("'old-secret'", 'x'), 'vault_db_password', 'x')

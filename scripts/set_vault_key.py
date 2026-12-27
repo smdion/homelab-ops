@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Set, add, alias or delete one key in vars/secrets.yaml without an editor and without showing a value.
 
-  scripts/vault_set.py KEY                    replace the value (asked twice, or read from stdin)
-  scripts/vault_set.py KEY --generate [LEN]   replace it with a random value (default 32 letters and digits)
-  scripts/vault_set.py KEY --new [--after K]  add a key (at the end, or right after key K)
-  scripts/vault_set.py KEY --alias OTHER      make it "{{ OTHER }}", so one secret is stored once
-  scripts/vault_set.py KEY --delete
-  scripts/vault_set.py --equal                list the keys that hold the same value
+  scripts/set_vault_key.py KEY                    replace the value (asked twice, or read from stdin)
+  scripts/set_vault_key.py KEY --generate [LEN]   replace it with a random value (default 32 letters and digits)
+  scripts/set_vault_key.py KEY --new [--after K]  add a key (at the end, or right after key K)
+  scripts/set_vault_key.py KEY --alias OTHER      make it "{{ OTHER }}", so one secret is stored once
+  scripts/set_vault_key.py KEY --delete
+  scripts/set_vault_key.py --equal                list the keys that hold the same value
 
 Why not ansible-vault edit: it needs a real terminal, and run without one it once rewrote the vault so that it no longer
 decrypted (remediation #13). Here the plain text stays in memory, everything else in the file (comments, order,
@@ -44,7 +44,7 @@ class Refused(Exception):
     """Nothing was written; the message says why."""
 
 
-def vault_password(password_file, config):
+def read_password(password_file, config):
     path = password_file or os.environ.get("ANSIBLE_VAULT_PASSWORD_FILE")
     if path:
         path = Path(path).expanduser()
@@ -146,7 +146,7 @@ def write_vault(path, lib, secret, text):
     encrypted = lib.encrypt(text, secret=secret)
     if lib.decrypt(encrypted).decode() != text:
         raise Refused("the new vault did not decrypt to the same text; nothing written")
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".vault_set.")
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".set_vault_key.")
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(encrypted)
@@ -182,7 +182,7 @@ def read_value(key):
 
 
 def run(args):
-    secret = VaultSecret(vault_password(args.vault_password_file, args.config))
+    secret = VaultSecret(read_password(args.password_file, args.config))
     lib = VaultLib([("default", secret)])
     raw = args.file.read_bytes()
     if not raw.startswith(b"$ANSIBLE_VAULT;"):
@@ -245,7 +245,7 @@ def main(argv=None):
     ap.add_argument("--new", action="store_true", help="add the key instead of replacing it")
     ap.add_argument("--after", metavar="KEY", help="with --new: put it right after this key")
     ap.add_argument("--file", type=Path, default=VAULT)
-    ap.add_argument("--vault-password-file")
+    ap.add_argument("--vault-password-file", dest="password_file")
     ap.add_argument("--config", default=DEFAULT_CONFIG)
     args = ap.parse_args(argv)
     if args.after and not args.new or args.new and (args.delete or args.equal):
@@ -255,7 +255,7 @@ def main(argv=None):
     except (Refused, AnsibleVaultError, OSError, yaml.YAMLError) as exc:
         # A YAML error quotes the text around it, which here is secret: name the problem, not the content
         message = "the vault text is not valid YAML" if isinstance(exc, yaml.YAMLError) else str(exc)
-        print(f"vault_set: {message}", file=sys.stderr)
+        print(f"set_vault_key:{message}", file=sys.stderr)
         return 1
     return 0
 
