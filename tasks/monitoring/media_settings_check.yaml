@@ -1,0 +1,37 @@
+---
+# Compare the settings of Sonarr, Radarr, Prowlarr and SABnzbd with vars/configs/media_settings.yaml. REPORT ONLY.
+#
+# Reads (play scope): media_settings_apps, media_settings, media_fingerprints (vars/configs/media_settings.yaml),
+#   host_definitions, the API keys named there.
+# Sets:
+#   _media_settings   {drift: ['<app> <section>...: <what differs>', ...], record: {'<app> <section>': {count, sha256}}}
+# Fails when an app can't be read (drift is not a failure: the caller judges _media_settings.drift).
+
+- name: Read the settings of each media app (one GET per section)
+  ansible.builtin.uri:
+    url: "{{ item.url }}"
+    headers:
+      X-Api-Key: "{{ item.key }}"
+    timeout: 20
+  loop: "{{ media_settings | media_settings_requests(media_fingerprints, media_settings_apps, _media_locations) }}"
+  loop_control:
+    label: "{{ item.app }} {{ item.section }}"
+  register: _media_live
+  retries: 2
+  delay: 5
+  until: _media_live is succeeded
+  no_log: true   # the API keys, and the apps' own answers hold accounts
+  changed_when: false
+  check_mode: false   # a read, so the report also works under --check
+  vars:
+    _media_locations: >-
+      {{ host_definitions.liberty.proxy | selectattr('subdomain', 'equalto', 'media')
+         | map(attribute='locations') | first }}
+
+- name: Compare them with the recorded settings
+  ansible.builtin.set_fact:
+    _media_settings: "{{ _media_live.results | media_settings_report(media_settings, media_fingerprints) }}"
+
+- name: Show the media settings report
+  ansible.builtin.debug:
+    msg: "{{ _media_settings if _media_settings.drift | length > 0 else 'Media apps: every recorded setting matches' }}"

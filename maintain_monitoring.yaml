@@ -20,6 +20,8 @@
 # tasks/monitoring/unraid_settings_check.yaml.
 # And for Authentik's own configuration (apps, who may use them, login flows, policies), as fingerprints:
 # vars/configs/authentik.yaml, tasks/monitoring/authentik_check.yaml.
+# And for the settings of Sonarr, Radarr, Prowlarr and SABnzbd: vars/configs/media_settings.yaml,
+# tasks/monitoring/media_settings_check.yaml.
 #
 # Optional extra vars:
 #   unifi_apply=true        also write the UniFi client records (create / fix drifted fields; never a CONFLICT entry)
@@ -34,6 +36,7 @@
   vars_files:
     - vars/configs/authentik.yaml
     - vars/configs/healthchecks.yaml
+    - vars/configs/media_settings.yaml
     - vars/configs/unraid_settings.yaml
     - vars/definitions/unraid_container_definitions.yaml
   vars:
@@ -315,6 +318,49 @@
         - name: Remember the Authentik failure
           ansible.builtin.set_fact:
             _mon_failures: "{{ _mon_failures + ['Authentik: ' ~ (ansible_failed_result.msg | default('it could not be read'))] }}"
+
+    # Sonarr, Radarr, Prowlarr, SABnzbd — REPORT ONLY: they are changed in their own UIs. Drift = Discord warning + a
+    # maintenance warning row (Media Apps / Config Drift) until a later run finds none.
+    - name: Check the media app settings
+      block:
+        - name: Compare the media apps with the recorded settings (report only)
+          ansible.builtin.include_tasks: tasks/monitoring/media_settings_check.yaml
+
+        - name: Warn on Discord about media app drift
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
+          when:
+            - _media_settings.drift | length > 0
+            - _is_semaphore | default(false)
+          vars:
+            discord_name: "Media Apps"
+            discord_operation: "Config Drift"
+            discord_status: "partial"
+            discord_detail: "{{ _media_settings.drift | length }} setting(s) differ from what was recorded"
+            discord_color: "{{ discord_color_warning }}"
+            discord_url: "{{ semaphore_ext_url | default('') }}"
+            discord_author: "{{ controller_fqdn | default('controller') }}"
+            discord_fields:
+              - name: "⚠️ Drift"
+                value: "{{ _media_settings.drift | join('\n') | truncate(1000) }}"
+                inline: false
+              - name: "Detail"
+                value: "If you made the change, record it in vars/configs/media_settings.yaml (new values are in the task output). If not, undo it in the app."
+                inline: false
+
+        - name: Log the media app result
+          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
+          when: not ansible_check_mode
+          vars:
+            log_table: maintenance
+            log_application: "Media Apps"
+            log_hostname: "{{ controller_fqdn }}"
+            log_type: "Servers"
+            log_subtype: "Config Drift"
+            log_status: "{{ 'warning' if _media_settings.drift | length > 0 else 'success' }}"
+      rescue:
+        - name: Remember the media app failure
+          ansible.builtin.set_fact:
+            _mon_failures: "{{ _mon_failures + ['Media apps: ' ~ (ansible_failed_result.msg | default('one could not be read'))] }}"
 
     - name: Report monitoring sync failures on Discord
       ansible.builtin.include_tasks: tasks/common/notify.yaml
