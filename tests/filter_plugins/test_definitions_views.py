@@ -121,6 +121,41 @@ def test_runner_profile_reaches_vm_definitions():
         assert vm[k]['vm_cores'] == 8 and vm[k]['node_version'] == '{{ ledgr_node_version }}'
 
 
+# ── thresholds (plan O3): page -> beszel.alerts here, the health_* half in test_inventory_model.py ─────────────────
+
+def test_threshold_pages_become_beszel_alerts():
+    v = dv.definitions_views(dv.resolve_profiles({
+        'profiles': {'p': {'thresholds': {'cpu': {'page': False, 'load_multiplier': 3}}}},
+        'hosts': {
+            'vm': {'hostname': 'vm', 'platform': 'pve_vm', 'roles': ['pve_guest'], 'profile': 'p',
+                   'pve_guest': {'vmid': 9}, 'beszel': {'agent': 'binary'}},
+            'nas': {'hostname': 'nas', 'platform': 'appliance', 'roles': [],
+                    'beszel': {'agent': 'binary', 'alerts': {'Temperature': 95}},
+                    'thresholds': {'memory': {'warn': 95, 'page': 95}, 'disk': {'warn': 70}}},
+            'bare': {'hostname': 'bare', 'platform': 'appliance', 'roles': [], 'thresholds': {'disk': {'page': 90}}}}}))
+    assert v['vm_definitions']['vm']['beszel'] == {'agent': 'binary', 'alerts': {'CPU': False}}
+    assert v['host_definitions']['nas']['beszel']['alerts'] == {'Temperature': 95, 'Memory': 95}
+    assert 'beszel' not in v['host_definitions']['bare']
+
+
+def test_real_thresholds_warn_no_later_than_page(model):
+    shared = yaml.safe_load((ROOT / 'vars/configs/monitoring_thresholds.yaml').read_text())['monitoring_thresholds']
+    for key, e in dv.resolve_profiles(model)['hosts'].items():
+        for kind in ('disk', 'memory'):
+            levels = {**shared[kind], **e.get('thresholds', {}).get(kind, {})}
+            assert levels['page'] is False or levels['warn'] <= levels['page'], (key, kind)
+
+
+def test_schema_thresholds():
+    bz = {'agent': 'binary'}
+    ok = {'disk': {'warn': 70, 'page': 80}, 'memory': {'page': False}, 'cpu': {'page': False, 'load_multiplier': 2.5}}
+    assert _errors(_one(thresholds=ok, beszel={**bz, 'alerts': {'Temperature': 95}})) == []
+    assert _errors(_one(thresholds={'disk': {'page': False}})), 'maintain_health needs a number for critical'
+    assert _errors(_one(thresholds={'disk': {'warn': 101}})) and _errors(_one(thresholds={'swap': {'warn': 5}}))
+    for name in ('Disk', 'Memory', 'CPU'):
+        assert _errors(_one(beszel={**bz, 'alerts': {name: 95}})), name
+
+
 # ── schema rules ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 def _errors(doc):

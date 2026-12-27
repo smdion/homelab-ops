@@ -8,6 +8,8 @@ Rules:
   * a host is in the inventory when its entry lists `groups`; unmanaged hosts and hosts without `groups` are not;
   * its inventory name is its FQDN: `fqdn` if set, else hostname + "." + the domain (local or ext);
   * `inventory: {ansible_host: true}` sets ansible_host to the host's `ip`;
+  * `thresholds:` (the host's, else its profile's, per kind) sets the health_* variables of HEALTH_THRESHOLDS, which
+    outrank the defaults in vars/configs/health.yaml;
   * every role in `roles:` also puts the host in a `role_<role>` group (D12: the legacy names stay as aliases);
   * a group's hosts are in the order of hosts.yaml, which decides the host a serial play takes first, unless
     host_model.inventory.group_order gives the group its own order;
@@ -19,6 +21,12 @@ Domains are passed in (the vault values at run time), so nothing here holds a do
 import copy
 
 ROLE_PREFIX = 'role_'
+# thresholds.<kind>.<level> -> the variable maintain_health reads. memory / cpu page are Beszel's only
+# (definitions_views.py PAGE_ALERTS).
+HEALTH_THRESHOLDS = {
+    ('disk', 'warn'): 'health_disk_warn_pct', ('disk', 'page'): 'health_disk_crit_pct',
+    ('memory', 'warn'): 'health_mem_warn_pct', ('cpu', 'load_multiplier'): 'health_cpu_load_multiplier',
+}
 
 
 def _fqdn(entry, domain_local, domain_ext):
@@ -31,7 +39,8 @@ def _fqdn(entry, domain_local, domain_ext):
 def build_inventory(host_model, domain_local, domain_ext, role_groups=True):
     """{'hosts': {name: vars}, 'groups': {group: [hosts]}, 'children': {group: [groups]}} from the host model.
 
-    `host_model` is the dict under `host_model:` (profiles may still be in it; they hold no inventory data).
+    `host_model` is the dict under `host_model:` (profiles may still be in it; the only inventory
+    data they hold is `thresholds`).
     """
     model = host_model or {}
     inv_cfg = model.get('inventory') or {}
@@ -52,6 +61,10 @@ def build_inventory(host_model, domain_local, domain_ext, role_groups=True):
             if not e.get('ip'):
                 raise ValueError('host %s: inventory.ansible_host is true but it has no ip' % key)
             hvars['ansible_host'] = e['ip']
+        shared = ((model.get('profiles') or {}).get(e.get('profile')) or {}).get('thresholds') or {}
+        for kind, levels in {**shared, **(e.get('thresholds') or {})}.items():
+            hvars.update({HEALTH_THRESHOLDS[(kind, level)]: value for level, value in levels.items()
+                          if (kind, level) in HEALTH_THRESHOLDS})
         hosts[name] = hvars
         for g in e['groups']:
             add(g, name)
