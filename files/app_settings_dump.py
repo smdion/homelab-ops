@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Print an app's settings from its own files as JSON: {section: value}. Read-only; standard library only.
+"""Print an app's settings from its own files as JSON: {section: value}. Read-only; `yaml` needs PyYAML on the host.
 
 Usage (as root on the app's host): app_settings_dump.py '{"sources": [...], "sections": ["main", ...]}'
 
 A source is {kind, path}:
   json      a settings file: its top-level keys are the sections
+  yaml      a settings file: its top-level keys are the sections; single values at the top are together in "top"
+  lines     {kind, path, section}: a file of "name value" lines (# is a comment) as one section; every value a string,
+            or a list of them when the name is there more than once
   ini       a config.ini: its [sections], every value a string
   sqlite    a database: its tables, a list of rows, or the row itself when a table has one row without a name
   postgres  {kind, container, database, query}: a query in a container that returns one JSON object
@@ -23,6 +26,24 @@ from pathlib import Path
 
 def read_json(src, sections):
     return json.loads(Path(src["path"]).read_text(encoding="utf-8"))
+
+
+def read_yaml(src, sections):
+    import yaml  # here, so the hosts without PyYAML can still use the other kinds
+
+    data = yaml.safe_load(Path(src["path"]).read_text(encoding="utf-8")) or {}
+    out = {name: value for name, value in data.items() if isinstance(value, (dict, list))}
+    out["top"] = {name: value for name, value in data.items() if name not in out}
+    return out
+
+
+def read_lines(src, sections):
+    found = {}
+    for line in Path(src["path"]).read_text(encoding="utf-8").splitlines():
+        if line.strip() and not line.lstrip().startswith("#"):
+            name, _, value = line.strip().partition(" ")
+            found.setdefault(name, []).append(value.strip())
+    return {src["section"]: {name: values if len(values) > 1 else values[0] for name, values in found.items()}}
 
 
 def read_ini(src, sections):
@@ -50,7 +71,8 @@ def read_postgres(src, sections):
         check=True, capture_output=True, text=True, timeout=30).stdout)
 
 
-READERS = {"json": read_json, "ini": read_ini, "sqlite": read_sqlite, "postgres": read_postgres}
+READERS = {"json": read_json, "yaml": read_yaml, "lines": read_lines, "ini": read_ini, "sqlite": read_sqlite,
+           "postgres": read_postgres}
 
 
 def dump(request):
