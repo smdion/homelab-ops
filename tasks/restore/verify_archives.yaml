@@ -8,8 +8,8 @@
 #
 # Required vars (pass with vars: on include_tasks):
 #   _verify_names         - the names to look for (stacks / AMP instances); a name without an archive is skipped
-#   _verify_archive_glob  - the archive glob of one name, templated per name: reference `item`, e.g.
-#                           "{{ backup_base_dir }}/{{ item }}/backup_{{ item }}_*.tar.gz"
+#   _verify_kind          - the backup kind (filter_plugins/backup_names.py): appdata (stacks) or game (AMP instances);
+#                           only archives of this host are taken
 #   _verify_label         - the family in the "none found" failure message ("per-stack", "AMP instance")
 #
 # Results (facts):
@@ -17,24 +17,17 @@
 #                           status (failed when zero files were extracted; a plain expression: the quoted nested
 #                           '{{ ... }}' both copies used is not re-templated by ansible-core 2.19+, so the status was
 #                           that literal string and an empty archive passed)
-#   _verify_archives      - every archive this run verified (ls results: item = name, stdout = path), across
-#                           families; the playbook's age check reads it
+#   _verify_archives      - every archive this run verified, across
+#                           families (item = name, stdout = path); the playbook's age check reads it
 #
 # Fails (assert) when none of the names has an archive; a failed gzip test or extract fails the task. The caller's
 # rescue removes the staging dirs (verify_staging_<host>_*).
 
 - name: Find latest archive per name on controller — {{ _verify_label }}
-  ansible.builtin.shell: ls -t {{ _verify_archive_glob }} 2>/dev/null | head -1
-  loop: "{{ _verify_names }}"
-  register: _verify_found
-  delegate_to: localhost
-  become: false
-  changed_when: false
-  check_mode: false
-
-- name: Build valid archive list — {{ _verify_label }}
   ansible.builtin.set_fact:
-    _verify_family: "{{ _verify_found.results | default([]) | selectattr('stdout', 'ne', '') | list }}"
+    _verify_family: >-
+      {{ backup_base_dir | backup_latest_each(_verify_names, _verify_kind, host=inventory_hostname)
+         | selectattr('stdout', 'ne', '') | list }}
 
 - name: Assert at least one archive exists — {{ _verify_label }}
   ansible.builtin.assert:

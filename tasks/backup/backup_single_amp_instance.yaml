@@ -20,7 +20,7 @@
 
 - name: Set archive filename for {{ _amp_instance }}
   ansible.builtin.set_fact:
-    _amp_archive_name: "backup_amp_{{ _amp_instance }}_{{ backup_subtype | lower }}_{{ ansible_facts.date_time.date }}.{{ backup_ext | default('tar.gz') }}"
+    _amp_archive_name: "{{ inventory_hostname | backup_name('game', _amp_instance, ansible_facts.date_time.epoch) }}"
 
 - name: Check if AMP instance is running before backup — {{ _amp_instance }}
   become: true
@@ -83,19 +83,11 @@
       register: _amp_file_size
       changed_when: false
 
-    - name: Delete stale archive on controller for {{ _amp_instance }}
-      ansible.builtin.file:
-        path: "{{ backup_base_dir }}/{{ inventory_hostname }}/{{ _amp_archive_name }}"
-        state: absent
-      delegate_to: localhost
-      become: false
-
-    - name: Fetch AMP archive to controller — {{ _amp_instance }}
-      ansible.builtin.fetch:
-        src: "{{ backup_tmp_dir }}/{{ _amp_archive_name }}"
-        dest: "{{ backup_base_dir }}/{{ inventory_hostname }}/{{ _amp_archive_name }}"
-        flat: true
-      become: false
+    - name: Store the archive on the controller — {{ _amp_instance }}
+      ansible.builtin.include_tasks: tasks/backup/store_backup.yaml
+      vars:
+        _store_src: "{{ backup_tmp_dir }}/{{ _amp_archive_name }}"
+        _store_file: "{{ _amp_archive_name }}"
 
     - name: Record success for {{ _amp_instance }}
       ansible.builtin.set_fact:

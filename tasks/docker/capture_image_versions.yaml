@@ -5,8 +5,8 @@
 #
 # Expects:
 #   _versions_filter  — docker ps filter (e.g. label=com.docker.compose.project=auth, or empty for all)
-#   _versions_label   — identifier for the manifest filename (e.g. stack name or hostname)
-#   _versions_dest    — controller directory for the .versions.txt file
+#   _versions_label   — what the archive beside it holds: the stack, or docker_run for a whole host. The manifest is the
+#                       backup kind "images" of that name (filter_plugins/backup_names.py)
 #   ansible_date_time — gathered fact
 
 - name: "Capture container image versions — {{ _versions_label }}"
@@ -22,10 +22,8 @@
   check_mode: false
 
 - name: "Save image versions manifest — {{ _versions_label }}"
-  ansible.builtin.copy:
-    content: "{{ _image_versions.stdout }}\n"
-    dest: "{{ _versions_dest }}/backup_{{ _versions_label }}_{{ ansible_facts.date_time.date }}.versions.txt"
-    mode: "0644"
-  delegate_to: localhost
-  become: false
+  ansible.builtin.include_tasks: tasks/backup/store_text.yaml
+  vars:
+    _store_text: "{{ _image_versions.stdout }}\n"
+    _store_file: "{{ inventory_hostname | backup_name('images', _versions_label, ansible_facts.date_time.epoch) }}"
   when: _image_versions.stdout | default('') | length > 0
