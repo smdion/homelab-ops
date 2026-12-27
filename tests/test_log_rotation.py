@@ -3,7 +3,7 @@
 - compose.j2 gives every service without its own `logging:` the docker_logging_default (local driver, rotated).
 - Services that set `logging:` keep theirs (authentik's syslog to CrowdSec, homepage and swag's capped json-file).
 - A renderer that does not load docker_stacks.yaml keeps the old output (no logging block).
-- tasks/docker/daemon_config.yaml merges the log defaults into any existing daemon.json, validates it with
+- roles/docker_host/tasks/daemon_config.yaml merges the log defaults into any existing daemon.json, validates it with
   dockerd, and never restarts the daemon.
 """
 
@@ -94,13 +94,15 @@ def test_renderers_without_the_default_are_unchanged():
 
 # ── daemon.json ─────────────────────────────────────────────────────────────────────────────────────────────────
 
-TASKS = yaml.safe_load((ROOT / 'tasks' / 'docker' / 'daemon_config.yaml').read_text())
+DOCKER_HOST = ROOT / 'roles' / 'docker_host' / 'tasks'
+TASKS = yaml.safe_load((DOCKER_HOST / 'daemon_config.yaml').read_text())
 
 
 def _merge(existing):
-    merge = next(t for t in TASKS if 'ansible.builtin.set_fact' in t)['ansible.builtin.set_fact']['_docker_daemon_json']
+    merge = next(t for t in TASKS if 'ansible.builtin.set_fact' in t)['ansible.builtin.set_fact']
+    merge = merge['_docker_host_daemon_json']
     current = {} if existing is None else {'content': base64.b64encode(json.dumps(existing).encode()).decode()}
-    variables = {'_docker_daemon_current': current, 'docker_logging_default': DEFAULT}
+    variables = {'_docker_host_daemon_current': current, 'docker_logging_default': DEFAULT}
     out = Templar(loader=DataLoader(), variables=variables).template(trust_as_template(merge))
     return out if isinstance(out, dict) else json.loads(out)
 
@@ -125,10 +127,16 @@ def test_daemon_config_never_restarts_and_validates():
     write = next(t for t in TASKS if 'ansible.builtin.copy' in t)['ansible.builtin.copy']
     assert write['dest'] == '/etc/docker/daemon.json'
     assert write['validate'] == 'dockerd --validate --config-file %s'
-    # the bootstrap include has no handler either
-    boot = (ROOT / 'tasks' / 'vm' / 'bootstrap_vm.yaml').read_text()
-    seg = boot.split('Set the Docker daemon log defaults')[1].split('- name:')[0]
-    assert 'notify' not in seg
+    # nor does the task of the role that includes it
+    main = yaml.safe_load((DOCKER_HOST / 'main.yaml').read_text())
+    assert 'notify' not in next(t for t in main if t.get('ansible.builtin.include_tasks') == 'daemon_config.yaml')
+
+
+def test_a_daemon_json_that_cannot_be_read_is_never_written_anew():
+    """Only a missing file counts as empty; every other read error must fail, or its other settings are lost."""
+    read = next(t for t in TASKS if 'ansible.builtin.slurp' in t)
+    assert read['when'] == '_docker_host_daemon_file.stat.exists'
+    assert not {'failed_when', 'ignore_errors'} & set(read)
 
 
 def _walk(tasks):
@@ -141,6 +149,6 @@ def _walk(tasks):
 def test_deploy_skips_daemon_config_on_dry_runs():
     play = yaml.safe_load((ROOT / 'deploy_stacks.yaml').read_text())[0]
     tasks = list(_walk(play.get('pre_tasks', []) + play.get('tasks', [])))
-    inc = next(t for t in tasks if t.get('ansible.builtin.include_tasks') == 'tasks/docker/daemon_config.yaml')
+    inc = next(t for t in tasks if t.get('ansible.builtin.include_role', {}).get('tasks_from') == 'daemon_config')
     assert 'not _deploy_stage_only | bool' in inc['when']
     assert 'not ansible_check_mode' in inc['when']

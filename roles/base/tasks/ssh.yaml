@@ -1,42 +1,36 @@
 ---
-# Harden SSH and configure passwordless sudo for a given user.
-# Shared by tasks/vm/bootstrap_vm.yaml (VM builds), tasks/host/ansible_user.yaml (build_pve, maintain_pve,
+# base role, entry point ssh: harden SSH and give a user passwordless sudo.
+# Callers: tasks/vm/bootstrap_vm.yaml (VM builds), tasks/host/ansible_user.yaml (build_pve, maintain_pve,
 # setup_ansible_user) and build_bgw_syslog.yaml.
-#
-# Expects:
-#   _ssh_user           — user to grant passwordless sudo
-# Optional:
-#   _ssh_service_name   — SSH service name (default: 'ssh' for Ubuntu Noble;
-#                         pass 'sshd' for PVE/PBS/Debian)
-#   sshd_bin            — the sshd used to validate edits (default /usr/sbin/sshd; tests point it at a stub)
-#   sshd_config_path    — the file hardened (default /etc/ssh/sshd_config; tests point it at a scratch copy)
 #
 # Also forwards this host's SSH auth log to CrowdSec's existing syslog listener
 # (same UDP:514 listener Authentik already uses, see crowdsec_definitions.yaml)
 # so the crowdsecurity/sshd collection — already loaded, previously fed nothing —
 # has something to actually detect. Requires vault_vm_core_ip.
 
-- name: "Grant passwordless sudo to {{ _ssh_user }}"
+- name: "Grant passwordless sudo to {{ base_ssh_user }}"
+  become: true
   ansible.builtin.copy:
     content: |
       # Passwordless sudo for Ansible automation — required for playbooks to
       # execute privileged tasks (apt, docker, systemctl, etc.) without prompts.
-      {{ _ssh_user }} ALL=(ALL) NOPASSWD: ALL
-    dest: "/etc/sudoers.d/{{ _ssh_user }}"
+      {{ base_ssh_user }} ALL=(ALL) NOPASSWD: ALL
+    dest: "/etc/sudoers.d/{{ base_ssh_user }}"
     mode: "0440"
     owner: root
     group: root
     validate: /usr/sbin/visudo -cf %s
 
 - name: Harden SSH configuration
+  become: true
   ansible.builtin.lineinfile:
-    path: "{{ sshd_config_path | default('/etc/ssh/sshd_config') }}"
+    path: "{{ base_sshd_config_path }}"
     regexp: "{{ item.regexp }}"
     line: "{{ item.line }}"
     state: present
     # Validated (plan B4, LR-S9): each edit is checked with sshd -t against the edited copy before it replaces
     # the live file, so a broken sshd_config never lands and sshd is never restarted onto it.
-    validate: "{{ sshd_bin | default('/usr/sbin/sshd') }} -t -f %s"
+    validate: "{{ base_sshd_bin }} -t -f %s"
   loop:
     - { regexp: '^#?PermitRootLogin', line: 'PermitRootLogin prohibit-password' }
     - { regexp: '^#?PasswordAuthentication', line: 'PasswordAuthentication no' }
@@ -44,29 +38,49 @@
     # ssh-rsa host key algorithm (GUACAMOLE-1497). Applied to all managed hosts
     # since Guacamole connects to all of them. Remove when guacd adds rsa-sha2 support.
     - { regexp: '^#?PubkeyAcceptedAlgorithms', line: 'PubkeyAcceptedAlgorithms +ssh-rsa' }
-  register: _ssh_config
+  register: _base_ssh_config
 
-- name: "Restart SSH, one host at a time — {{ _ssh_service_name | default('ssh') }}"
+- name: "Restart SSH, one host at a time — {{ base_ssh_service }}"
+  become: true
   ansible.builtin.systemd:
-    name: "{{ _ssh_service_name | default('ssh') }}"
+    name: "{{ base_ssh_service }}"
     state: restarted
   throttle: 1
-  when: _ssh_config is changed  # noqa: no-handler must run right away, before the next task; a handler would defer it
+  when: _base_ssh_config is changed  # noqa: no-handler must run right away, before the next task; a handler would defer it
 
 # The next task runs over SSH again: wait until the restarted sshd answers instead of failing on a refused
 # connection (plan B4).
-- name: "Wait for SSH after the restart — {{ _ssh_service_name | default('ssh') }}"
+- name: "Wait for SSH after the restart — {{ base_ssh_service }}"
   ansible.builtin.wait_for_connection:
     delay: 2
     timeout: 60
-  when: _ssh_config is changed  # noqa: no-handler must run right after the restart, before the next SSH task
+  when: _base_ssh_config is changed  # noqa: no-handler must run right after the restart, before the next SSH task
+
+# sshd takes the first value it reads, and a drop-in in sshd_config.d is read before the lines above: ask sshd itself
+# what is in force (its name for prohibit-password is without-password).
+- name: Check that sshd accepts no passwords and root only by key
+  become: true
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      settings=$("{{ base_sshd_bin }}" -T -f "{{ base_sshd_config_path }}")
+      for want in "passwordauthentication no" "permitrootlogin (without-password|prohibit-password|no)"; do
+        if ! echo "$settings" | grep -qxE "$want"; then
+          echo "sshd does not run with \"$want\": a file in sshd_config.d overrides it" >&2
+          echo "$settings" | grep -E "^(passwordauthentication|permitrootlogin) " >&2
+          exit 1
+        fi
+      done
+  changed_when: false
 
 - name: Ensure rsyslog is installed
+  become: true
   ansible.builtin.package:
     name: rsyslog
     state: present
 
 - name: Forward SSH auth log to CrowdSec's syslog listener
+  become: true
   ansible.builtin.copy:
     content: |
       # Forwards auth/authpriv (sshd) messages to CrowdSec's syslog acquisition
@@ -78,10 +92,11 @@
     mode: "0644"
     owner: root
     group: root
-  register: _rsyslog_config
+  register: _base_rsyslog_config
 
 - name: Restart rsyslog
+  become: true
   ansible.builtin.systemd:
     name: rsyslog
     state: restarted
-  when: _rsyslog_config is changed  # noqa: no-handler must run right away, before the next task; a handler would defer it
+  when: _base_rsyslog_config is changed  # noqa: no-handler must run right away, before the next task; a handler would defer it

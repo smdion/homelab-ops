@@ -1,0 +1,72 @@
+---
+# docker_host role: the Docker engine and what containers need from the host. Entry points (tasks_from):
+#   main            engine, daemon defaults, the user in the docker group, the mDNS reflector
+#   daemon_config   the daemon defaults alone (also every stack deploy)
+#   netns_recovery  boot recovery for containers on a shared network (stack hosts)
+# Caller of main: tasks/vm/bootstrap_vm.yaml. Inputs: meta/argument_specs.yaml. Every task sets become itself. Needs no
+# facts beyond the package manager. The VIP is the vip role; the shared network is made by apply_role.yaml.
+
+- name: Install Docker packages
+  become: true
+  ansible.builtin.apt:
+    name:
+      - docker.io
+      - docker-compose-v2
+      - python3-docker
+    state: present
+
+- name: Enable Docker service
+  become: true
+  ansible.builtin.systemd:
+    name: docker
+    enabled: true
+    state: started
+
+# Plan O7: log rotation defaults. Never restarts dockerd (applies at its next start); compose services rotate
+# sooner through compose.j2. Skipped when docker_stacks.yaml (docker_logging_default) is not loaded.
+- name: Set the Docker daemon log defaults
+  ansible.builtin.include_tasks: daemon_config.yaml
+  when: docker_logging_default is defined
+
+- name: Add user to docker group
+  become: true
+  ansible.builtin.user:
+    name: "{{ docker_host_user }}"
+    groups: docker
+    append: true
+
+- name: Install avahi-daemon for mDNS reflection into Docker bridge
+  become: true
+  ansible.builtin.apt:
+    name: avahi-daemon
+    state: present
+
+- name: Enable avahi mDNS reflector
+  become: true
+  ansible.builtin.lineinfile:
+    path: /etc/avahi/avahi-daemon.conf
+    regexp: '^#?enable-reflector='
+    line: 'enable-reflector=yes'
+  register: _docker_host_avahi_reflector
+
+- name: Allow avahi to coexist with other mDNS stacks (pyatv, go2rtc)
+  become: true
+  ansible.builtin.lineinfile:
+    path: /etc/avahi/avahi-daemon.conf
+    regexp: '^#?disallow-other-stacks='
+    line: 'disallow-other-stacks=no'
+  register: _docker_host_avahi_stacks
+
+- name: Enable and start avahi-daemon
+  become: true
+  ansible.builtin.systemd:
+    name: avahi-daemon
+    enabled: true
+    state: started
+
+- name: Restart avahi-daemon if config changed
+  become: true
+  ansible.builtin.systemd:
+    name: avahi-daemon
+    state: restarted
+  when: _docker_host_avahi_reflector.changed or _docker_host_avahi_stacks.changed

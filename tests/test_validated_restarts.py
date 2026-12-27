@@ -2,7 +2,7 @@
 
 1. roles/vip/files/keepalived_config_test.sh, the validate: wrapper: keepalived -t exits 5 for warnings too, so exit
    5 passes only for the two known harmless warnings in today's configs; anything else fails.
-2. The real tasks (roles/vip/tasks/pve.yaml, tasks/host/ssh_hardening.yaml), run with ansible-playbook on
+2. The real tasks (roles/vip/tasks/pve.yaml, roles/base/tasks/ssh.yaml), run with ansible-playbook on
    localhost with stub validators and stub commands: a failing validator leaves the live file unchanged and restarts
    nothing. The keepalived tasks run on three nodes: one restart at a time, stopping at the first node that is not
    healthy, which goes back to its old config.
@@ -182,13 +182,20 @@ def test_keepalived_nodes_outside_the_role_take_no_part(env, tmp_path):
     assert rc == 0 and restarts == ['n2', 'n3'] and confs['n1'] == OLD, out
 
 
+SSH_TASKS = 'roles/base/tasks/ssh.yaml'
+
+
+def sshd_vars(sshd, cfg):
+    return {'base_ssh_service': 'ssh', 'base_sshd_bin': str(sshd), 'base_sshd_config_path': str(cfg)}
+
+
 def test_sshd_failing_validator_means_no_restart(env, tmp_path):
     cfg = tmp_path / 'sshd_config'
     cfg.write_text('PermitRootLogin yes\nPasswordAuthentication yes\n')
     sshd = stub(tmp_path / 'sshd', 'exit 255\n')
-    tasks = file_tasks('tasks/host/ssh_hardening.yaml', 'Harden SSH configuration',
+    tasks = file_tasks(SSH_TASKS, 'Harden SSH configuration',
                        'Restart SSH, one host at a time', 'Wait for SSH after the restart')
-    rc, out = env.run(tasks, play_vars={'sshd_bin': str(sshd), 'sshd_config_path': str(cfg)})
+    rc, out = env.run(tasks, play_vars=sshd_vars(sshd, cfg))
     assert rc != 0, out
     assert 'failed to validate' in out, out
     assert cfg.read_text() == 'PermitRootLogin yes\nPasswordAuthentication yes\n'
@@ -200,9 +207,29 @@ def test_sshd_passing_validator_edits_the_file(env, tmp_path):
     cfg = tmp_path / 'sshd_config'
     cfg.write_text('PermitRootLogin yes\n')
     sshd = stub(tmp_path / 'sshd', 'grep -q "PermitRootLogin" "$3" && exit 0 || exit 1\n')
-    tasks = file_tasks('tasks/host/ssh_hardening.yaml', 'Harden SSH configuration')
-    rc, out = env.run(tasks, play_vars={'sshd_bin': str(sshd), 'sshd_config_path': str(cfg)})
+    tasks = file_tasks(SSH_TASKS, 'Harden SSH configuration')
+    rc, out = env.run(tasks, play_vars=sshd_vars(sshd, cfg))
     assert rc == 0, out
     text = cfg.read_text()
     assert 'PermitRootLogin prohibit-password' in text and 'PasswordAuthentication no' in text, text
     assert Path(cfg).exists()
+
+
+@pytest.mark.parametrize('passwords,root,ok', [
+    ('no', 'without-password', True),
+    ('no', 'prohibit-password', True),
+    ('no', 'no', True),
+    ('yes', 'without-password', False),
+    ('no', 'yes', False),
+])
+def test_sshd_check_reads_what_is_in_force(env, tmp_path, passwords, root, ok):
+    """A file in sshd_config.d can override the edited lines, so the check asks sshd, not the file."""
+    cfg = tmp_path / 'sshd_config'
+    cfg.write_text('PermitRootLogin prohibit-password\nPasswordAuthentication no\n')
+    sshd = stub(tmp_path / 'sshd', f'[ "$1" = -T ] || exit 9\n'
+                f'echo "port 22"\necho "permitrootlogin {root}"\necho "passwordauthentication {passwords}"\n')
+    tasks = file_tasks(SSH_TASKS, 'Check that sshd accepts no passwords and root only by key')
+    rc, out = env.run(tasks, play_vars=sshd_vars(sshd, cfg))
+    assert (rc == 0) is ok, out
+    if not ok:
+        assert 'a file in sshd_config.d overrides it' in out, out

@@ -19,7 +19,6 @@ ROLE = 'roles/r/'
 def test_only_files_directly_in_the_two_folders_are_loose():
     tracked = {SORTED, LOOSE, '/'.join((T, 'y.j2')), '/'.join((T, 'app', 'y.j2')), ROLE + LOOSE, 'scripts/x.py'}
     assert cfl.loose_files(tracked) == [LOOSE, '/'.join((T, 'y.j2'))]
-    assert cfl.loose_files(cfl.LOOSE_FOR_NOW) == []
 
 
 def test_a_missing_path_is_found_however_it_is_written():

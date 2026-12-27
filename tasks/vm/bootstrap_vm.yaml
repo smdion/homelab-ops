@@ -45,32 +45,11 @@
   changed_when: false   # a cache refresh changes nothing on the VM; keeps it out of the notification's change list
   when: not (_bootstrap_first | bool or bootstrap_upgrade | default(false) | bool)
 
-- name: Install base packages
-  ansible.builtin.apt:
-    name:
-      - python3-pip
-      - nfs-common
-      - curl
-      - htop
-      - pigz
-      - unattended-upgrades
-      - qemu-guest-agent
-    state: present
-
-- name: Set the unattended-upgrades policy (never reboots; update_systems owns reboots)
-  ansible.builtin.include_tasks: tasks/host/unattended_upgrades_policy.yaml
-
-- name: Enable qemu-guest-agent service
-  ansible.builtin.systemd:
-    name: qemu-guest-agent
-    enabled: true
-    state: started
-
-- name: Add user to sudo group
-  ansible.builtin.user:
-    name: "{{ vm_user }}"
-    groups: sudo
-    append: true
+- name: Base packages, update policy, guest agent, sudo group
+  ansible.builtin.include_role:
+    name: base
+  vars:
+    base_user: "{{ vm_user }}"
 
 - name: Install desktop environment
   when: _vm.install_desktop | default(false) | bool
@@ -185,20 +164,13 @@
       changed_when: "'installed' in _pnpm_install.stdout"
       when: _vm.pnpm_version is defined
 
-- name: Install extra apt packages (VMs with extra_apt_packages set, e.g. ledgr-test)
-  ansible.builtin.apt:
-    name: "{{ _vm.extra_apt_packages }}"
-    state: present
-  environment:
-    DEBIAN_FRONTEND: noninteractive
-  when: _vm.extra_apt_packages is defined
-
-- name: Stop and disable services a package starts but the VM must not run
-  ansible.builtin.systemd:
-    name: "{{ item }}"
-    enabled: false
-    state: stopped
-  loop: "{{ _vm.disabled_services | default([]) }}"
+- name: Extra packages of this VM, and the services it must not run (e.g. ledgr-test)
+  ansible.builtin.include_role:
+    name: base
+    tasks_from: extra_packages
+  vars:
+    base_extra_packages: "{{ _vm.extra_apt_packages | default([]) }}"
+    base_disabled_services: "{{ _vm.disabled_services | default([]) }}"
 
 # Test PostgreSQL (VMs with postgres_test_db set, e.g. the Ledgr runners, owner decision Q-PG-ON-RUNNER 2026-12-02):
 # the distro cluster postgresql@<version>-main runs, listens on localhost only, and has one superuser login role
@@ -320,62 +292,11 @@
 - name: Configure Docker and VIPs
   when: _install_docker | default(true) | bool
   block:
-    - name: Install Docker packages
-      ansible.builtin.apt:
-        name:
-          - docker.io
-          - docker-compose-v2
-          - python3-docker
-        state: present
-
-    - name: Enable Docker service
-      ansible.builtin.systemd:
-        name: docker
-        enabled: true
-        state: started
-
-    # Plan O7: log rotation defaults. Never restarts dockerd (applies at its next start); compose services rotate
-    # sooner through compose.j2. Skipped when docker_stacks.yaml (docker_logging_default) is not loaded.
-    - name: Set the Docker daemon log defaults
-      ansible.builtin.include_tasks: tasks/docker/daemon_config.yaml
-      when: docker_logging_default is defined
-
-    - name: Add user to docker group
-      ansible.builtin.user:
-        name: "{{ vm_user }}"
-        groups: docker
-        append: true
-
-    - name: Install avahi-daemon for mDNS reflection into Docker bridge
-      ansible.builtin.apt:
-        name: avahi-daemon
-        state: present
-
-    - name: Enable avahi mDNS reflector
-      ansible.builtin.lineinfile:
-        path: /etc/avahi/avahi-daemon.conf
-        regexp: '^#?enable-reflector='
-        line: 'enable-reflector=yes'
-      register: _avahi_reflector
-
-    - name: Allow avahi to coexist with other mDNS stacks (pyatv, go2rtc)
-      ansible.builtin.lineinfile:
-        path: /etc/avahi/avahi-daemon.conf
-        regexp: '^#?disallow-other-stacks='
-        line: 'disallow-other-stacks=no'
-      register: _avahi_stacks
-
-    - name: Enable and start avahi-daemon
-      ansible.builtin.systemd:
-        name: avahi-daemon
-        enabled: true
-        state: started
-
-    - name: Restart avahi-daemon if config changed
-      ansible.builtin.systemd:
-        name: avahi-daemon
-        state: restarted
-      when: _avahi_reflector.changed or _avahi_stacks.changed
+    - name: Docker engine, daemon defaults, docker group, mDNS reflector
+      ansible.builtin.include_role:
+        name: docker_host
+      vars:
+        docker_host_user: "{{ vm_user }}"
 
     # The vip role (Docker flavor): keepalived validated with keepalived -t before it replaces the live config, a
     # changed config restarted one host at a time, then the VIP checked (plan B4, PR 9).
@@ -390,41 +311,20 @@
         - host_roles[inventory_hostname] in (vip_definitions | default({}))
 
 - name: Harden SSH and configure passwordless sudo
-  ansible.builtin.include_tasks: tasks/host/ssh_hardening.yaml
+  ansible.builtin.include_role:
+    name: base
+    tasks_from: ssh
   vars:
-    _ssh_user: "{{ vm_user }}"
+    base_ssh_user: "{{ vm_user }}"
 
 # The definition's deploy_ssh_key decides; -e deploy_ssh_key=yes/no overrides it for one run.
 - name: Deploy ansible SSH private key
+  ansible.builtin.include_role:
+    name: base
+    tasks_from: ssh_key
+  vars:
+    base_user: "{{ vm_user }}"
   when: deploy_ssh_key | default((_vm | default({})).deploy_ssh_key | default(false)) | bool
-  block:
-    - name: Ensure .ssh directory exists for ansible user
-      ansible.builtin.file:
-        path: "/home/{{ vm_user }}/.ssh"
-        state: directory
-        owner: "{{ vm_user }}"
-        group: "{{ vm_user }}"
-        mode: "0700"
-
-    - name: Write SSH private key
-      ansible.builtin.copy:
-        content: "{{ vault_ansible_user_ssh_private_key }}"
-        dest: "/home/{{ vm_user }}/.ssh/id_ed25519"
-        owner: "{{ vm_user }}"
-        group: "{{ vm_user }}"
-        mode: "0600"
-      no_log: "{{ _no_log }}"
-
-    - name: Write SSH client config (accept new host keys, no interactive prompts)
-      ansible.builtin.copy:
-        content: |
-          Host *
-            StrictHostKeyChecking accept-new
-            IdentityFile ~/.ssh/id_ed25519
-        dest: "/home/{{ vm_user }}/.ssh/config"
-        owner: "{{ vm_user }}"
-        group: "{{ vm_user }}"
-        mode: "0600"
 
 # One list for the firewall role: the definition's own rules, the Beszel hub to this VM's agent, and NFS from each
 # export client (the part of `clients` before its options).
@@ -454,21 +354,6 @@
     nfs_exports: "{{ _vm.nfs_exports | default([]) }}"
     nfs_mounts: "{{ _vm.nfs_mounts | default([]) }}"
   when: _vm.nfs_exports is defined or _vm.nfs_mounts is defined
-
-- name: Configure loopback IP aliases (production host IPs)
-  ansible.builtin.template:
-    src: templates/netplan-loopback-aliases.j2
-    dest: /etc/netplan/60-loopback-aliases.yaml
-    mode: '0600'
-  when: _vm.ip_aliases is defined
-  register: _netplan_aliases
-
-- name: Apply netplan loopback aliases
-  ansible.builtin.command: netplan apply
-  changed_when: true
-  when:
-    - _vm.ip_aliases is defined
-    - _netplan_aliases.changed
 
 # A first bootstrap upgrades a months-old cloud image, which usually brings a new kernel. Reboot now, so a new VM
 # does not start life with a reboot pending (ledgr-test2 had one within 1.5 h of its build). Same detection as
