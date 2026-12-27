@@ -80,19 +80,24 @@ def test_known_benign_live_warnings_are_listed_with_reason_not_counted():
             row('Build — Ubuntu [VM]', 2, 'Could not match supplied host pattern, ignoring: build_target'),
             row('Build — Ubuntu [iVentoy]', 3,
                 'Module remote_tmp /root/.ansible/tmp did not exist and was created with a mode of 0700, this may '
-                'cause issues when running as another user.')]
+                'cause issues when running as another user.'),
+            row('Maintain — AMP [Cleanup]', 4,
+                "Skipped '/tmp/backup' path due to this access issue: '/tmp/backup' is not a directory"),
+            row('Deploy — SWAG [Configs]', 5,
+                'failed to look up user with uid 911. Create user up to this point in real play')]
     r = report(rows)
     assert r['actionable'] == [] and r['other'] == []
-    assert len(r['benign']) == 3
+    assert len(r['benign']) == 5
     assert all(e['reason'] for e in r['benign'])
 
 
 def test_benign_patterns_stay_narrow():
     """Another reserved name, or another empty group, is still a warning to review."""
     rows = [row('X', 1, 'Found variable using reserved name: environment'),
-            row('X', 2, 'Could not match supplied host pattern, ignoring: apps')]
+            row('X', 2, 'Could not match supplied host pattern, ignoring: apps'),
+            row('X', 3, "Skipped '/backup' path due to this access issue: '/backup' is not a directory")]
     r = report(rows)
-    assert len(r['other']) == 2 and r['benign'] == []
+    assert len(r['other']) == 3 and r['benign'] == []
 
 
 def test_live_other_warnings_need_review():
