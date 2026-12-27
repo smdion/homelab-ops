@@ -255,7 +255,7 @@ def main(argv=None):
     except (Refused, AnsibleVaultError, OSError, yaml.YAMLError) as exc:
         # A YAML error quotes the text around it, which here is secret: name the problem, not the content
         message = "the vault text is not valid YAML" if isinstance(exc, yaml.YAMLError) else str(exc)
-        print(f"set_vault_key:{message}", file=sys.stderr)
+        print(f"set_vault_key: {message}", file=sys.stderr)
         return 1
     return 0
 
