@@ -44,6 +44,15 @@ def test_name_and_round_trip(args, want):
     assert bn.backup_parse(path) == p
 
 
+@pytest.mark.parametrize('path,want', [
+    ('/backup/core/appdata/core_appdata_infra_2026-12-27_020315.tar.gz', '2026-12-27 02:03'),
+    ('amp_game_Icarus01_2026-12-27_020000.tar.gz', '2026-12-27 02:00'),
+    ('/backup/old_2026-12-27.tar.gz', 'old_2026-12-27.tar.gz'), ('unknown', 'unknown'),
+])
+def test_when_for_alerts(path, want):
+    assert bn.backup_when(path) == want
+
+
 @pytest.mark.parametrize('args', [
     ('10.0.0.5', 'appdata', 'infra', EPOCH), ('', 'appdata', 'infra', EPOCH), ('fe80::1', 'appdata', 'x', EPOCH),
     ('core', 'stuff', 'infra', EPOCH), ('core', 'appdata', '../x', EPOCH), ('core', 'appdata', '', EPOCH),

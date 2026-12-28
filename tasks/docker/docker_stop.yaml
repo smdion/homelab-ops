@@ -56,16 +56,19 @@
     - inventory_hostname in (stack_assignments | default({}))
 
 # --- Mode 4a/4b shared: enumerate running containers (all docker_run hosts) ---
+# A failed listing fails here: an empty list means "nothing runs", and the backup would then copy live data and be
+# reported good. No containers left after the exclusions is fine (grep finds nothing: exit code 1).
 - name: Get running Docker containers
   become: true
   ansible.builtin.shell: |
-    docker ps --format {% raw %}'{{.Names}}'{% endraw %}{% if _docker_exclude_containers | default([]) | length > 0 %} | grep -viE '({{ _docker_exclude_containers | join("|") }})'{% endif %}
+    names=$(docker ps --format {% raw %}'{{.Names}}'{% endraw %}) || exit 2
+    printf '%s\n' "$names" | sed '/^$/d'{% if _docker_exclude_containers | default([]) | length > 0 %} | grep -viE '({{ _docker_exclude_containers | join("|") }})' || [ $? -eq 1 ]{% endif %}
+
   register: _docker_containers
   when:
     - _docker_selective_containers is not defined
     - _docker_selective_stacks is not defined
     - inventory_hostname in groups["docker_run"] | default([])
-  failed_when: false  # best-effort — cleanup/recovery; primary op tracked separately
   changed_when: false
   check_mode: false
 
