@@ -2,7 +2,7 @@
 # Category: Maintain
 # Idempotent Proxmox node configuration — run after bare-metal reinstall or new node join.
 # Targets all proxmox hosts (cluster PVE, PBS, and standalone PVE nodes).
-# Ensures OS-level settings not managed by PVE cluster replication are in expected state:
+# Ensures OS-level settings not managed by PVE cluster replication are in expected state (roles/pve_node):
 # APT repos (enterprise disabled, no-subscription active, nag removed — PVE nodes; PDM gets its no-subscription repo),
 # keepalived VIP (clustered PVE nodes only), ansible user SSH key, SSH hardening.
 #
@@ -57,36 +57,15 @@
         maintenance_failed: false
 
     - block:
-        # === APT repos (PVE nodes only — not needed on PBS) ===
-        - name: Enforce no-subscription APT repos
-          ansible.builtin.include_tasks: tasks/pve/pve_repos.yaml
-          when: inventory_hostname in groups["pve"] or inventory_hostname in (groups["pve_standalone"] | default([]))
-
-        # === PDM APT repos (Datacenter Manager only — no-subscription instead of the paid enterprise repo) ===
-        - name: Enforce PDM no-subscription APT repo
-          ansible.builtin.include_tasks: tasks/pve/pdm_repos.yaml
-          when: inventory_hostname in (groups["pdm"] | default([]))
-
-        # === Keepalived VIP (PVE nodes only — not needed on PBS) ===
-        - name: Install and configure keepalived
+        - name: Bring the node to its expected state
           ansible.builtin.include_role:
-            name: vip
+            name: pve_node
           vars:
-            vip_flavor: pve
-          when: inventory_hostname in groups["pve"]
-
-        # === Ansible user SSH key (PVE and PBS) ===
-        - name: Ensure the ansible user (sudo, SSH key), SSH hardening and logs
-          ansible.builtin.include_role:
-            name: base
-            tasks_from: access
-          vars:
-            base_user: ansible
-
-        # === Ceph: drop leftover OSD activation units (cluster PVE nodes only) ===
-        - name: Remove stale Ceph OSD systemd units
-          ansible.builtin.include_tasks: tasks/pve/pve_ceph_stale_units.yaml
-          when: inventory_hostname in groups["pve"]
+            pve_node_product: >-
+              {{ 'pve' if ['pve', 'pve_standalone'] | intersect(group_names) | length > 0
+                 else ('pdm' if 'pdm' in group_names else 'pbs') }}
+            pve_node_cluster: "{{ 'pve' in group_names }}"
+            pve_node_debian_release: "{{ pve_debian_release }}"
 
       rescue:
         - name: Set maintenance failed
