@@ -11,7 +11,6 @@ import os
 import shutil
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 import yaml
@@ -183,12 +182,10 @@ def test_keepalived_nodes_outside_the_role_take_no_part(env, tmp_path):
 SSH_TASKS = 'roles/base/tasks/ssh.yaml'
 
 
-SSHD_CONFIG_TASKS = 'roles/base/tasks/sshd_config.yaml'
-
-
 def sshd_vars(sshd, cfg):
     return {**yaml.safe_load((ROOT / 'roles/base/defaults/main.yaml').read_text()),
-            'base_ssh_service': 'ssh', 'base_sshd_bin': str(sshd), 'base_sshd_config_path': str(cfg)}
+            'base_sshd_bin': str(sshd), 'base_sshd_config_path': str(cfg),
+            'base_sshd_dropin_path': str(cfg.parent / '10-homelab.conf')}
 
 
 @pytest.mark.parametrize('live_done', [False, True])
@@ -218,28 +215,28 @@ def test_unraid_hardens_both_files_and_reloads_only_for_the_live_one(env, tmp_pa
 
 def test_sshd_failing_validator_means_no_restart(env, tmp_path):
     cfg = tmp_path / 'sshd_config'
-    cfg.write_text('PermitRootLogin yes\nPasswordAuthentication yes\n')
+    dropin = tmp_path / '10-homelab.conf'
+    dropin.write_text('# the old file\n')
     sshd = stub(tmp_path / 'sshd', 'exit 255\n')
-    tasks = file_tasks(SSHD_CONFIG_TASKS, 'Harden SSH configuration') + file_tasks(
-        SSH_TASKS, 'Restart SSH, one host at a time', 'Wait for SSH after the restart')
+    tasks = file_tasks(SSH_TASKS, 'Write the SSH hardening', 'Restart SSH, one host at a time',
+                       'Wait for SSH after the restart')
     rc, out = env.run(tasks, play_vars=sshd_vars(sshd, cfg))
     assert rc != 0, out
     assert 'failed to validate' in out, out
-    assert cfg.read_text() == 'PermitRootLogin yes\nPasswordAuthentication yes\n'
+    assert dropin.read_text() == '# the old file\n'
     assert 'TASK [Restart SSH' not in out, out       # the play stops at the failed validation: no restart task runs
     assert calls(env) == [], calls(env)
 
 
-def test_sshd_passing_validator_edits_the_file(env, tmp_path):
+def test_sshd_hardening_is_one_file_and_the_main_one_stays(env, tmp_path):
     cfg = tmp_path / 'sshd_config'
     cfg.write_text('PermitRootLogin yes\n')
     sshd = stub(tmp_path / 'sshd', 'grep -q "PermitRootLogin" "$3" && exit 0 || exit 1\n')
-    tasks = file_tasks(SSHD_CONFIG_TASKS, 'Harden SSH configuration')
-    rc, out = env.run(tasks, play_vars=sshd_vars(sshd, cfg))
+    rc, out = env.run(file_tasks(SSH_TASKS, 'Write the SSH hardening'), play_vars=sshd_vars(sshd, cfg))
     assert rc == 0, out
-    text = cfg.read_text()
-    assert 'PermitRootLogin prohibit-password' in text and 'PasswordAuthentication no' in text, text
-    assert Path(cfg).exists()
+    lines = [line for line in (tmp_path / '10-homelab.conf').read_text().splitlines() if not line.startswith('#')]
+    assert lines == ['PermitRootLogin prohibit-password', 'PasswordAuthentication no', 'PubkeyAcceptedAlgorithms +ssh-rsa']
+    assert cfg.read_text() == 'PermitRootLogin yes\n'
 
 
 @pytest.mark.parametrize('passwords,root,ok', [
@@ -250,7 +247,7 @@ def test_sshd_passing_validator_edits_the_file(env, tmp_path):
     ('no', 'yes', False),
 ])
 def test_sshd_check_reads_what_is_in_force(env, tmp_path, passwords, root, ok):
-    """A file in sshd_config.d can override the edited lines, so the check asks sshd, not the file."""
+    """Another file can override ours, so the check asks sshd, not the file."""
     cfg = tmp_path / 'sshd_config'
     cfg.write_text('PermitRootLogin prohibit-password\nPasswordAuthentication no\n')
     sshd = stub(tmp_path / 'sshd', f'[ "$1" = -T ] || exit 9\n'
@@ -259,4 +256,4 @@ def test_sshd_check_reads_what_is_in_force(env, tmp_path, passwords, root, ok):
     rc, out = env.run(tasks, play_vars=sshd_vars(sshd, cfg))
     assert (rc == 0) is ok, out
     if not ok:
-        assert 'a file in sshd_config.d overrides it' in out, out
+        assert 'another file overrides' in out, out

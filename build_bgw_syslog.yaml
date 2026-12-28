@@ -272,7 +272,7 @@
         state: directory
         mode: "0700"
 
-    # The sudoers line matches roles/base/tasks/ssh.yaml, which rewrites the file with its comment over SSH in Play 2
+    # The sudoers line matches roles/base/tasks/access.yaml, which rewrites the file with its comment over SSH in Play 2
     - name: Stage the bootstrap files
       ansible.builtin.copy:
         content: "{{ item.content }}"
@@ -305,7 +305,7 @@
         --perms 0600 --user ansible --group ansible
       when: (_boot_cmp.results | selectattr('item.name', 'equalto', 'authorized_keys') | first).stdout == 'differ'
 
-    # Only when the file is missing: once present, roles/base/tasks/ssh.yaml owns it (with its comment), so a re-run
+    # Only when the file is missing: once present, roles/base/tasks/access.yaml owns it (with its comment), so a re-run
     # does not flip it back and forth
     - name: Check whether the CT has the ansible sudoers file
       ansible.builtin.command: pct exec {{ bgw_ct_vmid }} -- test -f /etc/sudoers.d/ansible
@@ -362,30 +362,25 @@
         gather_subset: ['!all', 'min']
 
     # === Same baseline as the VMs ===
-    - name: Harden SSH, passwordless sudo, forward SSH auth logs to CrowdSec
-      ansible.builtin.include_role:
-        name: base
-        tasks_from: ssh
-      vars:
-        base_ssh_user: ansible
-
-    - name: Install packages
+    - name: Refresh the apt cache
       ansible.builtin.apt:
-        name: "{{ bgw_ct_packages + ['unattended-upgrades'] }}"
-        state: present
         update_cache: true
         cache_valid_time: 3600
+      changed_when: false   # changes nothing in the CT; keeps it out of the notification's change list
+
+    - name: Packages, update policy, user, SSH and logs
+      ansible.builtin.include_role:
+        name: base
+      vars:
+        base_user: ansible
+        base_packages: "{{ bgw_ct_packages }}"
+        base_guest_agent: false
 
     - name: Upgrade all packages (first bootstrap, or -e bootstrap_upgrade=true)
       ansible.builtin.apt:
         upgrade: dist
         update_cache: true
       when: _bootstrap | bool
-
-    - name: Set the unattended-upgrades policy (never reboots; update_systems owns reboots)
-      ansible.builtin.include_role:
-        name: base
-        tasks_from: updates
 
     # === Collector ===
     - name: Ensure collector directories exist

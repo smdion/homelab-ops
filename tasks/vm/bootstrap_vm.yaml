@@ -44,37 +44,16 @@
   changed_when: false   # a cache refresh changes nothing on the VM; keeps it out of the notification's change list
   when: not (_bootstrap_first | bool or bootstrap_upgrade | default(false) | bool)
 
-- name: Base packages, update policy, guest agent, sudo group
+# SSH (in base) and the firewall come before Docker and everything after it: a build that fails there leaves a closed VM.
+# The definition's deploy_ssh_key decides about the private key; -e deploy_ssh_key=yes/no overrides it for one run.
+- name: Packages, update policy, guest agent, user, SSH and logs
   ansible.builtin.include_role:
     name: base
-  vars:
-    base_user: "{{ vm_user }}"
-
-- name: Extra packages of this VM and its default editor
-  ansible.builtin.include_role:
-    name: base
-    tasks_from: extra_packages
   vars:
     base_user: "{{ vm_user }}"
     base_extra_packages: "{{ _vm.extra_apt_packages | default([]) }}"
     base_editor: "{{ _vm.editor | default('') }}"
-
-# SSH and the firewall come before Docker and everything after it: a build that fails there leaves a closed VM.
-- name: Harden SSH and configure passwordless sudo
-  ansible.builtin.include_role:
-    name: base
-    tasks_from: ssh
-  vars:
-    base_ssh_user: "{{ vm_user }}"
-
-# The definition's deploy_ssh_key decides; -e deploy_ssh_key=yes/no overrides it for one run.
-- name: Deploy ansible SSH private key
-  ansible.builtin.include_role:
-    name: base
-    tasks_from: ssh_key
-  vars:
-    base_user: "{{ vm_user }}"
-  when: deploy_ssh_key | default((_vm | default({})).deploy_ssh_key | default(false)) | bool
+    base_deploy_ssh_key: "{{ deploy_ssh_key | default((_vm | default({})).deploy_ssh_key | default(false)) | bool }}"
 
 # One list for the firewall role: the definition's own rules, the Beszel hub to this VM's agent, and NFS from each
 # export client (the part of `clients` before its options).
