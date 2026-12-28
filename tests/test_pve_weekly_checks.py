@@ -43,6 +43,7 @@ VMS = [
     {'vmid': 104, 'name': 'off', 'node': 'pve3', 'type': 'qemu', 'template': 0},
     {'vmid': 105, 'name': 'excluded', 'node': 'pve3', 'type': 'qemu', 'template': 0},
     {'vmid': 200, 'name': 'ct', 'node': 'pve1', 'type': 'lxc', 'template': 0},
+    {'vmid': 300, 'node': 'pve9', 'type': 'qemu', 'status': 'unknown'},      # what PVE says of a guest of a node that is off
 ]
 GB = 1024 ** 3
 CONFIGS = {
