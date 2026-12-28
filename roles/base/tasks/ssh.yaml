@@ -1,22 +1,7 @@
 ---
-# base role, entry point ssh: harden SSH and give a user passwordless sudo.
-# Callers: tasks/vm/bootstrap_vm.yaml (VM builds), tasks/host/ansible_user.yaml (build_pve, maintain_pve,
-# setup_ansible_user) and build_bgw_syslog.yaml.
-#
-# Also sets where the host sends its logs (logs.yaml): the callers are the same.
-
-- name: "Grant passwordless sudo to {{ base_ssh_user }}"
-  become: true
-  ansible.builtin.copy:
-    content: |
-      # Passwordless sudo for Ansible automation — required for playbooks to
-      # execute privileged tasks (apt, docker, systemctl, etc.) without prompts.
-      {{ base_ssh_user }} ALL=(ALL) NOPASSWD: ALL
-    dest: "/etc/sudoers.d/{{ base_ssh_user }}"
-    mode: "0440"
-    owner: root
-    group: root
-    validate: /usr/sbin/visudo -cf %s
+# base role: harden SSH on a Debian or Ubuntu host, in a file of our own. The distribution's sshd_config stays as the
+# package ships it (hosts set up before 2026-12-29 still have the same lines in there; they do no harm).
+# Used by access.yaml only. unRAID has no lasting /etc: setup_ansible_user.yaml edits its files with sshd_config.yaml.
 
 # sshd refuses to check a config without this folder, which systemd keeps only while ssh.service runs. Ubuntu starts the
 # service at the first connection, so after an openssh upgrade it is gone until somebody connects anew, and a new VM
@@ -31,26 +16,42 @@
     mode: "0755"
   changed_when: false  # comes and goes with the service; nothing on the host is configured by it
 
-- name: Harden SSH configuration
-  ansible.builtin.import_tasks: sshd_config.yaml
+# sshd takes the first value it reads. sshd_config includes this folder at its top, in name order, so a low number wins
+# over 50-cloud-init.conf and over sshd_config itself.
+- name: Write the SSH hardening
+  become: true
+  ansible.builtin.copy:
+    dest: "{{ base_sshd_dropin_path }}"
+    content: |
+      # Managed by Ansible (homelab-ops, roles/base/tasks/ssh.yaml).
+      {% for setting in base_sshd_settings %}
+      {{ setting.line }}
+      {% endfor %}
+    owner: root
+    group: root
+    mode: "0644"
+    # Checked with sshd -t before it lands, so sshd is never restarted onto a broken file.
+    validate: "{{ base_sshd_bin }} -t -f %s"
+  register: _base_ssh_dropin
 
-- name: "Restart SSH, one host at a time — {{ base_ssh_service }}"
+# ssh.service on Debian and Ubuntu alike; "sshd" is only an alias of it on Debian.
+- name: Restart SSH, one host at a time
   become: true
   ansible.builtin.systemd:
-    name: "{{ base_ssh_service }}"
+    name: ssh
     state: restarted
   throttle: 1
-  when: _base_ssh_config is changed  # noqa: no-handler must run right away, before the next task; a handler would defer it
+  when: _base_ssh_dropin is changed  # noqa: no-handler must run right away, before the next task; a handler would defer it
 
 # The next task runs over SSH again: wait until the restarted sshd answers instead of failing on a refused
 # connection (plan B4).
-- name: "Wait for SSH after the restart — {{ base_ssh_service }}"
+- name: Wait for SSH after the restart
   ansible.builtin.wait_for_connection:
     delay: 2
     timeout: 60
-  when: _base_ssh_config is changed  # noqa: no-handler must run right after the restart, before the next SSH task
+  when: _base_ssh_dropin is changed  # noqa: no-handler must run right after the restart, before the next SSH task
 
-# sshd takes the first value it reads, and a drop-in in sshd_config.d is read before the lines above: ask sshd itself
+# Another file with a lower number, or an sshd_config without the include line, would override ours: ask sshd itself
 # what is in force (its name for prohibit-password is without-password).
 - name: Check that sshd accepts no passwords and root only by key
   become: true
@@ -60,12 +61,9 @@
       settings=$("{{ base_sshd_bin }}" -T -f "{{ base_sshd_config_path }}")
       for want in "passwordauthentication no" "permitrootlogin (without-password|prohibit-password|no)"; do
         if ! echo "$settings" | grep -qxE "$want"; then
-          echo "sshd does not run with \"$want\": a file in sshd_config.d overrides it" >&2
+          echo "sshd does not run with \"$want\": another file overrides {{ base_sshd_dropin_path }}" >&2
           echo "$settings" | grep -E "^(passwordauthentication|permitrootlogin) " >&2
           exit 1
         fi
       done
   changed_when: false
-
-- name: Send the auth log to CrowdSec and the system log to the log server
-  ansible.builtin.import_tasks: logs.yaml

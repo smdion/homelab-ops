@@ -1,61 +1,67 @@
 ---
 argument_specs:
   main:
-    short_description: Base packages, the update policy, the guest agent and the sudo group of a VM
+    short_description: Packages, the update policy, the guest agent, access and logs of a Debian or Ubuntu guest
     options:
       base_user:
-        description: The user Ansible connects as; put into the sudo group.
+        description: The user Ansible connects as; gets passwordless sudo and the automation SSH key.
         type: str
         required: true
+      base_packages:
+        description: The packages every guest gets, besides unattended-upgrades and the guest agent.
+        type: list
+        elements: str
+        default: [python3-pip, nfs-common, curl, htop, pigz]
+      base_extra_packages:
+        description: The packages this guest's definition asks for.
+        type: list
+        elements: str
+        default: []
+      base_guest_agent:
+        description: Install and start qemu-guest-agent. Off for a container.
+        type: bool
+        default: true
+      base_editor:
+        description: The command EDITOR names, used by ansible-vault. Empty leaves it alone.
+        type: str
+        default: ""
+      base_deploy_ssh_key:
+        description: Write the automation private key and a client config, for a machine that itself reaches others.
+        type: bool
+        default: false
+  access:
+    short_description: The automation user with passwordless sudo and its SSH key, SSH hardening, and logs
+    description:
+      - Fails when sshd still accepts passwords afterwards, which happens when another file overrides the hardening.
+    options:
+      base_user:
+        description: The user Ansible connects as; created when missing.
+        type: str
+        required: true
+      base_sshd_bin:
+        description: The sshd that checks the file and reports the settings in force.
+        type: str
+        default: /usr/sbin/sshd
+      base_sshd_config_path:
+        description: The main sshd_config, read to see what is in force.
+        type: str
+        default: /etc/ssh/sshd_config
+      base_sshd_dropin_path:
+        description: The file that holds the hardening.
+        type: str
+        default: /etc/ssh/sshd_config.d/10-homelab.conf
   updates:
     short_description: The unattended-upgrades policy (daily security updates, never a reboot)
     description:
       - Takes no input.
     options: {}
-  extra_packages:
-    short_description: The apt packages a definition asks for, and the default editor of the user
-    options:
-      base_user:
-        description: The user whose shell gets the default editor.
-        type: str
-        required: true
-      base_extra_packages:
-        description: Package names.
-        type: list
-        elements: str
-        default: []
-      base_editor:
-        description: The command EDITOR names, used by ansible-vault. Empty leaves it alone.
-        type: str
-        default: ""
-  ssh:
-    short_description: SSH hardening, passwordless sudo, and where the host sends its logs
-    description:
-      - Fails when sshd still accepts passwords afterwards, which happens when a drop-in file overrides the main one.
-    options:
-      base_ssh_user:
-        description: The user who gets passwordless sudo.
-        type: str
-        required: true
-      base_ssh_service:
-        description: The name of the SSH service, ssh on Ubuntu and sshd on Proxmox.
-        type: str
-        default: ssh
-      base_sshd_bin:
-        description: The sshd that checks every edit and reports the settings in force.
-        type: str
-        default: /usr/sbin/sshd
-      base_sshd_config_path:
-        description: The file that is hardened.
-        type: str
-        default: /etc/ssh/sshd_config
   logs:
     short_description: The SSH auth log to CrowdSec and the system log to the log server
     description:
       - Takes no input; the addresses are group variables (vault_vm_core_ip, log_server_ip, log_server_port).
     options: {}
   sshd_config:
-    short_description: The SSH hardening lines in one sshd_config file
+    short_description: The SSH hardening lines edited into one sshd_config file (unRAID)
     description:
       - Restarts nothing. Registers _base_ssh_config; the caller restarts or reloads sshd when it is changed.
     options:
@@ -79,10 +85,3 @@ argument_specs:
         type: list
         elements: dict
         default: []
-  ssh_key:
-    short_description: The automation SSH private key and client config
-    options:
-      base_user:
-        description: The user whose home folder gets them.
-        type: str
-        required: true
