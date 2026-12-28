@@ -2,8 +2,9 @@
 # Category: Test & Verify
 # Schedule: quarterly, 15th of Jan/Apr/Jul/Oct (DR rehearsal, owner D31); registry-paused until the first hand runs pass
 # Verify the B2 offsite restic repository: integrity plus one real path round trip.
-# 1. restic check --read-data-subset=<q>/4: reads a quarter of the repository's data each run, the quarter of the
-#    year, so the four quarterly runs read all of it once a year (plan §6, owner D31).
+# 1. restic check: every snapshot, folder and index is there and fits together. It does not read the stored file data:
+#    B2 is the last resort (owner, 2026-12-28), a quarter of the repository is about 235 GiB, and Backblaze stops
+#    downloads at the account's daily cap. The NAS copy, the first choice, is read back by backup_offline.yaml instead.
 # 2. The offsite canary (backup_definitions.offsite_canary, rewritten by backup_offsite.yaml before every backup) is
 #    dumped from the LATEST snapshot and compared with the copy on disk: a real file restored from B2, to stdout
 #    only. Nothing is written back to a share and no production data is touched.
@@ -14,12 +15,13 @@
 # kept identical to that playbook's; tests/test_dr_rehearsal.py fails CI if they drift).
 #
 # Optional extra vars:
-#   verify_offsite_subset=<n>/<m>  — override the data subset (default: <quarter of the year>/4)
+#   verify_offsite_subset=<n>/<m>  — also read this part of the stored data; it is downloaded, so it COSTS MONEY and
+#                                    stops at the daily cap (default: none)
 #   skip_canary=yes                — integrity check only
 #
 # Usage:
 #   ansible-playbook verify_offsite.yaml
-#   ansible-playbook verify_offsite.yaml -e verify_offsite_subset=1/12
+#   ansible-playbook verify_offsite.yaml -e verify_offsite_subset=1/100
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Play 1 — Resolve offsite target host
@@ -51,7 +53,7 @@
     maintenance_name: "B2"
     maintenance_type: "Servers"
     maintenance_subtype: "Offsite Verify"
-    _restic_check_timeout: 10800  # seconds (3h): a quarter of the repository
+    _restic_check_timeout: 10800  # seconds (3h)
     # ── Kept identical to backup_offsite.yaml (tests/test_dr_rehearsal.py) ──
     _restic_mounts: "{% for s in backup_definitions.shares %}-v {{ backup_definitions.src_base_path }}{{ s }}:/data/{{ s }}:ro {% endfor %}"
     _cache_dir: "{{ offsite_restic_cache_dir | default(restic_cache_dir | default('/opt/restic-cache')) }}"
@@ -69,8 +71,8 @@
       -v {{ _cache_dir }}:/root/.cache/restic
       --env-file /dev/stdin
       {{ _restic_image }}
-    _quarter: "{{ ((ansible_facts.date_time.month | int - 1) // 3) + 1 }}"
-    _subset: "{{ verify_offsite_subset | default(_quarter ~ '/4') }}"
+    _subset: "{{ verify_offsite_subset | default('') }}"
+    _check_scope: "{{ ('structure and data ' ~ _subset) if _subset | length > 0 else 'structure' }}"
 
   pre_tasks:
     - name: Load docker_run vars for docker_run hosts
@@ -104,12 +106,12 @@
         _canary_state: "skipped"
 
     - block:
-        - name: Check the repository (data subset {{ _subset }})
+        - name: Check the repository ({{ _check_scope }})
           become: true
           ansible.builtin.command: >-
             timeout --kill-after=120 {{ _restic_check_timeout }}
             {{ _restic_run }}
-            check --read-data-subset={{ _subset }}
+            check {{ ('--read-data-subset=' ~ _subset) if _subset | length > 0 else '' }}
           args:
             stdin: "{{ _restic_stdin }}"
           register: _restic_check
@@ -152,15 +154,16 @@
 
         - name: Record verify detail
           ansible.builtin.set_fact:
-            _verify_detail: "restic check ({{ _subset }}) OK; canary {{ _canary_state }}"
+            _verify_detail: "restic check ({{ _check_scope }}) OK; canary {{ _canary_state }}"
 
       rescue:
         - name: Set verify failed flag
           ansible.builtin.set_fact:
             _verify_failed: true
+            # The end of stderr: it starts with the image download, and restic says last what went wrong.
             _verify_detail: >-
               {{ (ansible_failed_result.msg | default('check Semaphore logs'))
-                 ~ ((' | ' ~ (ansible_failed_result.stderr | default('') | trim | truncate(300)))
+                 ~ ((' | ' ~ ((ansible_failed_result.stderr | default('') | trim)[-200:]))
                     if ansible_failed_result.stderr | default('') | trim | length > 0 else '') }}
 
       always:
@@ -198,7 +201,7 @@
             discord_author: "{{ inventory_hostname }}"
             discord_fields:
               - name: "{{ '❌' if _verify_failed | bool else '✅' }} restic check"
-                value: "data subset {{ _subset }}"
+                value: "{{ _check_scope }}"
                 inline: true
               - name: "Canary"
                 value: "{{ _canary_state }}"
