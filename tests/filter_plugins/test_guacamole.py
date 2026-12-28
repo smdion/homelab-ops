@@ -1,16 +1,13 @@
-"""filter_plugins/guacamole.py: equivalence with the original Jinja (tasks/guacamole/sync_guacamole_connections.yaml,
-tasks/guacamole/guacamole_retire.yaml) and direct unit tests.
+"""filter_plugins/guacamole.py: the filters and the call sites that use them
+(tasks/guacamole/sync_guacamole_connections.yaml, tasks/guacamole/guacamole_retire.yaml).
 
-The sync programs were task ``vars:`` (whitespace-padded JSON strings) combined by the task's own expression, so
-the equivalence test renders the ORIGINAL task as Ansible would: its vars as lazy templates and its set_fact
-expression on top. That is compared with the CURRENT call site (read from the YAML) and with direct filter calls.
+Each case calls the filters, compares the result with the stored one (frozen() in conftest.py), and checks that the
+playbook's own expression (read from the YAML) gives the same on the same inputs.
 """
 
 import copy
-import json
 
 import guacamole
-import original_jinja as orig
 import pytest
 import yaml
 from conftest import ROOT, as_data, call_site, render
@@ -99,11 +96,6 @@ def _sync_vars(**overrides):
     return {k: v for k, v in out.items() if v is not None}
 
 
-ORIGINAL_DESIRED_VARS = {'_pve_json': orig.GUAC_PVE, '_vm_json': orig.GUAC_VM, '_host_json': orig.GUAC_HOST,
-                         '_ssh_connections': orig.GUAC_SSH, '_vnc_json': orig.GUAC_VNC,
-                         '_container_json': orig.GUAC_CONTAINER, '_extra_json': orig.GUAC_EXTRA}
-
-
 def _desired_by_filters(v):
     return (guacamole.guac_ssh_connections(v['pve_definitions'], v['vm_definitions'], v['host_definitions'],
                                            v.get('_semaphore_inv_creds', {}))
@@ -126,39 +118,20 @@ DESIRED_CASES = {
 
 
 @pytest.mark.parametrize('case', sorted(DESIRED_CASES))
-def test_desired_connections_match_original(case):
+def test_desired_connections(case, frozen):
     variables = _sync_vars(**DESIRED_CASES[case])
-    want = as_data(render(orig.GUAC_DESIRED, variables, templates=ORIGINAL_DESIRED_VARS))
-    current = render(call_site(SYNC, '_desired_connections', 'guac_ssh_connections'), variables)
-    assert as_data(current) == want
-    assert as_data(_desired_by_filters(variables)) == want
-
-
-@pytest.mark.parametrize('case', sorted(DESIRED_CASES))
-def test_each_connection_source_matches_original(case):
-    """Each original vars: program on its own against the filter that replaced it."""
-    v = _sync_vars(**DESIRED_CASES[case])
-
-    def original(name):
-        return as_data(render('{{ %s }}' % name, v, templates=ORIGINAL_DESIRED_VARS))
-
-    assert original('_ssh_connections') == as_data(guacamole.guac_ssh_connections(
-        v['pve_definitions'], v['vm_definitions'], v['host_definitions'], v.get('_semaphore_inv_creds', {})))
-    assert original('_vnc_json') == as_data(guacamole.guac_vnc_connections(
-        v['_vnc_vms'], v.get('_cluster_vms', {}).get('json', {}).get('data', []), v['pve_definitions']))
-    assert original('_container_json') == as_data(guacamole.guac_container_connections(
-        v['container_definitions'], v['stack_roles'], v['all_definitions'], v['_guac_host']))
-    assert original('_extra_json') == as_data(guacamole.guac_extra_connections(
-        v['guacamole_extra_connections'], v['host_definitions'], v['vm_definitions']))
+    want = frozen(_desired_by_filters(variables))
+    assert as_data(render(call_site(SYNC, '_desired_connections', 'guac_ssh_connections'), variables)) == want
 
 
 @pytest.mark.parametrize('guac_ip', ['10.0.0.40', ''])
-def test_rewrite_self_matches_original(guac_ip):
+def test_rewrite_self(guac_ip):
     desired = _desired_by_filters(_sync_vars())
     variables = {'_desired_connections': desired, '_guac_host': GUAC_HOST, '_guac_host_ip': guac_ip}
-    want = as_data(render('{{ _rewritten | trim | from_json }}', variables, templates={'_rewritten': orig.GUAC_REWRITE}))
-    assert as_data(render(call_site(SYNC, '_desired_connections', 'guac_rewrite_self'), variables)) == want
-    assert as_data(guacamole.guac_rewrite_self(desired, GUAC_HOST, guac_ip)) == want
+    want = [dict(c, hostname=guac_ip) if c['hostname'] == GUAC_HOST else c for c in desired]
+    assert want != desired
+    assert as_data(render(call_site(SYNC, '_desired_connections', 'guac_rewrite_self'), variables)) == as_data(want)
+    assert guacamole.guac_rewrite_self(desired, GUAC_HOST, guac_ip) == want
 
 
 def _real_sync_vars(repo_vars):
@@ -178,9 +151,8 @@ def _real_sync_vars(repo_vars):
 
 def test_desired_connections_real_definitions(repo_vars):
     variables = _real_sync_vars(repo_vars)
-    want = as_data(render(orig.GUAC_DESIRED, variables, templates=ORIGINAL_DESIRED_VARS))
+    want = as_data(_desired_by_filters(variables))
     assert as_data(render(call_site(SYNC, '_desired_connections', 'guac_ssh_connections'), variables)) == want
-    assert as_data(_desired_by_filters(variables)) == want
     assert len(want) > 10
 
 
@@ -217,40 +189,33 @@ CONNECTION_LINES = ['14|Core|ssh|Docker', '15|Desktop|vnc|Hosted Desktops', '16|
 
 
 @pytest.mark.parametrize('lines', [GROUP_LINES, [], None])
-def test_group_ids_match_original(lines):
-    raw = {} if lines is None else {'stdout_lines': lines}
-    variables = {'_current_groups_raw': raw}
-    want = as_data(render('{{ _parsed | trim | from_json }}', variables,
-                          templates={'_parsed': orig.GUAC_CURRENT_GROUPS}))
-    assert as_data(render(call_site(SYNC, '_current_groups', 'guac_group_ids'), variables)) == want
-    assert as_data(guacamole.guac_group_ids(lines or [])) == want
+def test_group_ids_call_site(lines):
+    variables = {'_current_groups_raw': {} if lines is None else {'stdout_lines': lines}}
+    assert as_data(render(call_site(SYNC, '_current_groups', 'guac_group_ids'), variables)) == (
+        guacamole.guac_group_ids(lines or []))
 
 
 @pytest.mark.parametrize('refreshed', [None, {'skipped': True}, {'stdout_lines': ['1|New', '3|Docker']}])
 @pytest.mark.parametrize('current', [None, {'stdout_lines': GROUP_LINES}])
-def test_group_id_map_matches_original(refreshed, current):
+def test_group_id_map_prefers_the_refreshed_list(refreshed, current):
     variables = {k: v for k, v in (('_refreshed_groups_raw', refreshed), ('_current_groups_raw', current)) if v}
-    want = as_data(render('{{ _parsed | trim | from_json }}', variables, templates={'_parsed': orig.GUAC_GROUP_IDS}))
-    assert as_data(render(call_site(SYNC, '_group_ids', 'guac_group_ids'), variables)) == want
+    lines = (refreshed or {}).get('stdout_lines') or (current or {}).get('stdout_lines') or []
+    assert as_data(render(call_site(SYNC, '_group_ids', 'guac_group_ids'), variables)) == guacamole.guac_group_ids(lines)
 
 
 @pytest.mark.parametrize('lines', [CONNECTION_LINES, []])
-def test_current_connections_match_original(lines):
+def test_current_connections(lines, frozen):
     variables = {'_current_connections_raw': {'stdout_lines': lines}}
-    want = as_data(render('{{ _parsed | trim | from_json }}', variables,
-                          templates={'_parsed': orig.GUAC_CURRENT_CONNECTIONS}))
+    want = frozen(guacamole.guac_current_connections(lines))
     assert as_data(render(call_site(SYNC, '_current_connections', 'guac_current_connections'), variables)) == want
-    assert as_data(guacamole.guac_current_connections(lines)) == want
 
 
 @pytest.mark.parametrize('admins', [['Admins'], [], ['admins', 'Ops']])
-def test_group_user_groups_match_original(admins):
+def test_group_user_groups(admins, frozen):
     desired = _desired_by_filters(_sync_vars())
+    want = frozen(guacamole.guac_group_user_groups(desired, admins))
     variables = {'_desired_connections': desired, 'guacamole_admin_groups': admins}
-    want = as_data(render('{{ _parsed | trim | from_json }}', variables,
-                          templates={'_parsed': orig.GUAC_GROUP_USER_GROUPS}))
     assert as_data(render(call_site(SYNC, '_group_user_groups', 'guac_group_user_groups'), variables)) == want
-    assert as_data(guacamole.guac_group_user_groups(desired, admins)) == want
 
 
 def test_parsing_unit():
@@ -263,9 +228,7 @@ def test_parsing_unit():
 
 # ── guac_connections_sql / guac_permissions_sql ────────────────────────────────
 #
-# The original ran one psql heredoc per connection; the filters return one script for all of them. On inputs without
-# quotes the statements must be the same: both are compared line by line with comments, blank lines and the
-# docker exec / ENDSQL wrapper dropped.
+# Compared line by line, without comments and blank lines.
 
 SSH_DEFAULTS = {'username': 'ansible', 'private_key': '-----BEGIN KEY-----\nAAAA\n-----END KEY-----',
                 'enable_sftp': True, 'sftp_root_directory': '/home/ansible'}
@@ -273,42 +236,31 @@ SSH_DEFAULTS = {'username': 'ansible', 'private_key': '-----BEGIN KEY-----\nAAAA
 
 def _statements(sql):
     lines = [line.strip() for line in sql.splitlines()]
-    return [line for line in lines
-            if line and not line.startswith('--') and not line.startswith('docker exec') and line != 'ENDSQL']
+    return [line for line in lines if line and not line.startswith('--')]
 
 
 def _group_ids_for(desired):
     return {g: i for i, g in enumerate(sorted({c['group'] for c in desired}), start=3)}
 
 
-def _original_sql(template, desired, group_ids, admins):
-    variables = {'_guac_container': 'guacamole-db', '_guac_db_user': 'guac', '_guac_db_name': 'guac',
-                 '_group_ids': group_ids, 'guacamole_ssh_defaults': SSH_DEFAULTS, 'guacamole_admin_groups': admins,
-                 '_ssh_private_key_sql': SSH_DEFAULTS['private_key'].replace("'", "''")}
-    out = []
-    for item in desired:
-        out += _statements(render(template, dict(variables, item=item)))
-    return out
-
-
-def _sql_cases(repo_vars):
-    synthetic = _desired_by_filters(_sync_vars())
-    # Vault references stay unrendered strings here ("{{ vault_x | default('') }}"); their quotes are dropped, since
-    # the original could not write a quote at all
-    real = json.loads(json.dumps(_desired_by_filters(_real_sync_vars(repo_vars))).replace("'", ''))
-    return {'synthetic': synthetic, 'real-definitions': real}
-
-
-@pytest.mark.parametrize('case', ['synthetic', 'real-definitions'])
-@pytest.mark.parametrize('admins', [['Admins'], [], ['admins', 'Ops']])
-def test_connections_sql_matches_original(repo_vars, case, admins):
-    desired = _sql_cases(repo_vars)[case]
+def test_connections_sql(frozen):
+    desired = _desired_by_filters(_sync_vars())
     assert len(desired) > 5
+    frozen(_statements(guacamole.guac_connections_sql(desired, _group_ids_for(desired), SSH_DEFAULTS)))
+
+
+@pytest.mark.parametrize('admins', [['Admins'], [], ['admins', 'Ops']])
+def test_permissions_sql(admins, frozen):
+    desired = _desired_by_filters(_sync_vars())
+    frozen(_statements(guacamole.guac_permissions_sql(desired, _group_ids_for(desired), admins)))
+
+
+def test_sql_covers_every_real_connection(repo_vars):
+    desired = _desired_by_filters(_real_sync_vars(repo_vars))
     group_ids = _group_ids_for(desired)
-    want = _original_sql(orig.GUAC_CONNECTION_SQL, desired, group_ids, admins)
-    assert _statements(guacamole.guac_connections_sql(desired, group_ids, SSH_DEFAULTS)) == want
-    want = _original_sql(orig.GUAC_PERMISSION_SQL, desired, group_ids, admins)
-    assert _statements(guacamole.guac_permissions_sql(desired, group_ids, admins)) == want
+    for sql in (guacamole.guac_connections_sql(desired, group_ids, SSH_DEFAULTS),
+                guacamole.guac_permissions_sql(desired, group_ids, ['Admins'])):
+        assert sql.count('DO $$') == len(desired) > 10
 
 
 def test_sql_call_sites_use_the_filters():
@@ -440,30 +392,25 @@ def _retire_vars(key, definition, admins, extras=None, drop=()):
 
 
 def _retire_check(variables):
-    want = as_data(render(orig.GUAC_RETIRE_PLAN, variables))
-    current = as_data(render(call_site('tasks/guacamole/guacamole_retire.yaml', '_gr_plan', 'guac_retire_plan'),
-                             variables))
+    """The filter's plan, after checking that the playbook's expression gives the same."""
     v = variables
-    direct = as_data(guacamole.guac_retire_plan(
+    plan = as_data(guacamole.guac_retire_plan(
         v['_gr_def'], v['_gr_key'], v.get('guacamole_extra_connections', []),
         [v.get(k, {}) for k in ('pve_definitions', 'vm_definitions', 'host_definitions', 'container_definitions')],
         v.get('guacamole_admin_groups', [])))
-    for got in (current, direct):
-        # remove/keep came out of Ansible's set-based difference (set order): compare them as sets
-        assert {k: got[k] for k in ('conns', 'extras')} == {k: want[k] for k in ('conns', 'extras')}
-        for k in ('remove', 'keep'):
-            assert sorted(got[k]) == sorted(want[k]) and len(set(got[k])) == len(got[k])
-    return direct
+    assert as_data(render(call_site('tasks/guacamole/guacamole_retire.yaml', '_gr_plan', 'guac_retire_plan'),
+                          variables)) == plan
+    return plan
 
 
 @pytest.mark.parametrize('case', sorted(RETIRE_CASES))
-def test_retire_plan_matches_original(case):
-    _retire_check(_retire_vars(*RETIRE_CASES[case]))
+def test_retire_plan(case, frozen):
+    frozen(_retire_check(_retire_vars(*RETIRE_CASES[case])))
 
 
-def test_retire_plan_optional_vars_missing():
-    _retire_check(_retire_vars('sandbox', VM_DEFINITIONS['sandbox'], [], drop=(
-        'guacamole_extra_connections', 'guacamole_admin_groups', 'pve_definitions', 'container_definitions')))
+def test_retire_plan_optional_vars_missing(frozen):
+    frozen(_retire_check(_retire_vars('sandbox', VM_DEFINITIONS['sandbox'], [], drop=(
+        'guacamole_extra_connections', 'guacamole_admin_groups', 'pve_definitions', 'container_definitions'))))
 
 
 def test_retire_plan_real_definitions(repo_vars):

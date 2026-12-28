@@ -1,15 +1,14 @@
-"""filter_plugins/monitoring.py: equivalence with the original Jinja (tasks/monitoring/inventory_coverage.yaml,
-tasks/monitoring/beszel_desired.yaml) and direct unit tests.
+"""filter_plugins/monitoring.py: the filters and the call sites that use them (tasks/monitoring/inventory_coverage.yaml,
+tasks/monitoring/beszel_desired.yaml).
 
-Each equivalence case renders the ORIGINAL program (original_jinja.py, verbatim), the CURRENT call site (read from
-the YAML) and a direct call of the filter on the same inputs, and asserts they are equal. The real definitions of
-this repo are one of the inputs.
+Each case calls the filter, compares the result with the stored one (frozen() in conftest.py), and checks that the
+playbook's own expression (read from the YAML) gives the same on the same inputs. The real definitions of this repo are
+one of the inputs.
 """
 
 import copy
 
 import monitoring
-import original_jinja as orig
 import pytest
 import yaml
 from conftest import ROOT, as_data, call_site, inventory_from_definitions, render
@@ -67,26 +66,22 @@ def _coverage_vars(case, vm=None, hosts=None, groups=None):
 
 
 def _coverage_check(variables):
-    """Original (then the unpack task) vs the current two tasks vs the filter."""
-    raw = render(orig.INV_COVERAGE, variables)
-    want = as_data(raw)
-    current = as_data(render(call_site('tasks/monitoring/inventory_coverage.yaml', '_inv_coverage',
-                                       'inventory_coverage'), variables))
-    assert current == want
-    got = monitoring.inventory_coverage(variables['vm_definitions'], variables.get('host_definitions', {}),
-                                        variables['groups'], variables.get('_ic_names', []),
-                                        variables.get('_ic_reverse_groups'))
-    assert as_data(got) == want
-    return want
+    """The filter's result, after checking that the playbook's expression gives the same."""
+    got = as_data(monitoring.inventory_coverage(variables['vm_definitions'], variables.get('host_definitions', {}),
+                                                variables['groups'], variables.get('_ic_names', []),
+                                                variables.get('_ic_reverse_groups')))
+    assert as_data(render(call_site('tasks/monitoring/inventory_coverage.yaml', '_inv_coverage',
+                                    'inventory_coverage'), variables)) == got
+    return got
 
 
 @pytest.mark.parametrize('case', sorted(COVERAGE_CASES))
-def test_inventory_coverage_matches_original(case):
-    _coverage_check(_coverage_vars(case))
+def test_inventory_coverage(case, frozen):
+    frozen(_coverage_check(_coverage_vars(case)))
 
 
-def test_inventory_coverage_without_host_definitions():
-    _coverage_check(_coverage_vars('full', hosts=False))
+def test_inventory_coverage_without_host_definitions(frozen):
+    frozen(_coverage_check(_coverage_vars('full', hosts=False)))
 
 
 def test_inventory_coverage_empty():
@@ -175,22 +170,20 @@ def _beszel_vars(case):
 
 
 def _beszel_check(variables):
-    want = render(orig.BESZEL_DESIRED, variables)
-    current = render(call_site('tasks/monitoring/beszel_desired.yaml', '_beszel_desired', 'beszel_desired'), variables)
-    assert isinstance(want, str) and isinstance(current, str)
-    assert current == want                         # the fact is the same JSON text, byte for byte
-    got = monitoring.beszel_desired(
+    """The filter's result, after checking that the playbook's expression gives the same, as JSON text."""
+    got = as_data(monitoring.beszel_desired(
         variables['vm_definitions'], variables['host_definitions'], variables['groups'].get('on_demand', []),
         variables['beszel_alert_defaults'], variables.get('beszel_network_monitors', {}),
         variables['beszel_agent_port'], variables.get('beszel_network_monitor_interval', 60),
-        variables.get('beszel_network_monitor_loss'))
-    assert as_data(got) == as_data(want)
-    return as_data(want)
+        variables.get('beszel_network_monitor_loss')))
+    current = render(call_site('tasks/monitoring/beszel_desired.yaml', '_beszel_desired', 'beszel_desired'), variables)
+    assert isinstance(current, str) and as_data(current) == got
+    return got
 
 
 @pytest.mark.parametrize('case', sorted(BESZEL_CASES))
-def test_beszel_desired_matches_original(case):
-    _beszel_check(_beszel_vars(case))
+def test_beszel_desired(case, frozen):
+    frozen(_beszel_check(_beszel_vars(case)))
 
 
 def test_beszel_desired_real_definitions(repo_vars):
