@@ -28,8 +28,9 @@
         semaphore_apply_descriptions: true
         semaphore_apply_objects: false
 
-    - name: Collect synced Semaphore template descriptions
+    - name: Collect the drift findings and the descriptions synced
       ansible.builtin.set_fact:
+        _st_findings: "{{ _semaphore_res.stdout | from_json | semaphore_findings }}"
         _st_synced: "{{ (_semaphore_res.stdout | from_json).descriptions_synced | default([]) }}"
 
     - name: Log synced Semaphore template descriptions
@@ -37,63 +38,19 @@
         msg: "CHECK 34: synced {{ _st_synced | length }} description(s): {{ _st_synced | join(', ') }}"
       when: _st_synced | length > 0
 
-    - name: Collect Semaphore template drift findings
-      ansible.builtin.set_fact:
-        _st_findings: >-
-          {%- set r = _semaphore_res.stdout | from_json -%}
-          {%- set out = [] -%}
-          {%- if r.details.extra -%}{%- set _ = out.append('Created outside IaC (not in the registry): ' ~ r.details.extra | join(', ')) -%}{%- endif -%}
-          {%- if r.details.missing -%}{%- set _ = out.append('In the registry, not live: ' ~ r.details.missing | join(', ')) -%}{%- endif -%}
-          {%- if r.details.changed -%}{%- set _ = out.append('Differs from the registry: ' ~ r.details.changed | join('; ')) -%}{%- endif -%}
-          {%- if r.details.schedules_missing -%}{%- set _ = out.append('Schedules missing live: ' ~ r.details.schedules_missing | join('; ')) -%}{%- endif -%}
-          {%- if r.details.schedules_changed -%}{%- set _ = out.append('Schedules differ: ' ~ r.details.schedules_changed | join('; ')) -%}{%- endif -%}
-          {%- if r.details.schedules_extra -%}{%- set _ = out.append('Schedules created outside IaC: ' ~ r.details.schedules_extra | join('; ')) -%}{%- endif -%}
-          {%- if r.details.duplicates -%}{%- set _ = out.append('Duplicate live names: ' ~ r.details.duplicates | join(', ')) -%}{%- endif -%}
-          {%- if r.details.problems -%}{%- set _ = out.append('Registry problems: ' ~ r.details.problems | join('; ')) -%}{%- endif -%}
-          {%- if r.details.objects_missing | default([]) -%}{%- set _ = out.append('Objects in the registry, not live: ' ~ r.details.objects_missing | join(', ')) -%}{%- endif -%}
-          {%- if r.details.objects_changed | default([]) -%}{%- set _ = out.append('Objects differ: ' ~ r.details.objects_changed | join('; ')) -%}{%- endif -%}
-          {%- if r.details.objects_extra | default([]) -%}{%- set _ = out.append('Objects created outside IaC: ' ~ r.details.objects_extra | join(', ')) -%}{%- endif -%}
-          {{ out | to_json }}
-
     - name: Record Semaphore template drift result
       ansible.builtin.set_fact:
         play1_health_results: >-
-          {{ play1_health_results + [{
-            'check_name': 'semaphore_templates',
-            'status': ('check_warning' if (_st_findings | from_json) | length > 0 else 'ok'),
-            'value': ((_st_findings | from_json) | length | string ~ ' finding(s)') if (_st_findings | from_json) | length > 0
-                     else ('synced ' ~ (_st_synced | length | string) ~ ' description(s)') if _st_synced | length > 0
-                     else 'in sync',
-            'detail': (((_st_findings | from_json)
-                        + (['synced ' ~ (_st_synced | length | string) ~ ' description(s): ' ~ _st_synced | join(', ')]
-                           if _st_synced | length > 0 else []))
-                       | join('; ') | truncate(500))
-          }] }}
+          {{ play1_health_results + [_st_findings | findings_health_row('semaphore_templates', _st_synced)] }}
 
-    # Alert on change by item (filter_plugins/health.py): each template or schedule a finding names is an item, so
-    # a second drifting template re-alerts although it adds no finding line. Items are read from the detail above
-    # (cut at 500 characters), so a new item past the cut is only seen once the list before it shrinks.
     - name: Send alert for Semaphore template drift
-      ansible.builtin.include_tasks: tasks/common/notify.yaml
-      when:
-        - (_st_findings | from_json) | length > 0
-        - _hc.action == 'alert'
+      ansible.builtin.include_tasks: tasks/health/alert_on_change.yaml
       vars:
-        _hc: "{{ [play1_health_results | last] | health_alert_plan(_prev_health | default([]), controller_fqdn) | first }}"
-        discord_name: "Semaphore"
-        discord_operation: "Template Drift"
-        discord_status: "warning"
-        discord_detail: >-
-          {{ (_st_findings | from_json) | length }} finding(s) — live templates differ from the git registry{{
-             (' — new: ' ~ _hc.new_items | join(', ')) | truncate(500, true) if _hc.new_items else '' }}
-        discord_color: "{{ discord_color_warning }}"
-        discord_author: "{{ controller_fqdn }}"
-        discord_fields:
-          - name: "Findings"
-            value: "{{ (_st_findings | from_json) | join('\n') | truncate(1000) }}"
-        discord_footer:
-          text: "Health Check"
-        discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+        _alert_name: "Semaphore"
+        _alert_operation: "Template Drift"
+        _alert_detail: "{{ _st_findings | length }} finding(s) — live templates differ from the git registry"
+        _alert_field: "Findings"
+        _alert_lines: "{{ _st_findings }}"
 
   rescue:
     - name: Set maintenance failed (Semaphore template drift check error)
