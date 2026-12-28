@@ -24,7 +24,8 @@ NET = {100: 'virtio=x,bridge=vmbr0', 105: 'virtio=x,bridge=vmbr0', 800: 'virtio=
        810: 'virtio=x,bridge=vmbr0,tag=1682', 910: 'virtio=x,bridge=vmbr0,tag=1683', 911: 'virtio=x,tag=1683'}
 VMS = [{'vmid': v, 'name': 'vm%d' % v, 'node': 'pve1', 'type': 'qemu', 'template': 0} for v in NET] + [
     {'vmid': 128, 'name': 'tmpl', 'node': 'pve1', 'type': 'qemu', 'template': 1},
-    {'vmid': 200, 'name': 'ct', 'node': 'pve1', 'type': 'lxc', 'template': 0}]
+    {'vmid': 200, 'name': 'ct', 'node': 'pve1', 'type': 'lxc', 'template': 0},
+    {'vmid': 300, 'node': 'pve9', 'type': 'qemu', 'status': 'unknown'}]      # what PVE says of a guest of a node that is off
 IN_SYNC = {'production': [100], 'hosted': [800], 'public_hosted': [810], 'test': [910, 911]}
 
 
