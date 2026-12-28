@@ -2,7 +2,7 @@
 
 Ansible playbooks for home lab backup, verification, restore, health monitoring, updates,
 maintenance, deployment, and provisioning — orchestrated via
-[Semaphore](https://semaphoreui.com/), logged to MariaDB, alerted via Discord or Apprise, and visualized in Grafana.
+[Semaphore](https://semaphoreui.com/), logged to MariaDB, alerted via Discord, and visualized in Grafana.
 
 > **Note:** This project was built for my own home lab. I've made it as portable as possible —
 > deployment-specific values live in vault-encrypted vars files, and playbooks are
@@ -65,7 +65,7 @@ Once that works, add more platforms by creating `vars/configs/` files and invent
 | **MariaDB** >= 10.5 | Yes | Logging database (`ansible_logging`) |
 | **Semaphore** | No | Scheduling UI — [CLI works too](#running-playbooks). Pin an exact tag (here `v2.20.26`). Its collections (`galaxy-requirements.yaml`) and Python packages (`requirements.txt`) are pinned in this repo and installed once by `maintain_ansible.yaml` into its config dir; health CHECK 39 flags drift |
 | **Grafana** | No | Dashboard (data is in MariaDB regardless) |
-| **Discord / Apprise** | No | Notifications (silently skipped if not configured) |
+| **Discord** | No | Notifications (silently skipped if not configured) |
 
 ## Health checks
 
@@ -243,7 +243,7 @@ Key pages:
 - [Database schema](https://homelab-docs/database/schema/) — `ansible_logging` tables
 - [Extra vars](https://homelab-docs/playbooks/extra-vars/) — full reference for all `-e` variables
 - [Backup & restore](https://homelab-docs/runbooks/backup-restore/) — operational procedures
-- [Notifications](https://homelab-docs/architecture/notifications/) — alert paths: Discord, Grafana, Beszel, Apprise
+- [Notifications](https://homelab-docs/architecture/notifications/) — alert paths: Discord, Grafana, Beszel
 
 ## License
 
