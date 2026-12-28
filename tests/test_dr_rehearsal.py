@@ -61,7 +61,7 @@ def test_rehearsal_schedules_are_quarterly_paused_and_on_distinct_days():
 
 def test_rehearsals_run_on_test_slots_only():
     assert 'vm_name=test-vm' in BY_NAME['Test — DR Rebuild [Core]']['arguments']
-    assert 'confirm=yes' in BY_NAME['Test — DR Rebuild [Core]']['arguments']
+    assert 'confirm=test-vm' in BY_NAME['Test — DR Rebuild [Core]']['arguments']
     for name in ('Test — Restore [Apps]', 'Test — Restore [Dev]', 'Verify — VLAN [Isolation]'):
         assert 'vm_name=test-vm' in BY_NAME[name]['arguments'], name
     # A short name: no FQDN in the public registry (the playbook resolves it)

@@ -133,7 +133,8 @@ ansible-playbook <playbook>.yaml \
   --vault-password-file ~/.vault_pass
 ```
 
-All boolean extra vars use `=yes` (not `=true`). Destructive operations require `confirm=yes`.
+All boolean extra vars use `=yes` (not `=true`). Destructive operations require `confirm=yes`. Restores, rollbacks and DR rebuilds go further: they
+name what they overwrite and repeat that name in `confirm` (`stack=auth confirm=auth`); a bare `confirm=yes` is refused.
 
 ### Common examples
 
@@ -157,7 +158,7 @@ ansible-playbook maintain_health.yaml
 ansible-playbook deploy_stacks.yaml -e hosts_variable=docker_stacks -e role=core
 
 # Restore a database (safety-gated)
-ansible-playbook restore_databases.yaml -e hosts_variable=db_primary_postgres -e confirm=yes
+ansible-playbook restore_databases.yaml -e hosts_variable=db_primary_postgres -e restore_db=authentik -e confirm=authentik
 
 # Verify backups
 ansible-playbook verify_backups.yaml -e hosts_variable=db_primary_postgres
@@ -169,14 +170,14 @@ ansible-playbook verify_backups.yaml -e hosts_variable=db_primary_postgres
 |---|---|---|
 | **Backup** | `backup_hosts`, `backup_databases`, `backup_offline`, `backup_offsite` | `hosts_variable` |
 | **Verify** | `verify_backups` | `hosts_variable` |
-| **Restore** | `restore_hosts`, `restore_databases`, `restore_amp`, `restore_app` | `confirm=yes`, `restore_app=`, `stack=` |
-| **Rollback** | `rollback_docker` | `confirm=yes`, `stack=`, `with_backup=yes` |
+| **Restore** | `restore_hosts`, `restore_databases`, `restore_amp`, `restore_app` | `confirm=<name>`, `restore_app=`, `stack=`, `restore_db=` |
+| **Rollback** | `rollback_docker` | `confirm=<name>`, `stack=`, `with_backup=yes` |
 | **Update** | `update_systems` | `hosts_variable`, `config_file` |
 | **Health** | `maintain_health`, `check_logging_db` | — |
 | **Maintenance** | `maintain_docker`, `maintain_semaphore`, `maintain_logging_db`, `maintain_pve`, `maintain_amp`, `maintain_unifi`, `maintain_guacamole` | `hosts_variable` |
 | **Deploy** | `deploy_stacks`, `deploy_grafana`, `deploy_docs` | `role=`, `stack=` |
 | **Build** | `build_ubuntu`, `bootstrap_amp` | `confirm=yes`, `vm_state=` |
-| **DR/Test** | `dr_rebuild`, `test_backup_restore`, `build_ubuntu` (`role=` runs its restore test) | `confirm=yes`, `role=`, `dr_mode=yes` |
+| **DR/Test** | `dr_rebuild`, `test_backup_restore`, `build_ubuntu` (`role=` runs its restore test) | `role=`, `vm_name=`, `confirm=<vm_name>` |
 | **Setup** | `setup_ansible_user`, `setup_pve_vip`, `setup_test_network` | One-time, platform-specific |
 | **Utility** | `manage_vault`, `review_pve`, `cleanup_test_vms`, `reip_vmid` | `action=`, `confirm=yes` |
 

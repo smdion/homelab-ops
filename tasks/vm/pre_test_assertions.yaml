@@ -8,6 +8,8 @@
 #   _require_source_host    — assert source_host is defined
 #   _require_role           — assert role is defined
 #   _require_source_or_role — assert source_host OR role (build_ubuntu.yaml restore test)
+#   _require_test_slot      — assert vm_name is a test-pool slot on the test VLAN (roadmap G14): a restore test must not
+#                             reach a production VM, nor run on a slot that sits in the production network
 
 - name: Assert vm_name exists in vm_definitions
   ansible.builtin.assert:
@@ -15,6 +17,21 @@
     fail_msg: >-
       vm_name '{{ vm_name }}' not found in vm_definitions.
       Valid names: {{ vm_definitions.keys() | list | join(', ') }}
+
+# Both halves count: other VMs carry a VLAN tag too, and the slot's tag comes from the vault with '' as its default
+# (without the vault key a slot would silently land in the untagged production network).
+- name: Assert vm_name is a test-pool slot on the test VLAN
+  ansible.builtin.assert:
+    that:
+      - (vm_definitions[vm_name].vm_id | int) >= (vm_test_slot_base | int)
+      - (vm_definitions[vm_name].vm_id | int) < ((vm_test_slot_base + vm_test_slot_count) | int)
+      - vm_definitions[vm_name].vm_vlan_tag | default('', true) | string | length > 0
+    fail_msg: >-
+      Nothing was changed: this test only runs on a test slot (VMID {{ vm_test_slot_base }} to
+      {{ vm_test_slot_base + vm_test_slot_count - 1 }}, with the test VLAN tag). '{{ vm_name }}' has VMID
+      {{ vm_definitions[vm_name].vm_id | default('none') }} and VLAN tag
+      {{ vm_definitions[vm_name].vm_vlan_tag | default('none', true) }}. Use vm_name=test-vm.
+  when: _require_test_slot | default(false) | bool
 
 - name: Assert source_host is defined
   ansible.builtin.assert:

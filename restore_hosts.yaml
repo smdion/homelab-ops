@@ -3,33 +3,41 @@
 # Schedule: none
 # Restore config/appdata archives from backup.
 # Three paths: per-stack (docker_stacks), selective app (docker_run), monolithic (full host).
+# Every run names what it overwrites with one scope selector and repeats that name in confirm; without a name nothing
+# is restored (tasks/restore/confirm_target.yaml).
+# A config archive (Proxmox /etc, unRAID /boot, PiKVM) is never unpacked over the running system: it goes to a new
+# folder on the host, whose path the run reports, and you copy back the files you need.
 # Sends notification and logs result to restores table.
 #
 # Required extra vars:
 #   hosts_variable      — inventory group to target (pre-filled by Semaphore environment)
-#   confirm=yes         — safety gate (containers stopped before restore and restarted after)
+#   confirm=<name>      — safety gate: the stack, role, app or host being restored (containers are stopped meanwhile)
 #
 # Scope selectors:
 #   stack=<name>        — restore a single stack, auto-resolves host (docker_stacks only)
-#   app=<name>          — restore a single app's stack, resolves via app_definitions (docker_stacks only)
+#   app=<name>          — restore a single app's whole stack, resolves via app_definitions; confirm names the stack (docker_stacks only)
 #   role=<name>         — restore all stacks in a role, auto-resolves host (docker_stacks only)
+#   restore_app=<name>  — restore one app from monolithic archive (docker_run only)
+#   restore_host=<name> — restore everything of one host, by its short name (e.g. sentinel)
 #
 # Options:
-#   restore_app=<name>  — restore one app from monolithic archive (docker_run only)
 #   with_databases=yes  — coordinated restore: appdata + databases together (cross-host via delegate_to)
 #
 # Usage:
 #   # Restore a specific stack's appdata
-#   ansible-playbook restore_hosts.yaml -e hosts_variable=docker_stacks -e stack=auth -e confirm=yes
+#   ansible-playbook restore_hosts.yaml -e hosts_variable=docker_stacks -e stack=auth -e confirm=auth
 #
 #   # Restore all stacks in a role
-#   ansible-playbook restore_hosts.yaml -e hosts_variable=docker_stacks -e role=core -e confirm=yes
+#   ansible-playbook restore_hosts.yaml -e hosts_variable=docker_stacks -e role=core -e confirm=core
+#
+#   # Unpack one Proxmox host's config archive to a folder on that host
+#   ansible-playbook restore_hosts.yaml -e hosts_variable=proxmox -e restore_host=sentinel -e confirm=sentinel
 #
 #   # Restore ONE specific app's appdata (monolithic archive)
-#   ansible-playbook restore_hosts.yaml -e hosts_variable=docker_run --limit <hostname> -e restore_app=sonarr -e confirm=yes
+#   ansible-playbook restore_hosts.yaml -e hosts_variable=docker_run --limit <hostname> -e restore_app=sonarr -e confirm=sonarr
 #
 #   # COORDINATED RESTORE — appdata + databases together (cross-host via delegate_to)
-#   ansible-playbook restore_hosts.yaml -e hosts_variable=docker_run --limit <hostname> -e restore_app=sonarr -e with_databases=yes -e confirm=yes
+#   ansible-playbook restore_hosts.yaml -e hosts_variable=docker_run --limit <hostname> -e restore_app=sonarr -e with_databases=yes -e confirm=sonarr
 
 - name: Restore config/appdata from backup
   hosts: "{{ hosts_variable }}"
@@ -49,6 +57,21 @@
         - restore_stack is defined
         - stack is not defined
 
+    # A typo must fail: ending every host would look like a successful run that restored nothing
+    - name: Assert restore_host is one of the targeted hosts
+      ansible.builtin.assert:
+        that: restore_host in _play_short_names
+        fail_msg: "restore_host '{{ restore_host }}' is not in {{ hosts_variable }}. Valid: {{ _play_short_names | join(', ') }}"
+      vars:
+        _play_short_names: "{{ ansible_play_hosts_all | map('split', '.') | map('first') | list }}"
+      when: restore_host is defined
+
+    - name: Skip host — not the restore_host
+      ansible.builtin.meta: end_host
+      when:
+        - restore_host is defined
+        - inventory_hostname.split('.')[0] != restore_host
+
     - name: Resolve scope (role injection + stack/role filtering)
       ansible.builtin.include_tasks: tasks/common/resolve_scope.yaml
 
@@ -57,12 +80,29 @@
         that: inventory_hostname not in groups["unifi_protect"] | default([])
         fail_msg: "UNVR .unf backups require manual restore via the Protect UI"
 
-    - name: Assert confirm for restore
-      ansible.builtin.assert:
-        that: confirm | default('no') == 'yes'
-        fail_msg: >-
-          Restore requires -e confirm=yes.
-          Use verify_backups.yaml to inspect archives without restoring.
+    # Only the selectors that work on this kind of host count: restore_app on a stacks host (or stack on unRAID) used
+    # to be ignored, and the run restored everything instead.
+    - name: Refuse a restore that does not name and confirm its target
+      ansible.builtin.include_tasks: tasks/restore/confirm_target.yaml
+      vars:
+        _on_stacks_host: "{{ inventory_hostname in groups['docker_stacks'] | default([]) }}"
+        _is_appdata: "{{ backup_subtype | lower == 'appdata' }}"
+        _confirm_target: >-
+          {{ (stack | default('', true) or role | default('', true) or restore_host | default('', true))
+             if _on_stacks_host | bool
+             else ((restore_app | default('', true) if _is_appdata | bool else '') or restore_host | default('', true)) }}
+        _confirm_scopes: >-
+          {{ 'stack=<name>, app=<name>, role=<name> or restore_host=<name>' if _on_stacks_host | bool
+             else 'restore_app=<name> or restore_host=<name>' if _is_appdata | bool
+             else 'restore_host=<name>' }}
+        _confirm_what: >-
+          {{ 'overwrites live data with the backup of' if _is_appdata | bool
+             else 'unpacks the config archive, into a new folder, of' }}
+        _confirm_hosts: >-
+          {{ stack_assignments | dict2items | selectattr('value', 'contains', stack) | map(attribute='key')
+             | select('in', ansible_play_hosts_all) | list
+             if _on_stacks_host | bool and stack is defined and role is not defined and restore_host is not defined
+             else [] }}
 
     - name: Assert sufficient disk space
       ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml
@@ -107,7 +147,6 @@
         _stack_restore_results: []
         _target_stacks: >-
           {{ [stack] if stack is defined
-             else (stack_assignments[inventory_hostname] | default([])) if role is defined
              else (stack_assignments[inventory_hostname] | default([])) if inventory_hostname in groups['docker_stacks'] | default([])
              else [] }}
 
@@ -115,7 +154,7 @@
       ansible.builtin.set_fact:
         _restore_path: >-
           {{ 'stack' if _target_stacks | length > 0
-             else 'app' if restore_app | default('') | length > 0
+             else 'app' if restore_app | default('') | length > 0 and backup_subtype | lower == 'appdata'
              else 'monolithic' }}
 
     - block:

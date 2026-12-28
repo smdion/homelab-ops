@@ -787,4 +787,4 @@ def test_monolithic_selection_globs_by_subtype(playbook, task):
 def test_monolithic_restore_globs_by_subtype(path):
     text = (ROOT / path).read_text()
     assert 'backup_latest(backup_subtype, config_file, host=inventory_hostname' in text and 'date=restore_date' in text
-    assert '_restore_extract_root: "/"' in text
+    assert "_restore_extract_root: \"{{ '/' if _restore_in_place" in text or '_restore_extract_root: "/"' in text

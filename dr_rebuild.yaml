@@ -11,8 +11,9 @@
 # Every stack of the role must have an archive (tasks/restore/discover_archives.yaml); -e allow_missing=<csv>
 # goes on without the named ones.
 #
-# !! PRODUCTION WARNING: NEVER schedule "DR — Rebuild [Core|Apps|Dev]" (templates 89/107/108). Without vm_name they
-# !! reuse and restore over the PRODUCTION VMs: right for a real disaster, wrong for a test. CI refuses a schedule on
+# !! PRODUCTION WARNING: NEVER schedule "DR — Rebuild [Core|Apps|Dev]" (templates 89/107/108). They reuse
+# !! and restore over the PRODUCTION VMs: right for a real disaster, wrong for a test. That takes vm_name AND confirm,
+# !! both typed by hand: the templates pre-fill neither, so starting one as it is does nothing. CI refuses a schedule on
 # !! them (scripts/check_semaphore_templates.py). Rehearse with "Test — DR Rebuild [Core]" (vm_name=test-vm).
 #
 # DR rehearsal (plan §6 / B-DR): with vm_name=test-vm the rebuild runs on a test-pool slot, logs its restores row as
@@ -26,17 +27,17 @@
 # Play 4 (localhost): Rehearsal only (test-pool slot): destroy the slot after a successful rebuild.
 #
 # Usage:
-#   # Production DR rebuild (vm_name derived from role)
-#   ansible-playbook dr_rebuild.yaml -e role=core -e confirm=yes -e deploy_ssh_key=yes -e debug_no_log=yes
-#   ansible-playbook dr_rebuild.yaml -e role=apps -e confirm=yes -e deploy_ssh_key=yes -e debug_no_log=yes
-#   ansible-playbook dr_rebuild.yaml -e role=dev  -e confirm=yes -e deploy_ssh_key=yes -e debug_no_log=yes
+#   # Production DR rebuild (vm_name = the role)
+#   ansible-playbook dr_rebuild.yaml -e role=core -e vm_name=core -e confirm=core -e deploy_ssh_key=yes -e debug_no_log=yes
+#   # Rehearsal on a test-pool slot
+#   ansible-playbook dr_rebuild.yaml -e role=core -e vm_name=test-vm -e confirm=test-vm -e deploy_ssh_key=yes
 #
 # Required extra vars:
-#   role         — stack role name (core, apps, dev)
-#   confirm=yes  — safety gate
+#   role           — stack role name (core, apps, dev)
+#   vm_name        — the VM to rebuild: the role again for the production VM, or test-vm for a rehearsal; nothing else
+#   confirm=<name> — safety gate: the vm_name again (tasks/restore/confirm_target.yaml)
 #
 # Optional extra vars:
-#   vm_name      — VM key from vm_definitions (default: same as role). Override for test VMs.
 #   deploy_ssh_key=yes — install ansible SSH private key on VM
 #   allow_missing — comma-separated stack names that may have no archive (default: every stack must have one)
 #   restore_app  — single app name to selectively extract from archive
@@ -59,20 +60,31 @@
     maintenance_subtype: "DR Rebuild"
 
   pre_tasks:
-    - name: Assert safety gate
+    # The usage is spelled out in full: extra arguments typed in Semaphore replace the template's own (role=...)
+    - name: Assert role and vm_name are given and belong together
       ansible.builtin.assert:
         that:
-          - confirm | default('no') == 'yes'
-        fail_msg: "Safety gate not set. DR rebuild provisions VMs and restores data. Usage: -e confirm=yes"
+          - role | default('', true) | length > 0
+          - vm_name | default('', true) | length > 0
+          - vm_name | default('', true) in [role | default('', true), 'test-vm']
+        fail_msg: >-
+          Nothing was changed. A DR rebuild needs role=<core|apps|dev> and vm_name=<the same name> for the production VM,
+          or vm_name=test-vm for a rehearsal (got role={{ role | default('nothing', true) }},
+          vm_name={{ vm_name | default('nothing', true) }}).
+          Usage: -e role=core -e vm_name=core -e confirm=core -e deploy_ssh_key=yes
 
-    - name: Default vm_name to role
-      ansible.builtin.set_fact:
-        vm_name: "{{ vm_name | default(role) }}"
+    - name: Refuse a rebuild that does not confirm its VM
+      ansible.builtin.include_tasks: tasks/restore/confirm_target.yaml
+      vars:
+        _confirm_target: "{{ vm_name }}"
+        _confirm_scopes: "vm_name=<name>"
+        _confirm_what: "rebuilds the VM, and overwrites its appdata with the {{ role }} backups:"
 
     - name: Run shared test pre-flight assertions
       ansible.builtin.include_tasks: tasks/vm/pre_test_assertions.yaml
       vars:
         _require_role: true
+        _require_test_slot: "{{ vm_name != role }}"
 
     - name: Auto-detect free vm_index for test-vm pool
       ansible.builtin.include_tasks: tasks/vm/resolve_test_vm_index.yaml

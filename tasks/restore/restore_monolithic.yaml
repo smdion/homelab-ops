@@ -2,6 +2,10 @@
 # Restore full host from a monolithic backup archive.
 # Extracted from restore_hosts.yaml.
 #
+# Appdata (unRAID docker_run) goes back in place, with Docker stopped. Every other archive holds the configuration of a
+# running system (Proxmox /etc with /etc/pve, unRAID /boot, PiKVM): that one is unpacked into a new folder next to the
+# temp files, readable by root only, and nothing on the host changes (roadmap G12). Copy back what you need by hand.
+#
 # Expects (from caller scope):
 #   backup_base_dir        — controller-side backup root
 #   backup_tmp_dir         — temp directory on target host
@@ -38,19 +42,45 @@
       changed_when: false
       check_mode: false
 
+    - name: Decide where the archive goes
+      ansible.builtin.set_fact:
+        _restore_in_place: "{{ backup_subtype | lower == 'appdata' }}"
+        _restore_config_dir: "{{ backup_tmp_dir | regex_replace('/+$', '') }}/restored_config_{{ ansible_facts.date_time.iso8601_basic_short }}"
+
     # ===== STOP DOCKER =====
     - ansible.builtin.include_tasks: tasks/docker/docker_stop.yaml
-      when: not ansible_check_mode
+      when:
+        - _restore_in_place | bool
+        - not ansible_check_mode
 
-    # ===== RESTORE APPDATA =====
+    # ===== RESTORE =====
+    - name: Create the folder for the config archive
+      ansible.builtin.file:
+        path: "{{ _restore_config_dir }}"
+        state: directory
+        mode: "0700"
+      become: true
+      when: not (_restore_in_place | bool)
+
+    # Monolithic archives are built with tar -C /. The operator's restore_extract_root must not send a config archive to /
     - ansible.builtin.include_tasks: tasks/restore/restore_appdata.yaml
       vars:
         _restore_archive_path: "{{ _archive_file.stdout }}"
-        _restore_extract_root: "/"  # monolithic archives are built with tar -C / (backup_hosts.yaml)
+        _restore_extract_root: "{{ '/' if _restore_in_place | bool else _restore_config_dir }}"
+        _restore_root_fixed: "{{ not (_restore_in_place | bool) }}"
+
+    - name: Say where the config archive was unpacked
+      ansible.builtin.set_fact:
+        _restore_detail: "config unpacked to {{ _restore_config_dir }} on {{ inventory_hostname.split('.')[0] }}, nothing on the host was changed"
+      when:
+        - not (_restore_in_place | bool)
+        - not ansible_check_mode
 
     # ===== START DOCKER =====
     - ansible.builtin.include_tasks: tasks/docker/docker_start.yaml
-      when: not ansible_check_mode
+      when:
+        - _restore_in_place | bool
+        - not ansible_check_mode
 
     # ===== CLEANUP =====
     - name: Clean up temp archive
@@ -64,6 +94,8 @@
       ansible.builtin.set_fact:
         restore_failed: true
 
+    # A config archive never stopped Docker, so there is nothing to start again
     - ansible.builtin.include_tasks: tasks/docker/docker_start.yaml
       vars:
         _docker_ignore_errors: true
+      when: backup_subtype | lower == 'appdata'
