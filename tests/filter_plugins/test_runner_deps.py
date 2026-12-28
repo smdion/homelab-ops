@@ -6,6 +6,7 @@ New logic (no Jinja program to compare with). The inputs are shaped like the rea
 
 import json
 
+import pytest
 import runner_deps as rd
 import yaml
 from conftest import ROOT, render
@@ -105,6 +106,23 @@ def test_no_semaphore_auto_install_file():
     """Semaphore auto-installs these per template from Galaxy at run time; the pins live in galaxy-requirements.yaml."""
     for rel in ('requirements.yml', 'collections/requirements.yml', 'roles/requirements.yml'):
         assert not (ROOT / rel).exists(), rel
+
+
+@pytest.mark.parametrize('current,latest,lag', [
+    ('2.20.11', '2.20.11', 'ok'), ('2.20.11', '2.20.12', 'yellow'), ('2.20.11', '2.21.0', 'red'),
+    ('v2.17.30', 'v3.0.0', 'red'), ('v2.17.30', '2.17.31', 'yellow'),
+    ('3.0.0', '2.21.5', 'ok'),            # ahead: comparing the minor number alone called this behind
+    ('2.9.0', '2.10.0', 'red'),           # numbers, not text
+    ('12.4.0', '0.0.0', 'ok'),
+])
+def test_version_lag(current, latest, lag):
+    assert rd.version_lag(current, latest) == lag
+
+
+@pytest.mark.parametrize('current,latest', [('unknown', '1.2.3'), ('1.2.3', 'unknown'), ('1.2', '1.2.3'), (None, '1.2.3')])
+def test_version_lag_refuses_what_it_cannot_read(current, latest):
+    with pytest.raises(ValueError, match='not an x.y.z version'):
+        rd.version_lag(current, latest)
 
 
 def test_filters_render_in_ansible():
