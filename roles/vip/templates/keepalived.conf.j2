@@ -1,28 +1,37 @@
+{% if vip_flavor == 'pve' %}
 # Managed by Ansible — maintain_pve.yaml (also: setup_pve_vip.yaml)
 # VRRP instance: floating management VIP across Proxmox cluster nodes.
 # The node with the highest vault_pve_vrrp_priorities entry holds the VIP (MASTER).
 # All other nodes are BACKUP and take over in priority order on failure.
 #
-# To check status: keepalived -t  (config test)  or  ip addr show vmbr0
+{% else %}
+# Managed by Ansible — bootstrap_vm.yaml
+# VRRP instance: floating VIP for Docker VM role.
+# The node with the highest vault_docker_vrrp_priorities entry holds the VIP (MASTER).
+# All other nodes are BACKUP and take over in priority order on failure.
+# With a single VM per role today, each VM is always MASTER.
+#
+# Test mode: when _role_injected (host not in host_roles), derives VIP from
+# VM's actual subnet (test VMs are on an isolated VLAN — production VIPs would collide).
+#
+{% endif %}
+# To check status: keepalived -t  (config test)  or  ip addr show {{ vip_interface }}
 # To see current state: journalctl -u keepalived -f
-{% set _node = inventory_hostname.split('.')[0] %}
-{% set my_priority = vault_pve_vrrp_priorities[_node] | default(50) %}
-{% set max_priority = vault_pve_vrrp_priorities.values() | list | max %}
 
-vrrp_instance {{ pve_vrrp_instance }} {
-    state {{ 'MASTER' if my_priority == max_priority else 'BACKUP' }}
-    interface {{ pve_vrrp_interface }}
-    virtual_router_id {{ pve_vrrp_router_id }}
-    priority {{ my_priority }}
+vrrp_instance {{ vip_instance }} {
+    state {{ vip_state }}
+    interface {{ vip_interface }}
+    virtual_router_id {{ vip_router_id }}
+    priority {{ vip_priority }}
     advert_int 1
     preempt_delay 30
 
     authentication {
         auth_type PASS
-        auth_pass {{ vault_pve_vrrp_password }}
+        auth_pass {{ vip_password }}
     }
 
     virtual_ipaddress {
-        {{ vault_pve_vip }}/{{ pve_vip_cidr }}
+        {{ vip_address }}/{{ vip_cidr }}
     }
 }

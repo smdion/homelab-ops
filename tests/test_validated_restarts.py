@@ -85,9 +85,8 @@ def calls(e):
 
 
 KEEPALIVED_VARS = {
-    'pve_vrrp_instance': 'PVE_VIP', 'pve_vrrp_interface': 'vmbr0', 'pve_vrrp_router_id': 51,
-    'vault_pve_vrrp_priorities': {'localhost': 150}, 'vault_pve_vrrp_password': 'testpass',
-    'vault_pve_vip': '192.0.2.10', 'pve_vip_cidr': 24, 'vip_wait_seconds': 10,
+    'vip_flavor': 'pve', 'vip_instance': 'PVE_VIP', 'vip_interface': 'vmbr0', 'vip_router_id': 51, 'vip_priority': 100,
+    'vip_state': 'MASTER', 'vip_password': 'testpass', 'vip_address': '192.0.2.10', 'vip_cidr': 24, 'vip_wait_seconds': 10,
 }
 
 
@@ -128,8 +127,7 @@ def run_keepalived(e, tmp_path, states, validator_rc=0, changed=NODES, ping_rc=0
     play = tmp_path / 'vip.yaml'
     play.write_text(yaml.safe_dump([{
         'name': 'vip', 'hosts': 'all', 'gather_facts': False,
-        'vars': dict(KEEPALIVED_VARS, vip_config_test_bin=str(stub(tmp_path / 'validator', 'exit %d\n' % validator_rc)),
-                     vault_pve_vrrp_priorities=dict.fromkeys(NODES, 100)),
+        'vars': dict(KEEPALIVED_VARS, vip_config_test_bin=str(stub(tmp_path / 'validator', 'exit %d\n' % validator_rc))),
         'environment': {'NODE': '{{ inventory_hostname }}', 'STATE': '{{ state }}'},
         'tasks': [
             {'name': 'Role', 'ansible.builtin.include_role': {'name': 'vip', 'tasks_from': 'pve'},
