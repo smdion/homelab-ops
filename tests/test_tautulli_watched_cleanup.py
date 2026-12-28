@@ -1,8 +1,9 @@
-"""files/tautulli/tautulli_watched_cleanup.py deletes only what its own library section allows (remediation #54).
+"""files/tautulli/tautulli_watched_cleanup.py deletes only what its own library section allows (remediation #54), and a
+container restart does not lose a pending deletion.
 
 Tautulli runs the script per watched event with {rating_key} {section_id}. The argument is only a first filter: the
 item's own section, re-read with get_metadata right before deleting, must be in TAUTULLI_CLEANUP_SECTION_IDS. The
-HTTP layer is faked (no network, no Tautulli, no Plex), time.sleep is a no-op and the "media files" are temp files.
+HTTP layer is faked (no network, no Tautulli, no Plex) and time.sleep is a no-op.
 The last tests hold the IaC side: the tautulli definition deploys the script into /config/scripts without a restart.
 """
 
@@ -24,6 +25,11 @@ twc = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(twc)
 
 ALLOWED = ['6', '3']
+NOW = 1_800_000_000.0
+
+
+class Killed(Exception):
+    """The container restarts while the script sleeps."""
 
 
 class FakeApi:
@@ -33,7 +39,8 @@ class FakeApi:
     def __init__(self, metadata, plex_status=200):
         self.metadata = metadata
         self.plex_status = plex_status
-        self.deleted = []       # Plex metadata DELETE calls (rating keys)
+        self.delete_error = None
+        self.deleted = []       # Plex DELETE calls that worked (rating keys)
         self.gets = []
 
     def get_json(self, url, params, timeout=None):
@@ -45,6 +52,8 @@ class FakeApi:
         return {'response': {'result': 'success', 'message': None, 'data': value}}
 
     def delete(self, url, params, timeout=None):
+        if self.delete_error:
+            raise self.delete_error
         self.deleted.append(url.rsplit('/', 1)[1])
 
     def status(self, url, params, timeout=None):
@@ -65,6 +74,7 @@ def fake(monkeypatch):
         monkeypatch.setattr(twc, 'http_get_json', api.get_json)
         monkeypatch.setattr(twc, 'http_delete', api.delete)
         monkeypatch.setattr(twc, 'http_status', api.status)
+        monkeypatch.setattr(twc.time, 'time', lambda: NOW)
         monkeypatch.setattr(twc.time, 'sleep', lambda s: api.gets.append({'slept': s}))
         return api
     return install
@@ -75,73 +85,77 @@ def _log(caplog):
     caplog.set_level(logging.INFO, logger='tautulli_watched_cleanup')
 
 
-def _item(tmp_path, section_id, name='video.mkv', watched=True):
-    media = tmp_path / name
-    media.write_text('x')
-    return media, {'title': 'An item', 'section_id': section_id, 'last_viewed_at': '1700000000' if watched else '',
-                   'media_info': [{'parts': [{'file': str(media)}]}]}
+def _item(section_id, watched=True):
+    return {'title': 'An item', 'section_id': section_id, 'last_viewed_at': '1700000000' if watched else '',
+            'media_info': [{'parts': [{'file': '/video/An item.mkv'}]}]}
 
 
-def test_allowed_section_deleted_after_wait(tmp_path, config, fake):
-    media, data = _item(tmp_path, '6')
-    api = fake({'100': data})
-    twc.event_mode(config, '100', '6', dry_run=False)
-    assert {'slept': 3.0 * 3600} in api.gets            # waited before the re-check
-    assert not media.exists()
+def _pending(config):
+    folder = Path(twc.pending_dir(config))
+    return {p.name: float(p.read_text()) for p in folder.iterdir()} if folder.exists() else {}
+
+
+def test_allowed_section_deleted_after_wait(config, fake, caplog):
+    api = fake({'100': _item('6')})
+    twc.watched_event(config, '100', '6')
+    assert api.gets[0] == {'slept': 3.0 * 3600}         # waited before the re-check
     assert api.deleted == ['100']
+    assert _pending(config) == {}
+    assert 'deleted through Plex' in caplog.text
 
 
-def test_own_section_not_allowed_is_not_deleted_even_if_argument_is(tmp_path, config, fake, caplog):
-    media, data = _item(tmp_path, '1')                  # e.g. a Movies library
-    api = fake({'100': data})
-    twc.event_mode(config, '100', '6', dry_run=False)   # forged/wrong argument names an allowed section
-    assert media.exists()
-    assert api.deleted == []
+def test_own_section_not_allowed_is_not_deleted_even_if_argument_is(config, fake, caplog):
+    api = fake({'100': _item('1')})                     # e.g. a Movies library
+    twc.watched_event(config, '100', '6')               # forged/wrong argument names an allowed section
+    assert api.deleted == [] and _pending(config) == {}
     assert 'NOT deleting' in caplog.text
 
 
 @pytest.mark.parametrize('section', [None, '', '63', ' 6'])
-def test_missing_or_lookalike_section_is_not_deleted(tmp_path, config, fake, section):
-    media, data = _item(tmp_path, section)
-    api = fake({'100': data})
-    twc.event_mode(config, '100', '6', dry_run=False)
-    assert media.exists() and api.deleted == []
+def test_missing_or_lookalike_section_is_not_deleted(config, fake, section):
+    api = fake({'100': _item(section)})
+    twc.watched_event(config, '100', '6')
+    assert api.deleted == []
 
 
-def test_integer_section_from_api_still_matches(tmp_path, config, fake):
-    media, data = _item(tmp_path, 3)
-    api = fake({'100': data})
-    twc.event_mode(config, '100', '3', dry_run=False)
-    assert not media.exists() and api.deleted == ['100']
+def test_integer_section_from_api_still_matches(config, fake):
+    api = fake({'100': _item(3)})
+    twc.watched_event(config, '100', '3')
+    assert api.deleted == ['100']
 
 
-def test_argument_section_not_allowed_is_ignored_without_lookup(tmp_path, config, fake):
-    media, data = _item(tmp_path, '6')
-    api = fake({'100': data})
-    twc.event_mode(config, '100', '1', dry_run=False)
-    assert media.exists() and api.deleted == [] and api.gets == []
+def test_argument_section_not_allowed_is_ignored_without_lookup(config, fake):
+    api = fake({'100': _item('6')})
+    twc.watched_event(config, '100', '1')
+    assert api.deleted == [] and api.gets == [] and _pending(config) == {}
 
 
-def test_no_longer_watched_is_not_deleted(tmp_path, config, fake):
-    media, data = _item(tmp_path, '6', watched=False)
-    api = fake({'100': data})
-    twc.event_mode(config, '100', '6', dry_run=False)
-    assert media.exists() and api.deleted == []
+def test_no_longer_watched_is_not_deleted(config, fake):
+    api = fake({'100': _item('6', watched=False)})
+    twc.watched_event(config, '100', '6')
+    assert api.deleted == [] and _pending(config) == {}
 
 
 @pytest.mark.parametrize('error', [twc.RequestError('timed out'), twc.TautulliError('Invalid apikey', status=401)])
-def test_api_errors_abort_without_deleting(tmp_path, config, fake, caplog, error):
+def test_api_errors_delete_nothing_and_stay_pending(config, fake, caplog, error):
     api = fake({'100': error}, plex_status=200)
-    twc.event_mode(config, '100', '6', dry_run=False)
-    assert api.deleted == []
-    assert 'aborting deletion' in caplog.text
+    twc.watched_event(config, '100', '6')
+    assert api.deleted == [] and list(_pending(config)) == ['100']
+    assert 'will retry' in caplog.text
     assert any(r.levelno == logging.ERROR for r in caplog.records)
+
+
+def test_failed_plex_delete_stays_pending(config, fake, caplog):
+    api = fake({'100': _item('6')})
+    api.delete_error = twc.RequestError('HTTP Error 503')
+    twc.watched_event(config, '100', '6')
+    assert list(_pending(config)) == ['100'] and 'Plex did not delete' in caplog.text
 
 
 def test_item_gone_from_plex_is_info_not_error(config, fake, caplog):
     api = fake({'100': twc.TautulliError('Unable to retrieve metadata', status=400)}, plex_status=404)
-    twc.event_mode(config, '100', '6', dry_run=False)
-    assert api.deleted == []
+    twc.watched_event(config, '100', '6')
+    assert api.deleted == [] and _pending(config) == {}
     assert 'no longer in Plex' in caplog.text
     assert not any(r.levelno >= logging.WARNING for r in caplog.records)
 
@@ -152,46 +166,89 @@ def test_plex_unreachable_is_not_proof_of_gone(config, fake, caplog, monkeypatch
     def unreachable(*a, **k):
         raise twc.RequestError('connection refused')
     monkeypatch.setattr(twc, 'http_status', unreachable)
-    twc.event_mode(config, '100', '6', dry_run=False)
-    assert api.deleted == []
+    twc.watched_event(config, '100', '6')
+    assert api.deleted == [] and list(_pending(config)) == ['100']
     assert any(r.levelno == logging.ERROR for r in caplog.records)
 
 
-def test_dry_run_deletes_nothing(tmp_path, config, fake, caplog):
-    media, data = _item(tmp_path, '6')
-    api = fake({'100': data})
-    twc.event_mode(config, '100', '6', dry_run=True)
-    assert media.exists() and api.deleted == []
+# ── A restart during the wait ──
+
+def _killed_while_waiting(config, monkeypatch, key='100', section='6'):
+    def sleep(seconds):
+        raise Killed
+    with monkeypatch.context() as m:
+        m.setattr(twc.time, 'sleep', sleep)
+        with pytest.raises(Killed):
+            twc.watched_event(config, key, section)
+
+
+@pytest.mark.parametrize('section', ['6', '1'])         # the next event may come from any library
+def test_restart_during_wait_is_caught_up_by_the_next_event(config, fake, monkeypatch, section):
+    api = fake({'100': _item('6'), '200': _item(section)})
+    _killed_while_waiting(config, monkeypatch)
+    assert _pending(config) == {'100': NOW + 3 * 3600} and api.deleted == []
+    monkeypatch.setattr(twc.time, 'time', lambda: NOW + 5 * 3600)
+    twc.watched_event(config, '200', section)
+    assert api.deleted == (['100', '200'] if section == '6' else ['100'])
+    assert _pending(config) == {}
+
+
+@pytest.mark.parametrize('later', [3600, 3 * 3600 + 60])    # not due yet / due, but its own process goes first
+def test_a_deletion_that_is_not_overdue_is_left_to_its_own_process(config, fake, monkeypatch, later):
+    api = fake({'100': _item('6')})
+    _killed_while_waiting(config, monkeypatch)
+    monkeypatch.setattr(twc.time, 'time', lambda: NOW + later)
+    twc.watched_event(config, '200', '1')
+    assert api.deleted == [] and list(_pending(config)) == ['100']
+
+
+def test_overdue_item_gets_the_same_checks(config, fake, monkeypatch):
+    api = fake({'100': _item('1'), '101': _item('6', watched=False)})
+    _killed_while_waiting(config, monkeypatch, '100')
+    _killed_while_waiting(config, monkeypatch, '101')
+    monkeypatch.setattr(twc.time, 'time', lambda: NOW + 5 * 3600)
+    twc.watched_event(config, '200', '1')
+    assert api.deleted == [] and _pending(config) == {}
+
+
+def test_unreadable_pending_file_does_not_block_the_others(config, fake, monkeypatch, caplog):
+    api = fake({'100': _item('6')})
+    _killed_while_waiting(config, monkeypatch)
+    (Path(twc.pending_dir(config)) / '099').write_text('')
+    monkeypatch.setattr(twc.time, 'time', lambda: NOW + 5 * 3600)
+    twc.watched_event(config, '200', '1')
+    assert api.deleted == ['100'] and 'cannot read the pending file' in caplog.text
+
+
+def test_unwritable_pending_folder_still_deletes_after_the_wait(config, fake, caplog):
+    Path(twc.pending_dir(config)).write_text('a file, not a folder')
+    api = fake({'100': _item('6')})
+    twc.watched_event(config, '100', '6')
+    assert api.deleted == ['100'] and 'a restart would lose it' in caplog.text
+
+
+# ── Dry run and arguments ──
+
+def test_dry_run_deletes_and_saves_nothing(config, fake, caplog):
+    api = fake({'100': _item('6')})
+    twc.dry_run_event(config, '100', '6')
+    assert api.deleted == [] and _pending(config) == {}
     assert not any('slept' in g for g in api.gets)      # no wait either
     assert '[dry-run] would sleep' in caplog.text
 
 
-def test_dry_run_reports_section_refusal(tmp_path, config, fake, caplog):
-    media, data = _item(tmp_path, '1')
-    fake({'100': data})
-    twc.event_mode(config, '100', '6', dry_run=True)
-    assert media.exists() and '[dry-run] would NOT delete' in caplog.text
+def test_dry_run_reports_section_refusal(config, fake, caplog):
+    fake({'100': _item('1')})
+    twc.dry_run_event(config, '100', '6')
+    assert '[dry-run] would NOT delete' in caplog.text
 
 
-def test_scan_mode_checks_own_section_too(tmp_path, config, fake, monkeypatch):
-    ok_media, ok = _item(tmp_path, '6', 'ok.mkv')
-    bad_media, bad = _item(tmp_path, '1', 'bad.mkv')
-    api = fake({'1': ok, '2': bad})
-    rows = {'6': [{'rating_key': '1', 'play_count': 1, 'last_played': 1},      # watched long ago
-                  {'rating_key': '2', 'play_count': 1, 'last_played': 1}], '3': []}
-    monkeypatch.setattr(twc, 'get_section_items', lambda cfg, section_id: rows[section_id])
-    twc.scan_mode(config, dry_run=False)
-    assert not ok_media.exists() and bad_media.exists()
-    assert api.deleted == ['1']
-
-
-def test_scan_dry_run_deletes_nothing(tmp_path, config, fake, monkeypatch):
-    media, data = _item(tmp_path, '6')
-    api = fake({'1': data})
-    monkeypatch.setattr(twc, 'get_section_items',
-                        lambda cfg, sid: [{'rating_key': '1', 'play_count': 1, 'last_played': 1}] if sid == '6' else [])
-    twc.scan_mode(config, dry_run=True)
-    assert media.exists() and api.deleted == []
+@pytest.mark.parametrize('argv', [['../100', '6'], ['100'], ['--scan']])
+def test_bad_arguments_are_refused(monkeypatch, argv):
+    monkeypatch.setattr(twc.sys, 'argv', ['script', *argv])
+    with pytest.raises(SystemExit) as exc:
+        twc.main()
+    assert exc.value.code == 2
 
 
 def test_tautulli_400_body_becomes_tautulli_error(config, monkeypatch):
@@ -229,7 +286,7 @@ def test_definition_copies_script_into_config_scripts():
     host_dir, container_dir = next(v.split(':')[:2] for v in tautulli['compose']['volumes'] if v.endswith(':/config'))
     assert container_dir == '/config'
     assert entry['dest'] == host_dir + '/scripts/tautulli_watched_cleanup.py'
-    # The log the script writes sits next to it, inside the same mount.
+    # The log and the pending folder sit next to it, inside the same mount: they outlive the container.
     assert tautulli['env']['TAUTULLI_CLEANUP_LOG_FILE'] == '/config/scripts/tautulli_watched_cleanup.log'
 
 

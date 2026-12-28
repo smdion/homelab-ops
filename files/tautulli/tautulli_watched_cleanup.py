@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# tautulli_watched_cleanup — delete a file (and its Plex metadata) some time
-# after Tautulli reports it as watched, for "disposable" library sections
+# tautulli_watched_cleanup — have Plex delete a video some time after
+# Tautulli reports it as watched, for "disposable" library sections
 # (YouTube/Twitch VOD libraries fed by yt-dlp downloads). Configured as the
 # script for a Tautulli "Watched" notification agent — NOT run on a poll
 # loop. Tautulli has no built-in interval/cron trigger (checked against the
@@ -19,11 +19,13 @@
 # its Configuration tab, or Tautulli will kill the process before the sleep
 # finishes.
 #
-# Caveat: the pending delay lives only in this one sleeping process. If the
-# Tautulli container restarts (image update, host reboot) while a deletion is
-# pending, that pending deletion is lost silently — there is no persisted
-# queue. Accepted trade-off for a simple, dependency-free implementation; see
-# --scan mode below for a manual way to catch anything that fell through.
+# Every pending deletion is also a small file in the pending folder next to the log, named after its rating key and
+# holding the time it is due. A container restart kills the sleeping process but not that file: the next watched
+# event, of any library, settles whatever is overdue. A file is removed only once its item is settled (deleted, gone
+# from Plex, not watched any more, not in an allowed section), so a Plex or Tautulli outage is retried as well.
+#
+# Plex deletes the video, not this script: the container has no mount of the video folders. Plex needs "Allow media
+# deletion" (Settings -> Library) for it.
 #
 # Deployed by IaC: the tautulli entry in vars/definitions/container_definitions.yaml lists this file under
 # copy_files, so Deploy — Docker [Stacks] (deploy_stacks.yaml, stack=media) copies it to the host directory
@@ -42,14 +44,7 @@
 # section, re-read from Tautulli right before deleting (remediation #54): an item whose section is not in
 # TAUTULLI_CLEANUP_SECTION_IDS is never deleted, whatever the argument says.
 #
-# Two modes:
-#   Event mode (used by Tautulli itself):
-#     tautulli_watched_cleanup.py RATING_KEY SECTION_ID [--dry-run]
-#     Tautulli's Script Arguments field should be exactly: {rating_key} {section_id}
-#   Scan mode (manual testing / one-off backfill, not scheduled by anything):
-#     tautulli_watched_cleanup.py --scan [--dry-run]
-#     Walks every configured section right now and reports/deletes anything
-#     already past the threshold, without waiting.
+# Usage: tautulli_watched_cleanup.py RATING_KEY SECTION_ID [--dry-run]
 #
 # Config is entirely environment variables — no .env file of its own. Two
 # sources, both wired up via this repo's IaC rather than anything bespoke:
@@ -87,6 +82,8 @@ DEFAULT_LOG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tau
 REQUEST_TIMEOUT = 30  # seconds, per HTTP call
 LOG_MAX_BYTES = 1_000_000
 LOG_BACKUP_COUNT = 3
+PENDING_DIR_NAME = "tautulli_watched_cleanup_pending"  # in the folder of the log
+OVERDUE_GRACE = 600  # seconds past due before another process takes over: the item's own process goes first
 
 _logger = logging.getLogger("tautulli_watched_cleanup")
 
@@ -219,8 +216,9 @@ def tautulli_request(config, cmd, **params):
 
 def get_item_metadata(config, rating_key):
     """One get_metadata call gives us everything needed: title, section_id,
-    last_viewed_at (watched-state, for the event-mode re-check) and file
-    path(s) via media_info -> parts -> file."""
+    last_viewed_at (for the re-check after the wait) and file path(s) via
+    media_info -> parts -> file. last_viewed_at is also set on an item that was
+    only started, so it proves nothing without Tautulli's watched event."""
     return tautulli_request(config, "get_metadata", rating_key=rating_key) or {}
 
 
@@ -252,197 +250,160 @@ def file_paths_from_metadata(data):
     return paths
 
 
-def delete_plex_metadata(config, rating_key):
+def delete_plex_item(config, rating_key):
     http_delete(
         f"{config['PLEX_URL']}/library/metadata/{rating_key}",
         {"X-Plex-Token": config["PLEX_TOKEN"]},
     )
 
 
-def delete_item(config, rating_key, data, dry_run):
-    """Delete the item's file(s) and Plex metadata. data is the item's own
-    get_metadata answer: the section check lives here, so no caller can
-    delete without it."""
+def delete_item(config, rating_key, data):
+    """Have Plex delete the item and its file(s). data is the item's own get_metadata answer: the section check lives
+    here, so no caller can delete without it. Returns whether the item is settled (False: try again later)."""
     title = data.get("title") or rating_key
     if not section_allowed(config, data):
         _logger.warning("NOT deleting '%s' (rating_key=%s): its own library section %r is not in the allowed "
                         "sections %s", title, rating_key, data.get("section_id"), ",".join(config["SECTION_IDS"]))
-        return
+        return True
     paths = file_paths_from_metadata(data)
     if not paths:
         _logger.warning("skipping '%s' (rating_key=%s): no file paths returned by Tautulli", title, rating_key)
-        return
-
-    if dry_run:
-        _logger.info("[dry-run] would delete file(s) %s and Plex metadata for '%s' (rating_key=%s)",
-                     paths, title, rating_key)
-        return
-
-    any_deleted = False
-    for path in paths:
-        try:
-            os.remove(path)
-            _logger.info("deleted file: %s", path)
-            any_deleted = True
-        except FileNotFoundError:
-            _logger.warning("file already gone, continuing: %s", path)
-        except OSError as e:
-            _logger.error("failed to delete file %s: %s", path, e)
+        return True
 
     try:
-        delete_plex_metadata(config, rating_key)
-        _logger.info("removed Plex metadata for '%s' (rating_key=%s)", title, rating_key)
+        delete_plex_item(config, rating_key)
     except RequestError as e:
-        _logger.error("failed to remove Plex metadata for '%s' (rating_key=%s): %s", title, rating_key, e)
-        return
+        _logger.error("Plex did not delete '%s' (rating_key=%s), will retry: %s", title, rating_key, e)
+        return False
+    _logger.info("deleted through Plex: '%s' (rating_key=%s), file(s) %s", title, rating_key, paths)
+    return True
 
-    if any_deleted:
-        _logger.info("cleanup complete for '%s' (rating_key=%s)", title, rating_key)
 
-
-def event_mode(config, rating_key, section_id, dry_run):
-    if section_id not in config["SECTION_IDS"]:
-        _logger.debug("ignoring watched event for rating_key=%s: section %s not configured", rating_key, section_id)
-        return
-
-    min_hours = config["MIN_HOURS_SINCE_WATCHED"]
-    _logger.info("watched event received: rating_key=%s section=%s — will re-check and delete in %.1fh",
-                 rating_key, section_id, min_hours)
-
-    if dry_run:
-        try:
-            data = get_item_metadata(config, rating_key)
-        except (RequestError, TautulliError) as e:
-            _logger.error("[dry-run] could not look up rating_key=%s: %s", rating_key, e)
-            return
-        title = data.get("title") or rating_key
-        if not section_allowed(config, data):
-            _logger.warning("[dry-run] would NOT delete '%s' (rating_key=%s): its own library section %r is not "
-                            "in the allowed sections", title, rating_key, data.get("section_id"))
-            return
-        paths = file_paths_from_metadata(data)
-        _logger.info("[dry-run] would sleep %.1fh, then re-check watched state and delete "
-                     "file(s) %s + Plex metadata for '%s' (rating_key=%s)", min_hours, paths, title, rating_key)
-        return
-
-    time.sleep(min_hours * 3600)
-
+def recheck_and_delete(config, rating_key):
+    """Returns whether the item is settled (False: try again later)."""
     try:
         data = get_item_metadata(config, rating_key)
     except TautulliError as e:
         # Tautulli answered "error" for this key (HTTP 400). After the wait that is normally an item Plex no longer
-        # has: deleted by hand or re-keyed by a rescan (a re-keyed file is left for --scan). Plex's own 404 proves
-        # it; without that proof it stays an error. Either way nothing is deleted.
+        # has: deleted by hand or re-keyed by a rescan. Plex's own 404 proves it; without that proof it stays an
+        # error. Either way nothing is deleted.
         if plex_item_gone(config, rating_key):
             _logger.info("rating_key=%s is no longer in Plex after waiting (Tautulli: %s); nothing to delete",
                          rating_key, e)
-        else:
-            _logger.error("could not re-check rating_key=%s after waiting, aborting deletion: %s", rating_key, e)
-        return
+            return True
+        _logger.error("could not re-check rating_key=%s after waiting, will retry: %s", rating_key, e)
+        return False
     except RequestError as e:
-        _logger.error("could not re-check rating_key=%s after waiting, aborting deletion: %s", rating_key, e)
-        return
+        _logger.error("could not re-check rating_key=%s after waiting, will retry: %s", rating_key, e)
+        return False
 
-    title = data.get("title") or rating_key
     if not data.get("last_viewed_at"):
-        _logger.info("'%s' (rating_key=%s) no longer marked watched, skipping deletion", title, rating_key)
+        _logger.info("'%s' (rating_key=%s) no longer marked watched, skipping deletion",
+                     data.get("title") or rating_key, rating_key)
+        return True
+
+    return delete_item(config, rating_key, data)
+
+
+def pending_dir(config):
+    return os.path.join(os.path.dirname(config["LOG_FILE"]), PENDING_DIR_NAME)
+
+
+def save_pending(config, rating_key, due):
+    """Remember the deletion on disk. Written aside and renamed, so a reader never sees half a file."""
+    path = os.path.join(pending_dir(config), rating_key)
+    try:
+        os.makedirs(pending_dir(config), exist_ok=True)
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            f.write(str(due))
+        os.replace(path + ".tmp", path)
+    except OSError as e:
+        _logger.error("could not save the pending deletion of rating_key=%s, a restart would lose it: %s",
+                      rating_key, e)
+
+
+def settle(config, rating_key):
+    """The wait is over: re-check the item, delete it, and forget it unless it has to be retried."""
+    if not recheck_and_delete(config, rating_key):
         return
-
-    delete_item(config, rating_key, data, dry_run=False)
-
-
-def is_eligible(item, min_hours, now):
-    play_count = item.get("play_count") or 0
-    last_played = item.get("last_played")
-    if play_count <= 0 or not last_played:
-        return False, "not yet marked watched"
-    hours_since = (now - int(last_played)) / 3600
-    if hours_since < min_hours:
-        return False, f"watched {hours_since:.1f}h ago, below {min_hours}h threshold"
-    return True, f"watched {hours_since:.1f}h ago"
+    try:
+        os.remove(os.path.join(pending_dir(config), rating_key))
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        _logger.error("could not remove the pending file of rating_key=%s: %s", rating_key, e)
 
 
-def get_section_items(config, section_id):
-    """Page through get_library_media_info for one section. refresh=1 asks
-    Tautulli to pull live watched-state from Plex first, rather than serving
-    its own (potentially stale) cached table."""
-    items = []
-    start = 0
-    length = 500
-    while True:
-        data = tautulli_request(
-            config, "get_library_media_info",
-            section_id=section_id, refresh=1,
-            start=start, length=length,
-        )
-        rows = (data or {}).get("data", [])
-        items.extend(rows)
-        total = (data or {}).get("recordsFiltered", len(items))
-        start += len(rows)
-        if not rows or start >= total:
-            break
-    return items
-
-
-def scan_mode(config, dry_run):
-    """Manual testing / backfill: walk every configured section right now
-    and act on anything already past the threshold. Not scheduled by
-    anything — event_mode (driven by Tautulli's on_watched trigger) is the
-    real mechanism; this is a hand-run catch-up tool."""
-    now = time.time()
-    total_items = 0
-    total_eligible = 0
-    for section_id in config["SECTION_IDS"]:
+def settle_overdue(config):
+    """Settle the deletions whose own process is gone (container restart) or could not reach Plex or Tautulli."""
+    try:
+        keys = sorted(k for k in os.listdir(pending_dir(config)) if k.isdigit())
+    except FileNotFoundError:
+        return
+    except OSError as e:
+        _logger.error("cannot list the pending deletions: %s", e)
+        return
+    for rating_key in keys:
         try:
-            items = get_section_items(config, section_id)
-        except (RequestError, TautulliError) as e:
-            _logger.error("could not fetch items for section %s, skipping it: %s", section_id, e)
+            with open(os.path.join(pending_dir(config), rating_key), encoding="utf-8") as f:
+                due = float(f.read())
+        except FileNotFoundError:
+            continue    # its own process settled it just now
+        except (OSError, ValueError) as e:
+            _logger.error("cannot read the pending file of rating_key=%s, leaving it: %s", rating_key, e)
             continue
+        if time.time() >= due + OVERDUE_GRACE:
+            _logger.info("overdue deletion found: rating_key=%s", rating_key)
+            settle(config, rating_key)
 
-        _logger.info("%d item(s) in section %s", len(items), section_id)
-        total_items += len(items)
 
-        for item in items:
-            eligible, reason = is_eligible(item, config["MIN_HOURS_SINCE_WATCHED"], now)
-            title = item.get("title") or item.get("rating_key")
-            rating_key = item.get("rating_key")
-            if not eligible:
-                _logger.debug("skipping '%s' (section %s): %s", title, section_id, reason)
-                continue
-            total_eligible += 1
-            _logger.info("eligible for deletion: '%s' (section %s, %s)", title, section_id, reason)
-            try:
-                data = get_item_metadata(config, rating_key)
-            except (RequestError, TautulliError) as e:
-                _logger.error("skipping '%s' (rating_key=%s): failed to look up file path: %s", title, rating_key, e)
-                continue
-            delete_item(config, rating_key, data, dry_run)
+def dry_run_event(config, rating_key, section_id):
+    if section_id not in config["SECTION_IDS"]:
+        _logger.info("[dry-run] would ignore rating_key=%s: section %s not configured", rating_key, section_id)
+        return
+    try:
+        data = get_item_metadata(config, rating_key)
+    except (RequestError, TautulliError) as e:
+        _logger.error("[dry-run] could not look up rating_key=%s: %s", rating_key, e)
+        return
+    title = data.get("title") or rating_key
+    if not section_allowed(config, data):
+        _logger.warning("[dry-run] would NOT delete '%s' (rating_key=%s): its own library section %r is not "
+                        "in the allowed sections", title, rating_key, data.get("section_id"))
+        return
+    _logger.info("[dry-run] would sleep %.1fh, then re-check watched state and have Plex delete '%s' "
+                 "(rating_key=%s), file(s) %s", config["MIN_HOURS_SINCE_WATCHED"], title, rating_key,
+                 file_paths_from_metadata(data))
 
-    _logger.info("=== scan complete: %d eligible item(s) out of %d across %d section(s) ===",
-                 total_eligible, total_items, len(config["SECTION_IDS"]))
+
+def watched_event(config, rating_key, section_id):
+    wanted = section_id in config["SECTION_IDS"]
+    wait = config["MIN_HOURS_SINCE_WATCHED"] * 3600
+    if wanted:
+        _logger.info("watched event received: rating_key=%s section=%s — will re-check and delete in %.1fh",
+                     rating_key, section_id, config["MIN_HOURS_SINCE_WATCHED"])
+        save_pending(config, rating_key, time.time() + wait)    # before anything that can be slow or fail
+    settle_overdue(config)
+    if wanted:
+        time.sleep(wait)
+        settle(config, rating_key)
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("rating_key", nargs="?", help="Plex rating_key of the watched item (event mode)")
-    ap.add_argument("section_id", nargs="?", help="Tautulli section_id the item belongs to (event mode)")
-    ap.add_argument("--scan", action="store_true",
-                     help="check every configured section right now instead of a single item (manual testing/backfill)")
+    ap = argparse.ArgumentParser(description="Have Plex delete a watched item after a wait (see the file header).")
+    ap.add_argument("rating_key", help="Plex rating_key of the watched item")
+    ap.add_argument("section_id", help="Tautulli section_id the item belongs to")
     ap.add_argument("--dry-run", action="store_true", help="log actions without waiting or deleting anything")
     args = ap.parse_args()
-
-    if not args.scan and not (args.rating_key and args.section_id):
-        ap.error("either --scan, or both RATING_KEY and SECTION_ID, are required")
+    if not args.rating_key.isdigit():   # it names the pending file
+        ap.error("RATING_KEY must be a number")
 
     config = load_config()
     setup_logging(config["LOG_FILE"])
-
-    if args.scan:
-        _logger.info("=== scan start (dry-run=%s, sections=%s, min_hours=%s) ===",
-                     args.dry_run, ",".join(config["SECTION_IDS"]), config["MIN_HOURS_SINCE_WATCHED"])
-        scan_mode(config, args.dry_run)
+    if args.dry_run:
+        dry_run_event(config, args.rating_key, args.section_id)
     else:
-        event_mode(config, args.rating_key, args.section_id, args.dry_run)
+        watched_event(config, args.rating_key, args.section_id)
 
 
 if __name__ == "__main__":
