@@ -466,7 +466,7 @@ def test_backup_hosts_cleanup_failure_is_kept_for_the_end(env, tmp_path, ok):
     try:
         rc, out = env.run([playbook_task('backup_hosts.yaml', 'Clean up this host'), debug('reported'),
                            playbook_task('backup_hosts.yaml', 'Fail play if the cleanup failed')],
-                          extra={'backup_tmp_dir': str(folder), '_is_unifi_protect': False, '_is_pikvm': False})
+                          extra={'backup_tmp_dir': str(folder), 'backup_kind': 'host'})
     finally:
         folder.parent.chmod(0o700)
     assert 'reported' in out and (rc == 0) is ok, out
