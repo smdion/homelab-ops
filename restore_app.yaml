@@ -108,7 +108,6 @@
     - vars/configs/docker_stacks.yaml
   vars:
     maintenance_name: "Docker"
-    _app_restore_tmp: "/tmp/restore_{{ restore_app }}"
     _app_db_only: "{{ hostvars['localhost']._app_db_only | bool }}"
     # The database work runs where the DB container is: the app's db_host (the Ledgr apps on dev use Postgres on
     # core), else this host, as before for the stacks that run beside their databases.
@@ -124,6 +123,8 @@
       ansible.builtin.set_fact:
         _restore_failed: false
         _restore_detail: ""
+        # A fact, not a play var: the time must be fixed once. Root-only, two runs never share it (roadmap G15).
+        _app_restore_tmp: "/tmp/restore_{{ restore_app }}_{{ now(fmt='%Y%m%dT%H%M%S%f') }}"
 
     - block:
         - name: Discover restore config from labels — {{ restore_app }}
@@ -155,14 +156,14 @@
           ansible.builtin.file:
             path: "{{ _app_restore_tmp }}"
             state: directory
-            mode: "0755"
+            mode: "0700"
           delegate_to: "{{ item }}"
           loop: "{{ (([] if _app_db_only else [inventory_hostname]) + [_db_exec_host]) | unique }}"
           when: not ansible_check_mode
 
         - name: Copy DB backup to staging
           ansible.builtin.copy:
-            mode: "0644"
+            mode: "0600"
             src: "{{ hostvars['localhost']._db_archive_map[item] }}"
             dest: "{{ _app_restore_tmp }}/{{ item }}.sql.gz"
           delegate_to: "{{ _db_exec_host }}"

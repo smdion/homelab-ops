@@ -107,11 +107,29 @@
         - with_databases | default('') == 'yes'
         - _app_cfg.db_names is defined
 
+    # On the DB host, which can be another one than this. The safety dumps go to its backup_tmp_dir and stay (G15).
+    - name: Set the run's own folder on the DB host
+      ansible.builtin.set_fact:
+        _restore_db_run_dir: >-
+          {{ _db_vars.backup_tmp_dir | regex_replace('/+$', '') }}/restore_{{ ansible_facts.date_time.iso8601_basic_short }}_db
+      when:
+        - with_databases | default('') == 'yes'
+        - _app_cfg.db_names is defined
+
+    - name: Create the run's own folder on the DB host
+      ansible.builtin.file:
+        path: "{{ _restore_db_run_dir }}"
+        state: directory
+        mode: "0700"
+      delegate_to: "{{ _app_cfg.db_host }}"
+      become: true
+      when: _restore_db_run_dir is defined
+
     - name: Copy DB backup files to DB host
       ansible.builtin.copy:
         mode: "0600"
         src: "{{ _db_backup_files.results[idx].stdout }}"
-        dest: "{{ _db_vars.backup_tmp_dir }}/restore_{{ item }}.{{ _db_vars.backup_ext | default('sql.gz') }}"
+        dest: "{{ _restore_db_run_dir }}/restore_{{ item }}.{{ _db_vars.backup_ext | default('sql.gz') }}"
       loop: "{{ _app_cfg.db_names }}"
       loop_control:
         index_var: idx
@@ -151,7 +169,7 @@
         _db_container: "{{ _db_vars.db_container_name }}"
         _db_username: "{{ _db_vars.db_username }}"
         _db_password: "{{ _db_vars.db_password }}"
-        _db_source_file: "{{ _db_vars.backup_tmp_dir }}/restore_{{ item }}.{{ _db_vars.backup_ext | default('sql.gz') }}"
+        _db_source_file: "{{ _restore_db_run_dir }}/restore_{{ item }}.{{ _db_vars.backup_ext | default('sql.gz') }}"
         _db_is_postgres: "{{ _db_vars.is_postgres | default(false) }}"
         _db_is_mariadb: "{{ _db_vars.is_mariadb | default(false) }}"
       when:
@@ -176,17 +194,6 @@
         - with_databases | default('') == 'yes'
         - _app_cfg.db_names is defined
         - not ansible_check_mode
-
-    - name: Clean up DB temp files on DB host
-      ansible.builtin.file:
-        path: "{{ _db_vars.backup_tmp_dir }}/restore_{{ item }}.{{ _db_vars.backup_ext | default('sql.gz') }}"
-        state: absent
-      loop: "{{ _app_cfg.db_names }}"
-      delegate_to: "{{ _app_cfg.db_host }}"
-      become: true
-      when:
-        - with_databases | default('') == 'yes'
-        - _app_cfg.db_names is defined
 
     # ===== RESTORE APPDATA =====
     - ansible.builtin.include_tasks: tasks/restore/restore_appdata.yaml
@@ -232,3 +239,12 @@
         _docker_ignore_errors: true
       when:
         - _app_cfg.containers is defined
+
+  always:
+    - name: Remove the run's own folder on the DB host
+      ansible.builtin.file:
+        path: "{{ _restore_db_run_dir }}"
+        state: absent
+      delegate_to: "{{ _app_cfg.db_host }}"
+      become: true
+      when: _restore_db_run_dir is defined

@@ -79,8 +79,17 @@
         restore_failed: false
         combined_results: []
         _restore_db_list: "{{ db_names if restore_db == 'all' else [restore_db] }}"
+        # The run's own folder (roadmap G15). The safety dumps stay in backup_tmp_dir: they must outlive the run.
+        _restore_run_dir: "{{ backup_tmp_dir | regex_replace('/+$', '') }}/restore_{{ ansible_facts.date_time.iso8601_basic_short }}"
 
     - block:
+        - name: Create the run's own temp folder
+          become: true
+          ansible.builtin.file:
+            path: "{{ _restore_run_dir }}"
+            state: directory
+            mode: "0700"
+
         # Shared discovery (tasks/restore/discover_archives.yaml, plan PR 2): the newest dump per database (or the one
         # of restore_date), "DBs n/n" with the file picked for each, and a clear failure for any database without a
         # dump, unless -e allow_missing=<csv> names it (those are then left out of this restore).
@@ -116,7 +125,7 @@
           ansible.builtin.copy:
             mode: "0600"
             src: "{{ _da_db_map[item] }}"
-            dest: "{{ backup_tmp_dir }}/restore_{{ item }}.{{ backup_ext | default('sql') }}"
+            dest: "{{ _restore_run_dir }}/restore_{{ item }}.{{ backup_ext | default('sql') }}"
           loop: "{{ _restore_db_list }}"
           become: true
           when: not ansible_check_mode
@@ -140,7 +149,7 @@
           ansible.builtin.copy:
             mode: "0600"
             src: "{{ _da_pg_roles_map[db_container_name] }}"
-            dest: "{{ backup_tmp_dir }}/restore_pg_roles.sql.gz"
+            dest: "{{ _restore_run_dir }}/restore_pg_roles.sql.gz"
           become: true
           when:
             - is_postgres | default(false) | bool
@@ -152,7 +161,7 @@
           vars:
             _db_container: "{{ db_container_name }}"
             _db_username: "{{ db_username }}"
-            _db_source_file: "{{ backup_tmp_dir }}/restore_pg_roles.sql.gz"
+            _db_source_file: "{{ _restore_run_dir }}/restore_pg_roles.sql.gz"
           when:
             - is_postgres | default(false) | bool
             - db_container_name in _da_pg_roles_map
@@ -166,7 +175,7 @@
             _db_container: "{{ db_container_name }}"
             _db_username: "{{ db_username }}"
             _db_password: "{{ db_password | default('') }}"
-            _db_source_file: "{{ backup_tmp_dir }}/restore_{{ item }}.{{ backup_ext | default('sql') }}"
+            _db_source_file: "{{ _restore_run_dir }}/restore_{{ item }}.{{ backup_ext | default('sql') }}"
             _db_is_postgres: "{{ is_postgres | default(false) }}"
             _db_is_mariadb: "{{ is_mariadb | default(false) }}"
           when: not ansible_check_mode
@@ -192,20 +201,6 @@
             - db_container_deps is defined
             - db_container_deps[item] | default([]) | length > 0
             - not ansible_check_mode
-
-        - name: Clean up temp files on target
-          ansible.builtin.file:
-            path: "{{ backup_tmp_dir }}/restore_{{ item }}.{{ backup_ext | default('sql') }}"
-            state: absent
-          loop: "{{ _restore_db_list }}"
-          become: true
-
-        - name: Clean up the PostgreSQL roles file on target
-          ansible.builtin.file:
-            path: "{{ backup_tmp_dir }}/restore_pg_roles.sql.gz"
-            state: absent
-          become: true
-          when: is_postgres | default(false) | bool
 
         - name: Collect restore results
           ansible.builtin.set_fact:
@@ -239,6 +234,12 @@
             - db_container_deps[item] | default([]) | length > 0
 
       always:
+        - name: Remove the run's own temp folder
+          become: true
+          ansible.builtin.file:
+            path: "{{ _restore_run_dir }}"
+            state: absent
+
         - name: Build combined notification fields for restore results
           ansible.builtin.set_fact:
             _restore_discord_fields: >-

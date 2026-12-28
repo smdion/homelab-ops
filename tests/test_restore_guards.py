@@ -179,6 +179,72 @@ def test_monolithic_restore_target(env, tmp_path, subtype, extra):
     assert 'tasks/docker/' not in out and not env.docker_calls(), out      # Docker was left running
 
 
+# ── G15: temp files are private, one folder per run, gone afterwards; safety dumps stay ─────────────────────────
+
+RESTORE_FILES = sorted(set((ROOT / 'tasks' / 'restore').glob('*.yaml')) | {ROOT / p for p in GUARD}
+                       - {ROOT / 'tasks' / 'restore' / 'verify_archives.yaml'})   # reads on the controller only
+
+
+@pytest.mark.parametrize('path', RESTORE_FILES, ids=lambda p: p.name)
+def test_nothing_restored_is_readable_by_others(path):
+    def walk(node):
+        if isinstance(node, list):
+            for n in node:
+                yield from walk(n)
+        elif isinstance(node, dict):
+            yield node
+            for n in node.values():
+                yield from walk(n)
+    for t in walk(yaml.safe_load(path.read_text())):
+        copy, sync = t.get('ansible.builtin.copy'), t.get('ansible.posix.synchronize')
+        if copy and 'src' in copy:
+            assert copy['mode'] == '0600', t['name']
+        if sync and 'amp' not in path.name:             # AMP: private through its 0700 folder
+            assert '--chmod=F600' in sync['rsync_opts'], t['name']
+        if (t.get('ansible.builtin.file') or {}).get('state') == 'directory' and 'temp' in t.get('name', '').lower():
+            assert t['ansible.builtin.file']['mode'] == '0700', t['name']
+
+
+@needs_ansible
+def test_the_archive_copy_is_private(env, tmp_path):
+    archive = make_tar(tmp_path / 'backup.tar.gz', ['opt/x/y.txt'])
+    archive.chmod(0o644)
+    staging = tmp_path / 'staging'
+    staging.mkdir()
+    rc, out = env.run([include('tasks/restore/restore_appdata.yaml', _restore_archive_path=str(archive),
+                               backup_tmp_dir=str(staging), _restore_app_name='x')], play_vars={'app_definitions': {}})
+    assert rc == 0, out
+    assert (staging / 'restore.tar.gz').stat().st_mode & 0o777 == 0o600
+
+
+@needs_ansible
+@pytest.mark.parametrize('playbook', ['restore_hosts.yaml', 'rollback_docker.yaml'])
+def test_run_folder_is_made_and_removed(env, tmp_path, playbook):
+    base = tmp_path / 'backup'
+    look = {'name': 'look', 'ansible.builtin.stat': {'path': '{{ backup_tmp_dir }}'}, 'register': 'seen'}
+    show = {'name': 'show', 'ansible.builtin.debug': {
+        'msg': 'SEEN={{ {"mode": seen.stat.mode, "mine": seen.stat.pw_name == ansible_facts.user_id,'
+               ' "base": _restore_tmp_base, "dir": backup_tmp_dir} | to_json }}'}}
+    rc, out = env.run([playbook_task(playbook, "Set the run's own temp folder"),
+                       playbook_task(playbook, "Create the run's own temp folder"), look, show,
+                       playbook_task(playbook, "Remove the run's own temp folder")],
+                      play_vars={'backup_tmp_dir': '%s/' % base, 'with_backup': 'yes'}, gather=True)
+    assert rc == 0, out
+    assert '\\"mode\\": \\"0700\\"' in out and '\\"mine\\": true' in out, out
+    assert '%s/restore_' % base in out and list(base.iterdir()) == [], out
+
+
+@pytest.mark.parametrize('path,expected', [
+    ('restore_databases.yaml', '{{ backup_tmp_dir }}'),
+    ('restore_app.yaml', '{{ backup_tmp_dir }}'),
+    ('tasks/restore/restore_selective_app.yaml', '{{ _db_vars.backup_tmp_dir }}'),
+    ('tasks/restore/rollback_restore_dbs.yaml', '{{ _restore_tmp_base | default(backup_tmp_dir) }}'),
+])
+def test_safety_dumps_outlive_the_run(path, expected):
+    line = next(ln for ln in (ROOT / path).read_text().splitlines() if '_safety_dest_dir:' in ln)
+    assert line.split(': ', 1)[1].strip('"') == expected
+
+
 # ── G14: restore tests run on test slots only ───────────────────────────────────────────────────────────────────
 
 SLOTS = {'vm_test_slot_base': 1300, 'vm_test_slot_count': 10, 'pve_api_port': 8006, 'vault_pve_vip': '192.0.2.1'}
