@@ -108,20 +108,8 @@ def repo_vars(repo_vars_cached):
     return copy.deepcopy(repo_vars_cached)
 
 
-def short(host):
-    return str(host).split('.')[0]
-
-
-def inventory_from_definitions(vm_definitions, host_definitions):
-    """An inventory ``groups`` dict that agrees with the definitions' inventory_groups (hosts get a '.lan' suffix)."""
-    groups = {'all': []}
-    for defs, use_hostname in ((vm_definitions, False), (host_definitions, True)):
-        for key, d in defs.items():
-            if not isinstance(d, dict) or 'inventory_groups' not in d or isinstance(d['inventory_groups'], str):
-                continue
-            name = short(d.get('vm_hostname') or key) if use_hostname else key
-            host = name + '.lan'
-            groups['all'].append(host)
-            for g in d['inventory_groups']:
-                groups.setdefault(g, []).append(host)
-    return groups
+def real_groups():
+    """The ``groups`` of the real inventory, with placeholder domains."""
+    import inventory_model
+    inv = inventory_model.build_inventory(_load('vars/definitions/hosts.yaml')['host_model'], 'lan', 'example')
+    return {**inventory_model.flat_groups(inv), 'all': sorted(inv['hosts'])}

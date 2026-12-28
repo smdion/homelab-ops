@@ -71,7 +71,7 @@ def test_pr6_files_are_gone_and_derived_is_loaded():
 def test_stale_generated_file_is_caught(model):
     changed = copy.deepcopy(model)
     first = next(iter(changed['hosts']))
-    changed['hosts'][first]['groups'] = ['changed-for-the-test']
+    changed['hosts'][first]['hostname'] = 'changed-for-the-test'
     assert gen.render(changed) != gen.render(model)
 
 
@@ -115,7 +115,8 @@ def test_proxy_upstream_ip_from_host_ip():
 
 def test_runner_profile_reaches_vm_definitions():
     vm = yaml.safe_load((ROOT / 'vars/definitions/vm_definitions.yaml').read_text())['vm_definitions']
-    runners = [k for k, e in vm.items() if 'ledgr_runners' in (e.get('inventory_groups') or [])]
+    hosts = yaml.safe_load((ROOT / 'vars/definitions/hosts.yaml').read_text())['host_model']['hosts']
+    runners = [k for k, e in hosts.items() if 'ledgr_runners' in (e.get('groups') or [])]
     assert len(runners) == 4
     for k in runners:
         assert vm[k]['vm_cores'] == 8 and vm[k]['node_version'] == '{{ ledgr_node_version }}'
@@ -163,9 +164,9 @@ def _errors(doc):
 
 
 def _one(**host):
-    base = {'hostname': 'h1', 'platform': 'pve_vm', 'roles': []}
+    base = {'hostname': 'h1', 'platform': 'pve_vm', 'roles': [], 'groups': ['ubuntu']}
     base.update(host)
-    return {'hosts': {'h1': base}}
+    return {'hosts': {'h1': {k: v for k, v in base.items() if v is not None}}}
 
 
 def test_schema_accepts_minimal_host():
@@ -389,11 +390,10 @@ def test_check_vm_definitions_accepts_parked_from_hosts_model(tmp_path, monkeypa
     assert _run_check_vm(tmp_path, monkeypatch, model) == 0, capsys.readouterr().out
 
 
-def test_check_vm_definitions_refuses_parked_and_on_demand(tmp_path, monkeypatch, capsys):
-    vm, ct = copy.deepcopy(_PARKED_VM), copy.deepcopy(_PARKED_CT)
-    vm['groups'] = ['ubuntu', 'on_demand']
-    ct['groups'] = ['debian', 'on_demand']
-    assert _run_check_vm(tmp_path, monkeypatch, _v2(idle=vm, logs=ct)) == 1
-    out = capsys.readouterr().out
-    assert 'vm_definitions.idle: both parked and on_demand' in out
-    assert 'host_definitions.logs: both parked and on_demand' in out
+def test_schema_a_vm_has_groups_or_an_unmanaged_reason():
+    """Outside the inventory nothing updates or checks a VM (the Ledgr runners and iVentoy, found 2026-12-01)."""
+    def vm(groups=None, unmanaged=None):
+        return _errors(_one(roles=['pve_guest'], pve_guest={'vmid': 1}, groups=groups, unmanaged=unmanaged))
+    assert vm(groups=['ubuntu']) == [] and vm(unmanaged='never built') == []
+    assert vm() and vm(groups=[]) and vm(unmanaged=' ')
+    assert vm(groups=['ubuntu'], unmanaged='never built')

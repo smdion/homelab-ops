@@ -114,9 +114,7 @@ for platforms you don't have are automatically skipped.
 | `beszel_monitoring` | localhost | Beszel hub vs the definitions: missing / orphaned / renamed systems, alerts, long-down systems, far-behind agents |
 | `dozzle_agents` | localhost | Dozzle log-viewer hub vs the definitions: agents missing from / extra on the hub, agents not answering from the hub |
 | `semaphore_templates` | localhost | Live Semaphore templates vs the git registry: created outside IaC, missing, or drifted |
-| `inventory_coverage` | localhost | Each VM definition's `inventory_groups` / `unmanaged` vs the live inventory, plus inventory hosts with no definition |
 | `runner_dependencies` | localhost | Semaphore runner collections and Python packages vs the pins in `galaxy-requirements.yaml` / `requirements.txt` (Maintain — Ansible [Health] installs them) |
-| `inventory_equality` | localhost | The inventory generated from `hosts.yaml` vs the live inventory: groups, members, `ansible_host` / `ansible_connection` (the PR 8 gate) |
 | `pbs_backup_age` | localhost | Every guest a Proxmox backup job to PBS covers has a snapshot newer than its schedule allows (36 h daily, 7.5 d weekly), via the PVE API |
 | `host_reachable` | Aggregated | Detects hosts unreachable during SSH checks |
 <!-- END AUTO-GENERATED: readme-health-checks -->

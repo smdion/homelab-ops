@@ -1,7 +1,7 @@
 """The inventory, read from the host model instead of a hand-kept file (plan PR 8).
 
 An inventory source for it is a file inventory.yaml with one line: `plugin: homelab_definitions`. The rules are in
-filter_plugins/inventory_model.py, which scripts/gen_inventory.py and health CHECK 40 use too.
+filter_plugins/inventory_model.py.
 
 Every host of the model also carries its own entry (roadmap V2), so a play reads what is true for the host it runs on
 instead of looking the host up in the global lists:
