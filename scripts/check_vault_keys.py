@@ -9,7 +9,7 @@
 3. No key listed twice in the example.
 4. Naming: example keys match vault_<area>_<name> (lower case, digits, underscores), apart from `legacy_names`.
 5. Encrypted at rest: the committed vars/secrets.yaml (git HEAD, not the working file, which CI replaces with the
-   example) starts with the $ANSIBLE_VAULT; header, so a decrypted vault (manage_vault -e action=decrypt, or an
+   example) starts with the $ANSIBLE_VAULT; header, so a decrypted vault (scripts/vault.sh decrypt, or an
    editor) can never be committed.
 6. inventory.yaml is the plugin source and nothing else: a hand-written one would publish real host names.
 
