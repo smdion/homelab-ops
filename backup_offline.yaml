@@ -13,6 +13,10 @@
 #     <share root>/deleted/<date>/<share>/, pruned after synology_deleted_retention_days;
 #   - a share whose source is empty or under synology_sync_min_ratio of the offline file count is not synced.
 #
+# Copy check: this copy is the first choice for a restore, so after the sync a part of it is read back and compared with
+# the source (synology_check_parts: a different part every week, everything once a quarter). A difference fails the run
+# and writes a failed restores row (operation "offline_verify", also watched by Needs Attention stale_proof).
+#
 # Required extra vars:
 #   hosts_variable  — inventory group to target (pre-filled by Semaphore environment)
 #
@@ -166,6 +170,11 @@
           ansible.builtin.set_fact:
             _mount_point: "{{ _mount_point_raw.stdout | trim }}"
 
+        - name: Note when the sync starts (the copy check skips files changed after this)
+          ansible.builtin.command: date +%s
+          register: _sync_started
+          changed_when: false
+
         # === Rsync each share as subfolder ===
         # Guard first: a share whose source has no files, or far fewer than the offline copy, is not synced
         # (exit 3, reported as a failed share). Then rsync without losing anything on the offline side:
@@ -226,6 +235,30 @@
         - name: Wait for writes to settle
           ansible.builtin.pause:
             seconds: "{{ synology_post_sync_delay }}"
+
+        # Only the shares that synced. Judged in always:, so a bad copy never keeps the share mounted or the Synology on.
+        - name: Read a part of the offline copy back and compare it with the source
+          become: true
+          ansible.builtin.command:
+            argv:
+              - python3
+              - '-'
+              - "{{ _compare_args | to_json }}"
+            stdin: "{{ lookup('ansible.builtin.file', 'files/backup/compare_copy.py') }}"
+          vars:
+            _compare_args:
+              source_base: "{{ backup_definitions.src_base_path }}"
+              copy_base: "{{ _mount_point }}"
+              shares: "{{ _sync_results | selectattr('rc', 'eq', 0) | map(attribute='item') | list }}"
+              exclude: "{{ backup_definitions.exclude | default([]) }}"
+              part: "{{ (_sync_started.stdout | int // 604800) % (synology_check_parts | int) }}"
+              parts: "{{ synology_check_parts | int }}"
+              since: "{{ _sync_started.stdout | int }}"
+              seconds: "{{ synology_check_seconds | int }}"
+          register: _copy_check
+          changed_when: false
+          failed_when: false  # judged in always:
+          when: not ansible_check_mode
 
         # === Unmount ===
         - name: Unmount NFS share
@@ -379,6 +412,44 @@
             log_file_size: "0"
             log_backup_level: "offline"
 
+        - name: Judge the copy check
+          ansible.builtin.set_fact:
+            _copy_check_ok: "{{ _copy_check.rc | default(1) == 0 and (_copy_check.stdout | from_json).problem_count == 0 }}"
+            _copy_check_detail: >-
+              {{ ((_copy_check.stdout | from_json).problem_count ~ ' of '
+                  ~ (_copy_check.stdout | from_json).files ~ ' files bad: ' ~ ((_copy_check.stdout | from_json).problems | join('; ')))
+                 if _copy_check.rc | default(1) == 0 and (_copy_check.stdout | from_json).problem_count > 0
+                 else ((_copy_check.stdout | from_json).files ~ ' files read back and equal, '
+                       ~ ((_copy_check.stdout | from_json).bytes / 1000000000) | round(1) ~ ' GB'
+                       ~ ('' if (_copy_check.stdout | from_json).complete else ' (stopped at the time limit)'))
+                 if _copy_check.rc | default(1) == 0
+                 else 'the check broke: ' ~ ((_copy_check.stderr | default(_copy_check.msg | default('no output'), true) | trim)[-200:]) }}
+          when: _copy_check is defined and _copy_check is not skipped
+
+        - name: Log the copy check to the restores table
+          ansible.builtin.include_tasks: tasks/restore/log_restore.yaml
+          when: _copy_check_ok is defined
+          vars:
+            log_hostname: "{{ inventory_hostname }}"
+            restore_application: "{{ backup_name }}"
+            restore_source_file: "{{ synology_mount_path }}"
+            restore_type: "Appliances"
+            restore_subtype: "Offline"
+            restore_operation: "offline_verify"
+            restore_status: "{{ 'success' if _copy_check_ok | bool else 'failed' }}"
+            restore_detail: "{{ _copy_check_detail | truncate(250) }}"
+
+        - name: Send notification for a failed copy check
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
+          when: not (_copy_check_ok | default(true) | bool)
+          vars:
+            discord_name: "{{ backup_name }}"
+            discord_operation: "Offline Verify"
+            discord_status: "failed"
+            discord_detail: "{{ _copy_check_detail | truncate(900) }}"
+            discord_color: "{{ discord_color_failure }}"
+            discord_url: "{{ backup_url }}"
+
         - name: Send notification for failed Synology shutdown
           ansible.builtin.include_tasks: tasks/common/notify.yaml
           when: _synology_still_up | default(false) | bool
@@ -394,6 +465,11 @@
           ansible.builtin.fail:
             msg: "Offline sync failed — see notification for details"
           when: sync_failed
+
+        - name: Fail play if the offline copy is not the same as the source
+          ansible.builtin.fail:
+            msg: "Offline copy check failed: {{ _copy_check_detail }}"
+          when: not (_copy_check_ok | default(true) | bool)
 
         - name: Fail play if the Synology did not shut down
           ansible.builtin.fail:
