@@ -1,7 +1,7 @@
 """Hardware resilience filters: parse the probe, plan what a bare-metal host needs, and build its health rows.
 
 New logic (unit-tested in tests/filter_plugins/test_hardware_resilience.py; the probe and the task files are run
-against a scratch root in tests/test_hardware_resilience_tasks.py). Settings: vars/configs/hardware_resilience.yaml.
+against a scratch root in tests/tasks/test_hardware_resilience_tasks.py). Settings: vars/configs/hardware_resilience.yaml.
 
   probe  tasks/host/hardware_resilience_probe.yaml prints key=value and |-separated lines; hw_resilience_parse
          reads them (state check_error unless the probe exited 0 and printed its "end" line)

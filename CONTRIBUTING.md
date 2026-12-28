@@ -39,7 +39,9 @@ Python match the production Semaphore image; bump them when Semaphore's change, 
    against stubs (probes, notify, backup/restore, VM lifecycle, attention feed), and the Python helpers in
    `files/` and `scripts/` with their registry, API, socket and subprocess calls faked (`check_image_updates`,
    `fast_check`, `validate_port_conflicts` on the real definitions, `beszel_sync`, `pve_cli`, ...). Never against
-   live systems
+   live systems. A test goes in the folder for what it does: `tests/unit/` runs our Python, `tests/filter_plugins/`
+   the filters, `tests/tasks/` runs task files with ansible-playbook, `tests/static/` reads the repo's own YAML and
+   templates, `tests/snapshots/` compares with a recorded result
 3. **shellcheck** on the shell scripts in `scripts/`, `files/` and the dev init scripts
 4. every **`scripts/check_*.py`**: definitions (`check_definitions.py`: `vars/definitions/hosts.yaml` against its
    schema, and the generated `vm_definitions.yaml`, `host_definitions.yaml` and `derived_definitions.yaml` up to
@@ -66,9 +68,9 @@ CI and `make check` both run `scripts/ci.sh`, so a new check goes there. Locally
 working tree (uncommitted files included) with the example vault file, so the encrypted `vars/secrets.yaml` is never
 touched. `main` is protected: the `checks` job must pass before merging.
 
-`tests/host_steps/` holds what the setup does on each machine. When a role, template or definition changes, run
+`tests/snapshots/host_steps/` holds what the setup does on each machine. When a role, template or definition changes, run
 `make generate` and commit the lists. A list names a file's content by a hash; the text behind it is in
-`tests/host_steps/content/<path on the machine>.txt`, so the PR shows the lines that change on the machine.
+`tests/snapshots/host_steps/content/<path on the machine>.txt`, so the PR shows the lines that change on the machine.
 
 ### Dependency pins
 
@@ -114,7 +116,7 @@ ansible-playbook backup_hosts.yaml -i inventory.yaml \
 3. Add its Semaphore variable group (`hosts_variable` and `config_file`) and templates to
    `vars/configs/semaphore_templates.yaml`; never create them by hand in the Semaphore UI
 4. If `update_systems.yaml` updates its OS, set `update_engine` (`apt` or `pikvm`) and `update_version_cmd` in
-   `group_vars/<platform>.yaml`, and add the group to `tests/test_group_vars.py`. If its backup needs more than one
+   `group_vars/<platform>.yaml`, and add the group to `tests/tasks/test_group_vars.py`. If its backup needs more than one
    archive of its folders, give it a `backup_kind` there and handle that kind in `backup_hosts.yaml`
 5. Platform-specific health checks need `when: "'<platform>' in group_names"` on the check's block in its
    `tasks/health/<nn>_<name>.yaml` file

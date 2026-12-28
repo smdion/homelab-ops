@@ -3,13 +3,13 @@
 
 Runs the real tasks/vm/bootstrap_vm.yaml (VMs) and tasks/host/bootstrap_host.yaml (other hosts) for every definition.
 Ansible does everything up to the point where a module would run on the host; there the call is written down and
-answered with a made-up result. The list of a brand-new machine goes to tests/host_steps/<host>.txt, one line per step.
+answered with a made-up result. The list of a brand-new machine goes to tests/snapshots/host_steps/<host>.txt, one line per step.
 
 It stands in for a test VM until there is one:
   * a definition a role cannot take (a missing key, a value its argument spec refuses) fails here, not during a build;
   * a change to a role, a template or a definition shows in the PR as changed lines, for exactly the machines it touches.
 
-A list names a file's content or a long script by a hash. The text behind each hash is in tests/host_steps/content/, one
+A list names a file's content or a long script by a hash. The text behind each hash is in tests/snapshots/host_steps/content/, one
 file per target path (scripts/<step> for scripts), so a template change reads as the lines that change on the machine.
 
 Vault values are made up, and private addresses are left out (they belong in the definitions only).
@@ -34,7 +34,7 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
-LISTS = Path("tests/host_steps")
+LISTS = Path("tests/snapshots/host_steps")
 # result of every call: (changed, the files asked for exist). The first is a new machine and gives the list; the second
 # is a run over a finished one, which takes other branches and must only not fail.
 CASES = {"new": (True, False), "rerun": (False, True)}
