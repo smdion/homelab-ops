@@ -49,6 +49,30 @@ def test_lines():
                                      'community.general.ufw port=22 src=PRIVATE-IP/24']
 
 
+def test_the_text_behind_a_hash_is_kept_per_path_with_the_machines_that_get_it():
+    def calls(text):
+        return [{'module': 'ansible.builtin.stat', 'args': {'path': '/etc/a', 'get_checksum': True}},
+                {'sends': f'hash-{text}', 'text': f'{text}\nserver 10.0.0.9\n'},
+                {'module': 'ansible.builtin.copy', 'args': {'src': '/nowhere/x', 'dest': '/etc/a'}},
+                {'module': 'ansible.builtin.command', 'args': {'_raw_params': 'set -e\nrun  this\n'}}]
+
+    files = steps.content_files({h: steps.texts(calls(t)) for h, t in (('one', 'x'), ('two', 'y'), ('three', 'x'))})
+    assert files['content/etc/a'] == ['======== hash-x (one, three)', 'x', 'server PRIVATE-IP',
+                                      '======== hash-y (two)', 'y', 'server PRIVATE-IP']
+    script = files.pop('content/scripts/run-this')
+    assert script[0].endswith('(one, three, two)') and script[1:] == ['set -e', 'run  this']
+    # the hash in the script's line is the one its text is kept under
+    assert script[0].split()[1] in steps.shown('set -e\nrun  this\n')
+
+
+def test_a_changed_content_file_is_reported_with_its_lines(tmp_path):
+    (tmp_path / 'content/etc').mkdir(parents=True)
+    (tmp_path / 'content/etc/a.conf.txt').write_text('x\nold\n')
+    diff = steps.out_of_date({'content/etc/a.conf': ['x', 'new']}, tmp_path)
+    assert diff[0] == '--- content/etc/a.conf (committed)'
+    assert diff[-2:] == ['-old', '+new']
+
+
 def test_a_long_script_shows_its_first_real_line_and_changes_with_its_text():
     script = '#!/bin/sh\n# why\nset -e\n\nsystemctl restart x\n'
     assert steps.shown(script).startswith('<systemctl restart x ... ')

@@ -53,6 +53,23 @@ Python match the production Semaphore image; bump them when Semaphore's change, 
 6. **ansible-lint** (production profile). `.ansible-lint-ignore` is empty: new code lints clean, and a deliberate
    exception is a targeted `# noqa: <rule> <reason>`
 
+### The same checks before pushing
+
+```bash
+make venv          # once: a .venv with CI's tool versions (needs uv)
+make check         # every step above, side by side
+make lint tests    # or only some: ruff tests shell inventory repo syntax lint
+make generate      # rewrite the generated definitions and host step lists, and show what changed in the lists
+```
+
+CI and `make check` both run `scripts/ci.sh`, so a new check goes there. Locally it works in a scratch copy of the
+working tree (uncommitted files included) with the example vault file, so the encrypted `vars/secrets.yaml` is never
+touched. `main` is protected: the `checks` job must pass before merging.
+
+`tests/host_steps/` holds what the setup does on each machine. When a role, template or definition changes, run
+`make generate` and commit the lists. A list names a file's content by a hash; the text behind it is in
+`tests/host_steps/content/<path on the machine>.txt`, so the PR shows the lines that change on the machine.
+
 ### Dependency pins
 
 The collections (`galaxy-requirements.yaml`) and the module Python packages (`requirements.txt`) are pinned exactly,
@@ -60,10 +77,6 @@ and the same pins run on the Semaphore runner, in CI and on dev. Never add a `re
 download it from Galaxy per template at run time again). A bump is a PR (Dependabot opens the pip ones; collections
 by hand, read the changelog for a major); after the merge run **Maintain — Ansible [Health]**, which installs the new
 pins on the runner. Health CHECK 39 (`runner_dependencies`) warns until it has.
-
-`main` is protected: the `checks` job must pass before merging. Run the same locally before pushing (copy
-`vars/secrets.yaml.example` over `vars/secrets.yaml` in a scratch checkout, and never commit it). `ansible-lint` needs
-`ANSIBLE_INVENTORY=inventory.yaml` in its environment.
 
 ### Dry-run (check mode)
 
