@@ -2,6 +2,14 @@
 
 An inventory source for it is a file inventory.yaml with one line: `plugin: homelab_definitions`. The rules are in
 filter_plugins/inventory_model.py, which scripts/gen_inventory.py and health CHECK 40 use too.
+
+Every host of the model also carries its own entry (roadmap V2), so a play reads what is true for the host it runs on
+instead of looking the host up in the global lists:
+  host_key         its key in hosts.yaml (core, bgw_syslog, ...)
+  host_definition  its entry as in vm_definitions / host_definitions (all_definitions[host_key])
+  host_stacks      its Docker stacks in deploy order, [] for none
+  host_vip         its entry in vip_definitions, {} for none
+localhost and hosts added at run time have none of the four.
 """
 
 import importlib.util
@@ -9,6 +17,7 @@ import os
 
 from ansible.errors import AnsibleParserError
 from ansible.plugins.inventory import BaseInventoryPlugin
+from ansible.template import trust_as_template
 
 DOCUMENTATION = r'''
 name: homelab_definitions
@@ -27,17 +36,39 @@ options:
   secrets:
     description: The file that holds the two domains, relative to the inventory file.
     default: vars/secrets.yaml
+  unraid_containers:
+    description: The unRAID container catalog, relative to the inventory file. Read when a host has an C(unraid_host) block.
+    default: vars/definitions/unraid_container_definitions.yaml
 '''
 
 DOMAINS = ('vault_vm_search_domain', 'vault_domain_ext')
 
 
-def _model_code():
-    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'filter_plugins', 'inventory_model.py')
-    spec = importlib.util.spec_from_file_location('homelab_inventory_model', path)
+def _code(name):
+    """A module of filter_plugins/, by path: the folder is not on Python's path here."""
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'filter_plugins', name + '.py')
+    spec = importlib.util.spec_from_file_location('homelab_' + name, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _trusted(value):
+    """Every string marked as a template: the views build some new ones (vm_hostname) from the model's own text."""
+    if isinstance(value, dict):
+        return {k: _trusted(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_trusted(v) for v in value]
+    return trust_as_template(value) if isinstance(value, str) else value
+
+
+def _own_entries(model, catalog):
+    """{key in hosts.yaml: its host_* variables}, from the same views scripts/gen_definitions.py writes to files."""
+    resolved = _code('definitions_views').resolve_profiles(model)
+    views = _code('definitions_views').definitions_views(_code('unraid_catalog').with_unraid_containers(resolved, catalog))
+    return {key: _trusted({'host_key': key, 'host_definition': entry, 'host_stacks': entry.get('stacks') or [],
+                           'host_vip': views['vip_definitions'].get(key) or {}})
+            for key, entry in views['all_definitions'].items()}
 
 
 class InventoryModule(BaseInventoryPlugin):
@@ -58,7 +89,12 @@ class InventoryModule(BaseInventoryPlugin):
         model = (loader.load_from_file(os.path.join(base, self.get_option('definitions')), trusted_as_template=True)
                  or {}).get('host_model')
         try:
-            built = _model_code().build_inventory(model, *(str(secrets[name]) for name in DOMAINS))
+            built = _code('inventory_model').build_inventory(model, *(str(secrets[name]) for name in DOMAINS))
+            catalog = {}
+            if any('unraid_host' in entry for entry in ((model or {}).get('hosts') or {}).values()):
+                catalog = loader.load_from_file(os.path.join(base, self.get_option('unraid_containers')),
+                                                trusted_as_template=True)['unraid_container_definitions']
+            entries = _own_entries(model, catalog)
         except (KeyError, TypeError, ValueError) as e:
             raise AnsibleParserError('homelab_definitions: %s: %s' % (self.get_option('definitions'), e)) from e
         if not built['hosts']:
@@ -68,7 +104,7 @@ class InventoryModule(BaseInventoryPlugin):
             inventory.add_group(group)
         for host, hostvars in built['hosts'].items():
             inventory.add_host(host)
-            for name, value in hostvars.items():
+            for name, value in {**entries.get(built['keys'].get(host), {}), **hostvars}.items():
                 inventory.set_variable(host, name, value)
         for group, hosts in built['groups'].items():
             for host in hosts:
