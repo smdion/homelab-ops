@@ -35,6 +35,17 @@ def test_the_vps_gets_nothing_that_listens_on_a_public_address_and_keeps_its_doc
     assert 'docker-ce' in steps('vps')
 
 
+def test_only_the_vps_uses_dockers_own_package_source():
+    assert 'https://download.docker.com/linux/ubuntu noble stable' in steps('vps')
+    assert 'download.docker.com' not in steps('apps')
+
+
+def test_watchtower_asks_for_an_api_version_docker_29_still_answers():
+    model = yaml.safe_load((ROOT / 'vars/definitions/container_definitions.yaml').read_text())['container_definitions']
+    major, minor = model['watchtower']['compose']['environment']['DOCKER_API_VERSION'].split('.')
+    assert (int(major), int(minor)) >= (1, 44)
+
+
 def test_the_firewall_of_the_vps_is_left_alone():
     assert 'ufw' in steps('apps')
     assert 'ufw' not in steps('vps')      # the firewall role would open SSH to everybody

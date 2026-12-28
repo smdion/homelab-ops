@@ -5,7 +5,33 @@
 #   network         the shared Docker network the stacks join (before every stack deploy)
 #   netns_recovery  boot recovery for containers on a shared network (stack hosts)
 # Callers of main: tasks/vm/bootstrap_vm.yaml and tasks/host/bootstrap_host.yaml. Inputs: meta/argument_specs.yaml. Every task sets become itself. Needs no
-# facts beyond the package manager. The VIP is the vip role.
+# facts beyond the package manager and the distribution. The VIP is the vip role.
+
+# For a host with Docker's own packages. This only makes updates available; the OS update run installs them.
+- name: Use Docker's own package source
+  when: docker_host_upstream_repo
+  block:
+    - name: Ensure apt keyrings directory exists
+      become: true
+      ansible.builtin.file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: "0755"
+
+    - name: Add Docker's apt signing key
+      become: true
+      ansible.builtin.get_url:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        dest: /etc/apt/keyrings/docker.asc
+        checksum: "{{ docker_host_upstream_key_checksum }}"
+        mode: "0644"
+
+    - name: Add Docker's apt repository
+      become: true
+      ansible.builtin.apt_repository:
+        repo: "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu {{ ansible_facts.distribution_release }} stable"
+        filename: docker
+        state: present
 
 - name: Install Docker packages
   become: true
