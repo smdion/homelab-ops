@@ -380,8 +380,10 @@
     - not (docker_stacks_stage_only | bool)
 
 # Files from this repo a container needs (e.g. a script it runs): copy_files: [{src: files/<app>/x.py, dest: ${APPSDIR}/...}].
-# A changed copy restarts its container after the stack is up (below), since a bind-mounted script doesn't reload;
-# restart: false on an entry skips that for a file the container runs fresh each time (Tautulli's per-event script).
+# A folder works too, with a / at the end of src and dest (Kometa): it is synced in one go, and files that are only on
+# the host stay. A changed copy restarts its container after the stack is up (below), since a bind-mounted script
+# doesn't reload; restart: false on an entry skips that for a file the container runs fresh each time (Tautulli's
+# per-event script).
 - name: "Collect repo copy_files — {{ _current_stack }}"
   ansible.builtin.set_fact:
     _docker_stacks_copy_files: >-
@@ -416,12 +418,31 @@
     owner: "{{ docker_puid | default('1000') }}"
     group: "{{ docker_pgid | default('1000') }}"
     mode: "{{ item.mode | default('0644') }}"
-  loop: "{{ _docker_stacks_copy_files }}"
+  loop: "{{ _docker_stacks_copy_files | rejectattr('src', 'search', '/$') | list }}"
   loop_control:
     label: "{{ item.dest }}"
   register: _docker_stacks_copy_result
   when:
     - _docker_stacks_copy_files | length > 0
+    - not ansible_check_mode
+    - not (docker_stacks_stage_only | bool)
+
+# Compared by content: a fresh checkout gives every file a new time, which must not count as a change.
+- name: "Sync repo folders — {{ _current_stack }}"
+  become: true
+  ansible.posix.synchronize:
+    src: "{{ playbook_dir }}/{{ item.src }}"
+    dest: "{{ item.dest | replace('${APPSDIR}', docker_appsdir) }}"
+    checksum: true
+    times: false
+    rsync_opts:
+      - "--chmod=F644,D755"
+      - "--chown={{ docker_puid | default('1000') }}:{{ docker_pgid | default('1000') }}"
+  loop: "{{ _docker_stacks_copy_files | selectattr('src', 'search', '/$') | list }}"
+  loop_control:
+    label: "{{ item.dest }}"
+  register: _docker_stacks_sync_result
+  when:
     - not ansible_check_mode
     - not (docker_stacks_stage_only | bool)
 
@@ -443,8 +464,8 @@
   become: true
   ansible.builtin.command: "docker restart {{ item }}"
   loop: >-
-    {{ (_docker_stacks_copy_result.results | default([])) | selectattr('changed', 'defined') | selectattr('changed')
-       | selectattr('item.restart') | map(attribute='item.container') | unique | list }}
+    {{ ((_docker_stacks_copy_result.results | default([])) + (_docker_stacks_sync_result.results | default([])))
+       | selectattr('changed', 'defined') | selectattr('changed') | selectattr('item.restart') | map(attribute='item.container') | unique | list }}
   when:
     - not ansible_check_mode
     - not (docker_stacks_stage_only | bool)
