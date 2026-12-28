@@ -1,12 +1,10 @@
 ---
 # Back up a single AMP game server instance.
-# Called in a loop from backup_hosts.yaml with loop_var: _amp_instance.
+# Called in a loop from tasks/backup/amp.yaml with loop_var: _amp_instance.
 #
-# Stops the instance, archives its data dir (excluding re-downloadable Versions/),
-# restarts the instance, then fetches to controller (instance is back online during
-# transfer). On failure the instance is restarted and the failure recorded
-# (not re-raised — caller checks _amp_backup_results).
-# Instances that were offline before backup are not started afterward.
+# Stops the instance, archives its data dir (excluding re-downloadable Versions/) and stores it on the controller. A
+# failure is recorded, not re-raised (caller checks _amp_backup_results). The caller starts the instances that were
+# running again once all of them are done.
 #
 # Required (from caller scope):
 #   _amp_instance         — instance name (e.g. 'ADS01', 'Minecraft01')
@@ -21,22 +19,6 @@
 - name: Set archive filename for {{ _amp_instance }}
   ansible.builtin.set_fact:
     _amp_archive_name: "{{ inventory_hostname | backup_name('game', _amp_instance, ansible_facts.date_time.epoch) }}"
-
-- name: Check if AMP instance is running before backup — {{ _amp_instance }}
-  become: true
-  ansible.builtin.shell: |
-    sudo -u {{ amp_user }} ampinstmgr list 2>/dev/null \
-      | awk -v inst="{{ _amp_instance }}" '$0 ~ inst {found=1} found && /Running/{print; exit}' \
-      | grep -q "Yes"
-  args:
-    executable: /bin/bash
-  register: _amp_was_running_check
-  changed_when: false
-  failed_when: false  # pre-flight probe — optional state check; downstream handles missing case
-
-- name: Record pre-backup running state for {{ _amp_instance }}
-  ansible.builtin.set_fact:
-    _amp_was_running: "{{ _amp_was_running_check.rc == 0 }}"
 
 - block:
     - name: Stop AMP instance {{ _amp_instance }}

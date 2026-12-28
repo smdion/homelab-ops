@@ -1,9 +1,15 @@
 ---
-# AMP: one archive per game server instance, then start them all again. Called by backup_hosts.yaml, not in check mode.
+# AMP: one archive per game server instance, then start the ones that were running before. An instance that was stopped
+# stays stopped. Called by backup_hosts.yaml, not in check mode.
 #
 # Expects (vars/configs/amp.yaml): amp_home, amp_user, amp_web_port; _amp_backup_results (a list, from the caller)
 # Optional: amp_instance_filter — back up this instance only
-# Sets: _amp_backup_results (one entry per instance), backup_failed
+#           amp_backup_start_retries / _delay (default 12 / 5), amp_backup_port_timeout (default 120)
+# Sets: _amp_backup_results (one entry per instance), backup_failed; _backup_cleanup_failed when an instance did not
+#       start again (the backup is good, the run still fails)
+
+- name: Remember which AMP instances are running
+  ansible.builtin.include_tasks: tasks/restore/amp_running_instances.yaml
 
 # Read as root (the home folder is protected), then written on the controller
 - name: Slurp instances.json registry
@@ -45,6 +51,7 @@
     loop_var: _amp_instance
   when: amp_instance_filter is not defined or _amp_instance == amp_instance_filter
 
+# Only after a backup of every instance, when all are stopped: with a filter the others are still running in there
 - name: Kill stale AMP tmux sessions before restart
   become: true
   ansible.builtin.shell: sudo su -l {{ amp_user }} -c 'tmux kill-server' || true
@@ -52,24 +59,68 @@
     executable: /bin/bash
   changed_when: false
   failed_when: false  # best-effort — stale tmux sessions may not exist
+  when: amp_instance_filter is not defined
 
-- name: Start all AMP instances after backup
+- name: Work out which instances to start again
+  ansible.builtin.set_fact:
+    _amp_start_again: >-
+      {{ _amp_running_before if amp_instance_filter is not defined
+         else (_amp_running_before | select('equalto', amp_instance_filter) | list) }}
+
+- name: Start the AMP instances that were running before the backup
   become: true
-  ansible.builtin.shell: sudo su -l {{ amp_user }} -c 'ampinstmgr startall'
+  ansible.builtin.shell: sudo su -l {{ amp_user }} -c 'ampinstmgr StartInstance {{ item }}'
   args:
     executable: /bin/bash
-  async: 300
-  poll: 10
+  loop: "{{ _amp_start_again }}"
   changed_when: true
-  failed_when: false  # best-effort — AMP restart after backup; notification covers status
+  failed_when: false  # judged below by whether it runs
 
 - name: Wait for AMP web panel
   ansible.builtin.wait_for:
     port: "{{ amp_web_port }}"
     host: 0.0.0.0
-    timeout: 120
+    timeout: "{{ amp_backup_port_timeout | default(120) }}"
     state: started
   failed_when: false  # best-effort — AMP web panel may take longer than timeout
+  when: _amp_start_again | length > 0
+
+- name: Check each of them is running again
+  become: true
+  ansible.builtin.shell: |
+    set -o pipefail
+    sudo -u {{ amp_user }} ampinstmgr list 2>/dev/null \
+      | awk -v inst="{{ item }}" '$0 ~ inst {found=1} found && /Running/{print; exit}' | grep -q "Yes"
+  args:
+    executable: /bin/bash
+  loop: "{{ _amp_start_again }}"
+  register: _amp_running_again
+  until: _amp_running_again.rc == 0
+  retries: "{{ amp_backup_start_retries | default(12) }}"
+  delay: "{{ amp_backup_start_delay | default(5) }}"
+  changed_when: false
+  failed_when: false  # judged below
+
+- name: Name the instances that did not start again
+  ansible.builtin.set_fact:
+    _amp_still_down: >-
+      {{ _amp_running_again.results | default([]) | rejectattr('rc', 'equalto', 0) | map(attribute='item') | list }}
+
+- name: Alert about instances that did not start again
+  ansible.builtin.include_tasks: tasks/common/notify.yaml
+  when: _amp_still_down | length > 0
+  vars:
+    discord_name: "{{ backup_name }}"
+    discord_operation: "Backup"
+    discord_status: "failed"
+    discord_detail: "did not start again after the backup: {{ _amp_still_down | join(', ') }}"
+    discord_color: "{{ discord_color_failure }}"
+    discord_url: "{{ backup_url }}"
+
+- name: Fail the run at the end for instances that did not start again
+  ansible.builtin.set_fact:
+    _backup_cleanup_failed: "start {{ _amp_still_down | join(', ') }} again"
+  when: _amp_still_down | length > 0
 
 - name: Set failed flag if AMP instance backups failed
   ansible.builtin.set_fact:
