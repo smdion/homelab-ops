@@ -356,7 +356,8 @@ class Runner:
         path = self.dir / 'play.yaml'
         path.write_text(yaml.safe_dump([play], sort_keys=False))
         extra_vars = dict({'ansible_become': False, 'ansible_python_interpreter': sys.executable,
-                           'hw_resilience_root': str(self.root)}, **(extra or {}))
+                           'hw_resilience_root': str(self.root), 'backup_base_dir': str(self.tmp / 'backup')},
+                          **(extra or {}))
         env = dict(os.environ, ANSIBLE_LOCALHOST_WARNING='false', ANSIBLE_INVENTORY_UNPARSED_WARNING='false',
                    ANSIBLE_NOCOLOR='1', ANSIBLE_RETRY_FILES_ENABLED='false',
                    ANSIBLE_FILTER_PLUGINS=str(ROOT / 'filter_plugins'))
@@ -542,7 +543,12 @@ def test_crash_records_are_critical(tmp_path):
     r = Runner(tmp_path, 'crash_records')
     rows = r.health()
     row = rows['crash_records']
-    assert (row['status'], row['value']) == ('critical', '3 crash record(s)')
+    assert row['status'] == 'critical'
+    saved = list((tmp_path / 'backup' / 'localhost' / 'crash').iterdir())
+    assert row['value'] == '3 crash record(s); text in localhost/crash/%s' % saved[0].name and len(saved) == 1
+    text = saved[0].read_text()
+    assert 'Kernel panic - not syncing' in text and 'old panic' in text and 'acked' not in text
+    assert saved[0].stat().st_mode & 0o777 == 0o600
     assert row['detail'] == ('pstore: dmesg-efi_pstore-173375000001; archived: 173370000; '
                              'watchdog reset: boot %s' % BOOT_ID)
     # acknowledged by moving aside / touching the boot marker
@@ -561,7 +567,13 @@ def test_unclean_boots_are_critical_until_acknowledged(tmp_path):
     row = r.health()['crash_records']
     assert row['status'] == 'critical'
     assert row['value'] == ('2 crash record(s), 2 unclean boot(s) with no pstore record '
-                            '(hard freeze, watchdog reset or power loss)')
+                            '(hard freeze, watchdog reset or power loss); '
+                            'text in localhost/crash/localhost_crash_records_2026-12-20_214510.txt')
+    folder = tmp_path / 'backup' / 'localhost' / 'crash'
+    text = next(folder.iterdir()).read_text()
+    assert 'boot %s: last journal lines' % FROZE1 in text and FROZE2 in text and CLEAN not in text and NUT in text
+    r.health()
+    assert len(list(folder.iterdir())) == 1          # the same records: the same file
     assert row['detail'] == ('unclean boot: ended 2026-12-19 17:41 UTC (boot %s); '
                              'unclean boot: ended 2026-12-21 03:45 UTC (boot %s)' % (FROZE1, FROZE2))
     ack = r.root / 'var/lib/systemd/pstore/acknowledged'
@@ -570,6 +582,16 @@ def test_unclean_boots_are_critical_until_acknowledged(tmp_path):
     assert row['detail'] == 'unclean boot: ended 2026-12-21 03:45 UTC (boot %s)' % FROZE2
     (ack / ('unclean-boot-' + FROZE2)).write_text('')
     assert r.health()['crash_records'] == {'check_name': 'crash_records', 'status': 'ok', 'value': 'none', 'detail': ''}
+
+
+@needs_ansible
+def test_crash_text_that_cannot_be_saved_is_said(tmp_path):
+    """An unwritable backup share never hides the crash records themselves."""
+    r = Runner(tmp_path, 'crash_records')
+    (tmp_path / 'backup').write_text('a file where the share should be')
+    row = r.health()['crash_records']
+    assert row['status'] == 'critical' and 'archived: 173370000' in row['detail']
+    assert row['value'].startswith('3 crash record(s); text NOT saved off the host (')
 
 
 @needs_ansible

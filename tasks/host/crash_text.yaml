@@ -1,0 +1,85 @@
+---
+# Save the text of a host's unread crash records on the backup share, off the machine that crashed. A health row only
+# names a record: after defiance froze on 2026-12-28 the records of 12-24 could not be read, as they were on its own disk.
+# Used by CHECK 38 (tasks/health/38_hardware_resilience.yaml), only when the plan lists records.
+#
+# Reads:  _hwr_check_plan.text (hw_resilience_plan: archived, pstore, boots, epoch), hw_resilience_* paths, backup_base_dir
+# Writes: <backup_base_dir>/<host>/crash/<host>_crash_records_<time of the newest record>.txt (mode 0600), one file for
+#         all unread records. The same records give the same file, so the daily run adds nothing new.
+# Sets:   _hwr_text_note for the crash_records row: where the text is, or that it could not be saved
+#
+# In the file: BIOS, kernel and CPU microcode; every pstore record; for each unclean boot its last kernel warnings and
+# its last journal lines. Read-only on the host. Inputs come through the environment, never Jinja inside the script.
+
+- name: Save the crash text on the backup share
+  block:
+    - name: Name the file after the newest record
+      ansible.builtin.set_fact:
+        _hwr_text_file: "{{ inventory_hostname | backup_name('crash', 'records', _hwr_check_plan.text.epoch or (now().timestamp() | int)) }}"
+
+    - name: Read the crash records
+      become: true
+      ansible.builtin.shell: |
+        R="${HWR_ROOT:-}"
+        echo "BIOS: $(cat "$R/sys/class/dmi/id/bios_version" 2>/dev/null) $(cat "$R/sys/class/dmi/id/bios_date" 2>/dev/null)"
+        echo "Board: $(cat "$R/sys/class/dmi/id/board_name" 2>/dev/null)"
+        echo "Kernel now: $(cat "$R/proc/sys/kernel/osrelease" 2>/dev/null)"
+        echo "CPU $(grep -m 1 '^model name' "$R/proc/cpuinfo" 2>/dev/null)"
+        echo "CPU $(grep -m 1 '^microcode' "$R/proc/cpuinfo" 2>/dev/null)"
+        show() {
+          if [ -d "$1" ]; then
+            for entry in "$1"/*; do [ -e "$entry" ] && show "$entry"; done
+          else
+            echo; echo "##### ${1#"$R"}"; cat "$1"
+          fi
+        }
+        printf '%s\n' "$HWR_TEXT_ARCHIVED" | while read -r record; do
+          [ -n "$record" ] && show "$R$HWR_PSTORE_ARCHIVE/$record"
+        done
+        printf '%s\n' "$HWR_TEXT_PSTORE" | while read -r record; do
+          [ -n "$record" ] && show "$R/sys/fs/pstore/$record"
+        done
+        printf '%s\n' "$HWR_TEXT_BOOTS" | while read -r bid; do
+          [ -n "$bid" ] || continue
+          echo; echo "##### boot $bid: last kernel warnings"
+          journalctl -k -p warning -b "$bid" -n "$HWR_TEXT_LINES" --no-pager -q -o short 2>&1
+          echo; echo "##### boot $bid: last journal lines"
+          journalctl -b "$bid" -n "$HWR_TEXT_LINES" --no-pager -q -o short 2>&1
+        done
+        echo; echo "end"
+      environment:
+        HWR_ROOT: "{{ hw_resilience_root | default('') }}"
+        HWR_PSTORE_ARCHIVE: "{{ hw_resilience_pstore_archive }}"
+        HWR_TEXT_ARCHIVED: "{{ _hwr_check_plan.text.archived | join('\n') }}"
+        HWR_TEXT_PSTORE: "{{ _hwr_check_plan.text.pstore | join('\n') }}"
+        HWR_TEXT_BOOTS: "{{ _hwr_check_plan.text.boots | join('\n') }}"
+        HWR_TEXT_LINES: "{{ hw_resilience_text_lines }}"
+      register: _hwr_text
+      changed_when: false
+      failed_when: _hwr_text.rc != 0 or (_hwr_text.stdout_lines | last | default('')) != 'end'
+      check_mode: false
+
+    - name: Ensure the crash folder on the controller
+      ansible.builtin.file:  # noqa: risky-file-permissions existing backup share dir on the controller; its permissions are owned by the share
+        path: "{{ backup_base_dir | backup_path(_hwr_text_file) | dirname }}"
+        state: directory
+      delegate_to: localhost
+      become: false
+
+    # Journal lines can hold private data: readable by the backup user only, like every backup
+    - name: Write the crash text
+      ansible.builtin.copy:
+        content: "{{ _hwr_text.stdout }}\n"
+        dest: "{{ backup_base_dir | backup_path(_hwr_text_file) }}"
+        mode: "0600"
+      delegate_to: localhost
+      become: false
+
+    - name: Note where the text is
+      ansible.builtin.set_fact:
+        _hwr_text_note: "text in {{ '' | backup_path(_hwr_text_file) }}"
+
+  rescue:
+    - name: Note that the text was not saved
+      ansible.builtin.set_fact:
+        _hwr_text_note: "text NOT saved off the host ({{ ansible_failed_task.name }} failed)"
