@@ -6,11 +6,14 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
+import gen_host_steps  # noqa: E402  (after the path insert)
 KERNEL = "uname -r | sed 's/-generic//'"
 PVE = "pveversion | awk -F'/' '{print $2}'"
 # group -> (update_engine, update_apt_upgrade, update_version_cmd)
@@ -96,37 +99,58 @@ def test_backup_hosts_knows_exactly_these_kinds():
     assert used == set(BACKUP_KINDS)
 
 
-def test_host_stacks_of_real_and_added_hosts(repo, inventory):
-    """A host of the model has its own stacks, over the empty default. A test VM added during the run has none until
-    resolve_scope gives it a role; then it has the role's. stack_assignments, for questions about other hosts, agrees."""
+def test_own_entry_of_real_and_added_hosts(repo, inventory):
+    """A host of the model has its own entry, over the empty defaults. A test VM added during the run has none until
+    resolve_scope gives it a role; then it has the role's, also when the VM is in the model without stacks (amp here).
+    The global lists, for questions about other hosts, agree."""
+    amp = inventory['amp']['hosts'][0]
+    added = {'dr-core': 'core', 'dr-apps': 'apps', 'dr-dev': 'dev', 'dr-vps': 'vps', 'dr-none': 'nothing', amp: 'core'}
     (repo.tree / 'play.yaml').write_text('''
 - hosts: localhost
   gather_facts: false
   tasks:
-    - ansible.builtin.add_host: {name: dr-test, groups: docker_stacks, ansible_connection: local}
+    - ansible.builtin.add_host: {name: "{{ item }}", groups: docker_stacks, ansible_connection: local}
+      loop: [dr-core, dr-apps, dr-dev, dr-vps, dr-none]
 - hosts: docker_stacks:amp:localhost
   gather_facts: false
   vars_files: [vars/configs/docker_stacks.yaml]
+  vars:
+    added: %s
+    entry: {key: "{{ host_key }}", definition: "{{ host_definition }}", stacks: "{{ host_stacks }}", vip: "{{ host_vip }}"}
+    listed: "{{ host_roles[inventory_hostname] | default('') }}"
   tasks:
-    - ansible.builtin.set_fact: {before: "{{ host_stacks }}"}
+    - ansible.builtin.set_fact: {before: "{{ entry }}"}
     - ansible.builtin.include_tasks: tasks/common/resolve_scope.yaml
-      vars: {role: core}
-      when: inventory_hostname == 'dr-test'
+      vars: {role: "{{ added[inventory_hostname] }}"}
+      when: inventory_hostname in added
     - ansible.builtin.copy:
         dest: "{{ playbook_dir }}/out-{{ inventory_hostname }}.json"
-        content: "{{ {'before': before, 'after': host_stacks, 'global': stack_assignments[inventory_hostname] | default([])} | to_json }}"
+        content: >-
+          {{ {'before': before, 'after': entry, 'injected': _role_injected | default(false),
+              'global': {'key': listed, 'definition': all_definitions[listed] | default({}),
+                         'stacks': stack_assignments[inventory_hostname] | default([]),
+                         'vip': vip_definitions[listed] | default({})}} | to_json }}
       delegate_to: localhost
       connection: local
-''')
-    repo('ansible-playbook', 'play.yaml')
+''' % json.dumps(added))
+    # Vault names the example file lacks: a definition must need nothing else, or no host could take its role.
+    (repo.tree / 'made_up.json').write_text(json.dumps(gen_host_steps.made_up_vault(repo.tree)))
+    repo('ansible-playbook', 'play.yaml', '-e', '@made_up.json')
     out = {p.name[4:-5]: json.loads(p.read_text()) for p in repo.tree.glob('out-*.json')}
+    empty = {'key': '', 'definition': {}, 'stacks': [], 'vip': {}}
     core = next(h for h in inventory['core']['hosts'])
-    assert out[core]['after'] and out[core]['before'] == out[core]['after']
-    assert out['dr-test'] == {'before': [], 'after': out[core]['after'], 'global': out[core]['after']}
-    assert out['localhost']['after'] == out[inventory['amp']['hosts'][0]]['after'] == []
-    assert set(out) == {*inventory['docker_stacks']['hosts'], *inventory['amp']['hosts'], 'dr-test', 'localhost'}
+    assert out[core]['after']['key'] == 'core' and out[core]['after']['stacks'] and out[core]['after']['vip']
+    assert out['localhost']['after'] == empty
+    assert out['dr-none']['after'] == {**empty, 'key': 'nothing'}
+    assert out[amp]['before']['key'] == 'amp' and out[amp]['after'] == out[core]['after']
+    assert set(out) == {*inventory['docker_stacks']['hosts'], *added, 'localhost'}
     for host, seen in out.items():
+        assert seen['injected'] is (host in added), host
         assert seen['after'] == seen['global'], host
+        if host not in added:
+            assert seen['before'] == seen['after'], host
+        elif host != amp:
+            assert seen['before'] == empty, host
 
 
 def test_only_amp_has_a_software_version(inventory):

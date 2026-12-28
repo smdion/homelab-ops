@@ -74,7 +74,7 @@ def test_each_host_of_the_real_inventory_carries_the_entry_the_global_lists_hold
     assert len(hosts) > 15
     for name, values in hosts.items():
         if name == 'localhost':
-            assert 'host_key' not in values
+            assert [values[n] for n in names[:4]] == ['', {}, [], {}]      # the defaults in group_vars/all
             continue
         key = values['host_key']
         assert values['host_definition'] == values['all_definitions'][key], name
