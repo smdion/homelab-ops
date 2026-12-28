@@ -255,6 +255,35 @@
             beszel_quiet_window: false
           when: _beszel_probes_paused | default(false) | bool
 
+        # ===== CLEANUP: before anything that needs the logging database, which may be down =====
+        - name: Clean up this host
+          block:
+            - name: Remove run-scoped temp directory
+              become: true
+              ansible.builtin.file:
+                state: absent
+                path: "{{ backup_tmp_dir }}"
+              when: "'/run_' in backup_tmp_dir"
+
+            - name: Remove run-scoped temp directory on the controller (the UNVR backup is downloaded there)
+              ansible.builtin.file:
+                state: absent
+                path: "{{ backup_tmp_dir }}"
+              delegate_to: localhost
+              when:
+                - _is_unifi_protect | bool
+                - "'/run_' in backup_tmp_dir"
+
+            - name: Put PiKVM device back in RO mode (post-backup)
+              ansible.builtin.raw: ro
+              when:
+                - _is_pikvm | bool
+                - not ansible_check_mode
+          rescue:
+            - name: Remember the failed cleanup (reported and logged first, then the run fails)
+              ansible.builtin.set_fact:
+                _backup_cleanup_failed: "{{ ansible_failed_task.name }}"
+
         # ===== WAIT FOR MARIADB AFTER DOCKER RESTART =====
         - name: Wait for MariaDB logging database after Docker restart
           vars:
@@ -349,33 +378,14 @@
           ansible.builtin.include_tasks: tasks/backup/report_combined_db.yaml
           when: _db_combined_results is defined
 
-        # ===== CLEANUP =====
-        - name: Remove run-scoped temp directory
-          become: true
-          ansible.builtin.file:
-            state: absent
-            path: "{{ backup_tmp_dir }}"
-          when: "'/run_' in backup_tmp_dir"
-
-        - name: Remove run-scoped temp directory on the controller (the UNVR backup is downloaded there)
-          ansible.builtin.file:
-            state: absent
-            path: "{{ backup_tmp_dir }}"
-          delegate_to: localhost
-          when:
-            - _is_unifi_protect | bool
-            - "'/run_' in backup_tmp_dir"
-
-        # ===== PiKVM: RETURN TO READ-ONLY =====
-        - name: Put PiKVM device back in RO mode (post-backup)
-          ansible.builtin.raw: ro
-          when:
-            - _is_pikvm | bool
-            - not ansible_check_mode
-
         - name: Fail play if backup failed
           ansible.builtin.fail:
             msg: >-
               Backup failed{{ ' (combined database backup)' if (_combined_db_failed | default(false) | bool) else '' }}
               — see notification for details
           when: (backup_failed | bool) or (_combined_db_failed | default(false) | bool)
+
+        - name: Fail play if the cleanup failed
+          ansible.builtin.fail:
+            msg: "The backup is stored, but cleaning up {{ inventory_hostname }} failed: {{ _backup_cleanup_failed }}"
+          when: _backup_cleanup_failed | default('') | length > 0

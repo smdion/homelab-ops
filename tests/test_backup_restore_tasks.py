@@ -447,6 +447,34 @@ def test_combined_single_dump_failure_sets_flag(env, tmp_path):
     assert {r['db_name']: r['backup_rc'] for r in result['rows']}['mealie'] == 1
 
 
+def test_backup_hosts_cleans_up_before_it_needs_the_logging_database():
+    """Roadmap G5: with the database down, a log step ended the play and left the archive (and a writable PiKVM)."""
+    tasks = yaml.safe_load((ROOT / 'backup_hosts.yaml').read_text())[0]['tasks']
+    names = [t['name'] for t in next(t for t in tasks if 'always' in t)['always']]
+    assert names.index('Clean up this host') < names.index('Wait for MariaDB logging database after Docker restart')
+    assert names.index('Make sure the containers run again') < names.index('Clean up this host')
+    assert 'raw: ro' in yaml.safe_dump(playbook_task('backup_hosts.yaml', 'Clean up this host'))
+    assert names[-1] == 'Fail play if the cleanup failed'
+
+
+@pytest.mark.parametrize('ok', [True, False])
+def test_backup_hosts_cleanup_failure_is_kept_for_the_end(env, tmp_path, ok):
+    folder = tmp_path / 'locked' / 'run_x'
+    folder.mkdir(parents=True)
+    if not ok:
+        folder.parent.chmod(0o500)
+    try:
+        rc, out = env.run([playbook_task('backup_hosts.yaml', 'Clean up this host'), debug('reported'),
+                           playbook_task('backup_hosts.yaml', 'Fail play if the cleanup failed')],
+                          extra={'backup_tmp_dir': str(folder), '_is_unifi_protect': False, '_is_pikvm': False})
+    finally:
+        folder.parent.chmod(0o700)
+    assert 'reported' in out and (rc == 0) is ok, out
+    assert folder.exists() is not ok
+    if not ok:
+        assert 'failed: Remove run-scoped temp directory' in out
+
+
 def test_backup_hosts_final_fail_includes_combined_flag():
     task = playbook_task('backup_hosts.yaml', 'Fail play if backup failed')
     assert '_combined_db_failed' in task['when']
