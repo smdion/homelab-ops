@@ -164,6 +164,22 @@ def test_real_model_builds():
     assert len(runners) == 4 and all(inv['hosts'][h]['health_cpu_load_multiplier'] == 3 for h in runners)
 
 
+def test_every_play_names_a_group_that_exists():
+    """Ansible only warns about an unknown name in `hosts:` and the run ends green with no host in it. The *_target
+    groups are filled by add_host in the same run."""
+    model = yaml.safe_load((ROOT / 'vars/definitions/hosts.yaml').read_text())['host_model']
+    flat = im.flat_groups(im.build_inventory(model, 'lan', 'example'))
+    filled_at_run_time = {'bgw_syslog_ct', 'parked'}
+    unknown = []
+    for path in sorted(ROOT.glob('*.yaml')):
+        plays = yaml.safe_load(path.read_text()) if '\n  hosts:' in path.read_text() else []
+        for pattern in [p['hosts'] for p in plays if '{{' not in p.get('hosts', '{{')]:
+            for name in pattern.replace(':!', ':').split(':'):
+                if not (flat.get(name) or name == 'localhost' or name.endswith('_target') or name in filled_at_run_time):
+                    unknown.append('%s: %s' % (path.name, name))
+    assert unknown == []
+
+
 def test_gen_inventory_cli_needs_domains():
     r = subprocess.run([sys.executable, str(ROOT / 'scripts/gen_inventory.py')], capture_output=True, text=True,
                        env={'PATH': '/usr/bin:/bin'})

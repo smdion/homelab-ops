@@ -26,7 +26,7 @@
 # a week after their last result (tasks/health/setup_weekly_checks.yaml) and write maintenance rows, not
 # health_checks rows, exactly as they did in maintain_pve.
 #
-# Hosts covered by Play 2: defined by health_check_groups in vars/configs/health_groups.yaml
+# Hosts covered by Play 2: the health_check group (vars/definitions/hosts.yaml, host_model.inventory.group_children)
 # Appliances (pikvm, unifi_network, unifi_protect) — covered via stale backup detection + UniFi API
 #
 # Required variables (vars/secrets.yaml):
@@ -154,7 +154,7 @@
 # PLAY 2 — SSH HOSTS: SYSTEM METRICS
 # ═══════════════════════════════════════════════════════════════════════════════
 - name: Check health — gather per-host metrics
-  hosts: "{{ health_check_groups | join(':') }}:!parked"
+  hosts: health_check:!parked
   # Facts are gathered as the first task: it doubles as the SSH probe
   gather_facts: false
   ignore_unreachable: true
@@ -166,10 +166,7 @@
   # reports as unreachable.
   timeout: 120
   vars_files:
-    # hosts: above is templated before any host exists, where group_vars are not available: health_check_groups must
-    # come from vars_files. Only health_groups.yaml: listing health.yaml here would put every health_* threshold above
-    # group_vars/<group> and inventory overrides (both files are also loaded through group_vars/all).
-    - vars/configs/health_groups.yaml
+    # Never health.yaml here: vars_files outrank the group_vars/<group> and inventory overrides of the health_* thresholds.
     # CHECK 14: what each Docker host should run (stack_assignments, unRAID unraid_containers);
     # CHECK 41: combined_db_configs
     - vars/configs/docker_stacks.yaml
@@ -292,7 +289,7 @@
     maintenance_url: "{{ semaphore_ext_url }}"
     maintenance_description: "Scheduled health monitoring checks"
     # Parked hosts (Play 1, tasks/pve/parked_hosts.yaml) were skipped on purpose: not SSH hosts for this run, never unreachable
-    ssh_hosts: "{{ health_check_groups | map('extract', groups) | map('default', []) | flatten | difference(groups['parked'] | default([])) }}"
+    ssh_hosts: "{{ groups['health_check'] | difference(groups['parked'] | default([])) }}"
     _parked: "{{ hostvars['localhost']['_parked_hosts'] | default([]) }}"
 
   tasks:
