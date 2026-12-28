@@ -1,18 +1,21 @@
 """Shared harness for the filter plugin tests.
 
 render()         templates an expression with Ansible's own templar (ansible-core as pinned in
-                 .github/requirements-ci.txt), with this repo's filter_plugins/ loaded, so the original Jinja and
-                 the new call site run exactly as a playbook would run them.
+                 .github/requirements-ci.txt), with this repo's filter_plugins/ loaded, so a call site runs exactly as
+                 a playbook would run it.
 call_site()      the expression a playbook uses today, read from the YAML file (so a test always checks what the
                  playbook really says, not a copy).
-as_data()        the value a consumer saw: the original programs returned JSON text (then from_json) or a
-                 whitespace-padded JSON string (then trim | from_json).
+as_data()        the value a consumer saw: plain data, or JSON text parsed.
+frozen()         a result compared with the one stored in expected/<test file>.json, for results too long to write in
+                 the test. The first ones were verified against the inline Jinja these filters replaced. After an
+                 intended change: UPDATE_EXPECTED=1 pytest <test file>, then read the diff before committing it.
 repo_vars()      the real definitions and config files of this repo (values that hold vault references stay
                  unrendered strings), for the "realistic input" cases.
 """
 
 import copy
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -43,6 +46,24 @@ def as_data(value):
     if isinstance(value, str):
         value = json.loads(value.strip())
     return json.loads(json.dumps(value))
+
+
+@pytest.fixture
+def frozen(request):
+    """frozen(got, part=''): got as plain data, after comparing it with the stored result of this test (and part)."""
+    path = Path(__file__).parent / 'expected' / (request.path.stem + '.json')
+
+    def check(got, part=''):
+        got, key = as_data(got), request.node.name + (' ' + part if part else '')
+        stored = json.loads(path.read_text()) if path.exists() else {}
+        if os.environ.get('UPDATE_EXPECTED'):
+            stored[key] = got
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(json.dumps(stored, indent=1, sort_keys=True, ensure_ascii=False) + '\n')
+        assert key in stored, '%s has no result for "%s" (see frozen() in conftest.py)' % (path.name, key)
+        assert got == stored[key]
+        return got
+    return check
 
 
 def _walk(node, key, out):
