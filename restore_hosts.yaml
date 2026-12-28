@@ -157,7 +157,22 @@
              else 'app' if restore_app | default('') | length > 0 and backup_subtype | lower == 'appdata'
              else 'monolithic' }}
 
+    # As backup_hosts.yaml: two runs never share a file, and a failed run leaves nothing behind (roadmap G15). Owned by
+    # the login user, because rsync writes into it without sudo.
+    - name: Set the run's own temp folder
+      ansible.builtin.set_fact:
+        _restore_tmp_base: "{{ backup_tmp_dir }}"
+        backup_tmp_dir: "{{ backup_tmp_dir | regex_replace('/+$', '') }}/restore_{{ ansible_facts.date_time.iso8601_basic_short }}"
+
     - block:
+        - name: Create the run's own temp folder
+          become: true
+          ansible.builtin.file:
+            path: "{{ backup_tmp_dir }}"
+            state: directory
+            mode: "0700"
+            owner: "{{ ansible_facts.user_id | default(omit) }}"
+
         # ===== PER-STACK PATH (docker_stacks — single stack or role) =====
         - name: Restore stack — {{ _restore_stack_item }}
           ansible.builtin.include_tasks: tasks/restore/restore_single_stack.yaml
@@ -190,6 +205,14 @@
           when: inventory_hostname in groups["docker_stacks"] | default([]) or inventory_hostname in groups["docker_run"] | default([])
 
       always:
+        # Before the reporting, so a logging failure cannot leave the archive behind
+        - name: Remove the run's own temp folder
+          become: true
+          ansible.builtin.file:
+            path: "{{ backup_tmp_dir }}"
+            state: absent
+          when: "'/restore_' in backup_tmp_dir"
+
         # ===== REPORTING (per-stack) =====
         - name: Build per-stack notification fields
           ansible.builtin.set_fact:

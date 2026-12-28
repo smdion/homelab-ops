@@ -166,7 +166,23 @@
         _rollback_detail: ""
         _rollback_backups_used: []
 
+    # As restore_hosts.yaml (roadmap G15). The safety dumps go to _restore_tmp_base: they must outlive the run.
+    - name: Set the run's own temp folder
+      ansible.builtin.set_fact:
+        _restore_tmp_base: "{{ backup_tmp_dir }}"
+        backup_tmp_dir: "{{ backup_tmp_dir | regex_replace('/+$', '') }}/restore_{{ ansible_facts.date_time.iso8601_basic_short }}"
+      when: with_backup | default('') == 'yes'
+
     - block:
+        - name: Create the run's own temp folder
+          become: true
+          ansible.builtin.file:
+            path: "{{ backup_tmp_dir }}"
+            state: directory
+            mode: "0700"
+            owner: "{{ ansible_facts.user_id | default(omit) }}"
+          when: with_backup | default('') == 'yes'
+
         # ═══════════════════════════════════════════════════════════════════
         # WITH_BACKUP — stop stacks, restore appdata + DBs, then rollback
         # ═══════════════════════════════════════════════════════════════════
@@ -272,6 +288,13 @@
           when: with_backup | default('') == 'yes'
 
       always:
+        - name: Remove the run's own temp folder
+          become: true
+          ansible.builtin.file:
+            path: "{{ backup_tmp_dir }}"
+            state: absent
+          when: "'/restore_' in backup_tmp_dir"
+
         - name: Send notification
           ansible.builtin.include_tasks: tasks/common/notify.yaml
           vars:
