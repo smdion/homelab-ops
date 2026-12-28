@@ -337,8 +337,8 @@ KH_FIXED = task('maintain_known_hosts.yaml', 'Work out the targets every synced 
 
 
 def _kh_host(targets, failures=(), partial=(), failed=False, unreachable=False):
-    return {'_known_hosts_targets': list(targets), '_keyscan_failures': list(failures),
-            '_keyscan_partial': list(partial), 'maintenance_failed': failed, 'ansible_user_id': 'ansible',
+    return {'_known_hosts_targets': list(targets), 'maintenance_failed': failed, 'ansible_user_id': 'ansible',
+            '_keyscan': {'lines': [], 'failed': list(failures), 'partial': list(partial)},
             '_keyscan_results': {'results': [{'item': t, 'unreachable': unreachable} for t in targets]}}
 
 

@@ -167,14 +167,8 @@
                 _core_latest: "{{ (_pypi_raw.content | from_json).info.version }}"
 
             - name: Evaluate version currency
-              vars:
-                _cur_parts: "{{ _core_current.split('.') | map('int') | list }}"
-                _lat_parts: "{{ _core_latest.split('.') | map('int') | list }}"
               ansible.builtin.set_fact:
-                _core_status: >-  # noqa: jinja[spacing] the space before {%- is a YAML folding artifact that {%- strips
-                  {% if _cur_parts[0] < _lat_parts[0] or _cur_parts[1] < _lat_parts[1] %}red
-                  {%- elif _cur_parts[2] < _lat_parts[2] %}yellow
-                  {%- else %}ok{% endif %}
+                _core_status: "{{ _core_current | version_lag(_core_latest) }}"
 
           rescue:
             # In checks 2, 3 and 5 an outage of the outside service (web_outage filter) is "not checked", a yellow
@@ -216,15 +210,11 @@
                 _latest_raw: "{{ (item.content | from_json).highest_version.version | default('0.0.0') }}"
                 _latest: "{{ _latest_raw | regex_replace('-.*$', '') }}"
                 _pinned: "{{ _collection_pins[_fqcn] | string }}"
-                _pin_parts: "{{ _pinned.split('.') | map('int') | list }}"
-                _lat_parts: "{{ _latest.split('.') | map('int') | list }}"
               ansible.builtin.set_fact:
                 _collections_outdated: >-
                   {{ _collections_outdated + [_fqcn + ' pinned ' + _pinned + ' → ' + _latest] }}
               loop: "{{ _galaxy_api_results.results }}"
-              when: >-
-                _pin_parts[0] < _lat_parts[0] or
-                _pin_parts[1] < _lat_parts[1]
+              when: _pinned | version_lag(_latest) == 'red'   # a newer patch release is not worth a report
 
             - name: Evaluate collections status
               ansible.builtin.set_fact:
@@ -327,16 +317,8 @@
                 _semaphore_latest: "{{ _stable_tags | community.general.version_sort | last | default('unknown') }}"
 
             - name: Evaluate Semaphore version currency
-              vars:
-                _cur: "{{ _semaphore_current | regex_replace('^v', '') }}"
-                _lat: "{{ _semaphore_latest | regex_replace('^v', '') }}"
-                _cur_parts: "{{ _cur.split('.') | map('int') | list }}"
-                _lat_parts: "{{ _lat.split('.') | map('int') | list }}"
               ansible.builtin.set_fact:
-                _semaphore_status: >-  # noqa: jinja[spacing] the space before {%- is a YAML folding artifact that {%- strips
-                  {% if _cur_parts[0] < _lat_parts[0] or _cur_parts[1] < _lat_parts[1] %}red
-                  {%- elif _cur_parts[2] < _lat_parts[2] %}yellow
-                  {%- else %}ok{% endif %}
+                _semaphore_status: "{{ _semaphore_current | version_lag(_semaphore_latest) }}"
 
             - name: Inspect Semaphore container and check registry for updates
               ansible.builtin.shell: |

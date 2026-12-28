@@ -9,6 +9,7 @@ records runner_deps_health_row. Unit-tested in tests/filter_plugins/test_runner_
 Usage (Ansible):
     {{ galaxy_requirements | runner_deps_plan(requirements_text, galaxy_list, pip_list, collections_path) }}
     {{ _runner_deps | runner_deps_health_row }}
+    {{ installed | version_lag(latest) }}          (Maintain — Ansible [Health], checks 2, 3 and 5)
 """
 
 import json
@@ -17,6 +18,7 @@ import re
 from collections.abc import Mapping
 
 _PIN_RE = re.compile(r'^([A-Za-z0-9][A-Za-z0-9._-]*)\s*==\s*([^\s;#]+)')
+_VERSION_RE = re.compile(r'^v?(\d+)\.(\d+)\.(\d+)')
 
 
 def _norm(name):
@@ -133,9 +135,24 @@ def runner_deps_health_row(plan):
             'detail': ''}
 
 
+def version_lag(current, latest):
+    """How far a version is behind: 'red' = a newer major or minor release exists, 'yellow' = only a newer patch
+    release, 'ok' = current (or ahead). Anything that is not x.y.z (with or without a leading v) is an error, so an
+    unreadable version is never reported as current."""
+    parts = []
+    for version in (current, latest):
+        match = _VERSION_RE.match(str(version))
+        if not match:
+            raise ValueError('not an x.y.z version: %r' % (version,))
+        parts.append(tuple(int(p) for p in match.groups()))
+    have, want = parts
+    return 'red' if have[:2] < want[:2] else 'yellow' if have < want else 'ok'
+
+
 class FilterModule(object):
     def filters(self):
         return {
+            'version_lag': version_lag,
             'runner_deps_plan': runner_deps_plan,
             'runner_deps_health_row': runner_deps_health_row,
         }

@@ -630,6 +630,9 @@ _ICON_ORIGINS = {
 }
 
 
+_STEAM_ICON = 'https://cdn.cloudflare.steamstatic.com/steamcommunity/public/images/apps/%s/%s.jpg'
+
+
 def homepage_icon_sources(tiles, steam_icons=None):
     """[{file, urls}] for every tile icon Homepage would fetch from an icon CDN, deduplicated. ``urls`` are tried in
     order: an sh- icon is selfh.st only; a plain name is dashboard-icons, then selfh.st (where removed icons went),
@@ -654,6 +657,19 @@ def homepage_icon_sources(tiles, steam_icons=None):
 def homepage_steam_appids(tiles):
     """Distinct Steam app ids of the tiles (AMP game tiles), for resolving their icon URLs."""
     return sorted({str(t['steam_appid']) for t in tiles if t.get('steam_appid')})
+
+
+def homepage_steam_icons(lookups):
+    """{appid: icon URL} from the looped api.steamcmd.net lookups (item = the app id). The URL needs the icon's hash,
+    which Steam publishes in the app's public metadata; an app without one, or a failed lookup, is left out."""
+    icons = {}
+    for result in lookups or []:
+        appid = str(result.get('item'))
+        app = ((result.get('json') or {}).get('data') or {}).get(appid) or {}
+        icon = (app.get('common') or {}).get('icon')
+        if icon:
+            icons[appid] = _STEAM_ICON % (appid, icon)
+    return icons
 
 
 def homepage_localize_icons(tiles, available):
@@ -733,6 +749,7 @@ class FilterModule(object):
             'homepage_secret_vars': homepage_secret_vars,
             'homepage_icon_sources': homepage_icon_sources,
             'homepage_steam_appids': homepage_steam_appids,
+            'homepage_steam_icons': homepage_steam_icons,
             'homepage_localize_icons': homepage_localize_icons,
             'unraid_presence': unraid_presence,
             'unraid_hosts': unraid_hosts,
