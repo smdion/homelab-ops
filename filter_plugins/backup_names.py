@@ -40,6 +40,7 @@ KINDS = {
     'dbroles': ('sql.gz',),            # roles / grants of one database server
     'images': ('txt',),                # image versions running when the appdata was archived
     'inventory': ('json', 'txt'),      # lists exported next to a backup (devices, cameras, AMP registry)
+    'crash': ('txt',),                 # text of a host's crash records (tasks/host/crash_text.yaml)
 }
 
 _NAME_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')

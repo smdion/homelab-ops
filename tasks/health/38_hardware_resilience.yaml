@@ -29,7 +29,9 @@
 #                                                 crash that could not log, or a power loss. defiance had two on
 #                                                 2026-12-19/20. Needs a persistent journal; a volatile one shows as
 #                                                 "unclean-boot detection off" in the hardware_resilience value.
-#                      The crash_records value says whether a pstore record exists alongside unclean boots.
+#                      The crash_records value says whether a pstore record exists alongside unclean boots, and
+#                      where the text of the records was saved: <host>/crash/ on the backup share
+#                      (tasks/host/crash_text.yaml), so it can be read when the host is down.
 #                      Ack (decision: any record present alerts, acknowledged by moving it aside, so nothing is lost
 #                      and nothing depends on run timing): read it, then on the host
 #                        mkdir -p /var/lib/systemd/pstore/acknowledged
@@ -48,9 +50,13 @@
       ansible.builtin.set_fact:
         _hwr_check_plan: "{{ _hwr_probe | hw_resilience_plan(hw_resilience_plan_settings) }}"
 
+    - name: Save the text of unread crash records off the host
+      ansible.builtin.include_tasks: tasks/host/crash_text.yaml
+      when: (_hwr_check_plan.text.pstore + _hwr_check_plan.text.archived + _hwr_check_plan.text.boots) | length > 0
+
     - name: Record hardware resilience result
       ansible.builtin.set_fact:
-        host_health_issues: "{{ host_health_issues + (_hwr_check_plan | hw_resilience_health) }}"
+        host_health_issues: "{{ host_health_issues + (_hwr_check_plan | hw_resilience_health(_hwr_text_note | default(''))) }}"
 
   rescue:
     - name: Record hardware resilience check error
