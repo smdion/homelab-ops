@@ -1,4 +1,4 @@
-"""The apt signing key task of tasks/host/bootstrap_host.yaml: a failed download leaves no key file behind.
+"""The apt signing key task of roles/crowdsec_bouncer: a failed download leaves no key file behind.
 
 The task has `creates: <key file>`, so an empty file after a failed download would make every later run skip it. Runs the
 real task with ansible-playbook, with stand-ins for curl and gpg.
@@ -8,7 +8,7 @@ import yaml
 
 from test_backup_restore_tasks import ROOT, Env
 
-TASK = 'Add apt repository signing keys'
+TASK = 'Add the CrowdSec apt signing key'
 
 
 def _run(tmp_path, curl, gpg='cat "$5" > "$4"'):
@@ -16,13 +16,13 @@ def _run(tmp_path, curl, gpg='cat "$5" > "$4"'):
     for name, body in (('curl', curl), ('gpg', gpg)):
         (env.bin / name).write_text('#!/bin/sh\n%s\n' % body)
         (env.bin / name).chmod(0o755)
-    tasks = yaml.safe_load((ROOT / 'tasks' / 'host' / 'bootstrap_host.yaml').read_text())
+    tasks = yaml.safe_load((ROOT / 'roles/crowdsec_bouncer/tasks/main.yaml').read_text())
     keys = tmp_path / 'keyrings'
     keys.mkdir(exist_ok=True)
-    rc, out = env.run([t for t in tasks if t['name'] == TASK], play_vars={
-        'apt_keyrings_dir': str(keys),
-        '_host': {'apt_repos': [{'key_name': 'x.gpg', 'key_url': 'https://example.com/key', 'entry': 'deb x'}]}})
-    return rc, out, keys / 'x.gpg'
+    chosen = [t for t in tasks if t['name'] == TASK]
+    assert len(chosen) == 1
+    rc, out = env.run(chosen, play_vars={'crowdsec_bouncer_keyrings_dir': str(keys)})
+    return rc, out, keys / 'crowdsec.gpg'
 
 
 @pytest.mark.parametrize('curl,gpg', [

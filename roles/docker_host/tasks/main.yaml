@@ -4,16 +4,13 @@
 #   daemon_config   the daemon defaults alone (also every stack deploy)
 #   network         the shared Docker network the stacks join (before every stack deploy)
 #   netns_recovery  boot recovery for containers on a shared network (stack hosts)
-# Caller of main: tasks/vm/bootstrap_vm.yaml. Inputs: meta/argument_specs.yaml. Every task sets become itself. Needs no
+# Callers of main: tasks/vm/bootstrap_vm.yaml and tasks/host/bootstrap_host.yaml. Inputs: meta/argument_specs.yaml. Every task sets become itself. Needs no
 # facts beyond the package manager. The VIP is the vip role.
 
 - name: Install Docker packages
   become: true
   ansible.builtin.apt:
-    name:
-      - docker.io
-      - docker-compose-v2
-      - python3-docker
+    name: "{{ docker_host_packages }}"
     state: present
 
 - name: Enable Docker service
@@ -36,38 +33,41 @@
     groups: docker
     append: true
 
-- name: Install avahi-daemon for mDNS reflection into Docker bridge
-  become: true
-  ansible.builtin.apt:
-    name: avahi-daemon
-    state: present
+- name: Reflect mDNS into the Docker networks
+  when: docker_host_mdns
+  block:
+    - name: Install avahi-daemon for mDNS reflection into Docker bridge
+      become: true
+      ansible.builtin.apt:
+        name: avahi-daemon
+        state: present
 
-- name: Enable avahi mDNS reflector
-  become: true
-  ansible.builtin.lineinfile:
-    path: /etc/avahi/avahi-daemon.conf
-    regexp: '^#?enable-reflector='
-    line: 'enable-reflector=yes'
-  register: _docker_host_avahi_reflector
+    - name: Enable avahi mDNS reflector
+      become: true
+      ansible.builtin.lineinfile:
+        path: /etc/avahi/avahi-daemon.conf
+        regexp: '^#?enable-reflector='
+        line: 'enable-reflector=yes'
+      register: _docker_host_avahi_reflector
 
-- name: Allow avahi to coexist with other mDNS stacks (pyatv, go2rtc)
-  become: true
-  ansible.builtin.lineinfile:
-    path: /etc/avahi/avahi-daemon.conf
-    regexp: '^#?disallow-other-stacks='
-    line: 'disallow-other-stacks=no'
-  register: _docker_host_avahi_stacks
+    - name: Allow avahi to coexist with other mDNS stacks (pyatv, go2rtc)
+      become: true
+      ansible.builtin.lineinfile:
+        path: /etc/avahi/avahi-daemon.conf
+        regexp: '^#?disallow-other-stacks='
+        line: 'disallow-other-stacks=no'
+      register: _docker_host_avahi_stacks
 
-- name: Enable and start avahi-daemon
-  become: true
-  ansible.builtin.systemd:
-    name: avahi-daemon
-    enabled: true
-    state: started
+    - name: Enable and start avahi-daemon
+      become: true
+      ansible.builtin.systemd:
+        name: avahi-daemon
+        enabled: true
+        state: started
 
-- name: Restart avahi-daemon if config changed
-  become: true
-  ansible.builtin.systemd:
-    name: avahi-daemon
-    state: restarted
-  when: _docker_host_avahi_reflector.changed or _docker_host_avahi_stacks.changed
+    - name: Restart avahi-daemon if config changed
+      become: true
+      ansible.builtin.systemd:
+        name: avahi-daemon
+        state: restarted
+      when: _docker_host_avahi_reflector.changed or _docker_host_avahi_stacks.changed
