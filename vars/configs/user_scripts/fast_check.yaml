@@ -1,0 +1,75 @@
+---
+# User Scripts job (format: deploy_unraid_user_scripts.yaml): fast discovery for MeTube on liberty.
+# Entries: fast-check, metube-ytdlp-update. Re-deploy after a change to files/metube/fast_check.py or a probe template.
+#
+# One script, one probe config and one state directory per platform, and ONE entry that runs them all. A new platform is
+# an entry in fast_check_platforms plus its probe template (templates/metube/fast_check_probe_<platform>.conf.j2, with
+# the shared rules of _fast_check_common.conf.j2). Each platform is its own `docker exec` line, not chained with &&: one
+# that crashes or hangs does not stop the others in the same tick.
+#
+# files/metube/fast_check.py runs one pass per cron tick through `docker exec` into the metube container, so metube's own
+# process is never modified; its header has the full design.
+#
+# The probe configs render from vars/configs/download_base.yaml, the config the real download uses. Never load
+# download.yaml here: it clears ytdlp_dateafter for the download step, which would undo the enumeration scope.
+fast_check_platforms:
+  youtube: youtube_fast   # platform: its state directory
+  twitch: twitch_fast
+
+user_script_job:
+  dirs:
+    - path: "{{ metube_config_host_dir }}/scripts"
+    # 99:100 is metube's own container user: fast_check.py writes its log and state here, and the container does not run
+    # as root.
+    - {path: "{{ metube_config_host_dir }}/{{ fast_check_platforms.youtube }}", owner: "99", group: "100"}
+    - {path: "{{ metube_config_host_dir }}/{{ fast_check_platforms.twitch }}", owner: "99", group: "100"}
+  files:
+    - {src: files/metube/fast_check.py, dest: "{{ metube_config_host_dir }}/scripts/fast_check.py", mode: "0755"}
+  # Rendered from the real download rules on every deploy, so a probe cannot drift from the profile it mirrors.
+  templates:
+    - src: templates/metube/fast_check_probe_youtube.conf.j2
+      dest: "{{ metube_config_host_dir }}/{{ fast_check_platforms.youtube }}/probe.conf"
+    - src: templates/metube/fast_check_probe_twitch.conf.j2
+      dest: "{{ metube_config_host_dir }}/{{ fast_check_platforms.twitch }}/probe.conf"
+  # fast_check.py posts one Discord alert here when it gives up on a download that never reached the archive: the same
+  # webhook (MeTube channel) as download_videos.yaml. No file = no alert.
+  secrets:
+    - dest: "{{ metube_config_host_dir }}/{{ fast_check_platforms.youtube }}/alert_webhook"
+      owner: "99"
+      group: "100"
+      content: "{{ fast_check_webhook }}"
+    - dest: "{{ metube_config_host_dir }}/{{ fast_check_platforms.twitch }}/alert_webhook"
+      owner: "99"
+      group: "100"
+      content: "{{ fast_check_webhook }}"
+  entries:
+    # User Scripts overwrites log.txt on every run, and the persistent log each platform keeps is inside the container, so
+    # the last 2000 lines (about 1 to 2 weeks, always within one unrotated file: LOG_MAX_BYTES in fast_check.py) are
+    # printed into the run's own output for the plugin's "View Log".
+    fast-check: |
+      #!/bin/bash
+      {% for platform in fast_check_platforms %}
+      docker exec metube python3 /configs/scripts/fast_check.py --platform {{ platform }}
+      {% endfor %}
+      # Keep the Home Assistant download tracker honest: publish idle if yt-dlp is not
+      # actually running (a container killed mid-download never reports finished).
+      docker exec metube python3 /configs/scripts/metube_status.py reconcile || true
+      {% for platform, state_dir in fast_check_platforms.items() %}
+      echo "--- recent history ({{ platform }}, last 2000 lines) ---"
+      docker exec metube tail -n 2000 /configs/{{ state_dir }}/fast_check.log
+      {% endfor %}
+    # metube turns its own nightly yt-dlp update off for non-root containers, so yt-dlp would stay at what the image
+    # bundled, and it breaks against YouTube about monthly. Twitch's init-fragment issue (yt-dlp #10878) is handled in
+    # templates/metube/metube.conf.j2, not by this.
+    metube-ytdlp-update: |
+      #!/bin/bash
+      # Refresh yt-dlp inside the metube container. metube's built-in nightly
+      # self-update is disabled for non-root containers, and yt-dlp lives in
+      # root-owned /usr/local/lib/.../site-packages, so the upgrade has to run
+      # as root (-u 0) — a non-root pip falls back to ~/.local (HOME=/) and
+      # fails with EACCES. Otherwise mirrors metube entrypoint's do_upgrade().
+      docker exec -u 0 metube python3 -m pip install --root-user-action=ignore \
+        -U --pre "yt-dlp[default,curl-cffi,deno]"
+      echo "yt-dlp now: $(docker exec metube yt-dlp --version)"
+
+fast_check_webhook: "https://discord.com/api/webhooks/{{ vault_discord_download_webhook_id }}/{{ vault_discord_download_webhook_token }}"

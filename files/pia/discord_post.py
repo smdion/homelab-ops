@@ -1,6 +1,6 @@
 """Post the Discord embed of tasks/common/notify.yaml from a script that runs outside Ansible.
 
-Used by pia_wg_rotate.py and pia_port_forward.py on liberty. deploy_pia_port_forward.yaml copies this file and
+Used by pia_wg_rotate.py and pia_port_forward.py on liberty. The pia_port_forward User Scripts job copies this file and
 filter_plugins/discord_embed.py (Discord's size limits, the same filter notify.yaml applies before every post; pure
 Python) next to them. Same shape as every other Ansible alert: "{name} {operation}" title, "Status — detail"
 description, the host as author, colors and images from group_vars via config.json "discord".

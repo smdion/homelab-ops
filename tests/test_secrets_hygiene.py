@@ -90,9 +90,9 @@ def test_curl_sends_the_same_request_from_stdin_as_from_arguments(flags):
 
 
 def test_the_pia_ca_is_committed_not_downloaded():
-    tasks = yaml.safe_load((ROOT / 'deploy_pia_port_forward.yaml').read_text())[0]['tasks']
-    ca = next(t for t in tasks if t.get('name') == 'Deploy PIA CA certificate')
-    assert (ROOT / ca['ansible.builtin.copy']['src']).read_text().startswith('-----BEGIN CERTIFICATE-----')
+    job = yaml.safe_load((ROOT / 'vars/configs/user_scripts/pia_port_forward.yaml').read_text())['user_script_job']
+    ca = next(f['src'] for f in job['files'] if f['dest'].endswith('/ca.rsa.4096.crt'))
+    assert (ROOT / ca).read_text().startswith('-----BEGIN CERTIFICATE-----')
 
 
 # ── scripts/vault.sh ────────────────────────────────────────────────────────────────────────────

@@ -1,0 +1,45 @@
+---
+# User Scripts job (format: deploy_unraid_user_scripts.yaml): the completed-download cleaner on liberty.
+# Entry: completed-download-cleaner.
+#
+# Removes completed SABnzbd download folders that neither Sonarr nor Radarr still has in its queue (one rejected at import
+# time otherwise stays on disk forever). The safety model is in files/sabnzbd/completed_download_cleaner.py.
+#
+# The script holds no secrets: the Sonarr and Radarr API keys and the Discord webhook are in the config file next to it.
+# Every deploy ends with a --dry-run, which deletes nothing, posts nothing, and proves the config, the keys and the paths.
+cleaner_scripts_dir: /mnt/user/appdata/scripts
+cleaner_config:
+  sonarr_url: "{{ arr_local_urls.sonarr }}"
+  sonarr_key: "{{ vault_sonarr_api_key }}"
+  radarr_url: "{{ arr_local_urls.radarr }}"
+  radarr_key: "{{ vault_radarr_api_key }}"
+  complete_dir: /mnt/user/Downloads/nzb/complete
+  min_age_hours: 6
+  # Same embed style as tasks/common/notify.yaml (colors + images from group_vars/all/00_main.yaml).
+  discord:
+    webhook_id: "{{ vault_discord_webhook_id }}"
+    webhook_token: "{{ vault_discord_webhook_token }}"
+    author: "{{ inventory_hostname }}"
+    icon: "{{ discord_icon_default }}"
+    thumbnail: "{{ discord_thumbnail_default }}"
+    color_success: "{{ discord_color_success }}"
+
+user_script_job:
+  dirs:
+    - path: "{{ cleaner_scripts_dir }}"
+  files:
+    - src: files/sabnzbd/completed_download_cleaner.py
+      dest: "{{ cleaner_scripts_dir }}/completed_download_cleaner.py"
+      mode: "0755"
+  secrets:
+    # User Scripts runs the entry as root.
+    - dest: "{{ cleaner_scripts_dir }}/completed_download_cleaner.json"
+      owner: root
+      group: root
+      content: "{{ cleaner_config | to_nice_json }}"
+  entries:
+    completed-download-cleaner: |
+      #!/bin/bash
+      python3 {{ cleaner_scripts_dir }}/completed_download_cleaner.py
+  run:
+    argv: [python3, "{{ cleaner_scripts_dir }}/completed_download_cleaner.py", --dry-run]
