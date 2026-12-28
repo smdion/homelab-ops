@@ -53,6 +53,12 @@ Python match the production Semaphore image; bump them when Semaphore's change, 
 6. **ansible-lint** (production profile). `.ansible-lint-ignore` is empty: new code lints clean, and a deliberate
    exception is a targeted `# noqa: <rule> <reason>`
 
+### Moving a variable
+
+`python3 scripts/render_diff.py` renders every variable of every host as it was at the merge base with `main` and as it
+is in the working tree, and prints what differs. For a value that moves out of a file a playbook loads, add
+`--load vars/configs/<file>.yaml`. Put the result in the PR: "same" is the proof that a move changes nothing.
+
 ### Dependency pins
 
 The collections (`galaxy-requirements.yaml`) and the module Python packages (`requirements.txt`) are pinned exactly,
