@@ -29,11 +29,11 @@ BACKUP_KINDS = ('docker_stacks', 'amp', 'unraid', 'unifi_network', 'unifi_protec
 
 
 @pytest.fixture(scope='module')
-def inventory(tmp_path_factory):
-    """ansible-inventory --list of the repo's inventory and group_vars, with the example vault file."""
+def repo(tmp_path_factory):
+    """A copy of the repo's inventory, variables and tasks, with the example vault file. call it: (program, *args)."""
     tree = tmp_path_factory.mktemp('inv') / 'repo'
     skip = shutil.ignore_patterns('.git', 'future', 'secrets.yaml', '.venv', '__pycache__')
-    for name in ('ansible.cfg', 'inventory.yaml', 'inventory_plugins', 'filter_plugins', 'group_vars', 'vars'):
+    for name in ('ansible.cfg', 'inventory.yaml', 'inventory_plugins', 'filter_plugins', 'group_vars', 'vars', 'tasks'):
         source = ROOT / name
         if source.is_dir():
             shutil.copytree(source, tree / name, symlinks=True, ignore=skip)
@@ -42,10 +42,18 @@ def inventory(tmp_path_factory):
             shutil.copy(source, tree / name)
     shutil.copy(ROOT / 'vars/secrets.yaml.example', tree / 'vars/secrets.yaml')
     env = {k: v for k, v in os.environ.items() if not k.startswith('ANSIBLE_')}
-    run = subprocess.run(['ansible-inventory', '-i', 'inventory.yaml', '--list'], cwd=tree, env=env, text=True,
-                         capture_output=True)
-    assert run.returncode == 0, run.stderr
-    return json.loads(run.stdout)
+
+    def call(program, *args):
+        run = subprocess.run([program, '-i', 'inventory.yaml', *args], cwd=tree, env=env, text=True, capture_output=True)
+        assert run.returncode == 0, run.stdout + run.stderr
+        return run.stdout
+    call.tree = tree
+    return call
+
+
+@pytest.fixture(scope='module')
+def inventory(repo):
+    return json.loads(repo('ansible-inventory', '--list'))
 
 
 def test_every_updated_host_has_its_engine_and_version_command(inventory):
@@ -86,6 +94,39 @@ def test_backup_hosts_knows_exactly_these_kinds():
     for test in re.findall(r"backup_kind (?:==|!=|not in|in) (\[[^\]]*\]|'[a-z_]+')", text):
         used |= set(re.findall(r"'([a-z_]+)'", test))
     assert used == set(BACKUP_KINDS)
+
+
+def test_host_stacks_of_real_and_added_hosts(repo, inventory):
+    """A host of the model has its own stacks, over the empty default. A test VM added during the run has none until
+    resolve_scope gives it a role; then it has the role's. stack_assignments, for questions about other hosts, agrees."""
+    (repo.tree / 'play.yaml').write_text('''
+- hosts: localhost
+  gather_facts: false
+  tasks:
+    - ansible.builtin.add_host: {name: dr-test, groups: docker_stacks, ansible_connection: local}
+- hosts: docker_stacks:amp:localhost
+  gather_facts: false
+  vars_files: [vars/configs/docker_stacks.yaml]
+  tasks:
+    - ansible.builtin.set_fact: {before: "{{ host_stacks }}"}
+    - ansible.builtin.include_tasks: tasks/common/resolve_scope.yaml
+      vars: {role: core}
+      when: inventory_hostname == 'dr-test'
+    - ansible.builtin.copy:
+        dest: "{{ playbook_dir }}/out-{{ inventory_hostname }}.json"
+        content: "{{ {'before': before, 'after': host_stacks, 'global': stack_assignments[inventory_hostname] | default([])} | to_json }}"
+      delegate_to: localhost
+      connection: local
+''')
+    repo('ansible-playbook', 'play.yaml')
+    out = {p.name[4:-5]: json.loads(p.read_text()) for p in repo.tree.glob('out-*.json')}
+    core = next(h for h in inventory['core']['hosts'])
+    assert out[core]['after'] and out[core]['before'] == out[core]['after']
+    assert out['dr-test'] == {'before': [], 'after': out[core]['after'], 'global': out[core]['after']}
+    assert out['localhost']['after'] == out[inventory['amp']['hosts'][0]]['after'] == []
+    assert set(out) == {*inventory['docker_stacks']['hosts'], *inventory['amp']['hosts'], 'dr-test', 'localhost'}
+    for host, seen in out.items():
+        assert seen['after'] == seen['global'], host
 
 
 def test_only_amp_has_a_software_version(inventory):

@@ -83,7 +83,7 @@ def test_failures_have_no_time_limit(source):
 
 def _lists(host, **extra):
     fact = next(t for t in SYNC if t['name'].startswith('Work out'))['ansible.builtin.set_fact']['_estate_apps']
-    v = {'inventory_hostname': host, 'stack_assignments': {'core.lan': ['infra', 'auth'], AMP: []},
+    v = {'inventory_hostname': host, 'host_stacks': {'core.lan': ['infra', 'auth']}.get(host, []),
          'combined_db_configs': ['db_a', 'db_b', 'db_never_loaded'],
          '_dbcov_cfg_db_a': {'db_host': 'core.lan', 'db_names': ['zipline', 'ledgr']},
          '_dbcov_cfg_db_b': {'db_host': 'other.lan', 'db_names': ['immich']}, **extra}

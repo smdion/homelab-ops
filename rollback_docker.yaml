@@ -76,10 +76,9 @@
       become: true
       ansible.builtin.slurp:
         src: "{{ stacks_base_path }}/{{ item }}/.rollback_snapshot.json"
-      loop: "{{ stack_assignments[inventory_hostname] | default([]) }}"
+      loop: "{{ host_stacks }}"
       register: _snapshot_stacks_raw
       check_mode: false
-      when: inventory_hostname in (stack_assignments | default({}))
       ignore_errors: true  # pre-flight probe — snapshot file may not exist for all stacks
 
     - name: Merge stack snapshots and build service map (stack mode)
@@ -108,7 +107,6 @@
           {{ _snapshot_ts_map | default({})
              | combine({item.item: (item.content | b64decode | from_json).timestamp | default('')}) }}
       loop: "{{ _snapshot_stacks_raw.results | default([]) | selectattr('content', 'defined') | list }}"
-      when: inventory_hostname in (stack_assignments | default({}))
 
     - name: Assert rollback snapshot exists
       ansible.builtin.assert:
@@ -251,7 +249,6 @@
           args:
             chdir: "{{ stacks_base_path }}/{{ item }}"
           loop: "{{ _rollback_target_stacks }}"
-          when: inventory_hostname in (stack_assignments | default({}))
 
         - name: Wait for containers to stabilize
           ansible.builtin.pause:
@@ -266,7 +263,6 @@
           loop: "{{ _rollback_targets }}"
           register: _container_status
           changed_when: false
-          when: inventory_hostname in (stack_assignments | default({}))
 
         - name: Record rollback detail
           ansible.builtin.set_fact:

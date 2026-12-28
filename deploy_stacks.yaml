@@ -3,7 +3,7 @@
 # Schedule: none
 # Deploy Docker stacks from Git to target hosts.
 # Templates .env from vault, copies compose files, validates, and starts stacks.
-# Stacks deploy in stack_assignments order — databases before auth, etc.
+# Stacks deploy in the order of the host's definition (host_stacks) — databases before auth, etc.
 # Hosts deploy one at a time; a failed host is recorded and the run goes on to the next host, then fails at the end
 # listing every failed host.
 #
@@ -111,12 +111,10 @@
             name: docker_stacks
             tasks_from: preflight
 
-        - name: Assert host has stack assignments
+        - name: Assert the host has stacks
           ansible.builtin.assert:
-            that: inventory_hostname in stack_assignments
-            fail_msg: >-
-              No stack_assignments entry for {{ inventory_hostname }}.
-              Check host_roles and stack_roles in vars/definitions/vm_definitions.yaml.
+            that: host_stacks | length > 0
+            fail_msg: "{{ inventory_hostname }} has no Docker stacks: see docker_stacks.stacks in its entry in vars/definitions/hosts.yaml."
           when: stack is not defined
 
         - name: Assert sufficient disk space on target
@@ -146,7 +144,7 @@
         _deploy_detail: ""
         _deploy_stacks: >-
           {{ [stack] if stack is defined
-             else stack_assignments[inventory_hostname] }}
+             else host_stacks }}
 
     - block:
         - name: Ensure shared Docker network exists

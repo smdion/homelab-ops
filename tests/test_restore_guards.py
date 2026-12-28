@@ -164,7 +164,7 @@ def test_monolithic_restore_target(env, tmp_path, subtype, extra):
                   'when': 'restore_failed | default(false)'})
     rc, out = env.run(tasks, gather=True, extra=extra, play_vars={
         'backup_subtype': subtype, 'backup_tmp_dir': str(staging), 'config_file': 'x', 'backup_base_dir': '/none',
-        'stack_assignments': {'localhost': []}, 'stacks_base_path': '/opt/stacks', 'app_definitions': {},
+        'host_stacks': [], 'stacks_base_path': '/opt/stacks', 'app_definitions': {},
         'docker_maintenance_flag': str(tmp_path / 'flag')})
     assert rc == 0, out
     landed = sorted(str(p.relative_to(env.root)) for p in env.root.rglob('*') if p.is_file())
