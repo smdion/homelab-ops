@@ -43,10 +43,6 @@ def _plan(row, previous, host=CTRL):
     ('unifi_device_health', 'AP Office, Switch 8', ['AP Office', 'Switch 8']),
     ('runner_dependencies', 'ansible.mysql: missing, pinned 5.2.1; PyMySQL (pip): 1.1.0, pinned 1.2.3',
      ['PyMySQL (pip): 1.1.0, pinned 1.2.3', 'ansible.mysql: missing, pinned 5.2.1']),
-    ('inventory_equality', 'group pve: a.lan only in the live inventory; host b.lan: ansible_host differs',
-     ['group pve: a.lan only in the live inventory', 'host b.lan: ansible_host differs']),
-    ('inventory_coverage', 'vm1: not in group ubuntu; vm2: in inventory group docker but has no entry',
-     ['vm1: not in group ubuntu', 'vm2: in inventory group docker but has no entry']),
     ('beszel_monitoring',
      'Missing from hub: a, b; In hub, no definition: old (host1); Alerts to fix: 2; Hub has no Discord notification '
      'target; Down 26h: c; Old agent: d 0.12.1 (hub 0.13.0)',
@@ -209,9 +205,7 @@ PLAY1 = {
     'tasks/health/32_beszel_drift.yaml': 'beszel_monitoring',
     'tasks/health/33_dozzle_drift.yaml': 'dozzle_agents',
     'tasks/health/34_semaphore_templates.yaml': 'semaphore_templates',
-    'tasks/health/36_inventory_coverage.yaml': 'inventory_coverage',
     'tasks/health/39_runner_dependencies.yaml': 'runner_dependencies',
-    'tasks/health/40_inventory_equality.yaml': 'inventory_equality',
     'tasks/health/23b_pbs_backup_age.yaml': 'pbs_backup_age',
 }
 

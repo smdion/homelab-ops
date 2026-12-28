@@ -8,8 +8,6 @@
 # removes it; its old CSVs stay in /var/log/udmp/ and in the CT's PBS backups.
 #
 # The CT is a managed host like the VMs:
-#   Play 0 (localhost) stops the build in pre-flight unless inventory.yaml matches its definition
-#                      (tasks/vm/inventory_before_build.yaml; skipped while parked)
 #   Play 1 (sentinel)  host bridge, the CT (create, pinned MACs, nesting, start), its weekly PBS backup job (created
 #                      only when missing: host_definitions.bgw_syslog.backup), its Proxmox firewall (bgw_ct_firewall:
 #                      inbound DROP except SSH/ICMP from the management LAN, Beszel from the hub, syslog from the
@@ -22,8 +20,7 @@
 #                      (beszel_agent role), health check. On a first bootstrap (CT created, or the ansible
 #                      user created, by this run) it also upgrades every package and reboots the CT if needed, as
 #                      bootstrap_vm does for a new VM; -e bootstrap_upgrade=true forces that on a re-run.
-#   Play 3 (localhost) tasks/vm/post_build.yaml: Beszel + Dozzle, the UniFi client record, SSH known_hosts and the
-#                      inventory check (host_definitions.bgw_syslog.inventory_groups)
+#   Play 3 (localhost) tasks/vm/post_build.yaml: Beszel + Dozzle, the UniFi client record and SSH known_hosts
 # Afterwards update_systems (Wednesday, ubuntu:debian), maintain_health and maintain_known_hosts reach it as a normal
 # inventory host (`debian` group).
 #
@@ -47,16 +44,6 @@
 #
 # Required vault vars: vault_ansible_user_ssh_pubkey, vault_docker_beszel_key, vault_vm_core_ip
 # Config: vars/configs/bgw_syslog.yaml · Templates: templates/bgw_syslog/
-
-- name: Build BGW syslog collector — inventory check before anything is built
-  hosts: localhost
-  gather_facts: false
-  tasks:
-    - name: Check the inventory before building the CT
-      ansible.builtin.include_tasks: tasks/vm/inventory_before_build.yaml
-      vars:
-        _ib_name: bgw_syslog
-      when: not (host_definitions.bgw_syslog.parked | default(false) | bool)
 
 - name: Build BGW syslog collector — host bridge, CT and bootstrap
   hosts: sentinel
