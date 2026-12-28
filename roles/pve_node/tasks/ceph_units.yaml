@@ -1,5 +1,6 @@
 ---
-# Remove leftover Ceph OSD systemd instances for OSDs that do NOT live on this node.
+# pve_node role: remove leftover Ceph OSD systemd instances for OSDs that do NOT live on this node. Used by main.yaml on
+# cluster nodes.
 #
 # Why: after an OSD is rebuilt or moved, its old `ceph-volume@lvm-<id>-<fsid>` boot-activation units stay enabled on
 # the node it used to run on. At every boot they try to activate that OSD locally, which enables and then fails
@@ -19,24 +20,24 @@
 - name: Check whether this node has the Ceph volume tool
   ansible.builtin.stat:
     path: /usr/sbin/ceph-volume
-  register: _ceph_volume_bin
+  register: _pve_node_ceph_volume_bin
 
 - name: Clean up stale Ceph OSD units
-  when: _ceph_volume_bin.stat.exists
+  when: _pve_node_ceph_volume_bin.stat.exists
   block:
     - name: List the OSDs that really live on this node
       ansible.builtin.command: ceph-volume lvm list --format json
-      register: _ceph_lvm
+      register: _pve_node_ceph_lvm
       changed_when: false
       failed_when: false
       check_mode: false
 
     - name: Work out the local OSD ids and fsids
       ansible.builtin.set_fact:
-        _ceph_local: >-
+        _pve_node_ceph_local: >-
           {%- set ids = [] -%}{%- set fsids = [] -%}
-          {%- if _ceph_lvm.rc == 0 and _ceph_lvm.stdout | trim | length > 0 -%}
-          {%- for osd_id, vols in (_ceph_lvm.stdout | from_json).items() -%}
+          {%- if _pve_node_ceph_lvm.rc == 0 and _pve_node_ceph_lvm.stdout | trim | length > 0 -%}
+          {%- for osd_id, vols in (_pve_node_ceph_lvm.stdout | from_json).items() -%}
           {%- set _ = ids.append(osd_id | string) -%}
           {%- for v in vols -%}{%- set _ = fsids.append(v.tags['ceph.osd_fsid']) -%}{%- endfor -%}
           {%- endfor -%}
@@ -51,17 +52,17 @@
         } | sort -u
       args:
         executable: /bin/bash
-      register: _ceph_units
+      register: _pve_node_ceph_units
       changed_when: false
       check_mode: false
 
     - name: Pick the stale units
       ansible.builtin.set_fact:
-        _ceph_stale: >-
-          {%- set local = _ceph_local | from_json -%}
+        _pve_node_ceph_stale: >-
+          {%- set local = _pve_node_ceph_local | from_json -%}
           {%- set out = [] -%}
           {%- if local.ids | length > 0 -%}
-          {%- for u in _ceph_units.stdout_lines -%}
+          {%- for u in _pve_node_ceph_units.stdout_lines -%}
           {%- set osd = u | regex_findall('^ceph-osd@([0-9]+)[.]service$') -%}
           {%- set vol = u | regex_findall('^ceph-volume@lvm-([0-9]+)-([0-9a-f-]+)[.]service$') -%}
           {%- if osd | length > 0 and osd[0] not in local.ids -%}{%- set _ = out.append(u) -%}
@@ -74,12 +75,12 @@
     - name: Say what was found
       ansible.builtin.debug:
         msg: >-
-          Local OSD(s): {{ (_ceph_local | from_json).ids | join(', ') or 'none (skipping)' }}.
-          Stale unit(s): {{ (_ceph_stale | from_json) | join(', ') or 'none' }}.
+          Local OSD(s): {{ (_pve_node_ceph_local | from_json).ids | join(', ') or 'none (skipping)' }}.
+          Stale unit(s): {{ (_pve_node_ceph_stale | from_json) | join(', ') or 'none' }}.
 
     - name: Unhook the stale units (skips anything running)
       ansible.builtin.shell: |
-        for u in {{ (_ceph_stale | from_json) | map('quote') | join(' ') }}; do
+        for u in {{ (_pve_node_ceph_stale | from_json) | map('quote') | join(' ') }}; do
           if [ "$(systemctl is-active "$u" 2>/dev/null)" = active ]; then echo "skip-active $u"; continue; fi
           systemctl disable "$u" >/dev/null 2>&1
           systemctl disable --runtime "$u" >/dev/null 2>&1
@@ -88,6 +89,6 @@
         done
       args:
         executable: /bin/bash
-      register: _ceph_clean
-      changed_when: "'cleaned ' in _ceph_clean.stdout"
-      when: (_ceph_stale | from_json) | length > 0
+      register: _pve_node_ceph_clean
+      changed_when: "'cleaned ' in _pve_node_ceph_clean.stdout"
+      when: (_pve_node_ceph_stale | from_json) | length > 0

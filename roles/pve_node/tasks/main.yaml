@@ -1,0 +1,32 @@
+---
+# pve_node role: the OS settings of a Proxmox machine that the cluster does not replicate. Entry points (tasks_from):
+#   main    all of it, for a machine in use (maintain_pve.yaml, every week)
+#   repos   the APT repositories of a Proxmox VE node alone (build_pve.yaml, before the first upgrade)
+# Firewall rules and storage live in /etc/pve and come back by themselves when a node joins the cluster.
+# Inputs: meta/argument_specs.yaml. The caller sets become. The management VIP takes its values from group_vars/pve.yaml.
+
+- name: Set the APT repositories (Proxmox VE)
+  ansible.builtin.include_tasks: repos.yaml
+  when: pve_node_product == 'pve'
+
+- name: Set the APT repositories (Datacenter Manager)
+  ansible.builtin.include_tasks: repos_pdm.yaml
+  when: pve_node_product == 'pdm'
+
+- name: Configure the management VIP (keepalived)
+  ansible.builtin.include_role:
+    name: vip
+  vars:
+    vip_flavor: pve
+  when: pve_node_cluster
+
+- name: Set up the automation user, SSH and logs
+  ansible.builtin.include_role:
+    name: base
+    tasks_from: access
+  vars:
+    base_user: ansible
+
+- name: Remove stale Ceph OSD systemd units
+  ansible.builtin.include_tasks: ceph_units.yaml
+  when: pve_node_cluster

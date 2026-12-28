@@ -76,12 +76,12 @@ def test_amp_installer_is_pinned():
 @needs_ansible
 @pytest.mark.parametrize('release,ok', [('bookworm', True), ('trixie', True), ('forky', False)])
 def test_unknown_debian_release_is_refused(env, release, ok):
-    tasks = yaml.safe_load((ROOT / 'tasks/pve/pve_repos.yaml').read_text())
+    tasks = yaml.safe_load((ROOT / 'roles/pve_node/tasks/repos.yaml').read_text())
     assert [next(k for k in t if k.startswith('ansible.')) for t in tasks[:2]] == \
         ['ansible.builtin.set_fact', 'ansible.builtin.assert']         # nothing is touched before the check
     probe = {'name': 'Show', 'ansible.builtin.debug': {
-        'msg': '{{ _pve_releases[pve_debian_release].ceph }}|{{ _pve_releases[pve_debian_release].previous }}|'}}
-    rc, out = env.run(tasks[:2] + [probe], extra={'pve_debian_release': release})
+        'msg': '{{ _pve_node_releases[pve_node_debian_release].ceph }}|{{ _pve_node_releases[pve_node_debian_release].previous }}|'}}
+    rc, out = env.run(tasks[:2] + [probe], extra={'pve_node_debian_release': release})
     assert (rc == 0) is ok, out
     want = {'bookworm': 'ceph-reef||', 'trixie': 'ceph-squid|bookworm|', 'forky': 'No repo file was changed'}
     assert want[release] in out

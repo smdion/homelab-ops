@@ -8,7 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 RULES = {'no-changed-when', 'risky-shell-pipe'}
-MOST = {'no-changed-when': 30, 'risky-shell-pipe': 54}    # lines on 2026-12-28; only ever lower these
+MOST = {'no-changed-when': 30, 'risky-shell-pipe': 53}    # started at 30 and 54; only ever lower these
 
 
 def entries():
