@@ -68,30 +68,20 @@
     _version_scope: >-
       {{ update_scope | default(
            'plugin' if config_file == 'unraid_plugins'
-           else 'software' if config_file in (_sw_version_commands | default({})).keys()
+           else 'software' if config_file == 'amp'
            else 'docker' if config_file in ['docker_stacks', 'docker_run']
            else 'os'
          ) }}
     _auto_reboot: "{{ force_reboot | default(false) | bool or update_auto_reboot | default(true) | bool }}"
-    _is_pve_node: "{{ inventory_hostname in groups['pve'] | default([]) or inventory_hostname in groups['pve_standalone'] | default([]) }}"
-    # Guests that get apt upgrades like the Ubuntu VMs: the `ubuntu` group, the Ledgr test runners (kept out of `ubuntu`
-    # so the Wednesday run skips them; their own template runs them behind the idle gate) and the Debian guests
-    # (`debian`: the bgw-syslog CT). The name predates the Debian guests; every step it gates is Debian-safe
+    # What differs per platform is in group_vars/<group>.yaml: update_engine, update_apt_upgrade, update_version_cmd and
+    # update_software_version_cmd.
+    # Guests treated like the Ubuntu VMs: the `ubuntu` group, the Ledgr test runners (kept out of `ubuntu` so the
+    # Wednesday run skips them; their own template runs them behind the idle gate) and the Debian guests (`debian`: the
+    # bgw-syslog CT). The name predates the Debian guests; every step it gates is Debian-safe
     # (cloud_init_keep_identity skips hosts without cloud-init).
     _is_ubuntu: >-
       {{ inventory_hostname in groups['ubuntu'] | default([]) or inventory_hostname in groups['ledgr_runners'] | default([])
          or inventory_hostname in groups['debian'] | default([]) }}
-    _os_version_commands:
-      pikvm: "pacman -Q | grep 'kvmd ' | cut -c 6-"
-      ubuntu: "uname -r | sed 's/-generic//'"
-      ledgr_runners: "uname -r | sed 's/-generic//'"
-      debian: "cat /etc/debian_version"   # an LXC guest runs the node's kernel, so the Debian release is its version
-      pve: "pveversion | awk -F'/' '{print $2}'"
-      pve_standalone: "pveversion | awk -F'/' '{print $2}'"
-      pbs: "dpkg-query -W -f='${Version}' proxmox-backup-server"
-      pdm: "dpkg-query -W -f='${Version}' proxmox-datacenter-manager 2>/dev/null || echo unknown"
-    _sw_version_commands:
-      amp: "ampinstmgr -version | sed -n 's/.*\\(v[0-9]\\+\\.[0-9]\\+\\.[0-9]\\+\\).*/\\1/p'"
   hosts: "{{ hosts_variable }}:!parked"
 
   # A failing host never fails inside this serial play (that would end the run for every later host): pre-flight
@@ -339,7 +329,7 @@
             state: absent
           when:
             - _version_scope == 'os'
-            - inventory_hostname in groups["pikvm"]
+            - update_engine | default('') == 'pikvm'
 
         - name: Remove tailscale from PiKVM
           ansible.builtin.shell: |
@@ -349,7 +339,7 @@
             fi
           when:
             - _version_scope == 'os'
-            - inventory_hostname in groups["pikvm"]
+            - update_engine | default('') == 'pikvm'
           changed_when: false
 
         - name: Update PiKVM
@@ -360,20 +350,16 @@
           # The update itself succeeded or had nothing to do; our end-of-play ro/reboot handles RO restore.
           when:
             - _version_scope == 'os'
-            - inventory_hostname in groups["pikvm"]
+            - update_engine | default('') == 'pikvm'
 
         - name: Upgrade packages via apt
           become: true
           ansible.builtin.apt:
             update_cache: true
-            upgrade: "{{ 'full' if (_is_pve_node | bool or inventory_hostname in groups['pbs'] or inventory_hostname in groups['pdm'] | default([])) else 'yes' }}"
+            upgrade: "{{ update_apt_upgrade | default('yes') }}"
           when:
             - _version_scope == 'os'
-            - >-
-              _is_ubuntu | bool or
-              _is_pve_node | bool or
-              inventory_hostname in groups["pbs"] or
-              inventory_hostname in groups["pdm"] | default([])
+            - update_engine | default('') == 'apt'
 
         # Old proxmox-kernel-* packages left as 'rc' after upgrades pile up in
         # /usr/lib/modules (~1G each) and previously filled the PBS host's
@@ -386,18 +372,14 @@
             purge: true
           when:
             - _version_scope == 'os'
-            - >-
-              _is_ubuntu | bool or
-              _is_pve_node | bool or
-              inventory_hostname in groups["pbs"] or
-              inventory_hostname in groups["pdm"] | default([])
+            - update_engine | default('') == 'apt'
 
         # Same detection as maintain_health CHECK 35 (reboot_required), so a pending reboot stays visible there.
         - name: Check whether a reboot is needed
           ansible.builtin.include_tasks: tasks/host/reboot_needed.yaml
           when:
             - _version_scope == 'os'
-            - _is_ubuntu | bool or _is_pve_node | bool or inventory_hostname in groups["proxmox"] | default([])
+            - update_engine | default('') == 'apt'
 
         # The reboot (cluster nodes: HA maintenance mode and the Ceph flags around it), unchanged in its own file
         # (remediation #35). No `when:` here: each task keeps its own, so the results the rescue below reads
@@ -732,36 +714,36 @@
             - _plugin_update_raw is not skipped
 
         - name: Get current version
-          ansible.builtin.shell: "{{ _os_version_commands[group_names | select('in', _os_version_commands) | first] }}"
+          ansible.builtin.shell: "{{ update_version_cmd }}"
           register: _version_raw_os
           changed_when: false
           check_mode: false
           when:
             - _version_scope == 'os'
-            - group_names | select('in', _os_version_commands) | list | length > 0
+            - update_version_cmd is defined
 
         - name: Set current_version
           ansible.builtin.set_fact:
             current_version: "{{ _version_raw_os.stdout | trim }}"
           when:
             - _version_scope == 'os'
-            - group_names | select('in', _os_version_commands) | list | length > 0
+            - update_version_cmd is defined
 
         - name: Get current version
-          ansible.builtin.shell: "{{ _sw_version_commands[group_names | select('in', _sw_version_commands) | first] }}"
+          ansible.builtin.shell: "{{ update_software_version_cmd }}"
           register: _version_raw_sw
           changed_when: false
           check_mode: false
           when:
             - _version_scope == 'software'
-            - group_names | select('in', _sw_version_commands) | list | length > 0
+            - update_software_version_cmd is defined
 
         - name: Set current_version
           ansible.builtin.set_fact:
             current_version: "{{ _version_raw_sw.stdout | trim }}"
           when:
             - _version_scope == 'software'
-            - group_names | select('in', _sw_version_commands) | list | length > 0
+            - update_software_version_cmd is defined
 
       rescue:
         - name: Set update failed flag

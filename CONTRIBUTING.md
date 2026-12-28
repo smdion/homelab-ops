@@ -113,7 +113,8 @@ ansible-playbook backup_hosts.yaml -i inventory.yaml \
    `python3 scripts/gen_definitions.py`
 3. Add its Semaphore variable group (`hosts_variable` and `config_file`) and templates to
    `vars/configs/semaphore_templates.yaml`; never create them by hand in the Semaphore UI
-4. If the platform has a version command, add it to `_os_version_commands` in `update_systems.yaml`
+4. If `update_systems.yaml` updates its OS, set `update_engine` (`apt` or `pikvm`) and `update_version_cmd` in
+   `group_vars/<platform>.yaml`, and add the group to `tests/test_update_engine.py`
 5. Platform-specific health checks need `when: "'<platform>' in group_names"` on the check's block in its
    `tasks/health/<nn>_<name>.yaml` file
 
