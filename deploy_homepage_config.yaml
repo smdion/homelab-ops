@@ -21,59 +21,22 @@
 #   ansible-playbook deploy_homepage_config.yaml --diff --check   # show diffs only
 
 - name: Generate Homepage dashboard config
-  hosts: localhost
-  # No play-level `connection: local` (see deploy_swag_configs.yaml): delegated tasks use ssh.
+  hosts: stack_apps    # the host whose definition has the stack (one, tests/test_playbook_hosts.py)
   gather_facts: true
   gather_subset: ['!all', 'date_time']
 
   vars_files:
-    # Unlike deploy_swag_configs.yaml, container_definitions.yaml loads normally here — the
-    # raw-load workaround there exists only because that playbook also loads
-    # docker_stacks.yaml, whose derived stack_assignments var fails on implicit localhost on
-    # Ansible ≤2.18. This playbook never loads docker_stacks.yaml, and Ansible templates
-    # vars_files lazily (only values actually referenced), so container_definitions' own
-    # dashboard: fields — the only part of it this playbook reads — template correctly
-    # (confirmed 2026-09-19: SWAG's and CrowdSec's dashboard.widget.url, which reference
-    # vault_domain_ext / vault_core_vip, rendered as literal "{{ vault_core_vip }}" text
-    # under the raw-load workaround since that path bypasses Ansible templating entirely).
     - vars/configs/amp.yaml
     - vars/configs/homepage.yaml
 
   vars:
     _dry_run: "{{ dry_run | default(false) | bool }}"
     _homepage_dir: "{{ '/tmp/homepage-generated' if _dry_run else '/opt/homepage' }}"
-    # The apps-stack VM hosts Homepage
-    _homepage_host: >-
-      {%- set ns = namespace(host='') -%}
-      {%- for r, rdef in vm_definitions.items() -%}
-        {%- if rdef.stacks is defined and 'apps' in rdef.stacks and not ns.host -%}
-          {%- set ns.host = rdef.vm_ip -%}
-        {%- endif -%}
-      {%- endfor -%}
-      {{ ns.host }}
-    # The role Homepage itself runs on — widgets for containers on this same host are
-    # addressed by container name over the shared 'homelab' docker network, not by the
-    # host's own IP (which hairpins and is blocked). See _local_target in the filter.
-    _homepage_role: >-
-      {%- set ns = namespace(role='') -%}
-      {%- for r, rdef in vm_definitions.items() -%}
-        {%- if rdef.stacks is defined and 'apps' in rdef.stacks and not ns.role -%}
-          {%- set ns.role = r -%}
-        {%- endif -%}
-      {%- endfor -%}
-      {{ ns.role }}
     _amp_host: "{{ (vm_definitions.amp | default({})).vm_ip | default('') }}"
     # unRAID hosts that declare unraid_containers (host_definitions) — presence-checked below
     _unraid_hosts: "{{ host_definitions | unraid_hosts }}"
-    # SWAG's role, for the catalog's same-host upstream rule (see deploy_swag_configs.yaml)
-    _swag_role: >-
-      {%- set ns = namespace(role='') -%}
-      {%- for r, rdef in vm_definitions.items() -%}
-        {%- if rdef.stacks is defined and 'auth' in rdef.stacks and not ns.role -%}
-          {%- set ns.role = r -%}
-        {%- endif -%}
-      {%- endfor -%}
-      {{ ns.role }}
+    # The host SWAG runs on, for the catalog's same-host upstream rule (see deploy_swag_configs.yaml)
+    _swag_role: "{{ hostvars[groups['stack_auth'] | first].host_key }}"
     maintenance_name: "Homepage"
     maintenance_type: "Local"
     maintenance_subtype: "Deploy"
@@ -118,11 +81,13 @@
             msg: "AMP registry unreadable — Games tiles skipped this run ({{ _amp_registry.msg | default('no amp host') }})"
           when: _amp_registry.content is not defined
 
+        # host_key is this host: widgets for containers on it are addressed by container name over the shared 'homelab'
+        # docker network, not by the host's own IP (which hairpins and is blocked). See _local_target in the filter.
         - name: Build dashboard tiles from the service catalog
           ansible.builtin.set_fact:
             _tiles: >-
               {{ container_definitions | dashboard_tiles(vm_definitions, host_definitions, vip_definitions,
-                 vault_domain_ext, _swag_role, homepage_externals, _homepage_role, _amp_tiles | default([])) }}
+                 vault_domain_ext, _swag_role, homepage_externals, host_key, _amp_tiles | default([])) }}
             _uncovered: "{{ container_definitions | dashboard_uncovered(vm_definitions, host_definitions, _swag_role) }}"
 
         - name: Compute registry problems and required secrets
@@ -180,6 +145,7 @@
               -e {{ vault_vm_search_domain | quote }}
               -- . ':!future'
           register: _literal_domains
+          delegate_to: localhost
           changed_when: false
           failed_when: _literal_domains.rc == 0
           # Read-only (git grep), so the guard also runs under --check instead of being skipped (remediation #12)
@@ -192,10 +158,7 @@
               | cut -d= -f1
           register: _container_env
           changed_when: false
-          delegate_to: "{{ _homepage_host }}"
           become: true
-          vars:
-            ansible_user: "{{ vm_user }}"
           when: not _dry_run
           # Read-only (docker inspect), so it also runs under --check: the assert below reads its stdout_lines, which
           # a skipped result does not have (remediation #12)
@@ -208,16 +171,12 @@
             quiet: true
           when: not _dry_run
 
-        # All file tasks delegate to the apps host over SSH (see deploy_swag_configs.yaml).
         - name: Create output directory
           ansible.builtin.file:
             path: "{{ _homepage_dir }}"
             state: directory
             mode: "0755"
-          delegate_to: "{{ _homepage_host }}"
           become: true
-          vars:
-            ansible_user: "{{ vm_user }}"
 
         # Self-hosted icons: jsDelivr edges cached 404s for some icons, which broke them at random in the browser.
         # Download each CDN icon the tiles use from the GitHub origin into <dir>/icons (mounted at /app/public/icons
@@ -228,10 +187,7 @@
             path: "{{ _homepage_dir }}/icons"
             state: directory
             mode: "0755"
-          delegate_to: "{{ _homepage_host }}"
           become: true
-          vars:
-            ansible_user: "{{ vm_user }}"
 
         # Game tiles (AMP) carry their Steam app id (from AMP's Meta.DisplayImageSource). Their Steam icon is the last
         # fallback, for games neither icon set has (Windrose). A failed lookup only drops that fallback.
@@ -259,10 +215,7 @@
           register: _icon_download
           changed_when: "'NEW ' in _icon_download.stdout"
           failed_when: false  # observational — a missing icon keeps its CDN form (reported below)
-          delegate_to: "{{ _homepage_host }}"
           become: true
-          vars:
-            ansible_user: "{{ vm_user }}"
 
         # Homepage (Next.js) indexes /app/public at startup, so an icon added afterwards 404s until a restart
         # (seen 2026-11-30: every new /icons/ file 404'd). Restart only when an icon was actually added.
@@ -271,19 +224,13 @@
           when:
             - not _dry_run
             - _icon_download is changed
-          delegate_to: "{{ _homepage_host }}"
           become: true
-          vars:
-            ansible_user: "{{ vm_user }}"
 
         - name: Wait for homepage to be back
           ansible.builtin.include_tasks:
             file: tasks/docker/wait_container.yaml
-            apply:
-              delegate_to: "{{ _homepage_host }}"
-              become: true
+            apply: {become: true}
           vars:
-            ansible_user: "{{ vm_user }}"
             _wait_container: homepage
           when:
             - not _dry_run
@@ -295,10 +242,7 @@
             paths: "{{ _homepage_dir }}/icons"
             size: "1"
           register: _icon_files
-          delegate_to: "{{ _homepage_host }}"
           become: true
-          vars:
-            ansible_user: "{{ vm_user }}"
 
         - name: Point tiles at the local icons
           ansible.builtin.set_fact:
@@ -328,10 +272,7 @@
             - kubernetes.yaml
             - proxmox.yaml
           register: _rendered
-          delegate_to: "{{ _homepage_host }}"
           become: true
-          vars:
-            ansible_user: "{{ vm_user }}"
 
         - name: Record deploy detail
           ansible.builtin.set_fact:
