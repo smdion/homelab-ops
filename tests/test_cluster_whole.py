@@ -6,12 +6,16 @@ the weekly update would have rebooted a second node. The samples are that day's 
 
 import copy
 import json
+import sys
+from pathlib import Path
 
-import pve_ha
 import pytest
 import yaml
-from conftest import ROOT
 from test_backup_restore_tasks import PLAYBOOK_BIN, Env, include
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'filter_plugins'))
+import pve_ha  # noqa: E402
 
 NODES = [{'type': 'cluster', 'name': 'c', 'nodes': 3, 'quorate': 1}] + [
     {'type': 'node', 'name': name, 'online': 1} for name in ('node-a', 'node-b', 'node-c')]
