@@ -128,6 +128,8 @@ def test_status_and_log_can_be_set_by_the_caller(tmp_path):
 def test_every_caller_says_what_failed():
     callers = []
     for path in sorted(ROOT.glob('*.yaml')):
+        if FINISH not in path.read_text():
+            continue
         for play in yaml.safe_load(path.read_text()):
             for block in play.get('tasks') or []:
                 for task in block.get('always') or []:
