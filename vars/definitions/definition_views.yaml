@@ -82,21 +82,19 @@ all_definitions: >-
 # (tasks/vm/bootstrap_vm.yaml, roles/docker_stacks/tasks/verify.yaml, tasks/restore/restore_and_deploy.yaml).
 # address is '' on a host without a VIP. A test VM that takes a role for the run (_role_injected, set by
 # tasks/common/resolve_scope.yaml) gets the role's address on its own subnet: the production VIP would collide.
-_docker_vip_role: "{{ (host_roles | default({})).get(inventory_hostname, '') }}"
-_docker_vip_entry: "{{ (vip_definitions | default({})).get(_docker_vip_role, {}) }}"
 # The priorities of every host with this role: the highest is MASTER. A host without one gets 50.
 _docker_vip_priorities: >-
-  {{ host_roles | dict2items | selectattr('value', 'equalto', _docker_vip_role) | map(attribute='key')
+  {{ host_roles | dict2items | selectattr('value', 'equalto', host_key) | map(attribute='key')
      | map('regex_replace', '\..*$', '') | map('extract', vault_docker_vrrp_priorities) | select('defined') | list }}
 docker_vip:
-  role: "{{ _docker_vip_role }}"
+  role: "{{ host_key }}"
   address: >-
-    {{ '' if not _docker_vip_entry
-       else ansible_facts.default_ipv4.address.rsplit('.', 1)[0] ~ '.' ~ docker_test_vip_offsets[_docker_vip_role]
+    {{ '' if not host_vip
+       else ansible_facts.default_ipv4.address.rsplit('.', 1)[0] ~ '.' ~ docker_test_vip_offsets[host_key]
        if _role_injected | default(false)
-       else _docker_vip_entry.vip }}
-  instance: "{{ _docker_vip_entry.vrrp_instance | default('') }}"
-  router_id: "{{ _docker_vip_entry.vrrp_router_id | default('') }}"
+       else host_vip.vip }}
+  instance: "{{ host_vip.vrrp_instance | default('') }}"
+  router_id: "{{ host_vip.vrrp_router_id | default('') }}"
   priority: "{{ vault_docker_vrrp_priorities[inventory_hostname.split('.')[0]] | default(50) }}"
   state: >-
     {{ 'MASTER' if not _docker_vip_priorities

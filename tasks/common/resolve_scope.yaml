@@ -1,9 +1,10 @@
 ---
 # Shared scope resolution for docker_stacks playbooks.
-# Injects role into host_roles, and the role's stacks into host_stacks, for hosts not already mapped (test VMs),
-# then filters hosts by stack/role scope selectors via meta: end_host.
+# A host without stacks of its own (a test VM) takes the role's place for the run: its host_key, host_definition,
+# host_stacks and host_vip become the role's. Then hosts are filtered by stack/role scope selectors via meta: end_host.
+# host_roles gets the role too, for the restore paths, which still read the global lists.
 #
-# When role is injected (host not in host_roles), sets _role_injected=true.
+# When role is injected, sets _role_injected=true.
 # Templates use this to derive VIPs from the VM's actual subnet instead of
 # vault VIPs (test VMs are on an isolated VLAN).
 #
@@ -11,8 +12,8 @@
 # backward-compatible alias resolution (e.g. deploy_stack → stack).
 #
 # Expects (from caller scope, all optional):
-#   role          — target all stacks in a role; also injects into host_roles
-#                   for hosts not already mapped
+#   role          — target all stacks in a role; also injected into hosts
+#                   without stacks of their own
 #   stack         — target a single stack (canonical scope selector)
 #   app           — target a single app (resolves to stack via app_definitions)
 
@@ -45,15 +46,18 @@
     - stack is not defined
     - restore_app is not defined
 
-# --- inject role for unmapped hosts (test VMs) ---
-- name: Inject role into host_roles (host not already mapped)
+# --- inject role for hosts without stacks (test VMs) ---
+- name: Inject role (host without stacks of its own)
   ansible.builtin.set_fact:
     host_roles: "{{ host_roles | combine({inventory_hostname: role}) }}"
+    host_key: "{{ role }}"
+    host_definition: "{{ all_definitions[role] | default({}) }}"
     host_stacks: "{{ stack_roles[role] | default([]) }}"
+    host_vip: "{{ (vip_definitions | default({}))[role] | default({}) }}"
     _role_injected: true
   when:
     - role is defined
-    - inventory_hostname not in host_roles | default({})
+    - host_stacks | length == 0
 
 - name: Clear _role_injected for mapped hosts
   ansible.builtin.set_fact:
@@ -73,4 +77,4 @@
   when:
     - role is defined
     - inventory_hostname in groups["docker_stacks"] | default([])
-    - host_roles[inventory_hostname] | default('') != role
+    - host_key != role

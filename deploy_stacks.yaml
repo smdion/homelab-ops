@@ -79,22 +79,12 @@
                  | combine({inventory_hostname.split('.')[0]: 100}) }}
           when: _role_injected | default(false)
 
-        - name: Assert host has a role assignment
+        - name: Assert the host has stacks
           ansible.builtin.assert:
-            that:
-              - inventory_hostname in host_roles
+            that: host_stacks | length > 0
             fail_msg: >-
-              {{ inventory_hostname }} is not in host_roles (derived from vm_definitions + host_definitions).
-              Add a definitions entry with stacks defined for this host's role.
-
-        - name: Assert role is valid (exists in stack_roles)
-          ansible.builtin.assert:
-            that:
-              - host_roles[inventory_hostname] in stack_roles
-            fail_msg: >-
-              host_roles[{{ inventory_hostname }}] = '{{ host_roles[inventory_hostname] }}'
-              which is not a valid key in stack_roles.
-              Valid roles: {{ stack_roles.keys() | list | join(', ') }}
+              {{ inventory_hostname }} has no Docker stacks: see docker_stacks.stacks in its entry in vars/definitions/hosts.yaml.
+              A host added for this run takes them from -e role=, one of {{ stack_roles.keys() | list | join(', ') }}.
 
         # Plan O7: daemon.json log defaults on every Docker stack host (the VMs and the VPS). Never restarts dockerd;
         # it applies at the next dockerd start. Dry runs and pull-only runs leave the host untouched.
@@ -110,12 +100,6 @@
           ansible.builtin.include_role:
             name: docker_stacks
             tasks_from: preflight
-
-        - name: Assert the host has stacks
-          ansible.builtin.assert:
-            that: host_stacks | length > 0
-            fail_msg: "{{ inventory_hostname }} has no Docker stacks: see docker_stacks.stacks in its entry in vars/definitions/hosts.yaml."
-          when: stack is not defined
 
         - name: Assert sufficient disk space on target
           ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml
@@ -154,7 +138,7 @@
           vars:
             docker_host_network: "{{ docker_network_name }}"
           when:
-            - host_roles[inventory_hostname] in vm_definitions
+            - host_definition.vm_id is defined    # our VMs; the VPS stacks have their own networks
             - not (_deploy_stage_only | bool)
 
         - name: Install boot recovery for containers on a shared (service:) network

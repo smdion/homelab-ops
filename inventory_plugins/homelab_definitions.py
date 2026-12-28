@@ -9,7 +9,7 @@ instead of looking the host up in the global lists:
   host_definition  its entry as in vm_definitions / host_definitions (all_definitions[host_key])
   host_stacks      its Docker stacks in deploy order, [] for none
   host_vip         its entry in vip_definitions, {} for none
-localhost and hosts added at run time have none of the four from here; group_vars/all gives them an empty host_stacks.
+localhost and hosts added at run time have none of the four from here; group_vars/all gives them empty ones.
 """
 
 import importlib.util
