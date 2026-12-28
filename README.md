@@ -179,7 +179,7 @@ ansible-playbook verify_backups.yaml -e hosts_variable=db_primary_postgres
 | **Build** | `build_ubuntu`, `bootstrap_amp` | `confirm=yes`, `vm_state=` |
 | **DR/Test** | `dr_rebuild`, `test_backup_restore`, `build_ubuntu` (`role=` runs its restore test) | `role=`, `vm_name=`, `confirm=<vm_name>` |
 | **Setup** | `setup_ansible_user`, `setup_pve_vip`, `setup_test_network` | One-time, platform-specific |
-| **Utility** | `manage_vault`, `review_pve`, `cleanup_test_vms`, `reip_vmid` | `action=`, `confirm=yes` |
+| **Utility** | `review_pve`, `cleanup_test_vms`, `reip_vmid` | `confirm=yes` |
 
 See the [extra vars reference](https://homelab-docs/playbooks/extra-vars/) for the full list
 and the [playbook docs](https://homelab-docs/playbooks/) for detailed per-playbook documentation.

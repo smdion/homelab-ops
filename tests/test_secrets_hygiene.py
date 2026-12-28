@@ -1,4 +1,4 @@
-"""Secrets hygiene (plan B9): PIA secrets never in a process's arguments, manage_vault's refusals, checked downloads."""
+"""Secrets hygiene (plan B9): PIA secrets never in a process's arguments, scripts/vault.sh, checked downloads."""
 
 import http.server
 import json
@@ -95,59 +95,72 @@ def test_the_pia_ca_is_committed_not_downloaded():
     assert (ROOT / ca['ansible.builtin.copy']['src']).read_text().startswith('-----BEGIN CERTIFICATE-----')
 
 
-# ── manage_vault ────────────────────────────────────────────────────────────────────────────────
+# ── scripts/vault.sh ────────────────────────────────────────────────────────────────────────────
 
 @pytest.fixture
 def vault(tmp_path):
-    """The real playbook and run-context vars, next to a throwaway vault."""
+    """The real script next to a throwaway vault and example."""
     (tmp_path / 'vars').mkdir()
-    (tmp_path / 'group_vars' / 'all').mkdir(parents=True)
-    shutil.copy(ROOT / 'manage_vault.yaml', tmp_path)
-    shutil.copy(ROOT / 'group_vars' / 'all' / '00_main.yaml', tmp_path / 'group_vars' / 'all')
+    (tmp_path / 'scripts').mkdir()
+    shutil.copy(ROOT / 'scripts' / 'vault.sh', tmp_path / 'scripts')
     secrets = tmp_path / 'vars' / 'secrets.yaml'
-    secrets.write_text('vault_x: plain\n')
+    secrets.write_text('vault_x: s3cret\n')
+    (tmp_path / 'vars' / 'secrets.yaml.example').write_text('vault_x: ""\n# vault_maybe: ""\n')
     (tmp_path / 'pass').write_text('test\n')
 
-    def run(action, semaphore=False):
-        extra = {'action': action}
-        if semaphore:
-            extra['semaphore_vars'] = {'task_details': {'id': 1}}
-        out = subprocess.run(
-            ['ansible-playbook', '-i', 'localhost,', 'manage_vault.yaml', '-e', json.dumps(extra)],
-            cwd=tmp_path, capture_output=True, text=True,
-            env={**os.environ, 'ANSIBLE_VAULT_PASSWORD_FILE': str(tmp_path / 'pass')})
+    def run(*action, password=True):
+        env = {k: v for k, v in os.environ.items() if k != 'ANSIBLE_VAULT_PASSWORD_FILE'}
+        if password:
+            env['ANSIBLE_VAULT_PASSWORD_FILE'] = str(tmp_path / 'pass')
+        out = subprocess.run([str(tmp_path / 'scripts' / 'vault.sh'), *action], capture_output=True, text=True, env=env,
+                             check=False)
         return out.returncode, out.stdout + out.stderr
 
     return run, secrets
 
 
-def test_vault_rewrites_run_from_a_shell_and_refuse_under_semaphore(vault):
+def test_vault_encrypt_and_decrypt(vault):
     run, secrets = vault
-    rc, out = run('encrypt', semaphore=True)
-    assert rc != 0 and 'never under Semaphore' in out
-    assert secrets.read_text() == 'vault_x: plain\n'
+    rc, out = run()
+    assert rc == 0 and 'DECRYPTED' in out
+    rc, out = run('encrypt', password=False)
+    assert rc != 0 and 'ANSIBLE_VAULT_PASSWORD_FILE' in out
+    assert secrets.read_text() == 'vault_x: s3cret\n'
 
     rc, out = run('encrypt')
     assert rc == 0, out
     encrypted = secrets.read_text()
     assert encrypted.startswith('$ANSIBLE_VAULT')
-
-    rc, out = run('decrypt', semaphore=True)
-    assert rc != 0 and 'never under Semaphore' in out
-    assert secrets.read_text() == encrypted
-    rc, out = run('status', semaphore=True)
-    assert rc == 0, out
+    rc, out = run('encrypt')
+    assert rc != 0 and 'already encrypted' in out and secrets.read_text() == encrypted
+    rc, out = run('status', password=False)
+    assert rc == 0 and 'is encrypted' in out
 
     rc, out = run('decrypt')
     assert rc == 0, out
-    assert secrets.read_text() == 'vault_x: plain\n'
+    assert secrets.read_text() == 'vault_x: s3cret\n'
     assert stat.S_IMODE(secrets.stat().st_mode) == 0o600
 
 
-def test_the_headless_vault_editor_is_gone(vault):
+@pytest.mark.parametrize('content,ok,says', [
+    ('vault_x: s3cret\n', True, '1 keys in the vault, 1 required'),
+    ('vault_x: s3cret\nvault_maybe: s3cret\n', True, '2 keys in the vault'),
+    ('vault_other2: s3cret\n', False, 'Missing: vault_x:\nNot in the example: vault_other2:'),
+])
+def test_vault_validate_names_keys_never_values(vault, content, ok, says):
+    run, secrets = vault
+    secrets.write_text(content)
+    assert run('encrypt')[0] == 0
+    encrypted = secrets.read_text()
+    rc, out = run('validate')
+    assert (rc == 0) is ok and says in out and 's3cret' not in out, out
+    assert secrets.read_text() == encrypted
+
+
+def test_vault_has_no_other_action(vault):
     run, _ = vault
     rc, out = run('change')
-    assert rc != 0 and "Invalid action 'change'" in out
+    assert rc != 0 and "unknown action 'change'" in out
 
 
 # ── Beszel agent ────────────────────────────────────────────────────────────────────────────────
