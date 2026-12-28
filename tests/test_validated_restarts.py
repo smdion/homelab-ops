@@ -185,16 +185,45 @@ def test_keepalived_nodes_outside_the_role_take_no_part(env, tmp_path):
 SSH_TASKS = 'roles/base/tasks/ssh.yaml'
 
 
+SSHD_CONFIG_TASKS = 'roles/base/tasks/sshd_config.yaml'
+
+
 def sshd_vars(sshd, cfg):
-    return {'base_ssh_service': 'ssh', 'base_sshd_bin': str(sshd), 'base_sshd_config_path': str(cfg)}
+    return {**yaml.safe_load((ROOT / 'roles/base/defaults/main.yaml').read_text()),
+            'base_ssh_service': 'ssh', 'base_sshd_bin': str(sshd), 'base_sshd_config_path': str(cfg)}
+
+
+@pytest.mark.parametrize('live_done', [False, True])
+def test_unraid_hardens_both_files_and_reloads_only_for_the_live_one(env, tmp_path, live_done):
+    """The real tasks of setup_ansible_user.yaml: the boot copy is created here, so it changes in both cases."""
+    boot, live = tmp_path / 'boot_sshd_config', tmp_path / 'live_sshd_config'
+    want = ['PermitRootLogin prohibit-password', 'PasswordAuthentication no', 'PubkeyAcceptedAlgorithms +ssh-rsa',
+            'AllowUsers root ansible']
+    live.write_text('\n'.join(want if live_done else ['#PermitRootLogin yes', 'AllowUsers root']) + '\n')
+    sshd = stub(tmp_path / 'sshd', 'exit 0\n')
+    text = (ROOT / 'setup_ansible_user.yaml').read_text()
+    text = text.replace('/boot/config/ssh/sshd_config', str(boot))
+    text = text.replace('kill -HUP $(cat /var/run/sshd.pid)', 'systemctl reload sshd')
+    play = next(p for p in yaml.safe_load(text) if p['hosts'] == 'unraid')
+    names = [t['name'] for t in play['tasks']]
+    first = names.index('Harden SSH in the boot sshd_config')
+    tasks = play['tasks'][first:names.index('Wait for SSH after the sshd reload')]
+    tasks[1]['vars']['base_sshd_config_path'] = str(live)
+    shutil.copytree(ROOT / 'roles' / 'base', env.dir / 'roles' / 'base')
+    role_tasks = env.dir / 'roles' / 'base' / 'tasks' / 'sshd_config.yaml'
+    role_tasks.write_text(role_tasks.read_text().replace('  become: true\n', ''))
+    rc, out = env.run(tasks, play_vars={**play['vars'], 'base_sshd_bin': str(sshd)})
+    assert rc == 0, out
+    assert sorted(boot.read_text().splitlines()) == sorted(live.read_text().splitlines()) == sorted(want)
+    assert calls(env) == ([] if live_done else ['systemctl reload sshd'])
 
 
 def test_sshd_failing_validator_means_no_restart(env, tmp_path):
     cfg = tmp_path / 'sshd_config'
     cfg.write_text('PermitRootLogin yes\nPasswordAuthentication yes\n')
     sshd = stub(tmp_path / 'sshd', 'exit 255\n')
-    tasks = file_tasks(SSH_TASKS, 'Harden SSH configuration',
-                       'Restart SSH, one host at a time', 'Wait for SSH after the restart')
+    tasks = file_tasks(SSHD_CONFIG_TASKS, 'Harden SSH configuration') + file_tasks(
+        SSH_TASKS, 'Restart SSH, one host at a time', 'Wait for SSH after the restart')
     rc, out = env.run(tasks, play_vars=sshd_vars(sshd, cfg))
     assert rc != 0, out
     assert 'failed to validate' in out, out
@@ -207,7 +236,7 @@ def test_sshd_passing_validator_edits_the_file(env, tmp_path):
     cfg = tmp_path / 'sshd_config'
     cfg.write_text('PermitRootLogin yes\n')
     sshd = stub(tmp_path / 'sshd', 'grep -q "PermitRootLogin" "$3" && exit 0 || exit 1\n')
-    tasks = file_tasks(SSH_TASKS, 'Harden SSH configuration')
+    tasks = file_tasks(SSHD_CONFIG_TASKS, 'Harden SSH configuration')
     rc, out = env.run(tasks, play_vars=sshd_vars(sshd, cfg))
     assert rc == 0, out
     text = cfg.read_text()
