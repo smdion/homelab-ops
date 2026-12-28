@@ -2,7 +2,7 @@
 """Clean up leftover completed-download folders that Sonarr/Radarr/Cleanuparr
 have already finished with, but SABnzbd never deletes on its own.
 
-Deployed by deploy_download_cleaner.yaml to liberty (/mnt/user/appdata/scripts/) and run by the
+Deployed by deploy_unraid_user_scripts.yaml to liberty (/mnt/user/appdata/scripts/) and run by the
 "completed-download-cleaner" User Scripts entry (daily, 03:00, schedule set in the plugin).
 No secrets in this file: the Sonarr/Radarr API keys and the Discord webhook come from
 completed_download_cleaner.json next to it (mode 0600, rendered from the vault by the playbook).

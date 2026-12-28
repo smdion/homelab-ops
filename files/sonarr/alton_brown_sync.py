@@ -17,8 +17,8 @@ library, then triggers a Sonarr rescan so it's picked up immediately.
 
 Secrets and environment-specific paths are NOT hardcoded here -- this file
 is committed to a public repo. deploy_alton_brown_sync.yaml renders a 0600
-config file from vault at deploy time (same pattern deploy_fast_check.yaml
-uses for its Discord webhook); this script only ever reads that rendered
+config file from vault at deploy time (same pattern the User Scripts jobs
+use for theirs); this script only ever reads that rendered
 file, never a literal secret.
 """
 import configparser

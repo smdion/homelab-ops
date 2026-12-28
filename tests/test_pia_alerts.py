@@ -118,12 +118,10 @@ def test_a_long_error_is_clamped_to_discord_limits():
 
 def test_deploy_copies_the_helpers_before_the_scripts():
     import yaml
-    plays = yaml.safe_load((ROOT / 'deploy_pia_port_forward.yaml').read_text())
-    names = [t.get('name', '') for t in plays[0]['tasks']]
-    helpers = next(t for t in plays[0]['tasks'] if 'Discord helpers' in t.get('name', ''))
-    assert helpers['loop'] == ['filter_plugins/discord_embed.py', 'files/pia/discord_post.py']
-    first_script = min(names.index('Deploy pia_port_forward.py'), names.index('Deploy pia_wg_rotate.py'))
-    assert names.index(helpers['name']) < first_script
+    job = yaml.safe_load((ROOT / 'vars/configs/user_scripts/pia_port_forward.yaml').read_text())['user_script_job']
+    copied = [f['src'] for f in job['files']]
+    assert copied[:2] == ['filter_plugins/discord_embed.py', 'files/pia/discord_post.py']
+    assert {'files/pia/pia_port_forward.py', 'files/pia/pia_wg_rotate.py'} <= set(copied[2:])
 
 
 def test_rotation_alerts_use_the_shared_embed(monkeypatch):
