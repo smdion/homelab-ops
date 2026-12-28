@@ -242,8 +242,7 @@ def definitions_views(v2, domain_local=None, domain_ext=None):
 
 
 class FilterModule:
+    """No filters: the scripts and tests import this module. Ansible warns about a file here without this class."""
+
     def filters(self):
-        return {
-            'definitions_views': definitions_views,
-            'resolve_profiles': resolve_profiles,
-        }
+        return {}

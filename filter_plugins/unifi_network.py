@@ -164,5 +164,4 @@ def unifi_config_report(desired, live):
 class FilterModule:
     def filters(self):
         return {'unifi_network_report': unifi_network_report,
-                'unifi_config_report': unifi_config_report,
-                'unifi_fingerprint': unifi_fingerprint}
+                'unifi_config_report': unifi_config_report}

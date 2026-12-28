@@ -5,9 +5,9 @@ Guidelines for modifying or extending this project.
 ## Code Style
 
 - **File extension:** `.yaml` everywhere (playbooks, vars, tasks, group_vars, requirements)
-- **Shared tasks:** Reusable logic goes in `tasks/<area>/` (common, host, pve, vm, docker, db, backup, restore, monitoring, guacamole, health) — not duplicated across playbooks. Include them by their full `tasks/<area>/<name>.yaml` path. `scripts/check_task_includes.py` (CI) fails on a file left directly in `tasks/`, a bare sibling include, or a path that does not exist
-- **Roles and inventory plugins:** allowed since 2026-12-22 (owner decision D1 of the structure plan): `roles/<name>/`
-  for host roles with handlers, templates and `meta/argument_specs.yml`; `inventory_plugins/` for the derived inventory.
+- **Shared tasks:** Reusable logic goes in `tasks/<area>/` (backup, common, db, docker, guacamole, health, host, media, monitoring, network, pve, restore, update, vm) — not duplicated across playbooks. Include them by their full `tasks/<area>/<name>.yaml` path. `scripts/check_task_includes.py` (CI) fails on a file left directly in `tasks/`, a bare sibling include, or a path that does not exist
+- **Roles and inventory plugins:** `roles/<name>/` for host roles with handlers, templates and
+  `meta/argument_specs.yaml`; `inventory_plugins/` for the inventory built from `vars/definitions/hosts.yaml`.
   Both are in the CI rails (ruff, ansible-lint, the include check, and the task-parse check below). Shared task files
   that are not a role stay in `tasks/<area>/`
 - **Data transforms:** Anything beyond a short expression (loops, `namespace()`, nested `map`/`selectattr`/`combine`) goes in a Python filter in `filter_plugins/`, with pytest in `tests/filter_plugins/` (render the call site with Ansible's templar where it replaced Jinja)
@@ -17,7 +17,7 @@ Guidelines for modifying or extending this project.
   purpose, keep it in the registry with `active: false` and a `paused_reason` (CI requires the reason): the deploy keeps
   it off, CHECK 28/34 report it as paused rather than drift, and any live mismatch either way is still drift
 - **Vars separation:** Deployment-specific values (URLs, paths, containers, thresholds) go in
-  `vars/` files. Operation metadata (names, types, descriptions) stays in play-level `vars:`
+  `vars/configs/`, what exists (hosts, stacks, containers, apps, networks) in `vars/definitions/`. Operation metadata (names, types, descriptions) stays in play-level `vars:`
 - **No hardcoded values:** Anything that would change between deployments belongs in a vars file
   or the vault
 - **Hostname source:** Always `inventory_hostname`, never `ansible_fqdn` (avoids unRAID
@@ -45,7 +45,7 @@ Python match the production Semaphore image; bump them when Semaphore's change, 
    schema, and the generated `vm_definitions.yaml`, `host_definitions.yaml` and `derived_definitions.yaml` up to
    date: edit `hosts.yaml`, then run
    `python3 scripts/gen_definitions.py`), monitoring hooks, the Semaphore registry and schedule exemptions,
-   task include paths, VM identity rules, and that every `${VAR}` a generated stack's compose uses is defined in
+   task include paths, VM identity rules, private IP literals, and that every `${VAR}` a stack's compose uses is defined in
    that stack's `.env` (`check_stack_env_refs.py`: put the value in the container's `env:`), and that **every task
    file parses** (`check_task_parse.py`: a generated stub statically imports each `tasks/**` and role task/handler
    file and syntax-checks it, so a file reached only through `include_tasks` can't hide a parse error)
@@ -89,10 +89,11 @@ ansible-playbook backup_hosts.yaml -i inventory.yaml \
 
 ## Adding a New Platform
 
-1. Create `vars/<platform>.yaml` (copy from `vars/example.yaml`)
+1. Create `vars/configs/<platform>.yaml` (copy from `vars/example.yaml`)
 2. Add the hosts to `vars/definitions/hosts.yaml` with the new group in `groups`, then run
    `python3 scripts/gen_definitions.py`
-3. Create a Semaphore variable group: `{"hosts_variable": "<platform>"}`
+3. Add its Semaphore variable group (`hosts_variable` and `config_file`) and templates to
+   `vars/configs/semaphore_templates.yaml`; never create them by hand in the Semaphore UI
 4. If the platform has a version command, add it to `_os_version_commands` in `update_systems.yaml`
 5. Platform-specific health checks need `when: "'<platform>' in group_names"` on the check's block in its
    `tasks/health/<nn>_<name>.yaml` file
@@ -154,10 +155,11 @@ This is a **public GitHub repository** and the production source that Semaphore 
 Never commit:
 
 - **Secrets or credentials** — passwords, API keys, tokens, webhook URLs, SSH keys
-- **Internal IP addresses** — any private IP (`192.168.x.x`, `10.x.x.x`), including subnets
-  and gateway addresses. This includes WireGuard internal subnets and PVE node IPs.
-- **Internal domain names** — local DNS names (`*.home.local`, `*.internal.lan`, etc.)
-- **Infrastructure node names** — Proxmox node names, VM hostnames, server names
+- **Private IP addresses outside their definition** — an address is written once, in `vars/definitions/`, and
+  referenced everywhere else. `scripts/check_private_ips.py` (CI) fails on any other literal; the few exceptions are
+  in `vars/private_ip_allowlist.yaml`
+- **Domain names** — the local search domain and the public domain, in files, commit messages and PR text.
+  Short hostnames and subdomains alone are fine
 - **Personally identifiable information** — real names, email addresses, physical locations
 
 ### What goes where
@@ -165,10 +167,10 @@ Never commit:
 | Value type | Where it belongs |
 |---|---|
 | Passwords, tokens, API keys | `vars/secrets.yaml` (vault) |
-| Internal IPs (hosts, gateways, subnets) | `vars/secrets.yaml` (vault) |
-| Internal FQDNs / search domain | `vars/secrets.yaml` (vault) |
-| Proxmox node names | `vars/secrets.yaml` (vault) |
-| Non-sensitive deployment config | `vars/*.yaml` (plain, use `vault_*` references) |
+| Domain names | `vars/secrets.yaml` (vault): `vault_vm_search_domain`, `vault_domain_ext` |
+| Private IPs of hosts | `vars/definitions/hosts.yaml`, then `python3 scripts/gen_definitions.py` |
+| Gateways, subnets, VLANs | `vars/definitions/network_definitions.yaml` |
+| Non-sensitive deployment config | `vars/configs/*.yaml` (plain, use `vault_*` references) |
 
 ### Comment examples
 
@@ -194,7 +196,8 @@ if Python is unavailable) to rewrite history, then force-push. Coordinate with a
 has cloned the repo — their local clones will diverge and need to be re-cloned.
 
 When in doubt, add the value to the vault first, reference it via `{{ vault_... }}` in the
-tracked file, and never include the raw value in any committed file or commit message.
+tracked file, and never include the raw value in any committed file or commit message. Write vault keys with
+`scripts/set_vault_key.py`.
 
 ## Pull Request Expectations
 

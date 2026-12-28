@@ -60,4 +60,4 @@ def stale_proofs(rows, operations, now, days):
 
 class FilterModule:
     def filters(self):
-        return {'test_egress_findings': test_egress_findings, 'stale_proofs': stale_proofs}
+        return {'test_egress_findings': test_egress_findings}   # stale_proofs is for the tests only

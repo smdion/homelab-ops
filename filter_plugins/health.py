@@ -405,7 +405,6 @@ def health_paged_issues(issues, hostname, owners, ctx):
 class FilterModule(object):
     def filters(self):
         return {
-            'health_items': health_items,
             'health_alert_plan': health_alert_plan,
             'unsuperseded_failures': unsuperseded_failures,
             'failures_health_row': failures_health_row,

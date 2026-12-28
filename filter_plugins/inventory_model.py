@@ -196,6 +196,5 @@ class FilterModule:
         return {
             'homelab_inventory': build_inventory,
             'homelab_inventory_drift': inventory_drift,
-            'homelab_inventory_summary': inventory_summary,
             'inventory_equality_row': inventory_equality_row,
         }

@@ -90,9 +90,8 @@ def _stack_conflicts(stack, stack_def, members):
 def env_conflicts(containers, stacks):
     errors = []
     for stack, stack_def in stacks.items():
-        if (stack_def or {}).get("generate_env"):
-            members = [(n, d or {}) for n, d in containers.items() if (d or {}).get("stack") == stack]
-            errors += _stack_conflicts(stack, stack_def, members)
+        members = [(n, d or {}) for n, d in containers.items() if (d or {}).get("stack") == stack]
+        errors += _stack_conflicts(stack, stack_def or {}, members)
     return errors
 
 

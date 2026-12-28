@@ -164,9 +164,7 @@ def backup_latest_each(base, names, kind, **kwargs):
 class FilterModule(object):
     def filters(self):
         return {
-            'backup_host': backup_host,
             'backup_name': backup_name,
-            'backup_parse': backup_parse,
             'backup_when': backup_when,
             'backup_path': backup_path,
             'backup_files': backup_files,

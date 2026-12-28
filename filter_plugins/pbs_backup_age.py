@@ -155,7 +155,4 @@ def pbs_backup_age_plan(endpoints, now_epoch, daily_max_hours=36, parked_names=N
 
 class FilterModule:
     def filters(self):
-        return {
-            'pbs_backup_age_plan': pbs_backup_age_plan,
-            'pve_schedule_max_hours': pve_schedule_max_hours,
-        }
+        return {'pbs_backup_age_plan': pbs_backup_age_plan}
