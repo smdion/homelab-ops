@@ -4,6 +4,7 @@ The agent-list fix replaces the hub's list with the desired one, so a bad render
 would remove every agent. Like files/beszel/beszel_sync.py MIN_DESIRED, a change that removes agents is refused while
 fewer than dozzle_min_desired_agents (default 3) are desired. The task's own `when:` is rendered here.
 """
+import sys
 from pathlib import Path
 
 import jinja2
@@ -11,6 +12,10 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'filter_plugins'))
+
+import health  # noqa: E402
+
 TASKS = yaml.safe_load((ROOT / 'tasks' / 'monitoring' / 'dozzle_sync.yaml').read_text())
 _ENV = jinja2.Environment()
 _ENV.filters['bool'] = lambda v: v if isinstance(v, bool) else str(v).lower() in ('1', 'true', 'yes', 'on')
@@ -49,5 +54,6 @@ def test_fix_block_skips_when_refused():
 
 
 def test_health_check_reports_refusal():
-    text = (ROOT / 'tasks' / 'health' / '33_dozzle_drift.yaml').read_text()
-    assert '_dozzle_result.refused' in text
+    result = dict.fromkeys(('missing', 'extra', 'unreachable', 'names_drift', 'names_unreadable'), [])
+    result.update(rules_drift=False, rules_unmounted=False, refused=True, refuse_reason='only 1 desired')
+    assert health.dozzle_findings(result) == ['Agent list fix would be refused: only 1 desired']

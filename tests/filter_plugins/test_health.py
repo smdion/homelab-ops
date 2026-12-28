@@ -199,6 +199,7 @@ def test_health_alert_plan_keeps_order_and_host():
 
 # ── the real call sites ───────────────────────────────────────────────────────
 
+ALERT = 'tasks/health/alert_on_change.yaml'     # the shared ending
 PLAY1 = {
     'tasks/health/02_stale_backups.yaml': 'stale_backup',
     'tasks/health/08_appliance_reachability.yaml': 'appliance_reachable',
@@ -231,11 +232,13 @@ def test_play1_call_site(path, check):
     """Each Play 1 check records its row first, then decides on that row (the last one) with the controller."""
     tasks = _tasks(path)
     names = [t.get('name', '') for t in tasks]
-    alert = next(i for i, t in enumerate(tasks) if t.get('ansible.builtin.include_tasks') == 'tasks/common/notify.yaml')
+    alert = next(i for i, t in enumerate(tasks) if t.get('ansible.builtin.include_tasks') == ALERT)
     record = next(i for i, n in enumerate(names) if n.startswith('Record ') and check in str(tasks[i]))
     assert record < alert, 'the row must be recorded before the alert decides on it'
-    assert "_hc.action == 'alert'" in tasks[alert]['when']
-    expr = call_site(path, '_hc', 'health_alert_plan')
+    assert {'_alert_name', '_alert_operation', '_alert_detail', '_alert_field', '_alert_lines'} <= set(tasks[alert]['vars'])
+    assert set(tasks[alert]['vars']) <= {'_alert_name', '_alert_operation', '_alert_detail', '_alert_field',
+                                         '_alert_lines', '_alert_sep', '_alert_status'}
+    expr = call_site(ALERT, '_hc', 'health_alert_plan')
     earlier = [_row('other', 'warning', 'z')]
     variables = {'controller_fqdn': CTRL,
                  'play1_health_results': earlier + [_row(check, 'critical', 'a, b')],
@@ -247,6 +250,84 @@ def test_play1_call_site(path, check):
     # no state at all (first run, or setup_state failed before setting it): alert
     del variables['_prev_health']
     assert as_data(render(expr, variables))['action'] == 'alert'
+
+
+def _shared_alert(row, lines, prev, **options):
+    """What alert_on_change.yaml passes to notify.yaml for a check's inputs, or None when it sends nothing."""
+    task = _tasks(ALERT)[0]
+    texts = {k: v for k, v in task['vars'].items() if isinstance(v, str)}
+    variables = {'controller_fqdn': CTRL, 'discord_color_warning': 'yellow', 'discord_color_failure': 'red',
+                 'play1_health_results': [row], '_prev_health': prev, '_alert_name': 'Monitoring',
+                 '_alert_operation': 'Drift', '_alert_detail': '2 finding(s)', '_alert_field': 'Findings',
+                 '_alert_lines': lines, **options}
+    if not all(render('{{ %s }}' % cond, variables, texts) for cond in task['when']):
+        return None
+    out = {k: render(v, variables, texts) for k, v in texts.items() if k.startswith('discord_')}
+    return dict(out, value=render(task['vars']['discord_fields'][0]['value'], variables, texts))
+
+
+def test_shared_alert_sends_only_what_is_new():
+    row = _row('beszel_monitoring', 'check_warning', 'Missing from hub: a, b')
+    first = _shared_alert(row, ['Missing from hub: a, b', 'x'], [])
+    assert (first['discord_status'], first['discord_color']) == ('warning', 'yellow')
+    assert first['discord_detail'] == '2 finding(s)' and first['value'] == 'Missing from hub: a, b\nx'
+    known_a = [_prev('beszel_monitoring', 'check_warning', 'Missing from hub: a')]
+    assert _shared_alert(row, ['l'], known_a)['discord_detail'] == '2 finding(s) — new: Missing from hub: b'
+    known_both = [_prev('beszel_monitoring', 'check_warning', 'Missing from hub: a, b')]
+    assert _shared_alert(row, ['l'], known_both) is None
+    failed = _shared_alert(row, ['p', 'q'], [], _alert_status='failed', _alert_sep=', ')
+    assert (failed['discord_status'], failed['discord_color'], failed['value']) == ('failed', 'red', 'p, q')
+
+
+def test_shared_alert_needs_lines():
+    """CHECK 29: a warning row (firmware to upgrade) without a disconnected device sends nothing."""
+    assert _shared_alert(_row('unifi_device_health', 'warning', 'AP Office'), [], []) is None
+
+
+# ── the findings of the drift checks (32, 33, 34) ─────────────────────────────
+
+def _beszel_result(**changes):
+    counts = dict.fromkeys(('alert_creates', 'alert_updates', 'alert_deletes', 'monitor_creates', 'monitor_updates',
+                            'monitor_extras'), 0)
+    result = {'details': {'missing': [], 'changed': [], 'orphans': []}, 'counts': counts, 'webhook_missing': False,
+              'health': {'down': [], 'outdated': []}}
+    for key, value in changes.items():
+        result[key] = {**result[key], **value} if isinstance(value, dict) else value
+    return result
+
+
+def test_beszel_findings():
+    assert health.beszel_findings(_beszel_result()) == []
+    assert health.beszel_findings(_beszel_result(
+        details={'missing': ['a', 'b'], 'orphans': ['old (h)']}, counts={'alert_creates': 1, 'alert_deletes': 2,
+                                                                        'monitor_extras': 1},
+        webhook_missing=True, health={'down': [{'name': 'c', 'hours': 26}],
+                                      'outdated': [{'name': 'd', 'version': '0.12.1', 'hub': '0.13.0'}]})) == [
+        'Missing from hub: a, b', 'In hub, no definition: old (h)', 'Alerts to fix: 3',
+        'Network monitors not in the definitions: 1', 'Hub has no Discord notification target', 'Down 26h: c',
+        'Old agent: d 0.12.1 (hub 0.13.0)']
+
+
+def test_semaphore_findings_use_the_labels_the_items_are_read_with():
+    keys = [key for key, _ in health._SEMAPHORE_LISTS]
+    findings = health.semaphore_findings({'details': {key: [key] for key in keys}})
+    assert findings == ['%s: %s' % pair for pair in zip(health._SEMAPHORE_LABELS, keys, strict=True)]
+    row = health.findings_health_row(findings, 'semaphore_templates')
+    assert health.health_items(row['detail'], 'semaphore_templates') == sorted(findings)
+    assert health.semaphore_findings({'details': dict.fromkeys(keys[:8], [])}) == []     # no objects_* lists
+
+
+def test_findings_health_row():
+    def values(*args):
+        row = health.findings_health_row(*args)
+        return row['status'], row['value'], row['detail']
+
+    assert values([], 'dozzle_agents') == ('ok', 'in sync', '')
+    assert values(['a', 'b'], 'dozzle_agents') == ('check_warning', '2 finding(s)', 'a; b')
+    assert values([], 'semaphore_templates', ['P', 'Q']) == (
+        'ok', 'synced 2 description(s)', 'synced 2 description(s): P, Q')
+    assert values(['a'], 'semaphore_templates', ['P']) == (
+        'check_warning', '1 finding(s)', 'a; synced 1 description(s): P')
 
 
 def _host_alert_vars():
@@ -410,16 +491,14 @@ def test_appliance_check_reads_beszel_monitors():
                        'pikvm.{{ vault_domain_local }}']
     notify = next(t for t in _tasks('tasks/health/08_appliance_reachability.yaml')
                   if t.get('name') == 'Send alert for unreachable appliances')
-    gate = [w for w in notify['when'] if 'health_owned_checks' in w]
-    assert len(gate) == 1
-    assert as_data(render('{{ ' + gate[0] + ' }}', {'controller_fqdn': CTRL, 'health_alert_owners': OWNERS,
+    assert as_data(render('{{ ' + notify['when'] + ' }}', {'controller_fqdn': CTRL, 'health_alert_owners': OWNERS,
                                                     '_alert_owner_ctx': {'beszel_hub': '*'}})) is False
 
 
 def test_round_trip_play1_rows():
     """Runs against the rows the previous run wrote: swap A for B, then nothing new, then B and C."""
-    path, check = 'tasks/health/08_appliance_reachability.yaml', 'appliance_reachable'
-    expr = call_site(path, '_hc', 'health_alert_plan')
+    check = 'appliance_reachable'
+    expr = call_site(ALERT, '_hc', 'health_alert_plan')
 
     def run(unreachable, prev):
         row = _row(check, 'critical' if unreachable else 'ok', ', '.join(unreachable),

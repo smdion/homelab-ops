@@ -44,30 +44,19 @@
             'detail': _unreachable_appliances | join(', ') if _unreachable_appliances | length > 0 else ''
           }] }}
 
-    # Alert on change by appliance (filter_plugins/health.py): A recovering while B goes down still alerts for B
     - name: Send alert for unreachable appliances
-      ansible.builtin.include_tasks: tasks/common/notify.yaml
-      when:
-        - _unreachable_appliances | length > 0
-        - "'appliance_reachable' not in (controller_fqdn | health_owned_checks(health_alert_owners | default({}),
-                                                                              _alert_owner_ctx | default({})))"
-        - _hc.action == 'alert'
+      ansible.builtin.include_tasks: tasks/health/alert_on_change.yaml
+      when: >-
+        'appliance_reachable' not in (controller_fqdn | health_owned_checks(health_alert_owners | default({}),
+                                                                            _alert_owner_ctx | default({})))
       vars:
-        _hc: "{{ [play1_health_results | last] | health_alert_plan(_prev_health | default([]), controller_fqdn) | first }}"
-        discord_name: "Semaphore"
-        discord_operation: "Appliance Check"
-        discord_status: "failed"
-        discord_detail: >-
-          {{ _unreachable_appliances | length }} appliance(s) did not respond{{
-             (' — new: ' ~ _hc.new_items | join(', ')) | truncate(500, true) if _hc.new_items else '' }}
-        discord_color: "{{ discord_color_failure }}"
-        discord_author: "{{ controller_fqdn }}"
-        discord_fields:
-          - name: "Unreachable"
-            value: "{{ _unreachable_appliances | join(', ') }}"
-        discord_footer:
-          text: "Health Check"
-        discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+        _alert_name: "Semaphore"
+        _alert_operation: "Appliance Check"
+        _alert_status: "failed"
+        _alert_detail: "{{ _unreachable_appliances | length }} appliance(s) did not respond"
+        _alert_field: "Unreachable"
+        _alert_lines: "{{ _unreachable_appliances }}"
+        _alert_sep: ", "
 
   rescue:
     - name: Set maintenance failed (appliance check error)
