@@ -99,7 +99,7 @@ def run(root=ROOT):
                 problems.append('vip: %s and %s share %s %s' % (seen[v[field]], key, field, v[field]))
             seen[v[field]] = key
     if sorted(views['docker_test_vip_offsets']) != sorted(views['vip_definitions']):
-        problems.append('vip: every vip block needs a test_offset (keepalived-docker.conf.j2 reads it on test VMs)')
+        problems.append('vip: every vip block needs a test_offset (docker_vip in definition_views.yaml reads it on test VMs)')
     vmids = [r['vmid'] for r in views['ha_resources']]
     for r in views['ha_resources']:
         if r['vmid'] is None:
