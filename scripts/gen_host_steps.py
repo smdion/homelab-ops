@@ -9,6 +9,9 @@ It stands in for a test VM until there is one:
   * a definition a role cannot take (a missing key, a value its argument spec refuses) fails here, not during a build;
   * a change to a role, a template or a definition shows in the PR as changed lines, for exactly the machines it touches.
 
+A list names a file's content or a long script by a hash. The text behind each hash is in tests/host_steps/content/, one
+file per target path (scripts/<step> for scripts), so a template change reads as the lines that change on the machine.
+
 Vault values are made up, and private addresses are left out (they belong in the definitions only).
 
     python3 scripts/gen_host_steps.py            write the lists (commit them with the change)
@@ -103,7 +106,8 @@ def record(argv):
         }.get(name.rsplit(".", 1)[-1], done)
 
     def transfer_file(self, local_path, remote_path):
-        log(self._steps_host, sends=hashlib.sha256(Path(local_path).read_bytes()).hexdigest()[:12])
+        data = Path(local_path).read_bytes()
+        log(self._steps_host, sends=digest(data), text=data.decode(errors="replace"))
         return remote_path
 
     def low_level(self, cmd, **_):
@@ -164,13 +168,62 @@ def made_up_vault(tree):
 
 # ── from recorded calls to lines ─────────────────────────────────────────────────────────────────────────────────────
 
-def shown(value):
+def digest(data):
+    return hashlib.sha256(data).hexdigest()[:12]
+
+
+def plain(value):
     text = value if isinstance(value, str) else json.dumps(value, sort_keys=True, default=str)
-    text = PRIVATE.sub("PRIVATE-IP", text)
-    if len(text) > LONG or "\n" in text:
-        first = next((line for line in text.splitlines() if not re.match(r"\s*(#|set -|$)", line)), "")[:80]
-        return f"<{first} ... {hashlib.sha256(text.encode()).hexdigest()[:12]}>"
+    return PRIVATE.sub("PRIVATE-IP", text)
+
+
+def is_long(text):
+    return len(text) > LONG or "\n" in text
+
+
+def first_line(text):
+    return next((line for line in text.splitlines() if not re.match(r"\s*(#|set -|$)", line)), "")[:80]
+
+
+def shown(value):
+    text = plain(value)
+    if is_long(text):
+        return f"<{first_line(text)} ... {digest(text.encode())}>"
     return json.dumps(text) if isinstance(value, str) and (not text or re.search(r"\s", text)) else text
+
+
+def texts(calls):
+    """[(name, hash, text), ...]: what the hashes in these calls' lines stand for. The name is the path the content goes
+    to, or scripts/<first line> for a script or another long value."""
+    found, sent = [], None
+    for call in calls:
+        if "sends" in call:
+            sent = (call["sends"], plain(call["text"]))
+            continue
+        args = call["args"]
+        if sent and (args.get("dest") or args.get("path")) and not args.get("get_checksum"):
+            found.append((str(args.get("dest") or args["path"]).strip("/"), *sent))
+            sent = None
+        for key, value in args.items():
+            text = plain(value)
+            if value is not None and key not in NOISE and is_long(text):
+                slug = re.sub(r"[^A-Za-z0-9]+", "-", first_line(text)).strip("-")[:40].strip("-")
+                found.append((f"scripts/{slug}", digest(text.encode()), text))
+    return found
+
+
+def content_files(by_host):
+    """{"content/<name>": [line, ...]} from {host: texts(calls)}: every distinct text once, under its hash and the
+    machines that get it, in the order of those machines (so a changed text stays where it was)."""
+    files = {}
+    for host, found in sorted(by_host.items()):
+        for name, key, text in found:
+            hosts = files.setdefault(f"content/{name}", {}).setdefault(key, (text, []))[1]
+            if host not in hosts:
+                hosts.append(host)
+    return {name: [line for key, (text, hosts) in sections.items()
+                   for line in (f"======== {key} ({', '.join(hosts)})", *(t.rstrip() for t in text.splitlines()))]
+            for name, sections in files.items()}
 
 
 def to_lines(calls):
@@ -195,7 +248,8 @@ def to_lines(calls):
 # ── running and comparing ────────────────────────────────────────────────────────────────────────────────────────────
 
 def collect(source=ROOT, limit=None, change=None):
-    """({host: [line, ...]}, [error, ...]) for the tree at source. change(tree) may edit the copy first (tests)."""
+    """({host or content/<name>: [line, ...]}, [error, ...]) for the tree at source. change(tree) may edit the copy first
+    (tests)."""
     with tempfile.TemporaryDirectory(prefix="host-steps-") as tmp:
         tree = Path(tmp) / "tree"
         copy_tree(Path(source), tree)
@@ -221,16 +275,17 @@ def collect(source=ROOT, limit=None, change=None):
             if run.returncode != 0:
                 fatal = [line for line in outputs[case].splitlines() if line.startswith(("fatal:", "[ERROR]", "ERROR"))]
                 errors += [f"{case}: {line[:600]}" for line in fatal or outputs[case].splitlines()[-15:]]
-        lists = {}
+        lists, by_host = {}, {}
         for path in sorted((Path(tmp) / "new").iterdir()):
             calls = [json.loads(line.replace(str(tree), "REPO")) for line in path.read_text().splitlines()]
-            lists[path.name.split(".")[0]] = to_lines(calls)
-        return lists, errors
+            host = path.name.split(".")[0]
+            lists[host], by_host[host] = to_lines(calls), texts(calls)
+        return {**lists, **content_files(by_host)}, errors
 
 
 def out_of_date(lists, folder):
     """A readable difference between the committed lists and the new ones; empty when they are the same."""
-    found = {p.stem: p.read_text().splitlines() for p in sorted(folder.glob("*.txt"))}
+    found = {str(p.relative_to(folder))[:-len(".txt")]: p.read_text().splitlines() for p in sorted(folder.rglob("*.txt"))}
     diff = []
     for host in sorted(set(found) | set(lists)):
         diff += difflib.unified_diff(found.get(host, []), lists.get(host, []), f"{host} (committed)", f"{host} (now)",
@@ -246,20 +301,22 @@ def main():
     if errors:
         print("A machine cannot be set up from its definition:", *errors, sep="\n")
         return 1
+    hosts = [name for name in lists if "/" not in name]
     folder = ROOT / LISTS
     diff = out_of_date(lists, folder)
     if args.check:
         if diff:
             print(*diff, "", f"{LISTS} is out of date: run python3 scripts/gen_host_steps.py and commit it.", sep="\n")
         else:
-            print(f"host steps: ok ({len(lists)} machines, {sum(map(len, lists.values()))} steps)")
+            print(f"host steps: ok ({len(hosts)} machines, {sum(len(lists[h]) for h in hosts)} steps)")
         return 1 if diff else 0
-    folder.mkdir(exist_ok=True)
-    for path in folder.glob("*.txt"):
+    for path in folder.rglob("*.txt"):
         path.unlink()
-    for host, lines in lists.items():
-        (folder / f"{host}.txt").write_text("\n".join(lines) + "\n")
-    print(f"wrote {len(lists)} lists to {LISTS}")
+    for name, lines in lists.items():
+        path = folder / f"{name}.txt"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(lines) + "\n")
+    print(*diff, f"wrote {len(hosts)} lists and {len(lists) - len(hosts)} content files to {LISTS}", sep="\n")
     return 0
 
 
