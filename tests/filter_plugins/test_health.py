@@ -7,6 +7,7 @@ them, so a change to a check's detail format that breaks its item rule fails her
 
 import json
 
+import docker_health
 import health
 import pytest
 import yaml
@@ -295,16 +296,8 @@ OWNERS = yaml.safe_load((ROOT / 'vars/configs/health.yaml').read_text())['health
 
 
 def _docker_row(stopped=(), unhealthy=()):
-    """The docker_health row CHECK 14 writes, with its parts (tasks/health/14_docker_health.yaml)."""
-    s, u = list(stopped), list(unhealthy)
-    parts = [{'part': 'stopped', 'status': 'critical' if s else 'ok', 'value': (', '.join(s) + ' not running') if s else '',
-              'detail': ('%d not running: %s' % (len(s), ', '.join(s))) if s else ''},
-             {'part': 'unhealthy', 'status': 'critical' if u else 'ok', 'value': (', '.join(u) + ' unhealthy') if u else '',
-              'detail': ('%d unhealthy: %s' % (len(u), ', '.join(u))) if u else ''}]
-    detail = ' | '.join(p['detail'] for p in parts if p['detail'])
-    value = ', '.join(p['value'] for p in parts if p['value'])
-    return {'check_name': 'docker_health', 'status': 'critical' if s or u else 'ok', 'value': value or 'ok',
-            'detail': detail, 'parts': parts}
+    """The docker_health row CHECK 14 writes, with its parts (filter_plugins/docker_health.py)."""
+    return docker_health.docker_health_row(list(stopped), list(unhealthy))
 
 
 def test_owner_map_has_the_owner_decisions():

@@ -1,5 +1,5 @@
-"""The monitoring helpers that had no tests (remediation #28): expected_containers (health CHECK 14), amp_feed (the
-Homepage Games tiles) and beszel_quiet (quiet windows around planned reboots). No network: the API calls are stubbed."""
+"""The monitoring helpers that had no tests (remediation #28): amp_feed (the Homepage Games tiles) and beszel_quiet
+(quiet windows around planned reboots). No network: the API calls are stubbed."""
 import importlib.util
 import json
 import sys
@@ -16,37 +16,6 @@ def _load(path):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-
-
-# --- expected_containers ---------------------------------------------------------------------------------------------
-
-ec = _load('docker/expected_containers')
-
-
-def _problems(**host):
-    return {p['container']: p['problem'] for p in ec.problems_for(host)}
-
-
-def test_compose_services_that_restart_must_run():
-    stacks = {'media': {'name': 'media', 'services': {
-        'plex': {'restart': 'unless-stopped', 'container_name': 'Plex'},
-        'web': {'restart': 'always'},                      # no container_name: compose names it media-web-1
-        'job': {'restart': 'no'}, 'once': {}}},
-        'broken': None}                                    # docker compose config failed: nothing to compare
-    ps = [{'Names': 'plex', 'State': 'running'}, {'Names': 'media-web-1', 'State': 'exited'}]
-    assert _problems(stacks=stacks, ps=ps) == {'media-web-1': 'exited'}
-    assert _problems(stacks=stacks, ps=[]) == {'Plex': 'missing', 'media-web-1': 'missing'}
-
-
-def test_declared_and_restarting_containers_must_run():
-    ps = [{'Names': 'Sonarr', 'State': 'running'}, {'Names': 'old', 'State': 'exited'},
-          {'Names': 'tool', 'State': 'exited'}]
-    assert _problems(declared=['sonarr', 'radarr'], ps=ps, restart={'old': 'always', 'tool': 'no'}) == {
-        'radarr': 'missing', 'old': 'exited'}
-
-
-def test_excluded_containers_are_never_reported():
-    assert _problems(declared=['Plex', 'radarr'], ps=[], exclude=['plex']) == {'radarr': 'missing'}
 
 
 # --- amp_feed --------------------------------------------------------------------------------------------------------
