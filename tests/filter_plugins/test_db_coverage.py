@@ -129,9 +129,9 @@ def test_call_site_servers_and_row():
     loop = as_data(render(tasks['List the databases of each configured database server']['loop'],
                           dict(variables, _dbcov_servers=got)))
     assert [s['container'] for s in loop] == ['mariadb', 'postgres']
-    env = tasks['List the databases of each configured database server']['environment']['DB_PASSWORD']
-    assert render(env, dict(variables, item=loop[0])).strip() == 'secret'
-    assert render(env, dict(variables, item=loop[1])).strip() == ''
+    stdin = tasks['List the databases of each configured database server']['args']['stdin']
+    assert render(stdin, dict(variables, item=loop[0])).strip() == 'DB_PASSWORD=secret'
+    assert render(stdin, dict(variables, item=loop[1])).strip() == 'DB_PASSWORD='
 
     row_expr = tasks['Record the db_backup_coverage result']['ansible.builtin.set_fact']['host_health_issues']
     lists = {'results': [{'item': loop[0], 'stdout_lines': LIVE_CORE['mariadb']},

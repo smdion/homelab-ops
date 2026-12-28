@@ -67,8 +67,8 @@ def test_amp_installer_is_pinned():
     assert len(cfg['amp_installer_sha256']) == 64
     get = playbook_task(AMP, 'Download the AMP installer')['ansible.builtin.get_url']
     assert get['checksum'] == 'sha256:{{ amp_installer_sha256 }}'
-    run = playbook_task(AMP, 'Install AMP game server manager (unattended)')['ansible.builtin.command']
-    assert run['argv'] == ['/bin/bash', get['dest']]
+    run = playbook_task(AMP, 'Install AMP game server manager (unattended)')['ansible.builtin.shell']
+    assert f'exec /bin/bash {get["dest"]} ' in run
 
 
 # ── G2: Proxmox repos ───────────────────────────────────────────────────────────────────────────────────────────
