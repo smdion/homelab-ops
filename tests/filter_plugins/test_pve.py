@@ -760,6 +760,8 @@ def test_pve_pool_vmids_and_new_match_original(case, members):
     for p in pve.POOLS:
         _same(site[p], want_vmids[p])
     variables['_pool_vmids'] = site
+    variables['_pool_members'] = {'results': [dict(variables['_%s_pool' % p], item={'key': p, 'poolid': p})
+                                              for p in pve.POOLS]}
     new_site = render(call_site('maintain_pve.yaml', '_pool_new_vmids', 'pve_pool_new_vmids'), variables)
     assert new_site == pve.pve_pool_new_vmids(site, {p: variables['_%s_pool' % p] for p in pve.POOLS})
     for p in pve.POOLS:

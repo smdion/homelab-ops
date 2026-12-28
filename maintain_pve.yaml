@@ -129,6 +129,20 @@
     maintenance_type: "Appliances"
     maintenance_subtype: "Pool Sync"
     maintenance_url: ""
+    # key = the pool's name in the filters (filter_plugins/pve.py: POOLS); the comment is set when the pool is created
+    _pve_pools:
+      - key: production
+        poolid: "{{ pve_pool_production }}"
+        comment: "Production VMs (Docker, game servers, manual)"
+      - key: hosted
+        poolid: "{{ pve_pool_hosted }}"
+        comment: "Hosted VMs (VMID {{ pve_pool_hosted_vmid_min }}-{{ pve_pool_hosted_vmid_max }}, local)"
+      - key: public_hosted
+        poolid: "{{ pve_pool_public_hosted }}"
+        comment: "Public Hosted VMs (VLAN {{ pve_pool_public_hosted_vlan }})"
+      - key: test
+        poolid: "{{ pve_pool_test }}"
+        comment: "Ephemeral test VMs (VLAN {{ vault_test_vlan_id }}) — excluded from PBS backup jobs"
 
   pre_tasks:
     - name: Check whether the logging database answers
@@ -182,6 +196,7 @@
           loop_control:
             label: "{{ item.name }} ({{ item.vmid }})"
           ignore_errors: true  # observational — individual VM config API may fail; others continue
+          check_mode: false
           no_log: "{{ _no_log }}"
 
         # Pool of each VM from its net0 VLAN tag and VMID range (filter_plugins/pve.py: pve_pool_vmids)
@@ -194,7 +209,7 @@
 
         # ── Create pools (idempotent — skipped if already exists) ──
 
-        - name: Create production pool
+        - name: Create missing pools
           ansible.builtin.uri:
             url: "{{ pve_api_base }}/pools"
             method: POST
@@ -202,167 +217,66 @@
               Authorization: "{{ pve_api_auth }}"
             body_format: form-urlencoded
             body:
-              poolid: "{{ pve_pool_production }}"
-              comment: "Production VMs (Docker, game servers, manual)"
+              poolid: "{{ item.poolid }}"
+              comment: "{{ item.comment }}"
             validate_certs: false
-          when: pve_pool_production not in _pool_ids
-          no_log: "{{ _no_log }}"
-
-        - name: Create hosted pool
-          ansible.builtin.uri:
-            url: "{{ pve_api_base }}/pools"
-            method: POST
-            headers:
-              Authorization: "{{ pve_api_auth }}"
-            body_format: form-urlencoded
-            body:
-              poolid: "{{ pve_pool_hosted }}"
-              comment: "Hosted VMs (VMID {{ pve_pool_hosted_vmid_min }}-{{ pve_pool_hosted_vmid_max }}, local)"
-            validate_certs: false
-          when: pve_pool_hosted not in _pool_ids
-          no_log: "{{ _no_log }}"
-
-        - name: Create public_hosted pool
-          ansible.builtin.uri:
-            url: "{{ pve_api_base }}/pools"
-            method: POST
-            headers:
-              Authorization: "{{ pve_api_auth }}"
-            body_format: form-urlencoded
-            body:
-              poolid: "{{ pve_pool_public_hosted }}"
-              comment: "Public Hosted VMs (VLAN {{ pve_pool_public_hosted_vlan }})"
-            validate_certs: false
-          when: pve_pool_public_hosted not in _pool_ids
-          no_log: "{{ _no_log }}"
-
-        - name: Create test pool
-          ansible.builtin.uri:
-            url: "{{ pve_api_base }}/pools"
-            method: POST
-            headers:
-              Authorization: "{{ pve_api_auth }}"
-            body_format: form-urlencoded
-            body:
-              poolid: "{{ pve_pool_test }}"
-              comment: "Ephemeral test VMs (VLAN {{ vault_test_vlan_id }}) — excluded from PBS backup jobs"
-            validate_certs: false
-          when: pve_pool_test not in _pool_ids
+          loop: "{{ _pve_pools }}"
+          loop_control:
+            label: "{{ item.poolid }}"
+          when: item.poolid not in _pool_ids
           no_log: "{{ _no_log }}"
 
         # ── Fetch current pool membership (PVE API returns 500 if a VM
         #    is already a member, so we only PUT the diff) ──
 
-        - name: Get current production pool members
-          ansible.builtin.include_tasks: tasks/pve/pve_api_call.yaml
-          vars:
-            pve_api_path: "/api2/json/pools/{{ pve_pool_production }}"
-
-        - name: Store production pool result
-          ansible.builtin.set_fact:
-            _production_pool: "{{ _pve_api_result }}"
-
-        - name: Get current hosted pool members
-          ansible.builtin.include_tasks: tasks/pve/pve_api_call.yaml
-          vars:
-            pve_api_path: "/api2/json/pools/{{ pve_pool_hosted }}"
-
-        - name: Store hosted pool result
-          ansible.builtin.set_fact:
-            _hosted_pool: "{{ _pve_api_result }}"
-
-        - name: Get current public_hosted pool members
+        - name: Get current pool members
           ansible.builtin.uri:
-            url: "{{ pve_api_base }}/pools/{{ pve_pool_public_hosted }}"
+            url: "{{ pve_api_base }}/pools/{{ item.poolid }}"
             method: GET
             headers:
               Authorization: "{{ pve_api_auth }}"
             validate_certs: false
-          register: _public_hosted_pool
-          no_log: "{{ _no_log }}"
-
-        - name: Get current test pool members
-          ansible.builtin.uri:
-            url: "{{ pve_api_base }}/pools/{{ pve_pool_test }}"
-            method: GET
-            headers:
-              Authorization: "{{ pve_api_auth }}"
-            validate_certs: false
-          register: _test_pool
+          register: _pool_members
+          loop: "{{ _pve_pools }}"
+          loop_control:
+            label: "{{ item.poolid }}"
+          # a check-mode run did not create a missing pool: it has no members to read
+          when: not ansible_check_mode or item.poolid in _pool_ids
+          check_mode: false
           no_log: "{{ _no_log }}"
 
         - name: Compute pool membership diffs
           ansible.builtin.set_fact:
             _pool_new_vmids: >-
               {{ _pool_vmids
-                 | pve_pool_new_vmids({'production': _production_pool, 'hosted': _hosted_pool,
-                                       'public_hosted': _public_hosted_pool, 'test': _test_pool}) }}
+                 | pve_pool_new_vmids(dict(_pool_members.results | map(attribute='item.key')
+                                           | zip(_pool_members.results))) }}
 
         # ── Add VMs to pools (allow-move: 1 handles cross-pool moves) ──
 
-        - name: Add new production VMs to production pool
+        - name: Add new VMs to their pools
           ansible.builtin.uri:
-            url: "{{ pve_api_base }}/pools/{{ pve_pool_production }}"
+            url: "{{ pve_api_base }}/pools/{{ item.poolid }}"
             method: PUT
             headers:
               Authorization: "{{ pve_api_auth }}"
             body_format: form-urlencoded
             body:
-              vms: "{{ _pool_new_vmids.production | join(',') }}"
+              vms: "{{ _pool_new_vmids[item.key] | join(',') }}"
               allow-move: 1
             validate_certs: false
-          when: _pool_new_vmids.production | length > 0
-          no_log: "{{ _no_log }}"
-
-        - name: Add new hosted VMs to hosted pool
-          ansible.builtin.uri:
-            url: "{{ pve_api_base }}/pools/{{ pve_pool_hosted }}"
-            method: PUT
-            headers:
-              Authorization: "{{ pve_api_auth }}"
-            body_format: form-urlencoded
-            body:
-              vms: "{{ _pool_new_vmids.hosted | join(',') }}"
-              allow-move: 1
-            validate_certs: false
-          when: _pool_new_vmids.hosted | length > 0
-          no_log: "{{ _no_log }}"
-
-        - name: Add new public_hosted VMs to public_hosted pool
-          ansible.builtin.uri:
-            url: "{{ pve_api_base }}/pools/{{ pve_pool_public_hosted }}"
-            method: PUT
-            headers:
-              Authorization: "{{ pve_api_auth }}"
-            body_format: form-urlencoded
-            body:
-              vms: "{{ _pool_new_vmids.public_hosted | join(',') }}"
-              allow-move: 1
-            validate_certs: false
-          when: _pool_new_vmids.public_hosted | length > 0
-          no_log: "{{ _no_log }}"
-
-        - name: Add new test VMs to test pool
-          ansible.builtin.uri:
-            url: "{{ pve_api_base }}/pools/{{ pve_pool_test }}"
-            method: PUT
-            headers:
-              Authorization: "{{ pve_api_auth }}"
-            body_format: form-urlencoded
-            body:
-              vms: "{{ _pool_new_vmids.test | join(',') }}"
-              allow-move: 1
-            validate_certs: false
-          when: _pool_new_vmids.test | length > 0
+          loop: "{{ _pve_pools }}"
+          loop_control:
+            label: "{{ item.poolid }}"
+          when: _pool_new_vmids[item.key] | length > 0
           no_log: "{{ _no_log }}"
 
         - name: Report pool assignments
           ansible.builtin.debug:
-            msg:
-              - "production     ({{ _pool_vmids.production | length }} VMs, {{ _pool_new_vmids.production | length }} new): {{ _pool_vmids.production | sort | join(', ') }}"
-              - "hosted         ({{ _pool_vmids.hosted | length }} VMs, {{ _pool_new_vmids.hosted | length }} new): {{ _pool_vmids.hosted | sort | join(', ') }}"
-              - "public_hosted  ({{ _pool_vmids.public_hosted | length }} VMs, {{ _pool_new_vmids.public_hosted | length }} new): {{ _pool_vmids.public_hosted | sort | join(', ') }}"
-              - "test           ({{ _pool_vmids.test | length }} VMs, {{ _pool_new_vmids.test | length }} new): {{ _pool_vmids.test | sort | join(', ') }}"
+            msg: "{{ item.poolid }} ({{ _pool_vmids[item.key] | length }} VMs, {{ _pool_new_vmids[item.key] | length }} new): {{ _pool_vmids[item.key] | join(', ') }}"
+          loop: "{{ _pve_pools }}"
+          loop_control:
+            label: "{{ item.poolid }}"
 
       rescue:
         - name: Set pool sync failed
