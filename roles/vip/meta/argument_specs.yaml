@@ -3,18 +3,56 @@ argument_specs:
   main:
     short_description: Keepalived for a floating VIP (Proxmox management VIP or a Docker role VM VIP)
     description:
-      - pve renders roles/vip/templates/keepalived.conf.j2 on a Proxmox node and restarts a changed config one node
-        at a time. Each node checks itself; the first one that is not healthy goes back to its old config and stops
-        the rest.
-      - docker renders roles/vip/templates/keepalived-docker.conf.j2 on a Docker role VM and checks the VIP after a
-        changed config (verify_docker).
-      - Both validate the render with keepalived -t (roles/vip/files/keepalived_config_test.sh) before it replaces the live file.
+      - The values come from the caller. A Proxmox node has them in group_vars/pve.yaml; for a Docker role VM the caller
+        passes docker_vip (vars/definitions/definition_views.yaml).
+      - pve restarts a changed config one node at a time. Each node checks itself; the first one that is not healthy
+        goes back to its old config and stops the rest.
+      - docker checks the VIP after a changed config (verify_docker).
+      - Both render roles/vip/templates/keepalived.conf.j2 and validate it with keepalived -t (roles/vip/files/keepalived_config_test.sh) before it replaces the live file.
     options:
       vip_flavor:
         description: Which VIP this host carries.
         type: str
         required: true
         choices: [pve, docker]
+      vip_address:
+        description: The floating address, without a prefix length.
+        type: str
+        required: true
+      vip_cidr:
+        description: Its prefix length.
+        type: int
+        default: 24
+      vip_interface:
+        description: The interface that carries it.
+        type: str
+        required: true
+      vip_instance:
+        description: The VRRP instance name.
+        type: str
+        required: true
+      vip_router_id:
+        description: The VRRP virtual router id, the same on every host that shares the address and on no other.
+        type: int
+        required: true
+      vip_priority:
+        description: This host's VRRP priority. The highest holds the address.
+        type: int
+        required: true
+      vip_state:
+        description: How keepalived starts on this host, MASTER on the one with the highest priority.
+        type: str
+        required: true
+        choices: [MASTER, BACKUP]
+      vip_password:
+        description: The VRRP password the hosts share.
+        type: str
+        required: true
+        no_log: true
+      vip_role_name:
+        description: docker only. The Docker role the address belongs to, for the messages of the check.
+        type: str
+        default: ""
       vip_config_test_bin:
         description: Where the keepalived config test wrapper is installed (the validate command).
         type: str
@@ -30,9 +68,20 @@ argument_specs:
   verify_docker:
     short_description: Check the keepalived VIP on a Docker role VM (service running, VIP on the interface, self-ping)
     description:
-      - Skips cleanly when the host has no VIP role (test VMs without a role).
       - Sets _vip_summary.
     options:
+      vip_address:
+        description: The floating address. Empty on a host without one, which skips the check.
+        type: str
+        required: true
+      vip_interface:
+        description: The interface that carries it.
+        type: str
+        required: true
+      vip_role_name:
+        description: The Docker role the address belongs to, for the messages.
+        type: str
+        default: ""
       _vip_check_retries:
         description: Retry the check this many times, 2 s apart (bootstrap uses 15 right after a restart).
         type: int
@@ -41,4 +90,8 @@ argument_specs:
     short_description: Check from the controller that the Proxmox management VIP answers on port 22
     description:
       - Skipped in check mode. Fails the play when the VIP does not answer within 15 s.
-    options: {}
+    options:
+      vip_address:
+        description: The floating address.
+        type: str
+        required: true
