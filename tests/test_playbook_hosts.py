@@ -1,0 +1,20 @@
+"""A play that targets stack_<name> configures the one host that runs the stack. Ansible reports success for a group that is
+unknown or empty, and would run on both hosts if two had the stack: neither may reach main."""
+import re
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+HOSTS = yaml.safe_load((ROOT / 'vars/definitions/hosts.yaml').read_text())['host_model']['hosts']
+
+
+def test_a_stack_group_used_by_a_play_is_one_host():
+    used = {}
+    for path in ROOT.glob('*.yaml'):
+        for group in re.findall(r'^  hosts: .*?\bstack_(\w+)', path.read_text(), re.M):
+            used.setdefault(group, set()).add(path.name)
+    assert used
+    for stack, playbooks in used.items():
+        hosts = [k for k, h in HOSTS.items() if stack in (h.get('docker_stacks') or {}).get('stacks', [])]
+        assert len(hosts) == 1, (stack, hosts, sorted(playbooks))

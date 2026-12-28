@@ -28,22 +28,12 @@
 #   ansible-playbook deploy_grafana.yaml --check --diff   # what would change; nothing is written or reloaded
 
 - name: Deploy Grafana dashboard and datasource
-  hosts: localhost
-  # No play-level `connection: local` (see deploy_swag_configs.yaml): delegated tasks use ssh.
+  hosts: stack_monitoring    # the host whose definition has the stack (one, tests/test_playbook_hosts.py)
   gather_facts: true
   gather_subset: ['!all', 'date_time']
   vars_files:
     - vars/configs/grafana.yaml
   vars:
-    # The monitoring-stack VM hosts Grafana
-    _grafana_host: >-
-      {%- set ns = namespace(host='') -%}
-      {%- for r, rdef in vm_definitions.items() -%}
-        {%- if rdef.stacks is defined and 'monitoring' in rdef.stacks and not ns.host -%}
-          {%- set ns.host = rdef.vm_ip -%}
-        {%- endif -%}
-      {%- endfor -%}
-      {{ ns.host }}
     _grafana_dashboard: >-
       {{ lookup('file', 'grafana/grafana.json') | from_json
          | grafana_dashboard(grafana_backup_days_warn, grafana_backup_days_crit) }}
@@ -86,10 +76,7 @@
           register: _grafana_env_hash
           changed_when: false
           check_mode: false
-          delegate_to: "{{ _grafana_host }}"
           become: true
-          vars:
-            ansible_user: "{{ vm_user }}"
 
         - name: Fail when the container lacks the current password (deploy the monitoring stack first)
           ansible.builtin.assert:
@@ -106,10 +93,7 @@
             state: directory
             mode: "0755"
           loop: [datasources, dashboards]
-          delegate_to: "{{ _grafana_host }}"
           become: true
-          vars:
-            ansible_user: "{{ vm_user }}"
 
         - name: Render the datasource and the dashboard provider
           ansible.builtin.template:
@@ -118,10 +102,7 @@
             mode: "0644"
           loop: [datasources, dashboards]
           register: _grafana_files
-          delegate_to: "{{ _grafana_host }}"
           become: true
-          vars:
-            ansible_user: "{{ vm_user }}"
 
         - name: Write the dashboard
           ansible.builtin.copy:
@@ -129,10 +110,7 @@
             dest: "{{ grafana_provisioning_dir }}/dashboards/{{ _grafana_dashboard.uid }}.json"
             mode: "0644"
           register: _grafana_dashboard_file
-          delegate_to: "{{ _grafana_host }}"
           become: true
-          vars:
-            ansible_user: "{{ vm_user }}"
 
         # The file is named after the dashboard's uid, so a changed uid leaves the old file and dashboard behind. This
         # playbook owns the directory: any other JSON file is a dashboard it wrote under an earlier uid.
@@ -142,20 +120,14 @@
             patterns: "*.json"
             excludes: "{{ _grafana_dashboard.uid }}.json"
           register: _grafana_retired
-          delegate_to: "{{ _grafana_host }}"
           become: true
-          vars:
-            ansible_user: "{{ vm_user }}"
 
         - name: Remove the files of an earlier uid
           ansible.builtin.file:
             path: "{{ item }}"
             state: absent
           loop: "{{ _grafana_retired.files | map(attribute='path') | list }}"
-          delegate_to: "{{ _grafana_host }}"
           become: true
-          vars:
-            ansible_user: "{{ vm_user }}"
 
         - name: Record what changed
           ansible.builtin.set_fact:
@@ -166,8 +138,9 @@
                         ' | Removed old dashboard: ' ~ (_grafana_retired.files | map(attribute='path') | map('basename')
                                                         | join(', ')) if _grafana_retired.files else '' }}
 
-        - name: Reload and check
+        - name: Reload and check (Grafana's API, asked from the controller)
           when: not ansible_check_mode
+          delegate_to: localhost
           block:
             # Always, not only on a change: a run after a failed reload must still load the files.
             - name: Reload the provisioning files
