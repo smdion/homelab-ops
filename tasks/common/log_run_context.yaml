@@ -1,6 +1,7 @@
 ---
 # Log a single playbook invocation row to ansible_logging.playbook_runs.
-# Call in pre_tasks, after assert_db_connectivity (and after confirm gate for gated playbooks).
+# Call in pre_tasks, after probe_logging_db.yaml (and after the confirm gate of gated playbooks). Left out when that
+# found no database: this row must not hold up the work.
 #
 # Required vars (pass via include_tasks vars:):
 #   log_playbook  — playbook filename (e.g. 'backup_hosts.yaml')
@@ -29,5 +30,9 @@
   retries: 40
   delay: 10
   until: _log_run_result is succeeded
-  when: not (skip_db | default(false) | bool) and not ansible_check_mode and not (_is_dry_run | default(false) | bool)
+  when:
+    - not (skip_db | default(false) | bool)
+    - not (_log_db_was_down | default(false) | bool)
+    - not ansible_check_mode
+    - not (_is_dry_run | default(false) | bool)
   no_log: "{{ _no_log | default(true) }}"

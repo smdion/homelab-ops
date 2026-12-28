@@ -1,0 +1,53 @@
+---
+# Does the logging database answer? Included at the start of a run (pre_task_assertions.yaml and a few plays directly).
+# No vars needed: vault_logging_db_* come from the vault.
+#
+# It never stops a run (roadmap G4): a backup or an update is worth more than its log row. After about half a minute
+# without an answer it warns and sets _log_db_was_down, and the run goes on:
+#   - the start-of-run rows are left out (the Semaphore arguments, playbook_runs);
+#   - the row with the result is still tried at the end, with the full retries. If it cannot be written, that task fails
+#     the run (log_mariadb.yaml, log_restore.yaml), so a missing result is never silent;
+#   - a playbook with log_db_continue (one host at a time) stops logging and fails in its last play (log_db_down.yaml).
+# Not asked at all with skip_db=yes (a planned outage).
+
+- name: Ask the logging database for an answer
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  become: false
+  connection: local
+  ansible.mariadb.mariadb_query:
+    login_host: "{{ vault_logging_db_host }}"
+    login_port: "{{ vault_logging_db_port }}"
+    login_user: "{{ vault_logging_db_user }}"
+    login_password: "{{ vault_logging_db_password }}"
+    login_db: "{{ vault_logging_db_name }}"
+    query: "SELECT 1"
+  register: _log_db_probe
+  retries: 5
+  delay: 5
+  until: _log_db_probe is succeeded
+  ignore_errors: true  # noqa: ignore-errors the next task reads the result
+  changed_when: false
+  check_mode: false
+  no_log: "{{ _no_log | default(true) }}"
+  when: not (skip_db | default(false) | bool)
+
+- name: Remember whether the logging database answered
+  ansible.builtin.set_fact:
+    _log_db_was_down: "{{ _log_db_probe is failed }}"
+
+- name: Warn that the run goes on without the logging database
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: no answer from the logging database at {{ vault_logging_db_host }}:{{ vault_logging_db_port }}. The work
+      goes on; the run fails at the end if its result cannot be logged by then.
+  when: _log_db_was_down | bool
+
+- name: Stop logging for a run that takes its hosts one at a time
+  ansible.builtin.include_tasks: tasks/common/log_db_down.yaml
+  vars:
+    _log_db_missed: "no answer at the start"
+  when:
+    - _log_db_was_down | bool
+    - log_db_continue | default(false) | bool
+    - not ansible_check_mode

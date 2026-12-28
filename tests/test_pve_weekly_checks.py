@@ -130,7 +130,7 @@ STUB_LOG = [{'name': 'Record the row (test stub of tasks/common/log_mariadb.yaml
 STUB_TASK_URL = [{'name': 'Stub', 'ansible.builtin.set_fact': {'_semaphore_task_url': 'https://sem.test/task/7'}}]
 STUB_NOOP = [{'name': 'Stub', 'ansible.builtin.meta': 'noop'}]
 COMMON_STUBS = {'notify.yaml': STUB_NOTIFY, 'log_mariadb.yaml': STUB_LOG, 'resolve_semaphore_task.yaml': STUB_TASK_URL,
-                'assert_db_connectivity.yaml': STUB_NOOP}
+                'probe_logging_db.yaml': STUB_NOOP}
 
 STUB_DB = '''#!/usr/bin/python
 # Test stub of ansible.mariadb.mariadb_query: the maintenance ages come from $STUB_DB_AGES
