@@ -7,6 +7,8 @@ machine than before: look at it, then run `python3 scripts/gen_host_steps.py` an
 import sys
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 
@@ -19,6 +21,33 @@ def test_every_machine_can_be_set_up_and_the_lists_are_current():
     assert len(lists) > 10
     diff = steps.out_of_date(lists, ROOT / steps.LISTS)
     assert not diff, '\n'.join(['run python3 scripts/gen_host_steps.py and commit tests/host_steps:', *diff])
+
+
+def test_a_machine_gets_exactly_the_roles_it_lists():
+    """hosts.yaml `roles` decides what is applied: each role's own step is there if, and only if, the role is listed."""
+    marks = {'base': 'dest=/etc/apt/apt.conf.d/52homelab-unattended-upgrades',
+             'firewall': 'community.general.ufw default=deny direction=incoming',
+             'docker_host': 'systemd enabled=true name=docker '}
+    hosts = yaml.safe_load((ROOT / 'vars/definitions/hosts.yaml').read_text())['host_model']['hosts']
+    listed = {h['hostname'].split('.')[0]: set(h['roles']) for h in hosts.values() if 'hostname' in h}
+    lists = {p.stem: p.read_text() for p in (ROOT / steps.LISTS).glob('*.txt')}
+    assert len(lists) > 10
+    for role, mark in marks.items():
+        assert {m for m, text in lists.items() if mark in text} == {m for m in lists if role in listed[m]}, role
+    assert all(any(mark in text for text in lists.values()) for mark in marks.values())
+
+
+def test_a_role_taken_off_the_list_is_not_applied():
+    def change(tree):
+        definitions = tree / 'vars/definitions/vm_definitions.yaml'
+        model = yaml.safe_load(definitions.read_text())
+        vm = next(v for v in model['vm_definitions'].values() if v.get('vm_name') == 'sandbox')
+        vm['roles'].remove('firewall')
+        definitions.write_text(yaml.safe_dump(model, sort_keys=False))
+
+    lists, errors = steps.collect(limit='sandbox*', change=change)
+    assert not errors, errors
+    assert lists['sandbox'] and not [line for line in lists['sandbox'] if 'ufw' in line]
 
 
 def test_a_value_a_role_refuses_is_an_error():

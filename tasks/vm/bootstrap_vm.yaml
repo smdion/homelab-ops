@@ -1,15 +1,14 @@
 ---
-# Set up an Ubuntu VM: the list of roles and steps, each driven by the VM's definition.
+# Set up an Ubuntu VM: the list of roles and steps, each driven by the VM's definition. Its `roles` list decides what is
+# applied. nfs, node_runtime and postgres_test ask for their settings instead, which the schema allows only together
+# with the role; a restore test borrows the NFS settings of the role it tests that way.
 # Callers (6): apply_role, build_ubuntu, bootstrap_amp, dr_rebuild, test_backup_restore, verify_isolation. They set
 # become: true.
 #
 # Expects:
 #   vm_user   — user account for group membership
-# Optional:
-#   _vm              — dict from vm_definitions. Every field is optional: install_desktop, node_version, pnpm_version,
-#                      extra_apt_packages, editor, postgres_test_db, ufw_rules, nfs_exports, nfs_mounts,
-#                      deploy_ssh_key, beszel
-#   _install_docker  — install Docker + keepalived (default: true)
+#   _vm       — dict from vm_definitions: roles, and optional install_desktop, node_version, pnpm_version,
+#               extra_apt_packages, editor, postgres_test_db, ufw_rules, nfs_exports, nfs_mounts, deploy_ssh_key, beszel
 
 - name: Wait for cloud-init to finish
   ansible.builtin.command: cloud-init status --wait
@@ -53,7 +52,8 @@
     base_user: "{{ vm_user }}"
     base_extra_packages: "{{ _vm.extra_apt_packages | default([]) }}"
     base_editor: "{{ _vm.editor | default('') }}"
-    base_deploy_ssh_key: "{{ deploy_ssh_key | default((_vm | default({})).deploy_ssh_key | default(false)) | bool }}"
+    base_deploy_ssh_key: "{{ deploy_ssh_key | default(_vm.deploy_ssh_key | default(false)) | bool }}"
+  when: "'base' in _vm.roles"
 
 # One list for the firewall role: the definition's own rules, the Beszel hub to this VM's agent, and NFS from each
 # export client (the part of `clients` before its options).
@@ -68,9 +68,10 @@
       {{ _vm.nfs_exports | default([]) | map(attribute='clients') | map('split', '(') | map('first')
          | map('community.general.dict_kv', 'src') | map('combine', {'port': nfs_port}) | list }}
     firewall_rules: "{{ _vm.ufw_rules | default([]) + _firewall_beszel + _firewall_nfs }}"
+  when: "'firewall' in _vm.roles"
 
 - name: Configure Docker and VIPs
-  when: _install_docker | default(true) | bool
+  when: "'docker_host' in _vm.roles"
   block:
     - name: Docker engine, daemon defaults, docker group, mDNS reflector
       ansible.builtin.include_role:
@@ -79,7 +80,8 @@
         docker_host_user: "{{ vm_user }}"
 
     # The vip role (Docker flavor): keepalived validated with keepalived -t before it replaces the live config, a
-    # changed config restarted one host at a time, then the VIP checked (plan B4, PR 9).
+    # changed config restarted one host at a time, then the VIP checked (plan B4, PR 9). docker_vip is empty without the
+    # vip role, except on a test VM, which takes the VIP of the role it tests.
     - name: Configure keepalived (VIP management)
       ansible.builtin.include_role:
         name: vip

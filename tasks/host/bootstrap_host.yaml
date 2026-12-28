@@ -1,5 +1,5 @@
 ---
-# Set up a host that is not a Proxmox VM: the list of roles, each driven by the host's definition. The counterpart of
+# Set up a host that is not a Proxmox VM: its definition's `roles` list decides what is applied. The counterpart of
 # tasks/vm/bootstrap_vm.yaml. Caller: apply_role.yaml, which sets become: true.
 #
 # Today that is the VPS, a public machine: what differs there from a VM on the LAN is in group_vars/vps.yaml. Its
@@ -9,9 +9,9 @@
 #   _host    — the host_definitions entry for this host
 #   vm_user  — the user Ansible connects as
 
-# Only Ubuntu hosts: a Proxmox node has a definition too, and must not get unattended upgrades (roles/pve_node).
+# A Proxmox node does not list base: it must not get unattended upgrades (roles/pve_node).
 - name: Set up the operating system
-  when: "'ubuntu' in group_names"
+  when: "'base' in _host.roles"
   block:
     - name: Refresh the apt cache
       ansible.builtin.apt:
@@ -26,12 +26,12 @@
         base_user: "{{ vm_user }}"
         base_extra_packages: "{{ _host.extra_apt_packages | default([]) }}"
 
-    - name: Docker engine, daemon defaults, docker group
-      ansible.builtin.include_role:
-        name: docker_host
-      vars:
-        docker_host_user: "{{ vm_user }}"
-      when: _host.stacks | default([]) | length > 0
+- name: Docker engine, daemon defaults, docker group
+  ansible.builtin.include_role:
+    name: docker_host
+  vars:
+    docker_host_user: "{{ vm_user }}"
+  when: "'docker_host' in _host.roles"
 
 # The WireGuard container named in the definition has a pinned address, and its stack a network with a fixed gateway.
 - name: CrowdSec firewall bouncer and its route to core
@@ -42,7 +42,7 @@
     crowdsec_bouncer_lapi_address: "{{ vault_vm_core_ip }}"
     crowdsec_bouncer_tunnel_address: "{{ _crowdsec_bouncer_tunnel.compose.static_ip }}"
     crowdsec_bouncer_bridge_address: "{{ stack_definitions[_crowdsec_bouncer_tunnel.stack].default_network.gateway }}"
-  when: _host.crowdsec_bouncer is defined
+  when: "'crowdsec_bouncer' in _host.roles"
 
 - name: Install the Beszel monitoring agent (binary hosts)
   ansible.builtin.include_role:

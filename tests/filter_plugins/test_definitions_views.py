@@ -86,13 +86,13 @@ def test_d9_no_guacamole_in_pve_definitions():
 # ── profiles and the one ip (D2) ─────────────────────────────────────────────────────────────────────────────────
 
 def test_profile_applied_own_fields_win():
-    m = {'profiles': {'p': {'pve_guest': {'cores': 8, 'memory_mb': 4096}, 'base': {'install_docker': False}}},
+    m = {'profiles': {'p': {'pve_guest': {'cores': 8, 'memory_mb': 4096}, 'base': {'install_desktop': False}}},
          'hosts': {'r': {'hostname': 'r', 'platform': 'pve_vm', 'profile': 'p', 'roles': ['pve_guest', 'base'],
                          'pve_guest': {'vmid': 9, 'cores': 2}}}}
     r = dv.resolve_profiles(m)['hosts']['r']
     assert 'profile' not in r and 'profiles' not in dv.resolve_profiles(m)
     assert r['pve_guest'] == {'cores': 2, 'memory_mb': 4096, 'vmid': 9}
-    assert r['base'] == {'install_docker': False}
+    assert r['base'] == {'install_desktop': False}
     assert m['hosts']['r']['pve_guest'] == {'vmid': 9, 'cores': 2}, 'input not mutated'
 
 

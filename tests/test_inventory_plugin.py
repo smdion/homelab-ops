@@ -60,7 +60,7 @@ def test_hosts_groups_and_vars(repo):
     assert hostvars['a.lan'] == {
         'ansible_host': '10.0.0.1', 'host_key': 'a', 'host_stacks': ['web', 'db'],
         'host_vip': {'vrrp_router_id': 5, 'vip': '{{ vault_other }}'},
-        'host_definition': {'vm_hostname': 'a.{{ vault_vm_search_domain }}', 'stacks': ['web', 'db']}}
+        'host_definition': {'vm_hostname': 'a.{{ vault_vm_search_domain }}', 'roles': ['vip'], 'stacks': ['web', 'db']}}
     assert (hostvars['b.example']['host_stacks'], hostvars['b.example']['host_vip']) == ([], {})
 
 
