@@ -61,15 +61,13 @@
       AWS_SECRET_ACCESS_KEY: "{{ vault_b2_application_key }}"
       RESTIC_REPOSITORY: "{{ vault_restic_repository }}"
       RESTIC_PASSWORD: "{{ vault_restic_password }}"
+    _restic_stdin: "{{ _restic_env.items() | map('join', '=') | join('\n') }}"
     # A distinct container name and hostname: a check must never collide with a running backup's container.
     _restic_run: >-
       docker run --rm --name restic-verify --hostname restic-offsite
       {{ _restic_mounts }}
       -v {{ _cache_dir }}:/root/.cache/restic
-      -e AWS_ACCESS_KEY_ID
-      -e AWS_SECRET_ACCESS_KEY
-      -e RESTIC_REPOSITORY
-      -e RESTIC_PASSWORD
+      --env-file /dev/stdin
       {{ _restic_image }}
     _quarter: "{{ ((ansible_facts.date_time.month | int - 1) // 3) + 1 }}"
     _subset: "{{ verify_offsite_subset | default(_quarter ~ '/4') }}"
@@ -112,7 +110,8 @@
             timeout --kill-after=120 {{ _restic_check_timeout }}
             {{ _restic_run }}
             check --read-data-subset={{ _subset }}
-          environment: "{{ _restic_env }}"
+          args:
+            stdin: "{{ _restic_stdin }}"
           register: _restic_check
           changed_when: false
           timeout: "{{ (_restic_check_timeout | int) + 300 }}"
@@ -130,7 +129,8 @@
           ansible.builtin.command: >-
             {{ _restic_run }}
             dump latest /data/{{ backup_definitions.offsite_canary }}
-          environment: "{{ _restic_env }}"
+          args:
+            stdin: "{{ _restic_stdin }}"
           register: _canary_b2
           changed_when: false
           no_log: "{{ _no_log }}"

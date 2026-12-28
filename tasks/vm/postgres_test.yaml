@@ -81,6 +81,7 @@
     - name: Ensure the test role and database
       ansible.builtin.shell: |
         set -euo pipefail
+        while IFS= read -r kv; do export "$kv"; done  # PG_PW, on stdin: sudo logs environment values
         q() {
           runuser -u postgres -- psql -X -q -t -A -v ON_ERROR_STOP=1 -p "$PG_PORT" -d postgres \
             -v role="$PG_ROLE" -v db="$PG_DB" -v pw="$PG_PW"
@@ -109,10 +110,11 @@
         echo "changed:${changed:- none}"
       args:
         executable: /bin/bash
+        stdin: "PG_PW={{ _pg.password }}"
       environment:
         PG_ROLE: "{{ _pg.role }}"
         PG_DB: "{{ _pg.db }}"
-        PG_PW: "{{ _pg.password }}"
         PG_PORT: "{{ _pg_port }}"
       register: _pg_role_db
       changed_when: "'changed: none' not in _pg_role_db.stdout"
+      no_log: "{{ _no_log }}"

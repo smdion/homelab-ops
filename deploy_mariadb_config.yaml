@@ -127,13 +127,14 @@
                 # Binary logging is now off (see custom.cnf.j2) — the old binlog files are
                 # inert and only wasting disk (30GB+ accumulated, drove the disk_space
                 # health check into warning on core). Safe to remove once confirmed off.
-                # The root password goes in through the environment (docker exec -e MYSQL_PWD with no value copies it from
-                # this task's environment), never on a command line.
+                # The root password comes in on stdin and is handed on by name (docker exec -e MYSQL_PWD with no value),
+                # never on a command line and never in the environment of the task, which sudo logs.
                 - name: Confirm binary logging is disabled before removing old binlogs
-                  ansible.builtin.command:
-                    cmd: docker exec -e MYSQL_PWD mariadb mysql -uroot -N -e "SHOW VARIABLES LIKE 'log_bin';"
-                  environment:
-                    MYSQL_PWD: "{{ vault_docker_mariadb_password }}"
+                  ansible.builtin.shell: |
+                    while IFS= read -r kv; do export "$kv"; done
+                    docker exec -e MYSQL_PWD mariadb mysql -uroot -N -e "SHOW VARIABLES LIKE 'log_bin';"
+                  args:
+                    stdin: "MYSQL_PWD={{ vault_docker_mariadb_password }}"
                   register: _mariadb_logbin
                   changed_when: false
                   no_log: "{{ _no_log }}"

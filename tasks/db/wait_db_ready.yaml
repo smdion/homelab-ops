@@ -13,13 +13,14 @@
 - name: "Wait for database to accept connections — {{ db_container_name ~ ' / ' ~ _db_config_file }}"
   become: true
   ansible.builtin.shell: |
+    while IFS= read -r kv; do export "$kv"; done  # DB_PASSWORD, on stdin: sudo logs environment values
     {% if is_postgres | default(false) | bool %}
     docker exec {{ db_container_name }} pg_isready -U {{ db_username }}
     {% elif is_mariadb | default(false) | bool %}
     docker exec {{ db_container_name }} mysqladmin ping -u {{ db_username }} --password="$DB_PASSWORD" --silent
     {% endif %}
-  environment:
-    DB_PASSWORD: "{{ db_password | default('') }}"
+  args:
+    stdin: "DB_PASSWORD={{ db_password | default('') }}"
   delegate_to: "{{ db_host }}"
   register: _db_ready
   retries: "{{ _db_ready_retries | default(30) }}"

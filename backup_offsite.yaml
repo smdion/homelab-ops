@@ -101,6 +101,10 @@
       AWS_SECRET_ACCESS_KEY: "{{ vault_b2_application_key }}"
       RESTIC_REPOSITORY: "{{ vault_restic_repository }}"
       RESTIC_PASSWORD: "{{ vault_restic_password }}"
+    # Both go to docker run --env-file on stdin, never in a task environment: with become, sudo writes every
+    # environment value to the system log (tests/test_secrets_hygiene.py).
+    _restic_stdin: "{{ _restic_env.items() | map('join', '=') | join('\n') }}"
+    _rclone_stdin: "{{ _rclone_env.items() | map('join', '=') | join('\n') }}"
     # unRAID Docker UI labels — applied on docker_run hosts only
     _unraid_docker_labels: >-
       --label net.unraid.docker.managed=composeman
@@ -118,10 +122,7 @@
       {{ _docker_labels }}
       {{ _restic_mounts }}
       -v {{ _cache_dir }}:/root/.cache/restic
-      -e AWS_ACCESS_KEY_ID
-      -e AWS_SECRET_ACCESS_KEY
-      -e RESTIC_REPOSITORY
-      -e RESTIC_PASSWORD
+      --env-file /dev/stdin
       {{ _restic_image }}
 
   pre_tasks:
@@ -224,7 +225,8 @@
               ansible.builtin.command: >-
                 {{ _restic_run }}
                 snapshots --latest 1
-              environment: "{{ _restic_env }}"
+              args:
+                stdin: "{{ _restic_stdin }}"
               register: _restic_check
               failed_when: false  # pre-flight probe — repo may not be initialized yet
               changed_when: false
@@ -244,7 +246,8 @@
               ansible.builtin.command: >-
                 {{ _restic_run }}
                 init
-              environment: "{{ _restic_env }}"
+              args:
+                stdin: "{{ _restic_stdin }}"
               when: _restic_check.rc == 10
               no_log: "{{ _no_log }}"
 
@@ -275,7 +278,8 @@
                 {{ _restic_excludes }}
                 --json
                 {{ '--dry-run' if dry_run | default(false) | bool else '' }}
-              environment: "{{ _restic_env }}"
+              args:
+                stdin: "{{ _restic_stdin }}"
               register: _restic_result
               timeout: "{{ (_restic_backup_timeout | int) + 300 }}"
               no_log: "{{ _no_log }}"
@@ -288,7 +292,8 @@
                 --keep-weekly {{ restic_keep_weekly }}
                 --keep-monthly {{ restic_keep_monthly }}
                 --prune
-              environment: "{{ _restic_env }}"
+              args:
+                stdin: "{{ _restic_stdin }}"
               when: not (dry_run | default(false) | bool)
               no_log: "{{ _no_log }}"
 
@@ -336,9 +341,8 @@
                 --log-level NOTICE
                 {{ '--bwlimit ' ~ bwlimit if bwlimit is defined else '' }}
                 {{ '--dry-run' if dry_run | default(false) | bool else '' }}
-              environment:
-                RCLONE_B2_ACCOUNT: "{{ vault_b2_account_id }}"
-                RCLONE_B2_KEY: "{{ vault_b2_application_key }}"
+              become: false  # sudo would log the environment below
+              environment: "{{ _rclone_env }}"
               loop: "{{ backup_definitions.shares }}"
               loop_control:
                 label: "{{ item }}"
@@ -363,10 +367,11 @@
           become: true
           ansible.builtin.command: >-
             docker run --rm
-            -e RCLONE_B2_ACCOUNT -e RCLONE_B2_KEY
+            --env-file /dev/stdin
             {{ _rclone_image }}
             backend lifecycle :b2:{{ vault_b2_bucket_name }}
-          environment: "{{ _rclone_env }}"
+          args:
+            stdin: "{{ _rclone_stdin }}"
           register: _b2_lifecycle
           changed_when: false
           check_mode: false
@@ -376,11 +381,12 @@
           become: true
           ansible.builtin.command: >-
             docker run --rm
-            -e RCLONE_B2_ACCOUNT -e RCLONE_B2_KEY
+            --env-file /dev/stdin
             {{ _rclone_image }}
             backend lifecycle :b2:{{ vault_b2_bucket_name }}
             -o daysFromHidingToDeleting={{ b2_days_from_hiding_to_deleting }}
-          environment: "{{ _rclone_env }}"
+          args:
+            stdin: "{{ _rclone_stdin }}"
           when:
             - not (dry_run | default(false) | bool)
             - not (_b2_lifecycle_ok | bool)

@@ -42,14 +42,15 @@
 
     - name: List the databases of each configured database server
       ansible.builtin.shell: |
+        while IFS= read -r kv; do export "$kv"; done  # DB_PASSWORD, on stdin: sudo logs environment values
         {% if item.engine == 'postgres' %}
         docker exec {{ item.container }} psql -U {{ item.user }} -Atc "SELECT datname FROM pg_database WHERE NOT datistemplate"
         {% else %}
         docker exec -e MYSQL_PWD="$DB_PASSWORD" {{ item.container }} mysql -u {{ item.user }} -sN -e "SHOW DATABASES"
         {% endif %}
-      environment:
-        DB_PASSWORD: >-
-          {{ (query('ansible.builtin.vars', '_dbcov_cfg_' ~ item.config) | first).db_password | default('')
+      args:
+        stdin: >-
+          DB_PASSWORD={{ (query('ansible.builtin.vars', '_dbcov_cfg_' ~ item.config) | first).db_password | default('')
              if item.engine == 'mariadb' else '' }}
       loop: "{{ _dbcov_servers | selectattr('config') | selectattr('running') | list }}"
       loop_control:

@@ -375,14 +375,15 @@
           when: not _ampinstmgr.stat.exists
 
         - name: Install AMP game server manager (unattended)
-          ansible.builtin.command:
-            argv: [/bin/bash, /root/getamp.sh]
+          ansible.builtin.shell: |
+            while IFS= read -r kv; do export "$kv"; done  # the two passwords, on stdin: sudo logs environment values
+            exec /bin/bash /root/getamp.sh < /dev/null
+          args:
             creates: /usr/bin/ampinstmgr
+            stdin: "ANSWER_SYSPASSWORD={{ amp_system_password }}\nANSWER_AMPPASS={{ amp_admin_password }}"
           environment:
             USE_ANSWERS: "y"
-            ANSWER_SYSPASSWORD: "{{ amp_system_password }}"
             ANSWER_AMPUSER: "{{ amp_admin_user }}"
-            ANSWER_AMPPASS: "{{ amp_admin_password }}"
             ANSWER_INSTALLJAVA: "y"
             ANSWER_INSTALLSRCDSLIBS: "y"
             ANSWER_INSTALLDOCKER: "y"
@@ -620,9 +621,10 @@
         msg: "No vault_amp_licence_key provided — skipping license reactivation. Run manually with: ampinstmgr reactivateall"
       when: vault_amp_licence_key is not defined
 
+    # runuser, not sudo su: sudo writes its whole command line, the licence key included, to the system log
     - name: Reactivate license for each instance
-      ansible.builtin.shell: >
-        sudo su -l {{ amp_user }} -c 'ampinstmgr reactivate {{ item }} {{ vault_amp_licence_key }}'
+      ansible.builtin.command:
+        argv: [runuser, -l, "{{ amp_user }}", -c, "ampinstmgr reactivate {{ item }} {{ vault_amp_licence_key }}"]
       loop: "{{ _restore_instances }}"
       changed_when: true
       no_log: "{{ _no_log }}"
