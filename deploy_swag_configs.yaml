@@ -22,60 +22,24 @@
 #   ansible-playbook deploy_swag_configs.yaml --diff --check   # show diffs only
 
 - name: Generate SWAG reverse proxy configs
-  hosts: localhost
-  # No play-level `connection: local`: the inventory already makes localhost local, and the keyword would also
-  # apply to every delegate_to (each one then needed ansible_connection: ssh). Delegated tasks use the default
-  # transport, ssh (remediation #37).
+  hosts: stack_auth    # the host whose definition has the stack SWAG is in (one, tests/test_playbook_hosts.py)
   gather_facts: true
   gather_subset: ['!all', 'date_time']
 
-  # NOTE: the definitions (and secrets, pve_platform, health) come from group_vars/all/. container_definitions is
-  # loaded there too, but this play never reads it: a pre_task loads the file raw (Python YAML → JSON) into
-  # swag_container_definitions, so its {{ docker_* }} env values stay literal. Those vars come from
-  # vars/configs/docker_stacks.yaml, which this play does not load, and passing container_definitions to the
-  # swag_proxies filter would template the whole structure, env values included, and fail on them. The filter reads
-  # only labels and proxy keys, so the raw copy is enough. Ansible templates a variable only when it is read, so the
-  # unread global copy is harmless. (This was first written as a workaround for Ansible 2.18, where docker_stacks.yaml
-  # failed on implicit localhost; production and CI now run ansible-core 2.20.12. Loading docker_stacks.yaml here and
-  # reading container_definitions directly has not been tried on 2.20.)
-
+  # container_definitions also has env values built from vars/configs/docker_stacks.yaml, which this play does not load.
+  # Ansible templates only the parts that are read, and the swag_proxies filter reads labels and proxy keys.
   vars:
     swag_config_dir: "{{ _swag_output_dir }}"
     _swag_output_dir: "{{ '/tmp/swag-generated' if (dry_run | default(false) | bool) else '/opt/swag/nginx/site-confs' }}"
     # Landing page web root; SWAG sees /opt/swag as /config, so this is /config/www/landing.
     _swag_landing_dir: "{{ '/tmp/swag-generated/www/landing' if (dry_run | default(false) | bool) else '/opt/swag/www/landing' }}"
-    # Resolve the SWAG host dynamically: find which VM role has the 'auth' stack
-    # (SWAG lives in the auth stack), then get its VM IP.
-    _swag_host: >-
-      {%- set ns = namespace(host='') -%}
-      {%- for r, rdef in vm_definitions.items() -%}
-        {%- if rdef.stacks is defined and 'auth' in rdef.stacks and not ns.host -%}
-          {%- set ns.host = rdef.vm_ip -%}
-        {%- endif -%}
-      {%- endfor -%}
-      {{ ns.host }}
-    # Resolve the SWAG host role name so container proxies on the same VM
-    # can use Docker container names instead of the VM IP (avoids hairpin NAT).
-    _swag_role: >-
-      {%- set ns = namespace(role='') -%}
-      {%- for r, rdef in vm_definitions.items() -%}
-        {%- if rdef.stacks is defined and 'auth' in rdef.stacks and not ns.role -%}
-          {%- set ns.role = r -%}
-        {%- endif -%}
-      {%- endfor -%}
-      {{ ns.role }}
     # The catch-all vhost's tarpit (templates/swag/swag_default.conf.j2): the rickroll container, reached at the VIP of the
-    # role that runs its stack (its VM IP when the role has no VIP) on its published port, both read from its
-    # definition instead of being written into the template (remediation #45).
-    _swag_tarpit: "{{ swag_container_definitions.rickroll | default({}) }}"
+    # host that runs its stack (its VM IP when it has no VIP) on its published port, both read from its definition
+    # instead of being written into the template (remediation #45).
+    _swag_tarpit: "{{ container_definitions.rickroll | default({}) }}"
     _swag_tarpit_role: >-
-      {%- set ns = namespace(role='') -%}
-      {%- for r, rdef in vm_definitions.items() -%}
-        {%- if rdef.stacks is defined and _swag_tarpit.stack | default('') in rdef.stacks and not ns.role -%}
-          {%- set ns.role = r -%}
-        {%- endif -%}
-      {%- endfor -%}
-      {{ ns.role }}
+      {{ groups['stack_' ~ _swag_tarpit.stack | default('')] | default([]) | map('extract', hostvars, 'host_key')
+         | first | default('') }}
     _swag_tarpit_host: >-
       {{ (vip_definitions[_swag_tarpit_role] | default({})).vip
          | default((vm_definitions[_swag_tarpit_role] | default({})).vm_ip | default(''), true) }}
@@ -98,25 +62,6 @@
         pre_playbook: "deploy_swag_configs.yaml"
         pre_hostname: "{{ controller_fqdn }}"
 
-    # Loads container_definitions.yaml as raw YAML so {{ docker_* }} env values stay literal strings instead of being
-    # templated: this play does not load docker_stacks.yaml, where they are defined (see the NOTE above the vars).
-    - name: Load container definitions without templating env values
-      ansible.builtin.command:
-        cmd: "python3 -c \"import yaml,json; print(json.dumps(yaml.safe_load(open('vars/definitions/container_definitions.yaml')).get('container_definitions', {})))\""
-      register: _raw_container_defs
-      changed_when: false
-      # Read-only (it parses a repo file on the controller), so it also runs under --check: the set_fact below needs
-      # its stdout, and a skipped result has none (remediation #12).
-      check_mode: false
-
-    # Deliberately NOT named container_definitions: a set_fact outranks a later play's
-    # vars_files, so under the canonical name this raw (untemplated) copy leaked into every
-    # play chained after it by apply_full.yaml — silently turning {{ vault_* }} in other
-    # playbooks' container_definitions fields into literal text (reproduced 2026-09-19).
-    - name: Set swag_container_definitions fact
-      ansible.builtin.set_fact:
-        swag_container_definitions: "{{ _raw_container_defs.stdout | from_json }}"
-
   tasks:
     - name: Initialize deploy state
       ansible.builtin.set_fact:
@@ -125,10 +70,11 @@
 
     - block:
         # Upstream resolution lives in filter_plugins/service_catalog.py, shared with
-        # the Homepage generator and docs. Order: label, proxy_key, host, vm.
+        # the Homepage generator and docs. Order: label, proxy_key, host, vm. host_key is this host: containers on it
+        # are reached by container name instead of the VM IP (avoids hairpin NAT).
         - name: Build proxy configs from the service catalog
           ansible.builtin.set_fact:
-            _all_proxies: "{{ swag_container_definitions | swag_proxies(vm_definitions, host_definitions, _swag_role) }}"
+            _all_proxies: "{{ container_definitions | swag_proxies(vm_definitions, host_definitions, host_key) }}"
 
         - name: Show proxy config count
           ansible.builtin.debug:
@@ -160,19 +106,12 @@
               published port); got host '{{ _swag_tarpit_host | trim }}', port '{{ _swag_tarpit_port }}'
             quiet: true
 
-        # All file/docker tasks delegate to the SWAG host (core VM) via SSH (the
-        # default transport: the play sets no connection keyword).
-        # The SSH key is provided by Semaphore (--private-key); vm_user comes
-        # from proxmox.yaml.
         - name: Create output directory (dry-run)
           ansible.builtin.file:
             path: "{{ _swag_output_dir }}"
             state: directory
             mode: "0755"
-          delegate_to: "{{ _swag_host }}"
           become: true
-          vars:
-            ansible_user: "{{ vm_user }}"
           when: dry_run | default(false) | bool
 
         # Stage -> validate -> keep a backup -> restore on failure: site-confs is saved whole before anything is
@@ -180,11 +119,8 @@
         - name: Back up the live site-confs before writing
           ansible.builtin.include_tasks:
             file: tasks/docker/config_backup.yaml
-            apply:
-              delegate_to: "{{ _swag_host }}"
-              become: true
+            apply: {become: true}
           vars:
-            ansible_user: "{{ vm_user }}"
             _cfg_backup_action: save
             _cfg_backup_root: "{{ swag_config_backup_root }}"
             _cfg_backup_paths: ["{{ _swag_output_dir }}"]
@@ -211,10 +147,7 @@
             label: "{{ item.subdomain }}.conf"
           register: _generated_configs
           # --diff --check on the CLI enables diff mode for this task automatically
-          delegate_to: "{{ _swag_host }}"
           become: true
-          vars:
-            ansible_user: "{{ vm_user }}"
 
         # Catch-all vhost for unmatched Host headers (bare domain, scanners hitting IPs
         # directly). See templates/swag/swag_default.conf.j2 for why this is managed
@@ -227,10 +160,7 @@
             group: "911"
             mode: "0664"
           register: _generated_default
-          delegate_to: "{{ _swag_host }}"
           become: true
-          vars:
-            ansible_user: "{{ vm_user }}"
 
         # Static landing page on www + the bare domain (see templates/swag/swag_landing.conf.j2).
         # SWAG serves the files itself; index.html is templated so the domain comes from the
@@ -242,10 +172,7 @@
             owner: "911"
             group: "911"
             mode: "0755"
-          delegate_to: "{{ _swag_host }}"
           become: true
-          vars:
-            ansible_user: "{{ vm_user }}"
 
         - name: Copy landing page assets
           ansible.builtin.copy:
@@ -255,10 +182,7 @@
             group: "911"
             mode: "0644"
             directory_mode: "0755"
-          delegate_to: "{{ _swag_host }}"
           become: true
-          vars:
-            ansible_user: "{{ vm_user }}"
 
         - name: Render landing page index.html
           ansible.builtin.template:
@@ -267,10 +191,7 @@
             owner: "911"
             group: "911"
             mode: "0644"
-          delegate_to: "{{ _swag_host }}"
           become: true
-          vars:
-            ansible_user: "{{ vm_user }}"
 
         - name: Generate landing page site-conf
           ansible.builtin.template:
@@ -280,10 +201,7 @@
             group: "911"
             mode: "0664"
           register: _generated_landing
-          delegate_to: "{{ _swag_host }}"
           become: true
-          vars:
-            ansible_user: "{{ vm_user }}"
 
         # Anything in site-confs this playbook didn't generate is an orphan (a removed
         # service, a hand-made conf). nginx loads every *.conf, so orphans keep serving
@@ -293,10 +211,7 @@
             paths: "{{ _swag_output_dir }}"
             patterns: "*.conf"
           register: _existing_confs
-          delegate_to: "{{ _swag_host }}"
           become: true
-          vars:
-            ansible_user: "{{ vm_user }}"
           when: not (dry_run | default(false) | bool)
 
         - name: Remove orphaned site-confs
@@ -308,10 +223,8 @@
                | reject('search', '/(' ~ (_managed_confs | map('regex_escape') | join('|')) ~ ')$')
                | list }}
           register: _pruned_confs
-          delegate_to: "{{ _swag_host }}"
           become: true
           vars:
-            ansible_user: "{{ vm_user }}"
             _managed_confs: >-
               {{ (_all_proxies | map(attribute='subdomain') | map('regex_replace', '$', '.conf') | list)
                  + ['default.conf', 'landing.conf'] + swag_unmanaged_keep }}
@@ -340,10 +253,7 @@
           register: _nginx_test
           changed_when: false
           failed_when: _nginx_test.rc != 0
-          delegate_to: "{{ _swag_host }}"
           become: true
-          vars:
-            ansible_user: "{{ vm_user }}"
           when:
             - not (dry_run | default(false) | bool)
             - not ansible_check_mode
@@ -353,10 +263,7 @@
           ansible.builtin.command:
             cmd: docker exec swag nginx -s reload
           changed_when: true
-          delegate_to: "{{ _swag_host }}"
           become: true
-          vars:
-            ansible_user: "{{ vm_user }}"
           when:
             - not (dry_run | default(false) | bool)
             - not ansible_check_mode
@@ -372,10 +279,7 @@
             cmd: "docker exec swag nginx -t 2>&1 | grep 'conflicting server name' || true"
           register: _nginx_conflicts
           changed_when: false
-          delegate_to: "{{ _swag_host }}"
           become: true
-          vars:
-            ansible_user: "{{ vm_user }}"
           when:
             - not (dry_run | default(false) | bool)
             - not ansible_check_mode
@@ -407,11 +311,8 @@
         - name: Restore the previous site-confs
           ansible.builtin.include_tasks:
             file: tasks/docker/config_backup.yaml
-            apply:
-              delegate_to: "{{ _swag_host }}"
-              become: true
+            apply: {become: true}
           vars:
-            ansible_user: "{{ vm_user }}"
             _cfg_backup_action: restore
             _cfg_backup_root: "{{ swag_config_backup_root }}"
             _cfg_backup_paths: ["{{ _swag_output_dir }}"]
@@ -423,10 +324,7 @@
           register: _nginx_retest
           changed_when: false
           failed_when: false  # reported in the detail; the deploy has already failed
-          delegate_to: "{{ _swag_host }}"
           become: true
-          vars:
-            ansible_user: "{{ vm_user }}"
           when: _swag_backup_saved | default(false) | bool
 
         - name: Record the restore in the deploy detail
