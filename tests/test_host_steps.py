@@ -30,6 +30,21 @@ def test_a_value_a_role_refuses_is_an_error():
     assert any('firewall_ssh_port' in e for e in errors), errors
 
 
+def test_a_firewall_rule_that_says_delete_is_removed():
+    def change(tree):
+        definitions = tree / 'vars/definitions/vm_definitions.yaml'
+        text = definitions.read_text()
+        line = '        comment: netboot_proxy TFTP\n'
+        assert text.count(line) == 1
+        definitions.write_text(text.replace(line, line + '        delete: true\n'))
+
+    lists, errors = steps.collect(limit='dev*', change=change)
+    assert not errors, errors
+    ufw = [line for line in lists['dev'] if line.startswith('community.general.ufw')]
+    deleted = [line for line in ufw if 'delete=true' in line]
+    assert len(deleted) == 1 and 'port=69 proto=udp' in deleted[0], ufw
+
+
 def test_a_changed_added_or_removed_list_is_reported(tmp_path):
     for host in ('same', 'changed', 'gone'):
         (tmp_path / f'{host}.txt').write_text('apt name=x\n')

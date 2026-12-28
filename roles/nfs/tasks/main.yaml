@@ -2,7 +2,8 @@
 # nfs role: export folders from this host, and mount folders from others. Does nothing for an empty list.
 # Caller: tasks/vm/bootstrap_vm.yaml. Inputs: meta/argument_specs.yaml. The caller sets become.
 # Opening the firewall for the export clients is the caller's part (the firewall role's rules).
-# Exports are only ever added or changed: one taken out of a definition stays in /etc/exports until removed by hand.
+# The role owns /etc/exports.d/homelab.exports: an export taken out of the list is gone at the next run. For the last
+# one, leave an empty list in the definition; without any list the role is not called.
 
 - name: Install NFS server
   ansible.builtin.apt:
@@ -10,22 +11,45 @@
     state: present
   when: nfs_exports | length > 0
 
-- name: Configure NFS exports
+- name: Look for the exports file
+  ansible.builtin.stat:
+    path: /etc/exports.d/homelab.exports
+  register: _nfs_exports_stat
+
+- name: Create the exports folder
+  ansible.builtin.file:
+    path: /etc/exports.d
+    state: directory
+    mode: "0755"
+  when: nfs_exports | length > 0
+
+- name: Write the NFS exports
+  ansible.builtin.copy:
+    dest: /etc/exports.d/homelab.exports
+    content: |
+      # Managed by Ansible (roles/nfs): written whole from the host's definition
+      {% for export in nfs_exports %}
+      {{ export.path }} {{ export.clients }}
+      {% endfor %}
+    mode: "0644"
+  register: _nfs_exports_file
+  when: nfs_exports | length > 0 or _nfs_exports_stat.stat.exists
+
+# Until 2026-12 the role kept its lines in /etc/exports itself. Can go once core and apps have run this once.
+- name: Take the same exports out of /etc/exports
   ansible.builtin.lineinfile:
     path: /etc/exports
-    line: "{{ item.path }} {{ item.clients }}"
     regexp: "^{{ item.path | regex_escape }}\\s"
-    create: true
-    mode: "0644"
+    state: absent
   loop: "{{ nfs_exports }}"
   loop_control:
     label: "{{ item.path }}"
-  register: _nfs_exports_file
+  register: _nfs_exports_old
 
 - name: Reload NFS exports
   ansible.builtin.command: exportfs -ra
   changed_when: true
-  when: nfs_exports | length > 0 and _nfs_exports_file.changed  # noqa: no-handler must run before the mounts below
+  when: _nfs_exports_file is changed or _nfs_exports_old is changed  # noqa: no-handler must run before the mounts below
 
 - name: Verify NFS server reachable
   ansible.builtin.wait_for:
