@@ -8,7 +8,7 @@
 # Not scheduled: maintain_health CHECK 38 (tasks/health/38_hardware_resilience.yaml) runs the same probe every day and
 # warns while a host has a gap, so a weekly report would only repeat it. Applying is a per-host decision.
 #
-# Which hosts: every SSH host of health_check_groups (parked ones skipped, a powered-off on_demand host ends itself).
+# Which hosts: every host of the health_check group (parked ones skipped, a powered-off on_demand host ends itself).
 # Each host decides for itself whether it applies: bare metal only (systemd-detect-virt "none"); VMs, LXC guests and
 # cloud VMs print "not bare metal: skipped". Nothing in here names a host.
 #
@@ -35,7 +35,7 @@
 #   ansible-playbook maintain_hardware_resilience.yaml -e hw_resilience_apply=true -e hw_resilience_hosts=pve01
 #   ansible-playbook maintain_hardware_resilience.yaml --check --diff -e hw_resilience_apply=true -e hw_resilience_hosts=pve01
 #
-# Required: vars/configs/hardware_resilience.yaml (through group_vars/all), vars/configs/health_groups.yaml
+# Required: vars/configs/hardware_resilience.yaml (through group_vars/all)
 
 - name: Skip parked hosts
   hosts: localhost
@@ -51,17 +51,14 @@
     - name: Find the parked hosts among the SSH hosts
       ansible.builtin.include_tasks: tasks/pve/parked_hosts.yaml
       vars:
-        _parked_scope: "{{ query('inventory_hostnames', health_check_groups | join(':')) }}"
+        _parked_scope: "{{ groups['health_check'] }}"
 
 - name: Hardware resilience — watchdog and crash capture on bare metal
-  hosts: "{{ health_check_groups | join(':') }}:!parked"
+  hosts: health_check:!parked
   # One host at a time: an apply that fails stops before the next host (maintenance_finish fails the play).
   serial: 1
   gather_facts: false
   ignore_unreachable: true
-  # hosts: above is templated before any host exists, where group_vars are not available (see maintain_health.yaml).
-  vars_files:
-    - vars/configs/health_groups.yaml
   vars:
     hw_resilience_apply: false
     hw_resilience_hosts: []

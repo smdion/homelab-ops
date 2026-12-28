@@ -2,7 +2,7 @@
 # Category: Maintain
 # Synchronize SSH known_hosts across all inventory hosts.
 # Ensures every host has SSH host keys for all other hosts (short name, FQDN, IP).
-# Runs on all health_check_groups hosts. Safe to re-run (idempotent via known_hosts module).
+# Runs on every host of the health_check group. Safe to re-run (idempotent via known_hosts module).
 # Parked hosts (tasks/pve/parked_hosts.yaml) are skipped both ways, reported "parked: skipped": they are not scanned (a
 # stopped guest has no SSH to scan) and they do not run the sync. Unparked, they are picked up on the next run.
 # Last play: a VM whose post-build known_hosts step failed ("Post-build / Known Hosts" warning, tasks/vm/post_build.yaml)
@@ -15,17 +15,13 @@
     - name: Find the parked hosts among the SSH hosts
       ansible.builtin.include_tasks: tasks/pve/parked_hosts.yaml
       vars:
-        _parked_scope: "{{ query('inventory_hostnames', health_check_groups | join(':')) }}"
+        _parked_scope: "{{ groups['health_check'] }}"
 
 - name: Synchronize SSH known_hosts
-  hosts: "{{ health_check_groups | join(':') }}:!parked"
+  hosts: health_check:!parked
   gather_facts: true
   gather_subset: ['!all', 'date_time']
   ignore_unreachable: true
-  # hosts: above is templated before any host exists, where group_vars are not available. Only health_groups.yaml,
-  # never health.yaml: vars_files outrank per-group/host overrides of the health_* thresholds.
-  vars_files:
-    - vars/configs/health_groups.yaml
   vars:
     maintenance_name: "SSH"
     maintenance_type: "Servers"
@@ -63,7 +59,7 @@
               {%- for h in groups['on_demand'] | default([]) if hostvars[h].ansible_user_id is not defined -%}
                 {%- set _ = off.append(h) -%}
               {%- endfor -%}
-              {{ (health_check_groups | map('extract', groups) | map('default', []) | flatten | unique)
+              {{ groups['health_check']
                  | difference([inventory_hostname] + groups['parked'] | default([]) + off) }}
 
         - name: Ensure ~/.ssh directory exists with correct ownership
