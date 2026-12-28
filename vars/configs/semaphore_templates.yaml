@@ -334,28 +334,29 @@ semaphore_templates:
     environment: docker_stacks
     arguments: "[\"-e\",\"hosts_variable=redemption\"]"
   # ── DR — Rebuild [Apps|Core|Dev]: the REAL disaster-recovery entry points ──
-  # NEVER give these a schedule: vm_name defaults to the role, so they reuse and restore over the PRODUCTION VMs.
+  # NEVER give these a schedule: they reuse and restore over the PRODUCTION VMs.
   # scripts/check_semaphore_templates.py fails CI if any of them gains one. Rehearsals use "Test — DR Rebuild [Core]"
   # (vm_name=test-vm, a test-pool slot) below, plan §6 / B-DR.
+  # No vm_name and no confirm here, on purpose: started as they are they refuse and print the full arguments to type.
   - name: "DR — Rebuild [Apps]"
     playbook: dr_rebuild.yaml
     view: Deploy
     inventory: ansible-user-ssh
     environment: blank
-    arguments: "[\"-e\", \"role=apps\", \"-e\", \"confirm=yes\", \"-e\", \"deploy_ssh_key=yes\"]"
+    arguments: "[\"-e\", \"role=apps\", \"-e\", \"deploy_ssh_key=yes\"]"
   - name: "DR — Rebuild [Core]"
     playbook: dr_rebuild.yaml
     view: Deploy
     inventory: ansible-user-ssh
     environment: blank
-    arguments: "[\"-e\", \"role=core\", \"-e\", \"confirm=yes\", \"-e\", \"deploy_ssh_key=yes\"]"
+    arguments: "[\"-e\", \"role=core\", \"-e\", \"deploy_ssh_key=yes\"]"
     suppress_success_alerts: true
   - name: "DR — Rebuild [Dev]"
     playbook: dr_rebuild.yaml
     view: Deploy
     inventory: ansible-user-ssh
     environment: blank
-    arguments: "[\"-e\", \"role=dev\", \"-e\", \"confirm=yes\", \"-e\", \"deploy_ssh_key=yes\"]"
+    arguments: "[\"-e\", \"role=dev\", \"-e\", \"deploy_ssh_key=yes\"]"
 
   # ── Setup ───────────────────────────────────────────────────────
   - name: "Manage — Vault"
@@ -491,74 +492,66 @@ semaphore_templates:
     schedule: [{ cron: "0 5 * * 3", name: "Weekly Wednesday 5AM" }]
 
   # ── Restore ─────────────────────────────────────────────────────
+  # Restore and rollback templates never pre-fill confirm: whoever starts one types the target and repeats its name
+  # (tasks/restore/confirm_target.yaml). scripts/check_semaphore_templates.py fails CI if one does.
   - name: "Restore — AMP [Instance]"
     playbook: restore_amp.yaml
     view: Restore
     inventory: ansible-user-ssh
     environment: restore_amp
-    arguments: "[\"-e\", \"confirm=yes\"]"
   - name: "Restore — App [Production]"
     playbook: restore_app.yaml
     view: Restore
     inventory: ansible-user-ssh
     environment: restore_app_production
-    arguments: "[\"-e\", \"confirm=yes\"]"
     suppress_success_alerts: true
   - name: "Restore — Database [Primary MariaDB]"
     playbook: restore_databases.yaml
     view: Restore
     inventory: ansible-user-ssh
     environment: db_primary_mariadb
-    arguments: "[\"-e\", \"confirm=yes\"]"
     suppress_success_alerts: true
   - name: "Restore — Database [Primary PostgreSQL]"
     playbook: restore_databases.yaml
     view: Restore
     inventory: ansible-user-ssh
     environment: db_primary_postgres
-    arguments: "[\"-e\", \"confirm=yes\"]"
     suppress_success_alerts: true
   - name: "Restore — Database [Secondary PostgreSQL]"
     playbook: restore_databases.yaml
     view: Restore
     inventory: ansible-user-ssh
     environment: db_secondary_postgres
-    arguments: "[\"-e\", \"confirm=yes\"]"
     suppress_success_alerts: true
   - name: "Restore — Docker Run [Appdata]"
     playbook: restore_hosts.yaml
     view: Restore
     inventory: ansible-user-ssh
     environment: docker_run
-    arguments: "[\"-e\", \"confirm=yes\"]"
     suppress_success_alerts: true
   - name: "Restore — Docker Stacks [Appdata]"
     playbook: restore_hosts.yaml
     view: Restore
     inventory: ansible-user-ssh
     environment: docker_stacks
-    arguments: "[\"-e\", \"confirm=yes\"]"
     suppress_success_alerts: true
   - name: "Restore — Proxmox [Config]"
     playbook: restore_hosts.yaml
     view: Restore
     inventory: ansible-user-ssh
     environment: proxmox
-    arguments: "[\"-e\", \"confirm=yes\"]"
     suppress_success_alerts: true
   - name: "Restore — unRAID [Config]"
     playbook: restore_hosts.yaml
     view: Restore
     inventory: ansible-user-ssh
     environment: unraid_os
-    arguments: "[\"-e\", \"confirm=yes\"]"
     suppress_success_alerts: true
   - name: "Rollback — Docker [Containers]"
     playbook: rollback_docker.yaml
     view: Restore
     inventory: ansible-user-ssh
     environment: docker_stacks
-    arguments: "[\"-e\", \"confirm=yes\"]"
     suppress_success_alerts: true
   # ── DR rehearsal (plan §6 / B-DR, owner D31: QUARTERLY, the 10th-15th of Jan/Apr/Jul/Oct at 10:00, one template a day).
   # Every rehearsal schedule is registry-PAUSED until the first runs pass by hand (D31); resume = delete the active +
@@ -583,7 +576,7 @@ semaphore_templates:
     inventory: ansible-user-ssh
     environment: blank
     # The real DR entry point on a TEST-POOL slot (vm_name=test-vm), appdata only (D3); the slot is destroyed on success.
-    arguments: "[\"-e\", \"vm_name=test-vm\", \"-e\", \"role=core\", \"-e\", \"confirm=yes\", \"-e\", \"deploy_ssh_key=yes\"]"
+    arguments: "[\"-e\", \"vm_name=test-vm\", \"-e\", \"role=core\", \"-e\", \"confirm=test-vm\", \"-e\", \"deploy_ssh_key=yes\"]"
     suppress_success_alerts: true
     schedule:
       - cron: "0 10 11 1,4,7,10 *"

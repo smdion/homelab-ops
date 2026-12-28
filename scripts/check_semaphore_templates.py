@@ -131,7 +131,7 @@ def unscheduled_not_exempt(templates):
 
 def production_dr_scheduled(templates):
     """A dr_rebuild.yaml template that does not pin vm_name=test-vm is a PRODUCTION DR entry point ("DR — Rebuild
-    [Core|Apps|Dev]": vm_name defaults to the role, so it reuses and restores over the production VM). It must never
+    [Core|Apps|Dev]", which reuses and restores over the production VM). It must never
     carry a schedule, paused or not (plan §6 / B-DR). Rehearsals pin vm_name=test-vm (a test-pool slot)."""
     problems = []
     for t in templates:
@@ -142,6 +142,27 @@ def production_dr_scheduled(templates):
         if t.get("schedule"):
             problems.append(f"{t['name']}: a production DR rebuild (restores over the production VM) must never "
                             "have a schedule; rehearse with a vm_name=test-vm template instead")
+    return problems
+
+
+CONFIRM_TARGET_PLAYBOOKS = {"restore_hosts.yaml", "restore_databases.yaml", "restore_app.yaml", "restore_amp.yaml",
+                            "rollback_docker.yaml", "dr_rebuild.yaml"}
+
+
+def prefilled_confirm(reg):
+    """The playbooks that overwrite live data ask the operator to repeat the target's name in confirm
+    (tasks/restore/confirm_target.yaml). A template that pre-fills it, in its arguments or its environment, turns the
+    question off (roadmap G11). Only the DR rehearsal may: it is pinned to a test slot (vm_name=test-vm)."""
+    problems = []
+    envs = {e.get("name"): e for e in reg.get("semaphore_environments") or [] if isinstance(e, dict)}
+    for t in reg.get("semaphore_templates") or []:
+        if t.get("playbook") not in CONFIRM_TARGET_PLAYBOOKS:
+            continue
+        arguments = t.get("arguments") or ""
+        if t["playbook"] == "dr_rebuild.yaml" and "vm_name=test-vm" in arguments:
+            continue
+        if "confirm" in arguments or "confirm" in (envs.get(t.get("environment")) or {}).get("json", {}):
+            problems.append(f"{t['name']}: confirm must not be pre-filled; whoever starts it types the target's name")
     return problems
 
 
@@ -193,6 +214,7 @@ def main():
     problems += unscheduled_not_exempt(templates)
     problems += schedule_problems(templates)
     problems += production_dr_scheduled(templates)
+    problems += prefilled_confirm(reg)
     problems += object_problems(reg)
     if problems:
         print("Semaphore template registry problems:")

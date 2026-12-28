@@ -11,13 +11,13 @@
 # Required extra vars:
 #   restore_app    — key in app_definitions dict (e.g., 'authentik', 'seerr')
 #   restore_target — inventory_hostname of the production host to restore on
-#   confirm=yes    — required safety gate (intentional: prevents accidental production runs)
+#   confirm=<name> — safety gate: the restore_app name again (tasks/restore/confirm_target.yaml)
 #
 # Optional extra vars:
 #   restore_whole_stack=yes — extract the whole stack archive (every app of the stack), not just this app's paths
 #
 # Semaphore templates:
-#   Restore — App [Production]  (Maintenance view) — pass restore_app, restore_target, confirm=yes
+#   Restore — App [Production]  (Maintenance view) — pass restore_app, restore_target, confirm
 #   Test — Backup Restore [VM]     (Testing view)     — see test_backup_restore.yaml
 
 # ═══════════════════════════════════════════════════════════════════
@@ -30,15 +30,19 @@
     - vars/configs/docker_stacks.yaml
 
   pre_tasks:
-    - name: Assert required vars and safety gate
+    - name: Assert restore_target is given
       ansible.builtin.assert:
-        that:
-          - restore_app is defined
-          - restore_target is defined
-          - confirm | default('no') == 'yes'
+        that: restore_target | default('', true) | length > 0
         fail_msg: >-
-          Missing required vars or safety gate not set.
-          Usage: -e restore_app=<app> -e restore_target=<host> -e confirm=yes
+          restore_target is required.
+          Usage: -e restore_app=<app> -e restore_target=<host> -e confirm=<app>
+
+    - name: Refuse a restore that does not name and confirm its target
+      ansible.builtin.include_tasks: tasks/restore/confirm_target.yaml
+      vars:
+        _confirm_target: "{{ restore_app | default('', true) }}"
+        _confirm_scopes: "restore_app=<app>"
+        _confirm_what: "overwrites, on {{ restore_target }}, the live data and databases of"
 
     - name: Assert restore_app exists in app_definitions config
       ansible.builtin.assert:

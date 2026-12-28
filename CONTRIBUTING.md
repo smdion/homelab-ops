@@ -119,9 +119,12 @@ ansible-playbook backup_hosts.yaml -i inventory.yaml \
 Restore and verify playbooks follow the same `block`/`rescue`/`always` error handling,
 notification, and MariaDB logging patterns as backup playbooks. Additional conventions:
 
-- **Safety gate:** Destructive restore playbooks (`restore_databases.yaml`, `restore_hosts.yaml`
-  inplace mode) require `-e confirm=yes`. A pre-task assertion fails with guidance if omitted.
-  Never remove this gate.
+- **Safety gate:** Every playbook that overwrites live data from a backup or snapshot (`restore_*`,
+  `rollback_docker.yaml`, `dr_rebuild.yaml`) includes `tasks/restore/confirm_target.yaml` before its
+  first change: the run names its target, and `confirm` repeats that name. No name never means
+  "everything", and no Semaphore template pre-fills `confirm` (CI checks). Never remove this gate.
+- **Test slots only:** a playbook that restores as a test passes `_require_test_slot: true` to
+  `tasks/vm/pre_test_assertions.yaml`, so it cannot run on a production VM.
 - **Shared environments:** Verify and restore templates share the same Semaphore environment as
   backup templates for the same target — do not create separate environments.
 - **`gunzip -cf`:** Always use `-cf` (not `-c`) when piping backup files to restore commands. The

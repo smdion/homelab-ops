@@ -9,14 +9,12 @@
 #
 # Required extra vars:
 #   restore_target      — inventory_hostname of the AMP host
-#   confirm=yes         — required safety gate (prevents accidental production runs)
-#
-# Optional extra vars:
-#   amp_instance_filter — specific instance to restore (default: all instances)
+#   amp_instance_filter — the instance to restore, or all for every instance that has a backup
+#   confirm=<name>      — safety gate: the instance again; with all, the short host name (tasks/restore/confirm_target.yaml)
 #
 # Usage:
-#   ansible-playbook restore_amp.yaml -e restore_target=<host> -e confirm=yes
-#   ansible-playbook restore_amp.yaml -e restore_target=<host> -e confirm=yes -e amp_instance_filter=Minecraft01
+#   ansible-playbook restore_amp.yaml -e restore_target=<host> -e amp_instance_filter=Minecraft01 -e confirm=Minecraft01
+#   ansible-playbook restore_amp.yaml -e restore_target=<host> -e amp_instance_filter=all -e confirm=amp
 
 # ═══════════════════════════════════════════════════════════════════
 # Play 1 — Validate and locate backup archives
@@ -28,14 +26,21 @@
     - vars/configs/amp.yaml
 
   pre_tasks:
-    - name: Assert required vars and safety gate
+    - name: Assert restore_target is given
       ansible.builtin.assert:
-        that:
-          - restore_target is defined
-          - confirm | default('no') == 'yes'
+        that: restore_target | default('', true) | length > 0
         fail_msg: >-
-          Missing required vars or safety gate not set.
-          Usage: -e restore_target=<host> -e confirm=yes [-e amp_instance_filter=<instance>]
+          restore_target is required.
+          Usage: -e restore_target=<host> -e amp_instance_filter=<instance> -e confirm=<instance>
+
+    - name: Refuse a restore that does not name and confirm its target
+      ansible.builtin.include_tasks: tasks/restore/confirm_target.yaml
+      vars:
+        _all_instances: "{{ amp_instance_filter | default('', true) == 'all' }}"
+        _confirm_target: "{{ restore_target.split('.')[0] if _all_instances | bool else amp_instance_filter | default('', true) }}"
+        _confirm_scopes: "amp_instance_filter=<instance> (or amp_instance_filter=all, confirmed with {{ restore_target.split('.')[0] }})"
+        _confirm_what: "overwrites the live data of {{ 'every AMP instance on' if _all_instances | bool else 'the AMP instance' }}"
+
     - name: Run standard pre-flight assertions
       ansible.builtin.include_tasks: tasks/common/pre_task_assertions.yaml
       vars:
@@ -43,10 +48,10 @@
         pre_hostname: "{{ controller_fqdn }}"
 
   tasks:
-    - name: Set instance list to restore (default every instance with a backup)
+    - name: Set instance list to restore (all = every instance with a backup)
       ansible.builtin.set_fact:
         _restore_instances: >-
-          {{ [amp_instance_filter] if amp_instance_filter is defined
+          {{ [amp_instance_filter] if amp_instance_filter != 'all'
              else (backup_base_dir | backup_files('game', host=restore_target)
                    | map(attribute='name') | unique | sort | list) }}
 

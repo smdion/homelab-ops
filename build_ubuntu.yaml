@@ -33,7 +33,7 @@
 #   vm_state=revert   — revert to a named snapshot, restart VM, wait for SSH
 #   snapshot_name     — required when vm_state is snapshot or revert
 #   confirm=yes       — safety gate, required for vm_state=absent (destroy)
-#   role=core|apps|dev — run restore test after build (snapshot → restore → verify → revert)
+#   role=core|apps|dev — run restore test after build (snapshot → restore → verify → revert); only with vm_name=test-vm
 #   vm_cleanup=no     — keep test VM after build (default: auto-destroy test VMs)
 #   restore_app=<name> — single app from archive (with role)
 #   deploy_ssh_key=yes|no — inject SSH key for cross-host operations; overrides the definition's deploy_ssh_key
@@ -64,6 +64,13 @@
         fail_msg: >-
           vm_name '{{ vm_name | default('undefined') }}' not found in vm_definitions.
           Valid names: {{ vm_definitions.keys() | list | join(', ') }}
+
+    # Before anything is built: with role, plays 3 to 5 restore over vm_name and revert it to a snapshot
+    - name: Refuse a restore test on anything but a test-pool slot
+      ansible.builtin.include_tasks: tasks/vm/pre_test_assertions.yaml
+      vars:
+        _require_test_slot: true
+      when: role is defined and (vm_state | default('present')) == 'present'
 
     - name: Pre-resolve PVE API for test-vm slot detection
       ansible.builtin.include_tasks: tasks/pve/resolve_pve_api.yaml

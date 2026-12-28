@@ -10,11 +10,11 @@
 #
 # Required extra vars:
 #   hosts_variable          — inventory group to target (pre-filled by Semaphore environment)
-#   confirm=yes             — safety gate (without it, shows snapshot info and exits dry-run)
+#   confirm=<name>          — safety gate: the service, stack or role being rolled back (tasks/restore/confirm_target.yaml)
 #
-# Scope selectors:
+# Scope selectors (one is required, except for a --check dry run):
 #   stack=<name>            — rollback a single stack (auto-resolves host)
-#   app=<name>              — rollback a single app's stack (resolves via app_definitions)
+#   app=<name>              — rollback a single app's stack (resolves via app_definitions); confirm names the stack
 #   rollback_stack=<name>   — alias for stack (backward compatibility)
 #   rollback_service=<name> — rollback a single service within a stack
 #   role=<name>             — rollback all stacks in a role (auto-resolves host)
@@ -23,21 +23,20 @@
 #   with_backup=yes         — also restore appdata from backup + auto-detect DB dependencies
 #
 # Usage:
-#   ansible-playbook rollback_docker.yaml -e hosts_variable=docker_stacks --limit <hostname> -e confirm=yes
-#   ansible-playbook rollback_docker.yaml -e hosts_variable=docker_stacks -e stack=auth -e confirm=yes
-#   ansible-playbook rollback_docker.yaml -e hosts_variable=docker_stacks -e stack=auth -e with_backup=yes -e confirm=yes
+#   ansible-playbook rollback_docker.yaml -e hosts_variable=docker_stacks -e stack=auth -e confirm=auth
+#   ansible-playbook rollback_docker.yaml -e hosts_variable=docker_stacks -e stack=auth -e with_backup=yes -e confirm=auth
 #
 #   # Rollback all stacks in a role — images + appdata + DB
 #   ansible-playbook rollback_docker.yaml -e hosts_variable=docker_stacks \
-#     -e role=core -e with_backup=yes -e confirm=yes
+#     -e role=core -e with_backup=yes -e confirm=core
 #
 #   # Rollback one service (image-only)
 #   ansible-playbook rollback_docker.yaml -e hosts_variable=docker_stacks \
-#     --limit <hostname> -e rollback_service=seerr -e confirm=yes
+#     --limit <hostname> -e rollback_service=seerr -e confirm=seerr
 #
 #   # Dry run — show snapshot info without rolling back
 #   ansible-playbook rollback_docker.yaml -e hosts_variable=docker_stacks \
-#     --limit <hostname>
+#     --limit <hostname> --check
 
 - name: Roll back Docker containers
   hosts: "{{ hosts_variable }}"
@@ -146,12 +145,18 @@
              | map('extract', _service_stack_map | default({}))
              | select('defined') | unique | list }}
 
-    - name: Assert confirm for destructive operation
-      ansible.builtin.assert:
-        that: confirm | default('') == 'yes'
-        fail_msg: >
-          Safety gate: pass -e confirm=yes to proceed.
-          Omit it to dry-run (shows snapshot contents without rolling back).
+    # After the snapshot info, so a refused run still shows what could be rolled back
+    - name: Refuse a rollback that does not name and confirm its target
+      ansible.builtin.include_tasks: tasks/restore/confirm_target.yaml
+      vars:
+        _confirm_target: "{{ rollback_service | default('', true) or stack | default('', true) or role | default('', true) }}"
+        _confirm_scopes: "stack=<name>, app=<name>, role=<name> or rollback_service=<name>"
+        _confirm_what: "puts back the previous images{{ ' and the backed-up data' if with_backup | default('') == 'yes' else '' }} of"
+        _confirm_hosts: >-
+          {{ stack_assignments | dict2items | selectattr('value', 'contains', stack) | map(attribute='key')
+             | select('in', ansible_play_hosts_all) | list
+             if rollback_service is not defined and stack is defined and role is not defined
+             else [] }}
       when: not ansible_check_mode
 
   tasks:
