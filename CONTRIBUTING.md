@@ -77,6 +77,12 @@ ansible-playbook maintain_health.yaml -i inventory.yaml --vault-password-file ~/
 Check mode skips notifications, DB writes, and destructive operations. Shell tasks that
 gather state (not change it) use `check_mode: false` to run even in check mode.
 
+### Moving a variable
+
+`python3 scripts/render_diff.py` renders every variable of every host as it was at the merge base with `main` and as it
+is in the working tree, and prints what differs. For a value that moves out of a file a playbook loads, add
+`--load vars/configs/<file>.yaml`. Put the result in the PR: "same" is the proof that a move changes nothing.
+
 ### Live testing
 
 Run against a single host to limit blast radius:
