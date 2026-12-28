@@ -30,26 +30,15 @@
         play1_health_results: "{{ play1_health_results + [_inv_eq_findings | inventory_equality_row(_inv_eq)] }}"
 
     - name: Send alert for inventory drift
-      ansible.builtin.include_tasks: tasks/common/notify.yaml
-      when:
-        - _inv_eq_findings | length > 0
-        - _hc.action == 'alert'
+      ansible.builtin.include_tasks: tasks/health/alert_on_change.yaml
       vars:
-        _hc: "{{ [play1_health_results | last] | health_alert_plan(_prev_health | default([]), controller_fqdn) | first }}"
-        discord_name: "Inventory"
-        discord_operation: "Generated vs live"
-        discord_status: "warning"
-        discord_detail: >-
+        _alert_name: "Inventory"
+        _alert_operation: "Generated vs live"
+        _alert_detail: >-
           {{ _inv_eq_findings | length }} difference(s) between the inventory generated from hosts.yaml and the
-          live inventory{{ (' — new: ' ~ _hc.new_items | join(', ')) | truncate(500, true) if _hc.new_items else '' }}
-        discord_color: "{{ discord_color_warning }}"
-        discord_author: "{{ controller_fqdn }}"
-        discord_fields:
-          - name: "Differences"
-            value: "{{ _inv_eq_findings | join('\n') | truncate(1000) }}"
-        discord_footer:
-          text: "Health Check"
-        discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+          live inventory
+        _alert_field: "Differences"
+        _alert_lines: "{{ _inv_eq_findings }}"
 
   rescue:
     - name: Set maintenance failed (inventory equality check error)

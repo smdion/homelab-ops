@@ -22,6 +22,9 @@ health row built from it (failures_health_row), used by CHECK 1 (Semaphore runs,
 (maintenance runs, per application + hostname + type + subtype). It is the rule Needs Attention's failed_run source
 (latest run per template) and the Logging DB Cleanup's "superseded" purge (maintain_logging_db.yaml) already apply.
 
+And the drift checks 32, 33 and 34: beszel_findings, dozzle_findings and semaphore_findings turn what each sync
+reports into one line per kind of difference, and findings_health_row makes the row from those lines.
+
 Usage (Ansible):
     {{ [row] | health_alert_plan(_prev_health, controller_fqdn) | first }}
     {{ issues | health_alert_plan(_prev_health, inventory_hostname) | selectattr('action', 'equalto', 'alert') }}
@@ -402,9 +405,79 @@ def health_paged_issues(issues, hostname, owners, ctx):
     return out
 
 
+def _labelled(pairs):
+    """["<label>: <a>, <b>", ...] for every (label, names, separator) that has names."""
+    return ['%s: %s' % (label, sep.join(str(n) for n in names)) for label, names, sep in pairs if names]
+
+
+def beszel_findings(result):
+    """CHECK 32: the differences files/beszel/beszel_sync.py reports, one line per kind (its JSON result)."""
+    details, counts, state = result['details'], result['counts'], result['health']
+    out = _labelled([('Missing from hub', details['missing'], ', '),
+                     ('Wrong name/address', details['changed'], ', '),
+                     ('In hub, no definition', details['orphans'], ', ')])
+    for label, keys in (('Alerts to fix', ('alert_creates', 'alert_updates', 'alert_deletes')),
+                        ('Network monitors to fix', ('monitor_creates', 'monitor_updates')),
+                        ('Network monitors not in the definitions', ('monitor_extras',))):
+        count = sum(counts.get(k) or 0 for k in keys)
+        if count:
+            out.append('%s: %d' % (label, count))
+    if result['webhook_missing']:
+        out.append('Hub has no Discord notification target')
+    out += ['Down %sh: %s' % (d['hours'], d['name']) for d in state['down']]
+    out += ['Old agent: %s %s (hub %s)' % (o['name'], o['version'], o['hub']) for o in state['outdated']]
+    return out
+
+
+def dozzle_findings(result):
+    """CHECK 33: the differences tasks/monitoring/dozzle_sync.yaml found (_dozzle_result), one line per kind."""
+    out = _labelled([('Missing from the hub', result['missing'], ', '),
+                     ('On the hub, no definition', result['extra'], ', '),
+                     ('Agent not answering from the hub', result['unreachable'], ', '),
+                     ('unRAID agent not named by its FQDN', result['names_drift'], ', '),
+                     ('unRAID agent template unreadable', result['names_unreadable'], ', ')])
+    if result['rules_drift']:
+        out.append('Container alert rules differ from the repo')
+    if result['rules_unmounted']:
+        out.append('Hub has no /data mount, so it cannot load the alert rules')
+    if result.get('refused'):
+        out.append('Agent list fix would be refused: %s' % result['refuse_reason'])
+    return out
+
+
+# CHECK 34: the lists in files/semaphore/semaphore_templates_sync.py's result, in the order of _SEMAPHORE_LABELS, with
+# the separator of each (names use ', '; entries that explain themselves use '; ').
+_SEMAPHORE_LISTS = (('extra', ', '), ('missing', ', '), ('changed', '; '), ('schedules_missing', '; '),
+                    ('schedules_changed', '; '), ('schedules_extra', '; '), ('duplicates', ', '), ('problems', '; '),
+                    ('objects_missing', ', '), ('objects_changed', '; '), ('objects_extra', ', '))
+
+
+def semaphore_findings(result):
+    """CHECK 34: where the live Semaphore project differs from the registry, one line per kind (the sync's JSON result)."""
+    details = result['details']
+    return _labelled([(label, details.get(key), sep)
+                      for label, (key, sep) in zip(_SEMAPHORE_LABELS, _SEMAPHORE_LISTS, strict=True)])
+
+
+def findings_health_row(findings, check_name, synced=()):
+    """The health row of a drift check: check_warning with every finding, else ok "in sync".
+
+    synced  names the check corrected itself (CHECK 34's template descriptions): said in the row, never a finding.
+    """
+    fixed = 'synced %d description(s)' % len(synced)
+    return {'check_name': check_name,
+            'status': 'check_warning' if findings else 'ok',
+            'value': '%d finding(s)' % len(findings) if findings else fixed if synced else 'in sync',
+            'detail': '; '.join(list(findings) + (['%s: %s' % (fixed, ', '.join(synced))] if synced else []))}
+
+
 class FilterModule(object):
     def filters(self):
         return {
+            'beszel_findings': beszel_findings,
+            'dozzle_findings': dozzle_findings,
+            'semaphore_findings': semaphore_findings,
+            'findings_health_row': findings_health_row,
             'health_alert_plan': health_alert_plan,
             'unsuperseded_failures': unsuperseded_failures,
             'failures_health_row': failures_health_row,
