@@ -385,6 +385,50 @@ END $$;
     return '\n'.join(blocks)
 
 
+def guac_groups_sql(names):
+    """SQL that creates these connection groups at the top level (the sync passes only the missing ones)."""
+    return '\n'.join('INSERT INTO guacamole_connection_group (connection_group_name, type)\n'
+                     f"VALUES ({_lit(n)}, 'ORGANIZATIONAL') ON CONFLICT DO NOTHING;" for n in names)
+
+
+def guac_user_groups_sql(names):
+    """SQL that makes sure each user group exists (its entity and its user_group row)."""
+    return '\n'.join(f"""INSERT INTO guacamole_entity (name, type)
+VALUES ({_lit(n)}, 'USER_GROUP') ON CONFLICT (type, name) DO NOTHING;
+INSERT INTO guacamole_user_group (entity_id)
+SELECT entity_id FROM guacamole_entity WHERE name = {_lit(n)} AND type = 'USER_GROUP'
+ON CONFLICT (entity_id) DO NOTHING;""" for n in names)
+
+
+def guac_group_permissions_sql(group_user_groups, group_ids):
+    """SQL that grants READ on each connection group to its user groups ({connection group: [user groups]})."""
+    return '\n'.join(f"""INSERT INTO guacamole_connection_group_permission (entity_id, connection_group_id, permission)
+SELECT e.entity_id, {_group_id(group_ids, group)}, 'READ' FROM guacamole_entity e
+WHERE e.type = 'USER_GROUP' AND e.name IN ({','.join(_lit(u) for u in users)})
+ON CONFLICT DO NOTHING;""" for group, users in group_user_groups.items() if users)
+
+
+# The scripts above rewrite rows that are already right, so "a statement ran" says nothing. A checksum of every table
+# they write, taken before and after in the same psql run, tells whether anything is different now.
+_STATE_TABLES = ['guacamole_connection', 'guacamole_connection_parameter', 'guacamole_connection_permission',
+                 'guacamole_connection_group', 'guacamole_connection_group_permission', 'guacamole_entity',
+                 'guacamole_user_group']
+_STATE_SQL = ("SELECT 'state:' || md5(concat_ws('|', "
+              + ', '.join(f"'{t}', (SELECT string_agg(t::text, ',' ORDER BY t::text) FROM {t} t)"
+                          for t in _STATE_TABLES) + '));')
+
+
+def guac_report_change(sql):
+    """The script with the checksum before and after it; guac_changed reads the two from psql's output."""
+    return f'{_STATE_SQL}\n{sql}\n{_STATE_SQL}\n'
+
+
+def guac_changed(stdout):
+    """Whether a guac_report_change script changed anything. Output without both checksums counts as changed."""
+    states = re.findall(r'\bstate:([0-9a-f]{32})\b', stdout or '')
+    return len(states) != 2 or states[0] != states[1]
+
+
 # ── tasks/guacamole/guacamole_retire.yaml ───────────────────────────────────────
 
 
@@ -435,5 +479,10 @@ class FilterModule(object):
             'guac_group_user_groups': guac_group_user_groups,
             'guac_connections_sql': guac_connections_sql,
             'guac_permissions_sql': guac_permissions_sql,
+            'guac_groups_sql': guac_groups_sql,
+            'guac_user_groups_sql': guac_user_groups_sql,
+            'guac_group_permissions_sql': guac_group_permissions_sql,
+            'guac_report_change': guac_report_change,
+            'guac_changed': guac_changed,
             'guac_retire_plan': guac_retire_plan,
         }

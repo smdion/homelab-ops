@@ -77,7 +77,7 @@ VM_FIELDS = {
 HOST_FIELDS = {
     'inventory_groups': ('groups',),
     'parked': ('parked',), 'parked_reason': ('parked_reason',),   # tasks/pve/parked_hosts.yaml reads parked: true
-    'apt_repos': ('base', 'apt_repos'), 'packages': ('base', 'packages'), 'routes': ('base', 'routes'),
+    'apt_repos': ('base', 'apt_repos'), 'extra_apt_packages': ('base', 'extra_packages'), 'routes': ('base', 'routes'),
     'file_edits': ('base', 'file_edits'),
     'unraid_containers': ('unraid_host', 'containers'),
     'stacks': ('docker_stacks', 'stacks'),

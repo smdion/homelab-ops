@@ -148,17 +148,19 @@
   ansible.builtin.set_fact:
     _required_groups: "{{ (guacamole_connection_groups + (_desired_connections | map(attribute='group') | unique | list)) | unique }}"
 
+# The SQL of this file comes from filter_plugins/guacamole.py, which quotes every value, and goes to psql on stdin with
+# ON_ERROR_STOP: a failing statement fails the task. guac_report_change adds a checksum of the tables before and after,
+# so a run that writes the same rows again reports no change.
 - name: Create missing connection groups
-  ansible.builtin.shell: >-
-    docker exec -i {{ _guac_container }} psql -U {{ _guac_db_user }}
-    -d {{ _guac_db_name }}
-    -c "INSERT INTO guacamole_connection_group (connection_group_name, type)
-        VALUES ('{{ item }}', 'ORGANIZATIONAL')
-        ON CONFLICT DO NOTHING"
+  ansible.builtin.command:
+    argv: [docker, exec, -i, "{{ _guac_container }}", psql, -v, ON_ERROR_STOP=1, -U, "{{ _guac_db_user }}",
+           -d, "{{ _guac_db_name }}"]
+    stdin: "{{ _required_groups | difference(_current_groups.keys() | list) | guac_groups_sql }}"
   delegate_to: guac_target
-  loop: "{{ _required_groups | difference(_current_groups.keys() | list) }}"
-  register: _groups_created
   changed_when: true
+  when:
+    - _required_groups | difference(_current_groups.keys() | list) | length > 0
+    - not ansible_check_mode
 
 # Refresh group IDs after creation
 - name: Refresh connection group IDs
@@ -170,7 +172,7 @@
   delegate_to: guac_target
   register: _refreshed_groups_raw
   changed_when: false
-  when: _groups_created.results | default([]) | selectattr('changed', 'defined') | selectattr('changed') | list | length > 0
+  when: _required_groups | difference(_current_groups.keys() | list) | length > 0
 
 - name: Update group ID map
   ansible.builtin.set_fact:
@@ -200,17 +202,16 @@
 # Step 5 — Converge connections (create or update)
 # ═══════════════════════════════════════════════════════════════
 
-# One psql run for every connection. The SQL comes from filter_plugins/guacamole.py guac_connections_sql (per
-# connection: find it by name in any group, move it to its group or create it, then rewrite its parameters), with
-# every value quoted there. ON_ERROR_STOP: a failing statement fails the task (before P6-7 psql printed the error
-# and exited 0). Sent on stdin, so the passwords and the private key are not on a command line.
+# One psql run for every connection (guac_connections_sql: find it by name in any group, move it to its group or create
+# it, then rewrite its parameters). On stdin, so the passwords and the private key are not on a command line.
 - name: Create or update connections
   ansible.builtin.command:
     argv: [docker, exec, -i, "{{ _guac_container }}", psql, -v, ON_ERROR_STOP=1, -U, "{{ _guac_db_user }}",
            -d, "{{ _guac_db_name }}"]
-    stdin: "{{ _desired_connections | guac_connections_sql(_group_ids, guacamole_ssh_defaults) }}"
+    stdin: "{{ _desired_connections | guac_connections_sql(_group_ids, guacamole_ssh_defaults) | guac_report_change }}"
   delegate_to: guac_target
-  changed_when: true
+  register: _connections_written
+  changed_when: _connections_written.stdout | guac_changed
   when:
     - _desired_connections | length > 0
     - not ansible_check_mode
@@ -244,7 +245,7 @@
     ENDSQL
   delegate_to: guac_target
   register: _dedup_result
-  changed_when: "'DELETE' in _dedup_result.stdout"
+  changed_when: _dedup_result.stdout is search('(?m)^DELETE [1-9]')  # psql -e also prints the statements themselves
   failed_when: _dedup_result.rc != 0
   when: not ansible_check_mode
 
@@ -270,22 +271,13 @@
 
 # 6b. Ensure each user group exists in Guacamole DB (entity + user_group)
 - name: Ensure user group entities exist
-  ansible.builtin.shell: |
-    docker exec -i {{ _guac_container }} psql -U {{ _guac_db_user }} -d {{ _guac_db_name }} <<'ENDSQL'
-    INSERT INTO guacamole_entity (name, type)
-    VALUES ('{{ item }}', 'USER_GROUP')
-    ON CONFLICT (type, name) DO NOTHING;
-
-    INSERT INTO guacamole_user_group (entity_id)
-    SELECT entity_id FROM guacamole_entity
-    WHERE name = '{{ item }}' AND type = 'USER_GROUP'
-    ON CONFLICT (entity_id) DO NOTHING;
-    ENDSQL
+  ansible.builtin.command:
+    argv: [docker, exec, -i, "{{ _guac_container }}", psql, -v, ON_ERROR_STOP=1, -U, "{{ _guac_db_user }}",
+           -d, "{{ _guac_db_name }}"]
+    stdin: "{{ _all_user_groups | guac_user_groups_sql | guac_report_change }}"
   delegate_to: guac_target
-  loop: "{{ _all_user_groups }}"
-  loop_control:
-    label: "{{ item }}"
-  changed_when: true
+  register: _user_groups_written
+  changed_when: _user_groups_written.stdout | guac_changed
   when:
     - _all_user_groups | length > 0
     - not ansible_check_mode
@@ -294,14 +286,15 @@
 # Each connection's declared user_groups + admin_groups is the source of truth.
 # Stale USER_GROUP READ permissions are removed; declared ones are added.
 # Individual user grants (type='USER') are never touched.
-# One psql run; the SQL comes from filter_plugins/guacamole.py guac_permissions_sql. ON_ERROR_STOP as above.
 - name: Converge user group permissions per connection
   ansible.builtin.command:
     argv: [docker, exec, -i, "{{ _guac_container }}", psql, -v, ON_ERROR_STOP=1, -U, "{{ _guac_db_user }}",
            -d, "{{ _guac_db_name }}"]
-    stdin: "{{ _desired_connections | guac_permissions_sql(_group_ids, guacamole_admin_groups | default([])) }}"
+    stdin: >-
+      {{ _desired_connections | guac_permissions_sql(_group_ids, guacamole_admin_groups | default([])) | guac_report_change }}
   delegate_to: guac_target
-  changed_when: true
+  register: _permissions_written
+  changed_when: _permissions_written.stdout | guac_changed
   when:
     - _desired_connections | length > 0
     - not ansible_check_mode
@@ -315,21 +308,13 @@
     _group_user_groups: "{{ _desired_connections | guac_group_user_groups(guacamole_admin_groups | default([])) }}"
 
 - name: Grant connection group READ for folder visibility
-  ansible.builtin.shell: |
-    docker exec -i {{ _guac_container }} psql -U {{ _guac_db_user }} -d {{ _guac_db_name }} <<'ENDSQL'
-    INSERT INTO guacamole_connection_group_permission (entity_id, connection_group_id, permission)
-    SELECT e.entity_id, {{ _group_ids[item.key] }}, 'READ'
-    FROM guacamole_entity e
-    WHERE e.type = 'USER_GROUP'
-      AND e.name IN ({{ item.value | map('regex_replace', '^(.*)$', "'\1'") | join(',') }})
-    ON CONFLICT DO NOTHING;
-    ENDSQL
+  ansible.builtin.command:
+    argv: [docker, exec, -i, "{{ _guac_container }}", psql, -v, ON_ERROR_STOP=1, -U, "{{ _guac_db_user }}",
+           -d, "{{ _guac_db_name }}"]
+    stdin: "{{ _group_user_groups | guac_group_permissions_sql(_group_ids) | guac_report_change }}"
   delegate_to: guac_target
-  loop: "{{ _group_user_groups | dict2items }}"
-  loop_control:
-    label: "{{ item.key }} → {{ item.value }}"
-  changed_when: true
+  register: _group_permissions_written
+  changed_when: _group_permissions_written.stdout | guac_changed
   when:
     - _group_user_groups | length > 0
-    - item.key in _group_ids
     - not ansible_check_mode

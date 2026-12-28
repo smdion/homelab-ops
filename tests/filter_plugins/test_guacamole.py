@@ -318,14 +318,38 @@ def test_sql_call_sites_use_the_filters():
     variables['_group_ids'] = _group_ids_for(variables['_desired_connections'])
     conns = render(call_site(SYNC, 'stdin', 'guac_connections_sql'), variables)
     perms = render(call_site(SYNC, 'stdin', 'guac_permissions_sql'), variables)
-    assert conns == guacamole.guac_connections_sql(variables['_desired_connections'], variables['_group_ids'],
-                                                   SSH_DEFAULTS)
-    assert perms == guacamole.guac_permissions_sql(variables['_desired_connections'], variables['_group_ids'],
-                                                   ['Admins'])
+    assert conns.strip() == guacamole.guac_report_change(guacamole.guac_connections_sql(
+        variables['_desired_connections'], variables['_group_ids'], SSH_DEFAULTS)).strip()
+    assert perms.strip() == guacamole.guac_report_change(guacamole.guac_permissions_sql(
+        variables['_desired_connections'], variables['_group_ids'], ['Admins'])).strip()
     tasks = yaml.safe_load((ROOT / SYNC).read_text())
-    for name in ('Create or update connections', 'Converge user group permissions per connection'):
-        argv = next(t for t in tasks if t.get('name') == name)['ansible.builtin.command']['argv']
+    writers = [t for t in tasks if 'stdin' in (t.get('ansible.builtin.command') or {})]
+    assert len(writers) == 5
+    for t in writers:
+        argv = t['ansible.builtin.command']['argv']
         assert 'ON_ERROR_STOP=1' in argv and argv[:3] == ['docker', 'exec', '-i']
+        if t['name'] != 'Create missing connection groups':      # runs only when one is missing
+            assert '| guac_report_change' in t['ansible.builtin.command']['stdin']
+            assert t['changed_when'] == t['register'] + '.stdout | guac_changed'
+
+
+def test_group_sql_quotes_names():
+    assert "VALUES ('Ops'' desk', 'ORGANIZATIONAL')" in guacamole.guac_groups_sql(["Ops' desk", 'B'])
+    users = guacamole.guac_user_groups_sql(["Team 'A'"])
+    assert users.count("'Team ''A'''") == 2
+    grants = guacamole.guac_group_permissions_sql({"Ops' desk": ["Team 'A'", 'B'], 'Empty': []}, {"Ops' desk": 4})
+    assert "SELECT e.entity_id, 4, 'READ'" in grants and "IN ('Team ''A''','B')" in grants
+    assert grants.count('INSERT') == 1
+    with pytest.raises(ValueError, match='no id'):
+        guacamole.guac_group_permissions_sql({'New': ['B']}, {})
+
+
+@pytest.mark.parametrize('first,last,changed', [('a', 'a', False), ('a', 'b', True), ('a', None, True), (None, None, True)])
+def test_changed_compares_the_two_checksums(first, last, changed):
+    out = '\n'.join(' state:%s\n(1 row)\nDO' % (c * 32) for c in (first, last) if c)
+    assert guacamole.guac_changed(out) is changed
+    sql = guacamole.guac_report_change('SELECT 1;')
+    assert sql.count("'state:'") == 2 and sql.index("'state:'") < sql.index('SELECT 1;') < sql.rindex("'state:'")
 
 
 def test_sql_quotes_every_value():
