@@ -9,6 +9,9 @@
 # .ampdata directory from per-instance backup archives on the controller,
 # and bring the service online.
 #
+# For a new machine only: it stops before building anything when there is no backup to restore, and before changing
+# the machine when that already holds game servers (restore those with restore_amp.yaml).
+#
 # Required extra vars:
 #   confirm=yes         — safety gate
 #
@@ -25,7 +28,66 @@
 #   ansible-playbook bootstrap_amp.yaml -e confirm=yes -e vm_state=absent
 
 # ═══════════════════════════════════════════════════════════════════
-# Play 1 — Provision or destroy AMP VM on Proxmox
+# Play 1 — Find the backups to restore (before anything is built or deleted)
+# ═══════════════════════════════════════════════════════════════════
+- name: Discover AMP backup archives
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - vars/configs/amp.yaml
+  vars:
+    _restore_host: "{{ restore_host | default(groups['amp'][0]) }}"
+
+  pre_tasks:
+    - name: Skip play on destroy
+      ansible.builtin.meta: end_play
+      when: vm_state | default('present') == 'absent'
+
+  tasks:
+    - name: Find latest instances.json registry
+      ansible.builtin.set_fact:
+        _amp_registry_file:
+          stdout: "{{ backup_base_dir | backup_latest('inventory', 'amp_registry', host=_restore_host) }}"
+
+    - name: Assert instances.json backup exists
+      ansible.builtin.assert:
+        that: _amp_registry_file.stdout | length > 0
+        fail_msg: "No instances.json backup found for {{ _restore_host }} in {{ backup_base_dir }}"
+
+    - name: Slurp instances.json registry from controller
+      ansible.builtin.slurp:
+        src: "{{ _amp_registry_file.stdout }}"
+      register: _amp_registry_content
+
+    - name: Set instance list to restore (every instance with a backup)
+      ansible.builtin.set_fact:
+        _restore_instances: >-
+          {{ backup_base_dir | backup_files('game', host=_restore_host) | map(attribute='name') | unique | sort | list }}
+
+    - name: Assert at least one instance to restore
+      ansible.builtin.assert:
+        that: _restore_instances | length > 0
+        fail_msg: "No AMP backup archives found for {{ _restore_host }} on controller"
+
+    - name: Find latest archive for each instance
+      ansible.builtin.set_fact:
+        _amp_archive_results:
+          results: "{{ backup_base_dir | backup_latest_each(_restore_instances, 'game', host=_restore_host) }}"
+
+    - name: Assert archive found for each instance
+      ansible.builtin.assert:
+        that: item.stdout | length > 0
+        fail_msg: "No archive found for AMP instance '{{ item.item }}'"
+      loop: "{{ _amp_archive_results.results }}"
+
+    - name: Set restore archive map
+      ansible.builtin.set_fact:
+        _restore_archive_map: >-
+          {{ dict(_restore_instances
+                  | zip(_amp_archive_results.results | map(attribute='stdout') | list)) }}
+
+# ═══════════════════════════════════════════════════════════════════
+# Play 2 — Provision or destroy AMP VM on Proxmox
 # ═══════════════════════════════════════════════════════════════════
 - name: Provision AMP VM on Proxmox
   hosts: localhost
@@ -167,12 +229,14 @@
           when: _vm_state == 'absent'
 
 # ═══════════════════════════════════════════════════════════════════
-# Play 2 — Bootstrap Ubuntu on AMP VM
+# Play 3 — Bootstrap Ubuntu on AMP VM
 # ═══════════════════════════════════════════════════════════════════
 - name: Bootstrap AMP Ubuntu VM
   hosts: amp
   become: true
   gather_facts: false
+  vars_files:
+    - vars/configs/amp.yaml
   vars:
     maintenance_name: "AMP"
     maintenance_type: "Servers"
@@ -182,6 +246,10 @@
     - name: Skip play on destroy
       ansible.builtin.meta: end_play
       when: vm_state | default('present') == 'absent'
+
+    # This playbook deletes and replaces the AMP data, so it only runs on a machine that has none.
+    - name: Look for game servers already on this machine
+      ansible.builtin.include_tasks: tasks/restore/refuse_live_amp_data.yaml
 
     - name: Resolve Semaphore task URL for notifications
       ansible.builtin.include_tasks: tasks/common/resolve_semaphore_task.yaml
@@ -246,7 +314,7 @@
           when: bootstrap_failed
 
 # ═══════════════════════════════════════════════════════════════════
-# Play 3 — Install AMP software on target host
+# Play 4 — Install AMP software on target host
 # ═══════════════════════════════════════════════════════════════════
 - name: Install AMP game server manager
   hosts: amp
@@ -289,10 +357,26 @@
             create_home: true
             system: true
 
+        - name: Check whether AMP is already installed
+          ansible.builtin.stat:
+            path: /usr/bin/ampinstmgr
+          register: _ampinstmgr
+
+        # It runs as root, so only the version that was read runs (amp_installer_sha256 in vars/configs/amp.yaml).
+        # A checksum error means CubeCoders published a new one: read it, then update the checksum.
+        - name: Download the AMP installer
+          ansible.builtin.get_url:
+            url: "{{ amp_installer_url }}"
+            dest: /root/getamp.sh
+            checksum: "sha256:{{ amp_installer_sha256 }}"
+            owner: root
+            group: root
+            mode: "0700"
+          when: not _ampinstmgr.stat.exists
+
         - name: Install AMP game server manager (unattended)
-          ansible.builtin.shell: bash <(wget -qO- getamp.sh)
-          args:
-            executable: /bin/bash
+          ansible.builtin.command:
+            argv: [/bin/bash, /root/getamp.sh]
             creates: /usr/bin/ampinstmgr
           environment:
             USE_ANSWERS: "y"
@@ -321,6 +405,12 @@
         - name: Remove installer-created .ampdata (will restore from backup)
           ansible.builtin.file:
             path: "{{ amp_home }}/.ampdata"
+            state: absent
+          when: not _ampinstmgr.stat.exists  # only after a fresh install in this run
+
+        - name: Remove the AMP installer
+          ansible.builtin.file:
+            path: /root/getamp.sh
             state: absent
 
         - name: Record install detail
@@ -362,65 +452,6 @@
           ansible.builtin.fail:
             msg: "AMP install failed: {{ _bootstrap_detail }}"
           when: _bootstrap_failed
-
-# ═══════════════════════════════════════════════════════════════════
-# Play 4 — Discover backup archives on controller
-# ═══════════════════════════════════════════════════════════════════
-- name: Discover AMP backup archives
-  hosts: localhost
-  gather_facts: false
-  vars_files:
-    - vars/configs/amp.yaml
-  vars:
-    _restore_host: "{{ restore_host | default(groups['amp'][0]) }}"
-
-  pre_tasks:
-    - name: Skip play on destroy
-      ansible.builtin.meta: end_play
-      when: vm_state | default('present') == 'absent'
-
-  tasks:
-    - name: Find latest instances.json registry
-      ansible.builtin.set_fact:
-        _amp_registry_file:
-          stdout: "{{ backup_base_dir | backup_latest('inventory', 'amp_registry', host=_restore_host) }}"
-
-    - name: Assert instances.json backup exists
-      ansible.builtin.assert:
-        that: _amp_registry_file.stdout | length > 0
-        fail_msg: "No instances.json backup found for {{ _restore_host }} in {{ backup_base_dir }}"
-
-    - name: Slurp instances.json registry from controller
-      ansible.builtin.slurp:
-        src: "{{ _amp_registry_file.stdout }}"
-      register: _amp_registry_content
-
-    - name: Set instance list to restore (every instance with a backup)
-      ansible.builtin.set_fact:
-        _restore_instances: >-
-          {{ backup_base_dir | backup_files('game', host=_restore_host) | map(attribute='name') | unique | sort | list }}
-
-    - name: Assert at least one instance to restore
-      ansible.builtin.assert:
-        that: _restore_instances | length > 0
-        fail_msg: "No AMP backup archives found for {{ _restore_host }} on controller"
-
-    - name: Find latest archive for each instance
-      ansible.builtin.set_fact:
-        _amp_archive_results:
-          results: "{{ backup_base_dir | backup_latest_each(_restore_instances, 'game', host=_restore_host) }}"
-
-    - name: Assert archive found for each instance
-      ansible.builtin.assert:
-        that: item.stdout | length > 0
-        fail_msg: "No archive found for AMP instance '{{ item.item }}'"
-      loop: "{{ _amp_archive_results.results }}"
-
-    - name: Set restore archive map
-      ansible.builtin.set_fact:
-        _restore_archive_map: >-
-          {{ dict(_restore_instances
-                  | zip(_amp_archive_results.results | map(attribute='stdout') | list)) }}
 
 # ═══════════════════════════════════════════════════════════════════
 # Play 5 — Restore instances on AMP host
@@ -517,7 +548,7 @@
             _amp_restore_discord_fields: >-
               {{ (_amp_restore_discord_fields | default([])) +
                  [{'name': ('❌ ' if item.failed else '✅ ') + item.instance,
-                   'value': 'FAILED' if item.failed else (item.archive | basename | regex_replace('^.*_(\\d{4}-\\d{2}-\\d{2})\\.tar\\.gz$', '\\1')),
+                   'value': 'FAILED' if item.failed else (item.archive | backup_when),
                    'inline': true}] }}
           loop: "{{ _amp_restore_results }}"
           when: _amp_restore_results | length > 0

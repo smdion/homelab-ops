@@ -86,6 +86,14 @@ def backup_parse(path):
     return None
 
 
+def backup_when(path):
+    """When a backup was taken, for alerts: '2026-12-27 02:00'. The file's own name when it is not a backup file."""
+    parsed = backup_parse(path)
+    if not parsed:
+        return os.path.basename(str(path))
+    return '%s %s:%s' % (parsed['stamp'][:10], parsed['stamp'][11:13], parsed['stamp'][13:15])
+
+
 def backup_path(base, filename):
     """The full path of a file named by backup_name: its directory follows from its name."""
     parsed = backup_parse(filename)
@@ -159,6 +167,7 @@ class FilterModule(object):
             'backup_host': backup_host,
             'backup_name': backup_name,
             'backup_parse': backup_parse,
+            'backup_when': backup_when,
             'backup_path': backup_path,
             'backup_files': backup_files,
             'backup_find_each': backup_find_each,
