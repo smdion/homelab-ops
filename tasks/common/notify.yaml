@@ -1,5 +1,5 @@
 ---
-# Parameterized notification task — sends to Discord and/or Apprise.
+# Parameterized notification task — sends to Discord and records failures and warnings in alert_log.
 # Pass all variables via vars: on the include_tasks call.
 #
 # Standard operational vars (preferred for all playbooks):
@@ -56,11 +56,6 @@
 #                          to deliver: callers that hold state until delivery, e.g. report_image_updates.yaml, then
 #                          behave as before); false when the post failed (any other code, or out of retries) and
 #                          in check mode. Undelivered alerts are marked in their alert_log detail.
-#
-# Optional Apprise vars (from vars/secrets.yaml; both silent if unset):
-#   vault_apprise_urls     — space-separated Apprise URL(s) for CLI mode (pip install apprise required)
-#   vault_apprise_api_url  — Apprise API base URL for API mode (e.g., http://apprise-api:8000)
-#   vault_apprise_api_key  — Apprise API key (default: "ansible")
 #
 # Contract (remediation #29), checked first on every run, check mode and no-webhook runs included, so a caller that
 # forgets a var fails loudly instead of the guarded send below skipping it unseen: a title (discord_name +
@@ -130,7 +125,7 @@
     (_discord_result.http_code | default(-1) | int) >= 200
     and (_discord_result.http_code | default(-1) | int) < 500
     and (_discord_result.http_code | default(-1) | int) != 429
-  # Send from the controller, like the Apprise tasks below — an alert about an unreachable host
+  # Send from the controller: an alert about an unreachable host
   # (failed reboot, dead SSH) must not depend on reaching that host.
   delegate_to: localhost
   become: false                 # runs on the Semaphore runner, which has no sudo; a become play (build_ubuntu Play 2) would fail here
@@ -195,69 +190,4 @@
     - not ansible_check_mode
     - discord_status | default('') in ['failed', 'partial', 'warning']
     - vault_logging_db_host is defined
-  no_log: "{{ _no_log }}"
-
-# --- Apprise notifications (optional) ---
-# Both tasks are silent if their respective vars are not set in secrets.yaml.
-
-- name: Send Apprise notification (CLI)
-  vars:
-    _apprise_title: >-
-      {{ (discord_name ~ ' ' ~ discord_operation)
-         if (discord_name is defined and discord_operation is defined)
-         else (discord_title | default('Ansible Alert')) }}
-    _apprise_body: >-
-      {{ ((discord_status | capitalize) ~
-          ((' — ' ~ discord_detail) if discord_detail | default('') | length > 0 else ''))
-         if discord_status is defined
-         else (discord_description | default('')) }}
-  ansible.builtin.command:
-    argv:
-      - apprise
-      - --title
-      - "{{ _apprise_title }}"
-      - --body
-      - "{{ _apprise_body }}"
-      - "{{ vault_apprise_urls }}"
-  delegate_to: localhost
-  become: false                 # runs on the Semaphore runner, which has no sudo; a become play (build_ubuntu Play 2) would fail here
-  failed_when: false  # notification-guard — notification task; failure must not block playbook
-  when:
-    - not ansible_check_mode
-    - vault_apprise_urls is defined
-    - vault_apprise_urls | length > 0
-  no_log: "{{ _no_log }}"
-
-- name: Send Apprise notification (API)
-  vars:
-    _apprise_title: >-
-      {{ (discord_name ~ ' ' ~ discord_operation)
-         if (discord_name is defined and discord_operation is defined)
-         else (discord_title | default('Ansible Alert')) }}
-    _apprise_body: >-
-      {{ ((discord_status | capitalize) ~
-          ((' — ' ~ discord_detail) if discord_detail | default('') | length > 0 else ''))
-         if discord_status is defined
-         else (discord_description | default('')) }}
-    _apprise_type: >-
-      {{ 'success' if discord_status | default('') == 'successful'
-         else ('failure' if discord_status | default('') == 'failed'
-         else ('warning' if discord_status | default('') == 'partial'
-         else 'info')) }}
-  ansible.builtin.uri:
-    url: "{{ vault_apprise_api_url }}/notify/{{ vault_apprise_api_key | default('ansible') }}"
-    method: POST
-    body_format: json
-    body:
-      title: "{{ _apprise_title }}"
-      body: "{{ _apprise_body }}"
-      type: "{{ _apprise_type }}"
-    status_code: [200]
-  delegate_to: localhost
-  become: false                 # runs on the Semaphore runner, which has no sudo; a become play (build_ubuntu Play 2) would fail here
-  failed_when: false  # notification-guard — notification task; failure must not block playbook
-  when:
-    - not ansible_check_mode
-    - vault_apprise_api_url is defined
-    - vault_apprise_api_url | length > 0
   no_log: "{{ _no_log }}"
