@@ -14,6 +14,7 @@
 #                          create / fix the registry views, inventories and environments in place (plan PR 21). Never
 #                          deletes one, never writes keys, the repository or secrets. Not combinable with
 #                          semaphore_apply_descriptions. Without it those objects are only reported (OBJ lines).
+# Check mode (--check) always reports only, whatever is set above.
 # Sets `_semaphore_res` (the command result); stdout is one JSON document, stderr the human report.
 
 - name: Write the registry for the sync script
@@ -22,6 +23,7 @@
     suffix: .semaphore.json
   register: _semaphore_file
   changed_when: false
+  check_mode: false  # a local temp file, so the report also works under --check
 
 - name: Save the registry
   ansible.builtin.copy:
@@ -32,16 +34,21 @@
     dest: "{{ _semaphore_file.path }}"
     mode: "0600"
   changed_when: false
+  check_mode: false
 
 - name: Reconcile Semaphore templates (report only unless semaphore_apply is true)
   ansible.builtin.command:
     argv: >-
       {{ ['python3', playbook_dir ~ '/files/semaphore/semaphore_templates_sync.py',
           '--url', vault_semaphore_host_url, '--desired', _semaphore_file.path, '--repo-root', playbook_dir]
-         + (['--apply'] if semaphore_apply | default(false) | bool else [])
+         + ([] if ansible_check_mode else _write_flags) }}
+  vars:
+    _write_flags: >-
+      {{ (['--apply'] if semaphore_apply | default(false) | bool else [])
          + (['--prune'] if semaphore_prune | default(false) | bool else [])
          + (['--apply-descriptions-only'] if semaphore_apply_descriptions | default(false) | bool else [])
          + (['--apply-objects'] if semaphore_apply_objects | default(false) | bool else []) }}
+  check_mode: false  # runs in check mode too, but then report only: every write flag is dropped above
   environment:
     SEMAPHORE_TOKEN: "{{ vault_semaphore_api_token }}"
   register: _semaphore_res
@@ -58,6 +65,7 @@
     path: "{{ _semaphore_file.path }}"
     state: absent
   changed_when: false
+  check_mode: false
 
 - name: Fail with the sync's own error message
   ansible.builtin.fail:
