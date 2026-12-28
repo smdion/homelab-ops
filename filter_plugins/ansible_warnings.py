@@ -154,7 +154,6 @@ class FilterModule:
 
     def filters(self):
         return {
-            'ansible_warning_line': ansible_warning_line,
             'ansible_warnings_report': ansible_warnings_report,
             'ansible_warnings_lines': ansible_warnings_lines,
         }

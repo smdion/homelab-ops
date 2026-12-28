@@ -9,7 +9,7 @@ _spec = importlib.util.spec_from_file_location('check_catalog_conflicts', ROOT /
 check = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(check)
 
-STACKS = {'s': {'generate_env': True, 'globals': ['tz']}}
+STACKS = {'s': {'globals': ['tz']}}
 
 
 def test_globals_match_env_template():
@@ -30,7 +30,7 @@ def test_same_key_other_value_fails():
 
 def test_other_stack_is_independent():
     containers = {'a': {'stack': 's', 'env': {'K': 'v'}}, 'b': {'stack': 't', 'env': {'K': 'w'}}}
-    assert check.env_conflicts(containers, dict(STACKS, t={'generate_env': True})) == []
+    assert check.env_conflicts(containers, dict(STACKS, t={})) == []
 
 
 def test_shared_image_var_needs_the_same_image():
@@ -52,7 +52,7 @@ def test_global_shadowing_fails():
 
 def test_env_extra_branches_are_not_conflicts_but_member_keys_are():
     extra = 'X=\n{% if a -%}\nX=1\n{% else -%}\nX=2\n{% endif -%}\nK=z'
-    stacks = {'s': {'generate_env': True, 'globals': [], 'env_extra': extra}}
+    stacks = {'s': {'globals': [], 'env_extra': extra}}
     (error,) = check.env_conflicts({'a': {'stack': 's', 'env': {'K': 'v'}}}, stacks)
     assert 'env_extra sets K' in error
 

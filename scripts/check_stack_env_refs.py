@@ -62,8 +62,6 @@ def main() -> int:
     stacks = yaml.safe_load((DEFS / "stack_definitions.yaml").read_text())["stack_definitions"]
     errors = []
     for stack, stack_def in stacks.items():
-        if not (stack_def.get("generate_env") and stack_def.get("generate_compose")):
-            continue
         members = {n: d for n, d in containers.items() if (d or {}).get("stack") == stack}
         defined = defined_vars(stack, stack_def, members)
         for name, cdef in members.items():

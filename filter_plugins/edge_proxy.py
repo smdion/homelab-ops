@@ -11,7 +11,6 @@ hosts, access lists) must stay empty unless edge_proxy_npm.expected_counts says 
 Usage (Ansible):
     {{ edge_proxy_npm | npm_report(live, now_epoch) }}
       live = {proxy-hosts, certificates, redirection-hosts, streams, dead-hosts, access-lists}: API answers
-    {{ 'proxy-hosts' | npm_fingerprint(proxy_hosts) }}
 """
 
 import hashlib
@@ -79,4 +78,4 @@ def npm_report(desired, live, now_epoch):
 
 class FilterModule:
     def filters(self):
-        return {'npm_report': npm_report, 'npm_fingerprint': npm_fingerprint}
+        return {'npm_report': npm_report}
