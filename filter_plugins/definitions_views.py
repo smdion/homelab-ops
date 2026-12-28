@@ -20,7 +20,7 @@ v2 shape (validated by scripts/schemas/host_model_v2.schema.json, after resolve_
         "roles": [...],                      # what is converged or reported on the machine
         # one settings block per role (only the roles listed in roles:)
         "pve_guest": {...}, "pve_lxc": {...}, "pve_hardware": {...}, "pve_node": {...},
-        "base": {...}, "firewall": {...}, "nfs": {...}, "vip": {...},
+        "base": {...}, "firewall": {...}, "nfs": {...}, "vip": {...}, "crowdsec_bouncer": {...},
         "node_runtime": {...}, "postgres_test": {...}, "docker_stacks": {...}, "unraid_host": {...},
         "thresholds": {"disk": {"warn", "page"}, "memory": {"warn", "page"}, "cpu": {"page", "load_multiplier"}},
                                              # optional: exceptions to vars/configs/monitoring_thresholds.yaml
@@ -47,7 +47,7 @@ import copy
 
 ROLE_ORDER = [
     'pve_guest', 'pve_lxc', 'pve_hardware', 'pve_node', 'base', 'firewall', 'docker_host', 'nfs', 'vip',
-    'node_runtime', 'postgres_test', 'docker_stacks', 'unraid_host',
+    'crowdsec_bouncer', 'node_runtime', 'postgres_test', 'docker_stacks', 'unraid_host',
 ]
 ROLE_BLOCKS = [r for r in ROLE_ORDER if r != 'docker_host']   # docker_host has no settings yet
 REGISTRATIONS = ['beszel', 'dozzle', 'guacamole', 'unifi', 'proxy', 'backup']
@@ -76,8 +76,7 @@ VM_FIELDS = {
 }
 HOST_FIELDS = {
     'parked': ('parked',), 'parked_reason': ('parked_reason',),   # tasks/pve/parked_hosts.yaml reads parked: true
-    'apt_repos': ('base', 'apt_repos'), 'extra_apt_packages': ('base', 'extra_packages'), 'routes': ('base', 'routes'),
-    'file_edits': ('base', 'file_edits'),
+    'extra_apt_packages': ('base', 'extra_packages'), 'crowdsec_bouncer': ('crowdsec_bouncer',),
     'unraid_containers': ('unraid_host', 'containers'),
     'stacks': ('docker_stacks', 'stacks'),
     'lxc': ('pve_lxc',),            # the whole block

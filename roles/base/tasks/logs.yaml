@@ -4,45 +4,49 @@
 #                 so the crowdsecurity/sshd collection has something to detect
 #   log server    everything, so the last lines of a host that froze or lost its disk can still be read
 # Both over UDP: a receiver or network that is down never slows this host down. UDP is not encrypted and the log server
-# keeps the files readable, so nothing secret may reach a system log (tests/test_secrets_hygiene.py).
+# keeps the files readable, so nothing secret may reach a system log (tests/test_secrets_hygiene.py), and a host outside
+# the LAN sends nothing (base_send_logs: false, group_vars/vps.yaml).
 # Callers: access.yaml and update_systems.yaml (every Ubuntu/Debian OS run). Requires vault_vm_core_ip, log_server_ip and log_server_port (group_vars/all).
 
-- name: Ensure rsyslog is installed
-  become: true
-  ansible.builtin.package:
-    name: rsyslog
-    state: present
+- name: Send the logs
+  when: base_send_logs
+  block:
+    - name: Ensure rsyslog is installed
+      become: true
+      ansible.builtin.package:
+        name: rsyslog
+        state: present
 
-- name: Forward SSH auth log to CrowdSec's syslog listener
-  become: true
-  ansible.builtin.copy:
-    content: |
-      # Forwards auth/authpriv (sshd) messages to CrowdSec's syslog acquisition
-      # listener, same UDP:514 listener Authentik already feeds — see
-      # crowdsec_definitions.yaml. UDP so a CrowdSec/network outage can never
-      # block or slow down local SSH authentication.
-      auth,authpriv.*    @{{ vault_vm_core_ip }}:514;RSYSLOG_SyslogProtocol23Format
-    dest: /etc/rsyslog.d/60-crowdsec-ssh-forward.conf
-    mode: "0644"
-    owner: root
-    group: root
-  register: _base_rsyslog_config
+    - name: Forward SSH auth log to CrowdSec's syslog listener
+      become: true
+      ansible.builtin.copy:
+        content: |
+          # Forwards auth/authpriv (sshd) messages to CrowdSec's syslog acquisition
+          # listener, same UDP:514 listener Authentik already feeds — see
+          # crowdsec_definitions.yaml. UDP so a CrowdSec/network outage can never
+          # block or slow down local SSH authentication.
+          auth,authpriv.*    @{{ vault_vm_core_ip }}:514;RSYSLOG_SyslogProtocol23Format
+        dest: /etc/rsyslog.d/60-crowdsec-ssh-forward.conf
+        mode: "0644"
+        owner: root
+        group: root
+      register: _base_rsyslog_config
 
-- name: Send the system log to the log server
-  become: true
-  ansible.builtin.copy:
-    content: |
-      # Managed by Ansible (roles/base/tasks/logs.yaml).
-      *.*    @{{ log_server_ip }}:{{ log_server_port }};RSYSLOG_ForwardFormat
-    dest: /etc/rsyslog.d/61-log-server.conf
-    mode: "0644"
-    owner: root
-    group: root
-  register: _base_log_server_config
+    - name: Send the system log to the log server
+      become: true
+      ansible.builtin.copy:
+        content: |
+          # Managed by Ansible (roles/base/tasks/logs.yaml).
+          *.*    @{{ log_server_ip }}:{{ log_server_port }};RSYSLOG_ForwardFormat
+        dest: /etc/rsyslog.d/61-log-server.conf
+        mode: "0644"
+        owner: root
+        group: root
+      register: _base_log_server_config
 
-- name: Restart rsyslog
-  become: true
-  ansible.builtin.systemd:
-    name: rsyslog
-    state: restarted
-  when: _base_rsyslog_config is changed or _base_log_server_config is changed  # noqa: no-handler must run right away, before the next task; a handler would defer it
+    - name: Restart rsyslog
+      become: true
+      ansible.builtin.systemd:
+        name: rsyslog
+        state: restarted
+      when: _base_rsyslog_config is changed or _base_log_server_config is changed  # noqa: no-handler must run right away, before the next task; a handler would defer it
