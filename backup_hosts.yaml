@@ -6,13 +6,18 @@
 # Other hosts: monolithic archive (stop Docker, archive all paths, restart).
 # Sends notification + logs each backup to MariaDB.
 #
-# This file decides what a host needs and handles failure, reporting and cleanup. How each kind is backed up:
-#   Docker stacks    tasks/backup/backup_single_stack.yaml, per stack
-#   AMP              tasks/backup/amp.yaml, per game server
-#   UniFi Protect    tasks/backup/unifi_protect.yaml, over its API
-#   everything else  tasks/backup/host_paths.yaml, one archive of src_raw_files; first unifi_network.yaml,
-#                    collect_unraid_system.yaml, unraid_file_index.yaml or pbs_export.yaml where they apply
-#   databases        tasks/backup/combined_db.yaml (with_databases=yes)
+# This file decides what a host needs and handles failure, reporting and cleanup. How a host is backed up follows its
+# backup_kind (group_vars/<group>.yaml; `host` in group_vars/all):
+#   docker_stacks    tasks/backup/backup_single_stack.yaml, per stack
+#   amp              tasks/backup/amp.yaml, per game server
+#   unifi_protect    tasks/backup/unifi_protect.yaml, over its API
+#   every other one  tasks/backup/host_paths.yaml, one archive of src_raw_files. First, by kind:
+#                    unifi_network  unifi_network.yaml
+#                    unraid         collect_unraid_system.yaml, unraid_file_index.yaml
+#                    pbs            pbs_export.yaml
+#                    pikvm          its disk is made writable for the backup
+#                    host           nothing
+# Databases: tasks/backup/combined_db.yaml (with_databases=yes)
 #
 # Required extra vars:
 #   hosts_variable  — inventory group to target (pre-filled by Semaphore environment)
@@ -42,19 +47,10 @@
     - vars/configs/{{ config_file }}.yaml
   vars:
     config_file: "{{ hosts_variable }}"
-    # What kind of host this is
-    _is_docker_stacks: "{{ inventory_hostname in groups['docker_stacks'] | default([]) }}"
-    _is_docker_run: "{{ inventory_hostname in groups['docker_run'] | default([]) }}"
-    _is_amp: "{{ inventory_hostname in groups['amp'] | default([]) }}"
-    _is_unifi_network: "{{ inventory_hostname in groups['unifi_network'] | default([]) }}"
-    _is_unifi_protect: "{{ inventory_hostname in groups['unifi_protect'] | default([]) }}"
-    _is_unraid: "{{ inventory_hostname in groups['unraid'] | default([]) }}"
-    _is_pbs: "{{ inventory_hostname in groups['pbs'] | default([]) }}"
-    _is_pikvm: "{{ inventory_hostname in groups['pikvm'] | default([]) }}"
     # The backup is one file for the whole host, reported as one line
-    _is_one_archive: "{{ not (_is_docker_stacks | bool or _is_amp | bool) }}"
+    _is_one_archive: "{{ backup_kind not in ['docker_stacks', 'amp'] }}"
     # An unRAID host is backed up twice, with its own config_file each time: only the appdata one stops the containers
-    _backup_stops_docker: "{{ _is_docker_run | bool and not _is_docker_stacks | bool and config_file == 'docker_run' }}"
+    _backup_stops_docker: "{{ backup_kind == 'unraid' and config_file == 'docker_run' }}"
   hosts: "{{ hosts_variable }}"
 
   pre_tasks:
@@ -64,7 +60,7 @@
     - name: Put PiKVM device in RW mode (for backup)
       ansible.builtin.raw: rw
       when:
-        - _is_pikvm | bool
+        - backup_kind == 'pikvm'
         - not ansible_check_mode
 
     - name: Assert sufficient disk space on remote backup dir
@@ -92,15 +88,13 @@
         path: /usr/local/emhttp/plugins/dynamix.docker.manager/include/DockerClient.php
       register: _unraid_docker_client
       when:
-        - _is_docker_run | bool
-        - _is_unraid | bool
+        - backup_kind == 'unraid'
 
     - name: Fail if DockerClient.php missing on unRAID
       ansible.builtin.fail:
         msg: "unRAID DockerClient.php not found — Dynamix Docker Manager plugin may not be installed"
       when:
-        - _is_docker_run | bool
-        - _is_unraid | bool
+        - backup_kind == 'unraid'
         - not (_unraid_docker_client.stat.exists | default(false))
 
   tasks:
@@ -135,7 +129,7 @@
           host_roles_for_host: "{{ host_roles[inventory_hostname] | default('UNDEFINED') }}"
           host_roles_keys: "{{ host_roles | default({}) | dict2items | map(attribute='key') | list }}"
           stack_roles_keys: "{{ stack_roles | default({}) | dict2items | map(attribute='key') | list }}"
-      when: _is_docker_stacks | bool
+      when: backup_kind == 'docker_stacks'
 
     - name: Back up this host
       block:
@@ -146,7 +140,7 @@
           vars:
             beszel_quiet_action: open
             beszel_quiet_window: false
-          when: _is_docker_stacks | bool
+          when: backup_kind == 'docker_stacks'
 
         - name: Back up per-stack archives
           ansible.builtin.include_tasks: tasks/backup/backup_single_stack.yaml
@@ -154,63 +148,63 @@
           loop_control:
             loop_var: _backup_stack
           when:
-            - _is_docker_stacks | bool
+            - backup_kind == 'docker_stacks'
             - not ansible_check_mode
 
         - name: Set failed flag if per-stack backups failed
           ansible.builtin.set_fact:
             backup_failed: "{{ _stack_backup_results | selectattr('failed') | list | length > 0 }}"
-          when: _is_docker_stacks | bool
+          when: backup_kind == 'docker_stacks'
 
         # ===== AMP: one archive per game server =====
         - name: Back up the AMP game servers
           ansible.builtin.include_tasks: tasks/backup/amp.yaml
           when:
-            - _is_amp | bool
+            - backup_kind == 'amp'
             - not ansible_check_mode
 
         # ===== EVERY OTHER HOST: one archive =====
         - name: Back up UniFi Protect over its API
           ansible.builtin.include_tasks: tasks/backup/unifi_protect.yaml
           when:
-            - _is_unifi_protect | bool
+            - backup_kind == 'unifi_protect'
             - not ansible_check_mode
 
         - name: Prepare the UniFi gateway
           ansible.builtin.include_tasks: tasks/backup/unifi_network.yaml
-          when: _is_unifi_network | bool
+          when: backup_kind == 'unifi_network'
 
         # VM/libvirt state + hardware snapshot, added to the /boot archive as unraid-system/. Read-only on the host, and
         # verified: a missing or invalid item fails the backup. Check mode previews only.
         - name: Collect unRAID VM/libvirt + hardware snapshot
           ansible.builtin.include_tasks: tasks/backup/collect_unraid_system.yaml
           when:
-            - _is_unraid | bool
+            - backup_kind == 'unraid'
             - config_file == 'unraid_os'
 
         - name: List every file on the unRAID array (monthly)
           ansible.builtin.include_tasks: tasks/backup/unraid_file_index.yaml
           when:
-            - _is_unraid | bool
+            - backup_kind == 'unraid'
             - run_tree_index | default(false) | bool
 
         - name: Export the PBS job and datastore settings
           ansible.builtin.include_tasks: tasks/backup/pbs_export.yaml
           when:
-            - _is_pbs | bool
+            - backup_kind == 'pbs'
             - not ansible_check_mode
 
         - name: Archive the folders of this host
           ansible.builtin.include_tasks: tasks/backup/host_paths.yaml
           when:
             - _is_one_archive | bool
-            - not _is_unifi_protect | bool
+            - backup_kind != 'unifi_protect'
 
         - name: Check the archive and store it on the controller
           when: _is_one_archive | bool
           vars:
             # The UNVR backup was downloaded to the controller already, so it is stored from there
-            _archive_host: "{{ 'localhost' if _is_unifi_protect | bool else inventory_hostname }}"
+            _archive_host: "{{ 'localhost' if backup_kind == 'unifi_protect' else inventory_hostname }}"
           block:
             - name: Get backup archive file size
               ansible.builtin.stat:
@@ -271,13 +265,13 @@
                 path: "{{ backup_tmp_dir }}"
               delegate_to: localhost
               when:
-                - _is_unifi_protect | bool
+                - backup_kind == 'unifi_protect'
                 - "'/run_' in backup_tmp_dir"
 
             - name: Put PiKVM device back in RO mode (post-backup)
               ansible.builtin.raw: ro
               when:
-                - _is_pikvm | bool
+                - backup_kind == 'pikvm'
                 - not ansible_check_mode
           rescue:
             - name: Remember the failed cleanup (reported and logged first, then the run fails)
@@ -301,7 +295,7 @@
           retries: 40
           delay: 10
           until: _mariadb_post_restart is succeeded
-          when: _is_docker_stacks | bool or _is_docker_run | bool
+          when: backup_kind in ['docker_stacks', 'unraid']
           changed_when: false
           no_log: "{{ _no_log }}"
           check_mode: false
@@ -312,7 +306,7 @@
           ansible.builtin.include_tasks: tasks/backup/combined_db.yaml
           when:
             - with_databases | default('') == 'yes'
-            - _is_docker_stacks | bool or _is_docker_run | bool
+            - backup_kind in ['docker_stacks', 'unraid']
             - not (hostvars['localhost']['_combined_db_done'] | default(false))
             - not ansible_check_mode
 
@@ -322,7 +316,7 @@
           vars:
             _report_items: "{{ _stack_backup_results }}"
             _report_key: stack
-          when: _is_docker_stacks | bool
+          when: backup_kind == 'docker_stacks'
 
         - name: Report the AMP game servers
           ansible.builtin.include_tasks: tasks/backup/report_items.yaml
@@ -330,7 +324,7 @@
             _report_items: "{{ _amp_backup_results }}"
             _report_key: instance
             _report_prefix: "{{ backup_name }} — "
-          when: _is_amp | bool
+          when: backup_kind == 'amp'
 
         - name: Send monolithic backup notification
           ansible.builtin.include_tasks: tasks/common/notify.yaml

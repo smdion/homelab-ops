@@ -1,7 +1,9 @@
-"""How update_systems.yaml updates each host comes from group_vars. Checked on the real inventory: a host in a group the
-update templates target must say how it is updated, or its run would report success and upgrade nothing."""
+"""How update_systems.yaml updates each host and backup_hosts.yaml backs it up comes from group_vars. Checked on the real
+inventory: a host in a group the update templates target must say how it is updated, or its run would report success and
+upgrade nothing; and a host with the wrong backup kind would be archived as a plain folder."""
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -22,6 +24,8 @@ EXPECTED = {
     'pdm': ('apt', 'full', "dpkg-query -W -f='${Version}' proxmox-datacenter-manager 2>/dev/null || echo unknown"),
     'pikvm': ('pikvm', None, "pacman -Q | grep 'kvmd ' | cut -c 6-"),
 }
+# The groups with a backup_kind of their own, which is the group's name. Every other host has `host`.
+BACKUP_KINDS = ('docker_stacks', 'amp', 'unraid', 'unifi_network', 'unifi_protect', 'pbs', 'pikvm')
 
 
 @pytest.fixture(scope='module')
@@ -59,6 +63,29 @@ def test_no_other_host_gets_an_os_update(inventory):
     others = {h: v['update_engine'] for h, v in inventory['_meta']['hostvars'].items()
               if h not in known and 'update_engine' in v}
     assert not others
+
+
+def test_every_host_has_the_backup_kind_of_its_group(inventory):
+    expected = {h: 'host' for h in inventory['_meta']['hostvars']}
+    for group in BACKUP_KINDS:
+        assert inventory[group]['hosts'], group
+        for host in inventory[group]['hosts']:
+            assert expected[host] == 'host', f'{host} is in two groups with a backup kind'
+            expected[host] = group
+    assert {h: v['backup_kind'] for h, v in inventory['_meta']['hostvars'].items()} == expected
+
+
+def test_docker_run_is_only_unraid(inventory):
+    """backup_hosts.yaml handles the docker_run hosts under the kind unraid."""
+    assert set(inventory['docker_run']['hosts']) == set(inventory['unraid']['hosts'])
+
+
+def test_backup_hosts_knows_exactly_these_kinds():
+    text = (ROOT / 'backup_hosts.yaml').read_text()
+    used = set()
+    for test in re.findall(r"backup_kind (?:==|!=|not in|in) (\[[^\]]*\]|'[a-z_]+')", text):
+        used |= set(re.findall(r"'([a-z_]+)'", test))
+    assert used == set(BACKUP_KINDS)
 
 
 def test_only_amp_has_a_software_version(inventory):

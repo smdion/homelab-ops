@@ -114,7 +114,8 @@ ansible-playbook backup_hosts.yaml -i inventory.yaml \
 3. Add its Semaphore variable group (`hosts_variable` and `config_file`) and templates to
    `vars/configs/semaphore_templates.yaml`; never create them by hand in the Semaphore UI
 4. If `update_systems.yaml` updates its OS, set `update_engine` (`apt` or `pikvm`) and `update_version_cmd` in
-   `group_vars/<platform>.yaml`, and add the group to `tests/test_update_engine.py`
+   `group_vars/<platform>.yaml`, and add the group to `tests/test_group_vars.py`. If its backup needs more than one
+   archive of its folders, give it a `backup_kind` there and handle that kind in `backup_hosts.yaml`
 5. Platform-specific health checks need `when: "'<platform>' in group_names"` on the check's block in its
    `tasks/health/<nn>_<name>.yaml` file
 
