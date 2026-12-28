@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -16,7 +17,8 @@ MODEL = {'host_model': {
     'inventory': {'group_children': {'docker': ['stacks']}, 'empty_groups': ['parked'], 'group_order': {'stacks': ['b', 'a']},
                   'extra_hosts': {'localhost': {'groups': ['local'], 'vars': {'ansible_connection': 'local'}}}},
     'hosts': {'a': {'hostname': 'a', 'ip': '10.0.0.1', 'groups': ['stacks'], 'roles': ['vip'],
-                    'inventory': {'ansible_host': True}},
+                    'inventory': {'ansible_host': True}, 'docker_stacks': {'stacks': ['web', 'db']},
+                    'vip': {'router_id': 5, 'address': '{{ vault_other }}'}},
               'b': {'hostname': 'b', 'domain': 'ext', 'groups': ['stacks']}}}}
 SECRETS = {'vault_vm_search_domain': 'lan', 'vault_domain_ext': 'example', 'vault_other': '{{ vault_domain_ext }}'}
 
@@ -51,8 +53,33 @@ def test_hosts_groups_and_vars(repo):
     data = json.loads(run.stdout)
     assert data['stacks']['hosts'] == ['b.example', 'a.lan']        # group_order
     assert data['docker']['children'] == ['stacks'] and data['role_vip']['hosts'] == ['a.lan']
-    assert data['_meta']['hostvars'] == {'a.lan': {'ansible_host': '10.0.0.1'},   # plain text, not __ansible_unsafe
-                                         'localhost': {'ansible_connection': 'local'}}
+    assert data['stack_web']['hosts'] == data['stack_db']['hosts'] == ['a.lan']
+    hostvars = data['_meta']['hostvars']
+    assert hostvars['localhost'] == {'ansible_connection': 'local'}
+    # plain text, not __ansible_unsafe
+    assert hostvars['a.lan'] == {
+        'ansible_host': '10.0.0.1', 'host_key': 'a', 'host_stacks': ['web', 'db'],
+        'host_vip': {'vrrp_router_id': 5, 'vip': '{{ vault_other }}'},
+        'host_definition': {'vm_hostname': 'a.{{ vault_vm_search_domain }}', 'inventory_groups': ['stacks'],
+                            'stacks': ['web', 'db']}}
+    assert (hostvars['b.example']['host_stacks'], hostvars['b.example']['host_vip']) == ([], {})
+
+
+def test_each_host_of_the_real_inventory_carries_the_entry_the_global_lists_hold():
+    """Rendered by Ansible, as a play sees them: what V4 may read instead of the lists."""
+    sys.path.insert(0, str(ROOT / 'scripts'))
+    import render_diff
+    names = ['host_key', 'host_definition', 'host_stacks', 'host_vip', 'all_definitions', 'stack_roles', 'vip_definitions']
+    hosts = render_diff.both_sides(ROOT, 'HEAD', only=names)[1]['hosts']
+    assert len(hosts) > 15
+    for name, values in hosts.items():
+        if name == 'localhost':
+            assert 'host_key' not in values
+            continue
+        key = values['host_key']
+        assert values['host_definition'] == values['all_definitions'][key], name
+        assert values['host_stacks'] == values['stack_roles'].get(key, []), name
+        assert values['host_vip'] == values['vip_definitions'].get(key, {}), name
 
 
 @pytest.mark.parametrize('model,secrets,message', [

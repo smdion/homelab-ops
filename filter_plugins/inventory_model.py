@@ -11,6 +11,7 @@ Rules:
   * `thresholds:` (the host's, else its profile's, per kind) sets the health_* variables of HEALTH_THRESHOLDS, which
     outrank the defaults in vars/configs/health.yaml;
   * every role in `roles:` also puts the host in a `role_<role>` group (D12: the legacy names stay as aliases);
+  * every stack in `docker_stacks.stacks` puts the host in a `stack_<name>` group;
   * a group's hosts are in the order of hosts.yaml, which decides the host a serial play takes first, unless
     host_model.inventory.group_order gives the group its own order;
   * host_model.inventory adds groups of groups (group_children), known empty groups and non-machine hosts (localhost).
@@ -21,6 +22,7 @@ Domains are passed in (the vault values at run time), so nothing here holds a do
 import copy
 
 ROLE_PREFIX = 'role_'
+STACK_PREFIX = 'stack_'
 # thresholds.<kind>.<level> -> the variable maintain_health reads. memory / cpu page are Beszel's only
 # (definitions_views.py PAGE_ALERTS).
 HEALTH_THRESHOLDS = {
@@ -37,7 +39,8 @@ def _fqdn(entry, domain_local, domain_ext):
 
 
 def build_inventory(host_model, domain_local, domain_ext, role_groups=True):
-    """{'hosts': {name: vars}, 'groups': {group: [hosts]}, 'children': {group: [groups]}} from the host model.
+    """{'hosts': {name: vars}, 'groups': {group: [hosts]}, 'children': {group: [groups]}, 'keys': {name: key in
+    hosts.yaml}} from the host model.
 
     `host_model` is the dict under `host_model:` (profiles may still be in it; the only inventory
     data they hold is `thresholds`).
@@ -71,6 +74,8 @@ def build_inventory(host_model, domain_local, domain_ext, role_groups=True):
         if role_groups:
             for r in e.get('roles') or []:
                 add(ROLE_PREFIX + r, name)
+        for s in (e.get('docker_stacks') or {}).get('stacks') or []:
+            add(STACK_PREFIX + s, name)
 
     for name, x in (inv_cfg.get('extra_hosts') or {}).items():
         hosts[name] = copy.deepcopy(x.get('vars') or {})
@@ -92,7 +97,7 @@ def build_inventory(host_model, domain_local, domain_ext, role_groups=True):
     for kids in children.values():
         for k in kids:
             groups.setdefault(k, [])
-    return {'hosts': hosts, 'groups': groups, 'children': children}
+    return {'hosts': hosts, 'groups': groups, 'children': children, 'keys': {name: key for key, name in names.items()}}
 
 
 def flat_groups(inv):
