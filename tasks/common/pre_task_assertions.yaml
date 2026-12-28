@@ -1,6 +1,6 @@
 ---
 # Common pre-flight assertions included by most playbooks.
-# Validates database connectivity and logs the playbook run context.
+# Asks whether the logging database answers (a run goes on without it) and logs the playbook run context.
 # Optionally asserts config_file is defined.
 #
 # Required vars:
@@ -14,8 +14,8 @@
   ansible.builtin.include_tasks: tasks/common/assert_config_file.yaml
   when: pre_assert_config_file | default(false) | bool
 
-- name: Assert MariaDB logging database is reachable
-  ansible.builtin.include_tasks: tasks/common/assert_db_connectivity.yaml
+- name: Check whether the logging database answers
+  ansible.builtin.include_tasks: tasks/common/probe_logging_db.yaml
 
 # By this run's own task id, never "the newest task": several schedules start in the same second, and the newest one is
 # then another job, whose arguments would be logged for this run. No id (a run outside Semaphore): nothing to look up.
@@ -39,6 +39,7 @@
   when:
     - (_semaphore_task_id | default('') | string) is match('^[0-9]+$')
     - not (skip_db | default(false) | bool)
+    - not (_log_db_was_down | bool)
     - not ansible_check_mode
     - vault_logging_db_host is defined
     - vault_logging_db_password is defined

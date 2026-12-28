@@ -50,9 +50,12 @@ def _run(tmp_path, playbook, steps, down, **play_vars):
     (modules / 'mariadb_query.py').write_text(MODULE % (str(tmp_path), down))
     common = tmp_path / 'tasks/common'
     common.mkdir(parents=True)
-    for name in ('log_mariadb.yaml', 'clear_attention.yaml', 'log_db_down.yaml'):
+    for name in ('log_mariadb.yaml', 'clear_attention.yaml', 'log_db_down.yaml', 'probe_logging_db.yaml',
+                 'log_run_context.yaml'):
         text = (ROOT / 'tasks/common' / name).read_text()
-        (common / name).write_text(text.replace('retries: 40', 'retries: 2').replace('delay: 10', 'delay: 0'))
+        for wait in ('retries: 40', 'retries: 5'):
+            text = text.replace(wait, 'retries: 2')
+        (common / name).write_text(text.replace('delay: 10', 'delay: 0').replace('delay: 5', 'delay: 0'))
     db = {'vault_logging_db_%s' % k: 'x' for k in ('host', 'port', 'user', 'password', 'name')}
     shared = {'hosts_variable': 'all', '_no_log': False, 'update_type': 'Servers', 'update_subtype': 'OS', **db}
     # -e values would win over the skip_db fact, so the shared values come from the inventory, as in the real runs
@@ -97,6 +100,32 @@ def test_a_database_that_answers_changes_nothing(tmp_path):
 def test_other_playbooks_still_fail_on_the_spot(tmp_path):
     rc, done, _, out = _run(tmp_path, 'deploy_stacks.yaml', [LOG], down=True)
     assert rc != 0 and done == [], out
+
+
+START = [{'ansible.builtin.include_tasks': 'tasks/common/probe_logging_db.yaml'},
+         {'ansible.builtin.include_tasks': 'tasks/common/log_run_context.yaml',
+          'vars': {'log_playbook': 'x.yaml', 'log_hostname': '{{ inventory_hostname }}', 'log_run_vars': ''}}]
+WORK = {'name': 'The work', 'ansible.builtin.debug': {'msg': 'WORKED {{ inventory_hostname }}'}}
+
+
+def test_a_run_starts_without_the_database_but_a_missing_result_fails_it(tmp_path):
+    """Roadmap G4. Until 2026-12 the first log row (playbook_runs) held the run up for 7 minutes and then ended it."""
+    rc, done, calls, out = _run(tmp_path, 'deploy_stacks.yaml', [*START, WORK, LOG], down=True)
+    assert 'WORKED h1' in out and 'WARNING: no answer from the logging database' in out, out
+    assert calls == ['SELECT'] * TRIES + ['INSERT'] * TRIES, 'the start asks; only the result is tried again'
+    assert rc != 0 and done == [], out
+
+
+def test_one_host_at_a_time_works_through_all_hosts(tmp_path):
+    rc, done, calls, out = _run(tmp_path, 'update_systems.yaml', [*START, WORK, LOG], down=True, log_db_continue=True)
+    assert done == ['h1', 'h2', 'h3'] and calls == ['SELECT'] * TRIES, out
+    assert rc != 0 and 'h1: no answer at the start' in out, out
+
+
+def test_a_database_that_answers_gets_every_row(tmp_path):
+    rc, done, calls, out = _run(tmp_path, 'deploy_stacks.yaml', [*START, WORK, LOG], down=False)
+    assert rc == 0 and done == ['h1', 'h2', 'h3'] and calls == ['SELECT', 'INSERT', 'INSERT'] * 3, out
+    assert 'WARNING: no answer' not in out
 
 
 @pytest.mark.parametrize('playbook', PLAYBOOKS)
