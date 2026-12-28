@@ -234,8 +234,7 @@
             ansible_user: "{{ vm_user }}"
 
         # Game tiles (AMP) carry their Steam app id (from AMP's Meta.DisplayImageSource). Their Steam icon is the last
-        # fallback, for games neither icon set has (Windrose). The icon's URL contains a hash, published in Steam's
-        # public app metadata (api.steamcmd.net). A failed lookup only drops that fallback.
+        # fallback, for games neither icon set has (Windrose). A failed lookup only drops that fallback.
         - name: Look up the Steam icons of the game tiles
           ansible.builtin.uri:
             url: "https://api.steamcmd.net/v1/info/{{ item }}"
@@ -246,24 +245,12 @@
           failed_when: false  # observational — no lookup, no Steam fallback for that game
           delegate_to: localhost
 
-        - name: Build the Steam icon URLs
-          ansible.builtin.set_fact:
-            _steam_icons: >-
-              {%- set out = {} -%}
-              {%- for r in _steam_info.results | default([]) if r.json is defined -%}
-              {%- set hash = (((r.json.data | default({}))[r.item] | default({})).common | default({})).icon | default('') -%}
-              {%- if hash -%}
-              {%- set _ = out.update({r.item: 'https://cdn.cloudflare.steamstatic.com/steamcommunity/public/images/apps/' ~ r.item ~ '/' ~ hash ~ '.jpg'}) -%}
-              {%- endif -%}
-              {%- endfor -%}
-              {{ out }}
-
         # Each icon: keep an existing file, else try its origins in order (dashboard-icons, selfh.st, the game's Steam
         # icon) and move the first one that downloads into place. File names match [a-z0-9._-] (homepage_icon_sources).
         - name: Download the icons the tiles use
           ansible.builtin.shell: |
             cd {{ (_homepage_dir ~ '/icons') | quote }} || exit 1
-            {% for i in _tiles | homepage_icon_sources(_steam_icons) %}
+            {% for i in _tiles | homepage_icon_sources(_steam_info.results | default([]) | homepage_steam_icons) %}
             [ -s '{{ i.file }}' ] || { {% for u in i.urls %}{ curl -fsSL --max-time 20 -o '{{ i.file }}.part' '{{ u }}' && mv '{{ i.file }}.part' '{{ i.file }}' && echo 'NEW {{ i.file }}'; } || {% endfor %}rm -f '{{ i.file }}.part'; }
             {% endfor %}
             chmod 644 ./* 2>/dev/null || true

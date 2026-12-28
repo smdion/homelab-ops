@@ -32,6 +32,17 @@ def test_split_port_mapping(mapping, expected):
     assert sc.split_port_mapping(mapping) == expected
 
 
+def test_steam_icons_from_the_lookups():
+    def lookup(appid, data):
+        return {'item': appid, 'json': {'data': data}}
+
+    base = 'https://cdn.cloudflare.steamstatic.com/steamcommunity/public/images/apps/'
+    assert sc.homepage_steam_icons([lookup('892970', {'892970': {'common': {'icon': 'abc'}}}),
+                                    lookup('1', {'1': {'common': {}}}), lookup('2', {}),
+                                    {'item': '3', 'failed': True}]) == {'892970': base + '892970/abc.jpg'}
+    assert sc.homepage_steam_icons([]) == {}
+
+
 def _def(*ports):
     return {'compose': {'ports': list(ports)}}
 
