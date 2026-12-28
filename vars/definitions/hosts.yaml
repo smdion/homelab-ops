@@ -10,6 +10,10 @@
 #   python3 scripts/gen_definitions.py
 # CI (scripts/check_definitions.py) fails when the generated files are stale or this file breaks the schema.
 #
+# roles: decides what the setup does on the machine (tasks/vm/bootstrap_vm.yaml, tasks/host/bootstrap_host.yaml). A role
+# that is not listed is not applied; one with a settings block must be listed (schema). Taking a role out does not undo
+# what it did. A Proxmox node, the PBS server and the BGW container are set up by their own playbooks.
+#
 # Rules carried from the old files:
 #   - ip: the one literal for a host (D2). Proxy entries of non-Proxmox hosts take it as upstream_ip unless they
 #     set their own; PVE nodes' node_ip is this ip.
@@ -36,7 +40,6 @@ host_model:
         cpu_type: host # Proxmox default (kvm64) lacks SSE4.2/AVX: vite 8 native binaries (rolldown, lightningcss, oxc) die with SIGILL
       base:
         deploy_ssh_key: false  # owner 2026-12-01: runners hold no secrets by design; this key is the estate master key
-        install_docker: false
         install_desktop: false
         # Performance baseline: Playwright 1.64 Chromium's Ubuntu 24.04 libraries and fonts, and PostgreSQL 16 binaries
         # (matches compose postgres:16). The baseline script runs its own throwaway server (port 54391, data dir in its work
@@ -1037,6 +1040,7 @@ host_model:
       roles:
       - pve_guest
       - base
+      - firewall
       - docker_host
       - nfs
       - vip
@@ -1077,6 +1081,7 @@ host_model:
       roles:
       - pve_guest
       - base
+      - firewall
       - docker_host
       - nfs
       - vip
@@ -1198,8 +1203,7 @@ host_model:
         protection: true  # production: Proxmox refuses removal; only retire_vm.yaml clears it
         ha: {state: started}
       backup: {pbs: pool}  # the cluster's `production` pool job (PBS, nightly)
-      base:
-        install_docker: false  # AMP installs Docker via its own installer
+      base: {}  # no docker_host role: AMP installs Docker via its own installer
       firewall:
         rules:
         - port: "8080"  # AMP web panel
@@ -1247,6 +1251,7 @@ host_model:
       roles:
       - pve_guest
       - base
+      - firewall
       beszel: {agent: none, reason: "often off on purpose"}
       pve_guest:
         vmid: "{{ (vm_hosted_slot_base + 0) | int }}"
@@ -1259,7 +1264,6 @@ host_model:
       backup: {pbs: pool}  # the cluster's `hosted` pool job once it is built (VMID 800-899)
       base:
         deploy_ssh_key: true
-        install_docker: false  # desktop VM — no Docker needed
         install_desktop: true
       guacamole: {name: Desktop, group: Hosted Desktops, protocol: vnc}
       unifi: {manage: false} # owner 2026-12-01: defined but not built — no UniFi reservation (reported as SKIP, not drift)
@@ -1276,6 +1280,7 @@ host_model:
       roles:
       - pve_guest
       - base
+      - firewall
       # Agent on (owner 2026-12-01): graphs while it runs; as an on_demand host it has no Status ("down") alert and is
       # never "down too long" (tasks/monitoring/beszel_sync.yaml)
       beszel: {agent: binary, name: Sandbox}
@@ -1291,7 +1296,6 @@ host_model:
       backup: {none: "rebuilt from IaC (build template 128); Sentinel guests are outside the cluster's PBS pool jobs (owner, 2026-12-01)"}
       base:
         deploy_ssh_key: true
-        install_docker: false
         install_desktop: true
       guacamole: {name: Sandbox, group: Hosted Desktops, protocol: vnc, user_groups: [Guac-Sandbox]}
     # iVentoy — PXE ISO boot server (build_iventoy.yaml), reached from netboot.xyz's
@@ -1321,7 +1325,6 @@ host_model:
         node: "sentinel"
       backup: {none: "rebuilt from IaC (build_iventoy.yaml); Sentinel guests are outside the cluster's PBS pool jobs (owner, 2026-12-01)"}
       base:
-        install_docker: false
         install_desktop: false
       firewall:
         rules:  # iVentoy default ports (vars/configs/iventoy.yaml)
@@ -1351,6 +1354,7 @@ host_model:
       roles:
       - pve_guest
       - base
+      - firewall
       - node_runtime
       - postgres_test
       # Binary agent (no Docker here). The CPU alert is off by the profile's thresholds.
@@ -1382,6 +1386,7 @@ host_model:
       roles:
       - pve_guest
       - base
+      - firewall
       - node_runtime
       - postgres_test
       beszel: {agent: binary, name: Ledgr-Test2}
@@ -1410,6 +1415,7 @@ host_model:
       roles:
       - pve_guest
       - base
+      - firewall
       - node_runtime
       - postgres_test
       beszel: {agent: binary, name: Ledgr-Test3}
@@ -1438,6 +1444,7 @@ host_model:
       roles:
       - pve_guest
       - base
+      - firewall
       - node_runtime
       - postgres_test
       beszel: {agent: binary, name: Ledgr-Test4}
@@ -1508,6 +1515,10 @@ host_model:
       unmanaged: "ephemeral test pool; created and destroyed per run"
       roles:
       - pve_guest
+      - base
+      - firewall
+      - docker_host   # a restore test borrows the rest (stacks, NFS, VIP) from the role it tests
+      base: {}
       beszel: {agent: none, reason: "ephemeral test VM, never registered"}
       backup: {none: "ephemeral test VMs; the `test` pool has no PBS job"}
       pve_guest:

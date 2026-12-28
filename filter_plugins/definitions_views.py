@@ -17,7 +17,7 @@ v2 shape (validated by scripts/schemas/host_model_v2.schema.json, after resolve_
         "unmanaged": "<reason>",             # optional: never built / hand-built; builds and syncs skip it
         "parked": true, "parked_reason": "<reason>",  # optional: off on purpose and left alone (never on_demand)
         "groups": [...],                     # its inventory groups (inventory_model.py); in no view
-        "roles": [...],                      # what is converged or reported on the machine
+        "roles": [...],                      # what the setup does on the machine; not listed = not applied
         # one settings block per role (only the roles listed in roles:)
         "pve_guest": {...}, "pve_lxc": {...}, "pve_hardware": {...}, "pve_node": {...},
         "base": {...}, "firewall": {...}, "nfs": {...}, "vip": {...}, "crowdsec_bouncer": {...},
@@ -55,7 +55,7 @@ PAGE_ALERTS = {'cpu': 'CPU', 'memory': 'Memory', 'disk': 'Disk'}   # thresholds.
 
 # vm_definitions field -> v2 path. Identity fields map to a one-element path; role settings to (block, field).
 VM_FIELDS = {
-    'vm_ip': ('ip',), 'vm_mac': ('mac',), 'unmanaged': ('unmanaged',),
+    'vm_ip': ('ip',), 'vm_mac': ('mac',), 'unmanaged': ('unmanaged',), 'roles': ('roles',),
     'parked': ('parked',), 'parked_reason': ('parked_reason',),
     'vm_id': ('pve_guest', 'vmid'), 'vm_name': ('pve_guest', 'name'), 'vm_cores': ('pve_guest', 'cores'),
     'vm_sockets': ('pve_guest', 'sockets'), 'vm_memory_mb': ('pve_guest', 'memory_mb'),
@@ -66,8 +66,7 @@ VM_FIELDS = {
     'vm_vlan_tag': ('pve_guest', 'vlan_tag'), 'vm_gateway': ('pve_guest', 'gateway'),
     'vnc_display': ('pve_guest', 'vnc_display'),
     'deploy_ssh_key': ('base', 'deploy_ssh_key'), 'extra_apt_packages': ('base', 'extra_packages'),
-    'install_docker': ('base', 'install_docker'), 'install_desktop': ('base', 'install_desktop'),
-    'editor': ('base', 'editor'),
+    'install_desktop': ('base', 'install_desktop'), 'editor': ('base', 'editor'),
     'ufw_rules': ('firewall', 'rules'),
     'nfs_exports': ('nfs', 'exports'), 'nfs_mounts': ('nfs', 'mounts'),
     'node_version': ('node_runtime', 'node_version'), 'pnpm_version': ('node_runtime', 'pnpm_version'),
@@ -75,6 +74,7 @@ VM_FIELDS = {
     'stacks': ('docker_stacks', 'stacks'),
 }
 HOST_FIELDS = {
+    'roles': ('roles',),
     'parked': ('parked',), 'parked_reason': ('parked_reason',),   # tasks/pve/parked_hosts.yaml reads parked: true
     'extra_apt_packages': ('base', 'extra_packages'), 'crowdsec_bouncer': ('crowdsec_bouncer',),
     'unraid_containers': ('unraid_host', 'containers'),
