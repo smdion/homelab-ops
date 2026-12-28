@@ -320,12 +320,13 @@ def cmd_updates(args, config):
 
 
 def cmd_runs(args, config):
-    """Recent playbook runs."""
-    sql = """SELECT playbook, hostname, run_vars, timestamp
-             FROM playbook_runs ORDER BY timestamp DESC LIMIT %s"""
-    rows = run_query(config, config["logging_db"], sql, [args.limit])
-    output(rows, args, ["playbook", "hostname", "run_vars", "timestamp"],
-           ["Playbook", "Host", "Vars", "Timestamp"])
+    """Recent playbook runs, from Semaphore's task table."""
+    sql = """SELECT t.id, p.playbook, t.status, t.arguments, t.start
+             FROM task t JOIN project__template p ON p.id = t.template_id
+             WHERE t.start IS NOT NULL ORDER BY t.id DESC LIMIT %s"""
+    rows = run_query(config, config["semaphore_db"], sql, [args.limit])
+    output(rows, args, ["id", "playbook", "status", "arguments", "start"],
+           ["Task", "Playbook", "Status", "Arguments", "Start"])
 
 
 def cmd_table_counts(args, config):
@@ -335,8 +336,7 @@ def cmd_table_counts(args, config):
              UNION ALL SELECT 'maintenance', COUNT(*) FROM maintenance
              UNION ALL SELECT 'health_checks', COUNT(*) FROM health_checks
              UNION ALL SELECT 'restores', COUNT(*) FROM restores
-             UNION ALL SELECT 'docker_sizes', COUNT(*) FROM docker_sizes
-             UNION ALL SELECT 'playbook_runs', COUNT(*) FROM playbook_runs"""
+             UNION ALL SELECT 'docker_sizes', COUNT(*) FROM docker_sizes"""
     rows = run_query(config, config["logging_db"], sql)
     output(rows, args, ["tbl", "cnt"], ["Table", "Rows"])
 
