@@ -1,8 +1,10 @@
-"""Secrets hygiene (plan B9): PIA secrets never in a process's arguments, scripts/vault.sh, checked downloads."""
+"""Secrets hygiene (plan B9): PIA secrets never in a process's arguments, scripts/vault.sh, checked downloads, and no
+secret where sudo would write it to the system log (G16)."""
 
 import http.server
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -174,3 +176,112 @@ def test_the_first_beszel_install_is_a_fixed_checked_release():
     assert install['when'] == 'not _beszel_agent_binary.stat.exists'  # an installed agent is left to its update timer
     download = install['block'][0]['ansible.builtin.get_url']
     assert '/latest/' not in download['url'] and download['checksum'].startswith('sha256:')
+
+
+# ── sudo: no secret in the environment of a task that runs with become ──────────────────────────
+# Ansible puts a task's environment in front of the command it hands to sudo, and sudo writes that whole line to the
+# system log. A secret goes in on stdin instead (docker run --env-file /dev/stdin, or the read loop in tasks/db/).
+
+SECRET_NAME = re.compile(r'(PASS|PWD|PW$|SECRET|TOKEN|KEY|WEBHOOK|CREDENTIAL)', re.I)
+SECRET_VALUE = re.compile(r'vault_|passw|secret|token', re.I)
+NOT_SECRET = {'NODE_KEY'}  # build_pve.yaml: a node's public SSH key
+
+
+def _nodes(node):
+    """Every play, block and task of a YAML document."""
+    if isinstance(node, list):
+        for item in node:
+            yield from _nodes(item)
+    elif isinstance(node, dict):
+        yield node
+        for key in ('tasks', 'pre_tasks', 'post_tasks', 'handlers', 'block', 'rescue', 'always'):
+            yield from _nodes(node.get(key))
+
+
+def _leaks(node):
+    """Why sudo would log a secret of this node, or None."""
+    env = node.get('environment')
+    if env is not None and node.get('become') is not False:
+        if not isinstance(env, dict):
+            return 'environment is a variable, so its names cannot be checked'
+        names = [k for k, v in env.items()
+                 if k not in NOT_SECRET and (SECRET_NAME.search(k) or SECRET_VALUE.search(str(v)))]
+        if names:
+            return f'environment holds {", ".join(names)}'
+    for module in ('ansible.builtin.shell', 'ansible.builtin.command'):
+        if any(re.search(r'\bsudo\b', line) and re.search(r'vault_|password', line)
+               for line in re.sub(r'(^|\s)#.*', '', str(node.get(module) or ''), flags=re.M).splitlines()):
+            return 'a secret on a sudo command line'
+    args = {**(node.get('args') or {}), **{k: v for m in ('ansible.builtin.shell', 'ansible.builtin.command')
+                                           for k, v in (node[m].items() if isinstance(node.get(m), dict) else [])}}
+    if SECRET_VALUE.search(str(args.get('stdin', ''))) and 'no_log' not in node:
+        return 'a secret on stdin without no_log'
+    return None
+
+
+def _task_files():
+    return sorted([*ROOT.glob('*.yaml'), *ROOT.glob('tasks/**/*.yaml'), *ROOT.glob('roles/*/tasks/*.yaml'),
+                   *ROOT.glob('roles/*/handlers/*.yaml')])
+
+
+def test_sudo_never_gets_a_secret_to_log():
+    found = [f'{path.relative_to(ROOT)}: {node.get("name", "?")}: {why}' for path in _task_files()
+             for node in _nodes(yaml.load(path.read_text(), getattr(yaml, 'CSafeLoader', yaml.SafeLoader)))
+             if (why := _leaks(node))]
+    assert not found, 'sudo would log these; pass the secret on stdin, or set become: false:\n' + '\n'.join(found)
+
+
+@pytest.mark.parametrize('task,leaks', [
+    ({'environment': {'DB_PASSWORD': '{{ x }}'}, 'become': True}, True),
+    ({'environment': {'DB_PASSWORD': '{{ x }}'}}, True),                       # become may come from the play
+    ({'environment': {'WHO': '{{ vault_x }}'}}, True),
+    ({'environment': '{{ _restic_env }}'}, True),
+    ({'environment': {'DB_PASSWORD': '{{ x }}'}, 'become': False}, False),
+    ({'environment': {'DEBIAN_FRONTEND': 'noninteractive'}}, False),
+    ({'ansible.builtin.shell': "sudo su -l amp -c 'x {{ vault_key }}'"}, True),
+    ({'ansible.builtin.shell': 'x', 'args': {'stdin': 'A={{ vault_x }}'}}, True),
+    ({'ansible.builtin.shell': 'x', 'args': {'stdin': 'A={{ vault_x }}'}, 'no_log': True}, False),
+])
+def test_the_sudo_rule_sees_each_kind_of_leak(task, leaks):
+    assert bool(_leaks(task)) is leaks
+
+
+@pytest.mark.skipif(not shutil.which('ansible-playbook'), reason='ansible not installed')
+def test_sudo_logs_no_password_and_the_command_still_gets_it(tmp_path):
+    """tasks/db/db_count.yaml through a stand-in sudo that records its arguments, as the real one logs them. A second task
+    with the old environment shows that the stand-in would have caught it."""
+    secret = 'pa ss$"\'#=%\\x'
+    stub = tmp_path / 'recording-sudo'
+    stub.write_text(f'#!/bin/bash\nprintf "%s\\n" "$*" >> {tmp_path}/sudo.log\n'
+                    'while [ $# -gt 0 ] && [ "$1" != /bin/sh ]; do shift; done\nexec "$@"\n')
+    docker = tmp_path / 'docker'
+    docker.write_text(f'#!/bin/bash\nprintf "%s\\n" "$3" > {tmp_path}/docker.arg\necho 7\n')
+    for f in (stub, docker):
+        f.chmod(0o755)
+    play = [{'hosts': 'localhost', 'gather_facts': False, 'connection': 'local',
+             'vars': {'ansible_become_exe': str(stub), 'ansible_python_interpreter': sys.executable, '_no_log': True,
+                      'pw': secret, '_db_name': 'app', '_db_container': 'mariadb', '_db_username': 'root',
+                      '_db_password': '{{ pw }}', '_db_is_mariadb': True},
+             'tasks': [{'ansible.builtin.include_tasks': str(ROOT / 'tasks/db/db_count.yaml')},
+                       {'ansible.builtin.assert': {'that': "_db_count_results.app == '7'"}},
+                       {'ansible.builtin.command': 'true', 'become': True, 'environment': {'OLD_WAY': 'visible-value'}}]}]
+    (tmp_path / 'play.yaml').write_text(yaml.safe_dump(play))
+    env = {**os.environ, 'PATH': f'{tmp_path}:{os.environ["PATH"]}', 'ANSIBLE_CONFIG': str(ROOT / 'ansible.cfg')}
+    out = subprocess.run(['ansible-playbook', '-i', 'localhost,', str(tmp_path / 'play.yaml')],
+                         capture_output=True, text=True, env=env, cwd=tmp_path, check=False)
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert (tmp_path / 'docker.arg').read_text() == f'MYSQL_PWD={secret}\n'
+    logged = (tmp_path / 'sudo.log').read_text()
+    assert 'visible-value' in logged
+    assert 'pa ss' not in logged and 'DB_PASSWORD' not in logged
+
+
+def test_restic_and_rclone_get_their_keys_on_stdin():
+    for name in ('backup_offsite.yaml', 'verify_offsite.yaml'):
+        tasks = [n for n in _nodes(yaml.safe_load((ROOT / name).read_text()))
+                 if '_restic_run' in str(n.get('ansible.builtin.command', ''))
+                 or 'rclone_image' in str(n.get('ansible.builtin.command', ''))]
+        assert len(tasks) == {'backup_offsite.yaml': 6, 'verify_offsite.yaml': 2}[name]
+        for task in tasks:
+            tool = 'restic' if '_restic_run' in task['ansible.builtin.command'] else 'rclone'
+            assert task['args']['stdin'] == '{{ _%s_stdin }}' % tool, task['name']

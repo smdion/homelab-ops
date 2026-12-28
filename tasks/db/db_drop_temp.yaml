@@ -9,13 +9,14 @@
 - block:
     - name: "Drop temp database — {{ _db_name }}"
       ansible.builtin.shell: |
+        while IFS= read -r kv; do export "$kv"; done  # DB_PASSWORD, on stdin: sudo logs environment values
         {% if _db_is_postgres | default(false) | bool %}
         docker exec {{ _db_container }} psql -U {{ _db_username }} -c 'DROP DATABASE IF EXISTS "{{ _db_name }}";' postgres
         {% elif _db_is_mariadb | default(false) | bool %}
         docker exec -e MYSQL_PWD="$DB_PASSWORD" {{ _db_container }} mysql -u {{ _db_username }} -e "DROP DATABASE IF EXISTS \`{{ _db_name }}\`;"
         {% endif %}
-      environment:
-        DB_PASSWORD: "{{ _db_password | default('') }}"
+      args:
+        stdin: "DB_PASSWORD={{ _db_password | default('') }}"
       become: true
       no_log: "{{ _no_log | default(true) | bool }}"
   rescue:
