@@ -48,6 +48,32 @@ def test_db_container_deps_name_real_containers():
                 f"app_definitions.{name}: container '{container}' is neither defined nor a live unRAID name")
 
 
+def _roles_with(stack):
+    """The roles (VMs and hosts) whose stack list holds this stack."""
+    vms = yaml.safe_load((ROOT / 'vars' / 'definitions' / 'vm_definitions.yaml').read_text())['vm_definitions']
+    return {r for r, d in {**vms, **HOSTS}.items() if stack in (d.get('stacks') or [])}
+
+
+def test_apps_whose_database_is_elsewhere_name_its_host():
+    """restore_app.yaml does the database work on db_host, else on the app's own host (mealie and airtrail run on apps
+    with their Postgres on core, and had no db_host until 2026-12)."""
+    containers = yaml.safe_load((ROOT / 'vars' / 'definitions' / 'container_definitions.yaml').read_text())[
+        'container_definitions']
+    checked = 0
+    for name, app in APPS.items():
+        if not app.get('db_names') or not ({'stack', 'containers'} & set(app)):
+            continue     # no databases, or a backup-only entry (semaphore): no app restore accepts it
+        cfg = yaml.safe_load((ROOT / 'vars' / 'configs' / (app['db_config'] + '.yaml')).read_text())
+        server_stack = containers.get(cfg['db_container_name'], {}).get('stack')
+        beside_it = 'stack' in app and server_stack and _roles_with(app['stack']) == _roles_with(server_stack)
+        if not beside_it:
+            assert app.get('db_host') == cfg['db_host'], (
+                f"app_definitions.{name}: its databases ({app['db_config']}) are not on the app's host; "
+                f"set db_host: \"{cfg['db_host']}\"")
+            checked += 1
+    assert checked > 5
+
+
 def test_dev_stack_apps_are_db_only():
     for name, app in APPS.items():
         if app.get('stack') == 'dev':
