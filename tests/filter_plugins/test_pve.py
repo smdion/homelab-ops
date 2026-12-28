@@ -611,7 +611,7 @@ def test_ha_resource_plan(resources, current, frozen):
 
 
 def test_ha_resource_plan_real_definitions(repo_vars):
-    current = {'vm:%s' % r['vmid']: {'sid': 'vm:%s' % r['vmid'], 'state': 'started'} for r in repo_vars['ha_resources']}
+    current = {'vm:%s' % r['vmid']: {'sid': 'vm:%s' % r['vmid'], 'state': r['state']} for r in repo_vars['ha_resources']}
     plan = pve.ha_resource_plan(repo_vars['ha_resources'], current)
     assert {p['action'] for p in plan} == {'ok'}
 
