@@ -408,11 +408,11 @@
           register: _stack_services_raw
           changed_when: false
           check_mode: false
-          loop: "{{ stack_assignments[inventory_hostname] | default([]) }}"
+          loop: "{{ host_stacks }}"
           when:
             - _version_scope == 'docker'
             - inventory_hostname in groups["docker_stacks"] | default([])
-            - inventory_hostname in (stack_assignments | default({}))
+            - host_stacks | length > 0
 
         - name: Build stack-to-services map (stack mode)
           ansible.builtin.set_fact:
@@ -426,7 +426,7 @@
           when:
             - _version_scope == 'docker'
             - inventory_hostname in groups["docker_stacks"] | default([])
-            - inventory_hostname in (stack_assignments | default({}))
+            - host_stacks | length > 0
 
         - name: Set target services from stacks (stack mode)
           ansible.builtin.set_fact:
@@ -436,7 +436,7 @@
           when:
             - _version_scope == 'docker'
             - inventory_hostname in groups["docker_stacks"] | default([])
-            - inventory_hostname in (stack_assignments | default({}))
+            - host_stacks | length > 0
 
         # Stack mode: per-stack rollback snapshots
         - name: Save Docker rollback snapshot (stack mode)
@@ -475,11 +475,11 @@
           args:
             chdir: "{{ stacks_base_path }}/{{ item }}"
           register: _docker_snapshot_stacks
-          loop: "{{ stack_assignments[inventory_hostname] | default([]) }}"
+          loop: "{{ host_stacks }}"
           when:
             - _version_scope == 'docker'
             - inventory_hostname in groups["docker_stacks"] | default([])
-            - inventory_hostname in (stack_assignments | default({}))
+            - host_stacks | length > 0
             - (_stack_service_map[item] | default([])) | difference(update_exclude_services | default([])) | length > 0
             - not ansible_check_mode
 
@@ -493,7 +493,7 @@
           when:
             - _version_scope == 'docker'
             - inventory_hostname in groups["docker_stacks"] | default([])
-            - inventory_hostname in (stack_assignments | default({}))
+            - host_stacks | length > 0
 
         # Recreated containers are down for a moment: pause the Beszel probes other systems run against this host
         # (resumed in always).
@@ -505,7 +505,7 @@
           when:
             - _version_scope == 'docker'
             - inventory_hostname in groups["docker_stacks"] | default([])
-            - inventory_hostname in (stack_assignments | default({}))
+            - host_stacks | length > 0
 
         # Stack mode: per-stack pull/recreate
         # files/docker/update_stack.sh (plan B5): pull, hold the services update_delay_days keeps back (their tag is put back on
@@ -521,11 +521,11 @@
           register: _compose_update_stacks
           changed_when: true
           failed_when: _compose_update_stacks.rc not in [0, 3]
-          loop: "{{ stack_assignments[inventory_hostname] | default([]) }}"
+          loop: "{{ host_stacks }}"
           when:
             - _version_scope == 'docker'
             - inventory_hostname in groups["docker_stacks"] | default([])
-            - inventory_hostname in (stack_assignments | default({}))
+            - host_stacks | length > 0
             - (_stack_service_map[item] | default([])) | difference(update_exclude_services | default([])) | length > 0
             - not ansible_check_mode
 
@@ -540,7 +540,7 @@
           when:
             - _version_scope == 'docker'
             - inventory_hostname in groups["docker_stacks"] | default([])
-            - inventory_hostname in (stack_assignments | default({}))
+            - host_stacks | length > 0
 
         - name: Fail when docker compose up failed (stack mode)
           ansible.builtin.fail:
@@ -563,11 +563,11 @@
         - name: Deploy checks (homelab.deploy_check labels) (stack mode)
           ansible.builtin.include_tasks: tasks/docker/deploy_checks.yaml
           vars:
-            _deploy_check_stacks: "{{ stack_assignments[inventory_hostname] | default([]) }}"
+            _deploy_check_stacks: "{{ host_stacks }}"
           when:
             - _version_scope == 'docker'
             - inventory_hostname in groups["docker_stacks"] | default([])
-            - inventory_hostname in (stack_assignments | default({}))
+            - host_stacks | length > 0
             - not ansible_check_mode
 
         # --- Docker Run (unRAID) update ---
