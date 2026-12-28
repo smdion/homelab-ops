@@ -51,7 +51,7 @@
   tasks:
     - name: Initialize deploy state
       ansible.builtin.set_fact:
-        deploy_failed: false
+        maintenance_failed: false
         _deploy_detail: ""
         _docs_sha: ""
 
@@ -186,7 +186,7 @@
       rescue:
         - name: Record failure
           ansible.builtin.set_fact:
-            deploy_failed: true
+            maintenance_failed: true
             _deploy_detail: >-
               {{ ansible_failed_result.msg | default(ansible_failed_task.name | default('unknown')) }}{{
                  (' (homelab-docs main @ ' ~ _docs_sha[:12] ~ ')') if _docs_sha | default('') | length > 0 else '' }}
@@ -223,16 +223,16 @@
             discord_name: "{{ maintenance_name }}"
             discord_operation: "Deploy"
             discord_status: >-
-              {{ 'failed' if deploy_failed
+              {{ 'failed' if maintenance_failed
                  else ('partial' if (_mkdocs_warnings | default([]) | length > 0)
                  else 'successful') }}
             discord_detail: >-
-              {{ _deploy_detail if deploy_failed
+              {{ _deploy_detail if maintenance_failed
                  else (_mkdocs_warnings | length | string ~ ' build warning(s)')
                       if (_mkdocs_warnings | default([]) | length > 0)
                  else ('Published homelab-docs main @ ' ~ _docs_sha[:12]) }}
             discord_color: >-
-              {{ discord_color_failure if deploy_failed
+              {{ discord_color_failure if maintenance_failed
                  else (discord_color_warning if (_mkdocs_warnings | default([]) | length > 0)
                  else discord_color_success) }}
             discord_url: "{{ semaphore_ext_url }}"
@@ -249,7 +249,7 @@
           # quiet (remediation #7: undefined until 2026-12-25, so this never sent, failures included).
           when:
             - _is_semaphore | default(false)
-            - deploy_failed or (_mkdocs_warnings | default([]) | length > 0)
+            - maintenance_failed or (_mkdocs_warnings | default([]) | length > 0)
 
         # Remediation #46: a docs deploy left no row, so a failed one was missing from Needs Attention and Grafana
         - name: Log the deploy to MariaDB
@@ -262,13 +262,13 @@
             log_type: "{{ maintenance_type }}"
             log_subtype: "{{ maintenance_subtype }}"
             log_status: >-
-              {{ 'failed' if deploy_failed
+              {{ 'failed' if maintenance_failed
                  else ('warning' if (_mkdocs_warnings | default([]) | length > 0) else 'success') }}
 
         - name: Fail play if deploy failed
           ansible.builtin.fail:
             msg: "Deploy failed: {{ _deploy_detail }}"
-          when: deploy_failed
+          when: maintenance_failed
 
 # ═══════════════════════════════════════════════════════════════════
 # Monitoring — register / clean up in Beszel + Dozzle (best effort, see tasks/monitoring/monitoring_hook.yaml)
