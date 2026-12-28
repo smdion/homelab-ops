@@ -1,0 +1,96 @@
+---
+# User Scripts job (format: deploy_unraid_user_scripts.yaml): PIA's forwarded port and WireGuard tunnels, on liberty.
+# Entry: pia-port-forward. Docs: runbooks/pia-vpn.md.
+#
+# WHY: PIA hands out a forwarded port that must be bound again at least every ~15 minutes or their side releases it, so
+# the entry's 15-minute schedule is not optional. Off-the-shelf tools assume the VPN ends on the torrent client's host.
+# Here the tunnel ends on the UDM and Transmission is a separate macvlan container, so the refresh, the firewall object
+# and the client's port are reconciled from outside.
+#
+# HOW (the script headers have the reasoning): the scripts run on the liberty HOST. PIA answers only requests that arrive
+# over the tunnel, so its three API calls go through `docker exec transmission curl`; Transmission's VLAN is what the
+# router sends through PIA. The UniFi and Transmission calls are made from the host, because that VLAN cannot reach the
+# LAN. Transmission's own process is never touched.
+#
+# TUNNEL ROTATION: each tick first runs pia_wg_rotate.py, which probes every tunnel below with real traffic and, after
+# about 45 minutes down, registers a fresh key on another server of the region (PIA addKey) and writes the new config into
+# the UniFi VPN client. When no server of the region answers from our WAN it uses fallback_regions, and moves back once
+# the home region answers. By hand: python3 .../scripts/pia_wg_rotate.py --force "PIAVPN - SWE" [--dry-run]
+#
+# Deploying is also the reconcile pass (twice a day, Semaphore "Deploy — PIA [Port Forward]"): it runs one refresh, which
+# repairs drift between PIA's port, the UniFi port group and Transmission's peer port.
+pia_transmission_dir: /mnt/user/appdata/transmission
+pia_pf_dir: "{{ pia_transmission_dir }}/pia_pf"
+pia_network_id: "6aa3200a8c980caea5209483"       # VPN client for Transmission's PIA tunnel (name changes with region)
+# "Port - PIA Forwarded". The "Allow PIA to VPN" policy and the "PIA Port Forwarding" DNAT rule both refer to it, so
+# updating this one object moves a changed port on both.
+pia_unifi_port_group_id: "6aa324de8c980caea520966e"
+# network_id: the VPN client's legacy networkconf id. The probe matches the UniFi policy route that uses the tunnel:
+#   SWE: "HomeLab VPN" sends all of VLAN 1681 (transmission) through it
+#   LAS: "VPN Websites" sends these tracker domains from the LAN VLANs through it
+# fallback_regions (optional, in order): a tunnel that needs port forwarding (SWE) may only fall back to regions with
+# port_forward: true.
+pia_wg_tunnels:
+  - name: "PIAVPN - SWE"
+    network_id: "{{ pia_network_id }}"
+    region: sweden
+    probe: {via: container, container: transmission, urls: ["https://1.1.1.1/", "https://www.google.com/generate_204"]}
+  - name: "PIAVPN - LAS"
+    network_id: "672d7b046dc4bf40e767562e"
+    region: us_las_vegas
+    fallback_regions: [us_denver, us_california]
+    probe: {via: host, urls: ["https://www.torrentleech.org/", "https://iptorrents.com/"]}
+
+pia_config:
+  pia_user: "{{ vault_docker_pia_username }}"
+  pia_pass: "{{ vault_docker_pia_password }}"
+  unifi_url: "https://udmp.{{ vault_domain_local }}"
+  unifi_api_key: "{{ vault_unifi_network_api_key }}"
+  unifi_port_group_id: "{{ pia_unifi_port_group_id }}"
+  pia_network_id: "{{ pia_network_id }}"
+  # Transmission as defined once: liberty's media proxy location (host_definitions; owner decision D2).
+  transmission_rpc_url: >-
+    {%- set loc = host_definitions.liberty.proxy | selectattr('subdomain', 'equalto', 'media')
+                  | map(attribute='locations') | first | selectattr('path', 'equalto', '^~ /transmission') | first -%}
+    http://{{ loc.upstream_app }}:{{ loc.port }}/transmission/rpc
+  wg_tunnels: "{{ pia_wg_tunnels }}"
+  # Same embed style as tasks/common/notify.yaml (colors + images from group_vars/all/00_main.yaml).
+  discord:
+    webhook_id: "{{ vault_discord_webhook_id }}"
+    webhook_token: "{{ vault_discord_webhook_token }}"
+    author: "{{ inventory_hostname }}"
+    icon: "{{ discord_icon_default }}"
+    thumbnail: "{{ discord_thumbnail_default }}"
+    color_success: "{{ discord_color_success }}"
+    color_failure: "{{ discord_color_failure }}"
+
+user_script_job:
+  dirs:
+    # 99:100 is the container user on liberty, as in the rest of Transmission's appdata.
+    - {path: "{{ pia_pf_dir }}", owner: "99", group: "100"}
+    - path: "{{ pia_transmission_dir }}/scripts"
+  # In this order: a tick runs every 15 minutes, so a script must never land before what it imports.
+  files:
+    - {src: filter_plugins/discord_embed.py, dest: "{{ pia_transmission_dir }}/scripts/discord_embed.py"}
+    - {src: files/pia/discord_post.py, dest: "{{ pia_transmission_dir }}/scripts/discord_post.py"}
+    - {src: files/pia/pia_port_forward.py, dest: "{{ pia_transmission_dir }}/scripts/pia_port_forward.py", mode: "0755"}
+    - {src: files/pia/pia_wg_rotate.py, dest: "{{ pia_transmission_dir }}/scripts/pia_wg_rotate.py", mode: "0755"}
+    # PIA's port-forward endpoint has a certificate only their own CA signs. In the appdata mount the curl inside the
+    # container sees it, so it can verify instead of using -k. Committed, not downloaded: whoever controls this file
+    # decides which server gets our token. Source: ca.rsa.4096.crt in github.com/pia-foss/manual-connections; valid
+    # until 2034-04-12.
+    - {src: files/pia/pia_ca.rsa.4096.crt, dest: "{{ pia_pf_dir }}/ca.rsa.4096.crt", owner: "99", group: "100"}
+  secrets:
+    - {dest: "{{ pia_pf_dir }}/config.json", owner: "99", group: "100", content: "{{ pia_config | to_nice_json }}"}
+  entries:
+    # The tail shows recent history in the plugin's "View Log", which otherwise has the latest run only.
+    pia-port-forward: |
+      #!/bin/bash
+      # Tunnel first: a rotation changes the endpoint, which pia_port_forward.py then follows.
+      python3 {{ pia_transmission_dir }}/scripts/pia_wg_rotate.py
+      python3 {{ pia_transmission_dir }}/scripts/pia_port_forward.py
+      echo "--- recent history (last 200 lines) ---"
+      tail -n 200 {{ pia_pf_dir }}/pia_pf.log 2>/dev/null
+  run:
+    argv: [python3, "{{ pia_transmission_dir }}/scripts/pia_port_forward.py"]
+    changed_text: propagated to
