@@ -3,10 +3,7 @@
 # Callers: tasks/vm/bootstrap_vm.yaml (VM builds), tasks/host/ansible_user.yaml (build_pve, maintain_pve,
 # setup_ansible_user) and build_bgw_syslog.yaml.
 #
-# Also forwards this host's SSH auth log to CrowdSec's existing syslog listener
-# (same UDP:514 listener Authentik already uses, see crowdsec_definitions.yaml)
-# so the crowdsecurity/sshd collection — already loaded, previously fed nothing —
-# has something to actually detect. Requires vault_vm_core_ip.
+# Also sets where the host sends its logs (logs.yaml): the callers are the same.
 
 - name: "Grant passwordless sudo to {{ base_ssh_user }}"
   become: true
@@ -70,30 +67,5 @@
       done
   changed_when: false
 
-- name: Ensure rsyslog is installed
-  become: true
-  ansible.builtin.package:
-    name: rsyslog
-    state: present
-
-- name: Forward SSH auth log to CrowdSec's syslog listener
-  become: true
-  ansible.builtin.copy:
-    content: |
-      # Forwards auth/authpriv (sshd) messages to CrowdSec's syslog acquisition
-      # listener, same UDP:514 listener Authentik already feeds — see
-      # crowdsec_definitions.yaml. UDP so a CrowdSec/network outage can never
-      # block or slow down local SSH authentication.
-      auth,authpriv.*    @{{ vault_vm_core_ip }}:514;RSYSLOG_SyslogProtocol23Format
-    dest: /etc/rsyslog.d/60-crowdsec-ssh-forward.conf
-    mode: "0644"
-    owner: root
-    group: root
-  register: _base_rsyslog_config
-
-- name: Restart rsyslog
-  become: true
-  ansible.builtin.systemd:
-    name: rsyslog
-    state: restarted
-  when: _base_rsyslog_config is changed  # noqa: no-handler must run right away, before the next task; a handler would defer it
+- name: Send the auth log to CrowdSec and the system log to the log server
+  ansible.builtin.import_tasks: logs.yaml

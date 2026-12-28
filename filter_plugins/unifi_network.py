@@ -137,7 +137,7 @@ def unifi_fingerprint(section, rows):
 
 def unifi_config_report(desired, live):
     """desired = network_definitions.unifi_config; live = {firewall_policies, firewall_groups, port_forwards,
-    static_dns, traffic_routes}, each the API answer (list, {data: [...]} or JSON text)."""
+    static_dns, traffic_routes, system_log}, each the API answer (list, {data: [...]} or JSON text)."""
     desired = desired if isinstance(desired, Mapping) else {}
     findings, fingerprints = [], {}
     for section, want in (desired.get('fingerprints') or {}).items():
@@ -158,6 +158,10 @@ def unifi_config_report(desired, live):
                 findings.append('port forward %s %s: %s (want %s)' % (name, key, have.get(key), want[key]))
     for name in sorted(set(have_pf) - set(want_pf)):
         findings.append('port forward %s: in UniFi but not in network_definitions.unifi_config' % name)
+    have_log = (_rows((live or {}).get('system_log')) or [{}])[0]
+    for key, want in (desired.get('system_log') or {}).items():
+        if _s(want).lower() != _s(have_log.get(key)).lower():
+            findings.append('system log %s: %s (want %s)' % (key, have_log.get(key), want))
     return {'in_sync': not findings, 'findings': findings, 'fingerprints': fingerprints}
 
 

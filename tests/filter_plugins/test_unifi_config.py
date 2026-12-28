@@ -92,6 +92,17 @@ def test_port_forward_drift_missing_and_extra():
     assert unifi_config_report(desired(), state)['findings'] == ['port forward Valheim: missing in UniFi']
 
 
+def test_the_gateway_log_target():
+    """An address change of the log server went unnoticed for months (2026-12-28): the old one is reported now."""
+    want = dict(desired(), system_log={'enabled': True, 'ip': '10.0.0.18', 'port': 514})
+    setting = {'key': 'rsyslogd', 'enabled': True, 'ip': '10.0.0.18', 'port': '514', 'netconsole_enabled': False}
+    assert unifi_config_report(want, dict(live(), system_log={'data': [setting]}))['in_sync']
+    moved = dict(setting, ip='10.0.0.10', enabled=False)
+    assert unifi_config_report(want, dict(live(), system_log={'data': [moved]}))['findings'] == [
+        'system log enabled: False (want True)', 'system log ip: 10.0.0.10 (want 10.0.0.18)']
+    assert 'system log ip: None (want 10.0.0.18)' in unifi_config_report(want, live())['findings']
+
+
 def test_definitions_record_every_section():
     import yaml
     cfg = yaml.safe_load((ROOT / 'vars' / 'definitions' / 'network_definitions.yaml').read_text())[
