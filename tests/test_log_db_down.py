@@ -50,8 +50,7 @@ def _run(tmp_path, playbook, steps, down, **play_vars):
     (modules / 'mariadb_query.py').write_text(MODULE % (str(tmp_path), down))
     common = tmp_path / 'tasks/common'
     common.mkdir(parents=True)
-    for name in ('log_mariadb.yaml', 'clear_attention.yaml', 'log_db_down.yaml', 'probe_logging_db.yaml',
-                 'log_run_context.yaml'):
+    for name in ('log_mariadb.yaml', 'clear_attention.yaml', 'log_db_down.yaml', 'probe_logging_db.yaml'):
         text = (ROOT / 'tasks/common' / name).read_text()
         for wait in ('retries: 40', 'retries: 5'):
             text = text.replace(wait, 'retries: 2')
@@ -102,14 +101,12 @@ def test_other_playbooks_still_fail_on_the_spot(tmp_path):
     assert rc != 0 and done == [], out
 
 
-START = [{'ansible.builtin.include_tasks': 'tasks/common/probe_logging_db.yaml'},
-         {'ansible.builtin.include_tasks': 'tasks/common/log_run_context.yaml',
-          'vars': {'log_playbook': 'x.yaml', 'log_hostname': '{{ inventory_hostname }}', 'log_run_vars': ''}}]
+START = [{'ansible.builtin.include_tasks': 'tasks/common/probe_logging_db.yaml'}]
 WORK = {'name': 'The work', 'ansible.builtin.debug': {'msg': 'WORKED {{ inventory_hostname }}'}}
 
 
 def test_a_run_starts_without_the_database_but_a_missing_result_fails_it(tmp_path):
-    """Roadmap G4. Until 2026-12 the first log row (playbook_runs) held the run up for 7 minutes and then ended it."""
+    """Roadmap G4. Until 2026-12 a log row at the start held the run up for 7 minutes and then ended it."""
     rc, done, calls, out = _run(tmp_path, 'deploy_stacks.yaml', [*START, WORK, LOG], down=True)
     assert 'WORKED h1' in out and 'WARNING: no answer from the logging database' in out, out
     assert calls == ['SELECT'] * TRIES + ['INSERT'] * TRIES, 'the start asks; only the result is tried again'
@@ -124,7 +121,7 @@ def test_one_host_at_a_time_works_through_all_hosts(tmp_path):
 
 def test_a_database_that_answers_gets_every_row(tmp_path):
     rc, done, calls, out = _run(tmp_path, 'deploy_stacks.yaml', [*START, WORK, LOG], down=False)
-    assert rc == 0 and done == ['h1', 'h2', 'h3'] and calls == ['SELECT', 'INSERT', 'INSERT'] * 3, out
+    assert rc == 0 and done == ['h1', 'h2', 'h3'] and calls == ['SELECT', 'INSERT'] * 3, out
     assert 'WARNING: no answer' not in out
 
 

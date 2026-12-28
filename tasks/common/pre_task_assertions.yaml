@@ -1,14 +1,16 @@
 ---
 # Common pre-flight assertions included by most playbooks.
-# Asks whether the logging database answers (a run goes on without it) and logs the playbook run context.
+# Asks whether the logging database answers (a run goes on without it) and shows this run's Semaphore arguments.
 # Optionally asserts config_file is defined.
 #
+# The run itself is not logged here: Semaphore's task table has every run, with its status, message and arguments.
+#
 # Required vars:
-#   pre_playbook           — playbook filename for audit log (e.g. "backup_hosts.yaml")
+#   pre_playbook           — playbook filename (e.g. "backup_hosts.yaml")
 #
 # Optional vars:
 #   pre_assert_config_file — include assert_config_file check (default: false)
-#   pre_hostname           — hostname for audit log (default: inventory_hostname)
+#   pre_hostname           — hostname to show (default: inventory_hostname)
 
 - name: Assert config_file is defined and non-empty
   ansible.builtin.include_tasks: tasks/common/assert_config_file.yaml
@@ -18,7 +20,7 @@
   ansible.builtin.include_tasks: tasks/common/probe_logging_db.yaml
 
 # By this run's own task id, never "the newest task": several schedules start in the same second, and the newest one is
-# then another job, whose arguments would be logged for this run. No id (a run outside Semaphore): nothing to look up.
+# then another job, whose arguments would be shown for this run. No id (a run outside Semaphore): nothing to look up.
 - name: Query Semaphore DB for current task arguments
   vars:
     ansible_python_interpreter: "{{ ansible_playbook_python }}"
@@ -70,13 +72,6 @@
   ansible.builtin.debug:
     msg: "{{ pre_playbook }} on {{ pre_hostname | default(inventory_hostname) }} {{ _formatted_run_vars }}"
   when: _formatted_run_vars | length > 0
-
-- name: Log playbook run context to MariaDB
-  ansible.builtin.include_tasks: tasks/common/log_run_context.yaml
-  vars:
-    log_playbook: "{{ pre_playbook }}"
-    log_hostname: "{{ pre_hostname | default(inventory_hostname) }}"
-    log_run_vars: "{{ _formatted_run_vars }}"
 
 - name: Resolve Semaphore task URL for notifications
   ansible.builtin.include_tasks: tasks/common/resolve_semaphore_task.yaml

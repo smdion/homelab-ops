@@ -11,8 +11,7 @@
 # keeps it and the next health run does not re-alert it. Rule and keys: the "Purge superseded" tasks below.
 # Run ad-hoc after testing phases to clear the noise that a later success has superseded.
 # retention=yes run: prunes rows older than retention_days (vars/configs/health.yaml) from
-# health_checks, maintenance, backups, restores, playbook_runs and alert_log, and download_videos.yaml
-# playbook_runs rows older than download_task_retention_days. Manual only, like the Semaphore cleanup it came from.
+# health_checks, maintenance, backups, restores and alert_log. Manual only, like the Semaphore cleanup it came from.
 #
 # Optional extra vars:
 #   retention=yes  — prune past the retention window instead of purging failures
@@ -85,7 +84,6 @@
             - "TRUNCATE TABLE restores"
             - "TRUNCATE TABLE health_check_state"
             - "TRUNCATE TABLE docker_sizes"
-            - "TRUNCATE TABLE playbook_runs"
             - "TRUNCATE TABLE unifi_devices"
             - "TRUNCATE TABLE image_updates"
             # Created by templates/attention/attention.sql.j2 (the health run), not sql/init.sql
@@ -195,28 +193,6 @@
           no_log: "{{ _no_log }}"
 
         # ── retention=yes (moved from maintain_semaphore.yaml, unchanged) ──
-        - name: Prune old download_videos entries from playbook_runs
-          vars:
-            ansible_python_interpreter: "{{ ansible_playbook_python }}"
-          become: false
-          connection: local
-          when:
-            - _retention_run | bool
-            - not ansible_check_mode
-          ansible.mariadb.mariadb_query:
-            login_host: "{{ vault_logging_db_host }}"
-            login_port: "{{ vault_logging_db_port }}"
-            login_user: "{{ vault_logging_db_user }}"
-            login_password: "{{ vault_logging_db_password }}"
-            login_db: "{{ vault_logging_db_name }}"
-            query: >-
-              DELETE FROM playbook_runs
-              WHERE playbook = 'download_videos.yaml'
-              AND timestamp < UTC_TIMESTAMP() - INTERVAL %s DAY
-            positional_args:
-              - "{{ download_task_retention_days }}"
-          no_log: "{{ _no_log }}"
-
         - name: Prune ansible_logging rows past retention days {{ retention_days }}
           vars:
             ansible_python_interpreter: "{{ ansible_playbook_python }}"
@@ -239,7 +215,6 @@
             - "DELETE FROM maintenance WHERE timestamp < UTC_TIMESTAMP() - INTERVAL %s DAY"
             - "DELETE FROM backups WHERE timestamp < UTC_TIMESTAMP() - INTERVAL %s DAY"
             - "DELETE FROM restores WHERE timestamp < UTC_TIMESTAMP() - INTERVAL %s DAY"
-            - "DELETE FROM playbook_runs WHERE timestamp < UTC_TIMESTAMP() - INTERVAL %s DAY"
             - "DELETE FROM alert_log WHERE timestamp < UTC_TIMESTAMP() - INTERVAL %s DAY"
           loop_control:
             label: "{{ item.split('FROM ')[1].split(' WHERE')[0] }}"
