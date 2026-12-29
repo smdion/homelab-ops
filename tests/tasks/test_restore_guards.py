@@ -235,14 +235,14 @@ def test_run_folder_is_made_and_removed(env, tmp_path, playbook):
 
 
 @pytest.mark.parametrize('path,expected', [
-    ('restore_databases.yaml', '{{ backup_tmp_dir }}'),
-    ('restore_app.yaml', '{{ _db_server.backup_tmp_dir }}'),
-    ('tasks/restore/restore_selective_app.yaml', '{{ _db_vars.backup_tmp_dir }}'),
-    ('tasks/restore/rollback_restore_dbs.yaml', '{{ _restore_tmp_base | default(backup_tmp_dir) }}'),
+    ('restore_databases.yaml', 'backup_tmp_dir'),
+    ('restore_app.yaml', '_db_server.backup_tmp_dir'),
+    ('tasks/restore/restore_selective_app.yaml', '_db_vars.backup_tmp_dir'),
+    ('tasks/restore/rollback_restore_dbs.yaml', '_restore_tmp_base'),
 ])
 def test_safety_dumps_outlive_the_run(path, expected):
-    line = next(ln for ln in (ROOT / path).read_text().splitlines() if '_safety_dest_dir:' in ln)
-    assert line.split(': ', 1)[1].strip('"') == expected
+    line = next(ln for ln in (ROOT / path).read_text().splitlines() if '_set_safety_dir:' in ln)
+    assert line.split(': ', 1)[1].strip('"') == "{{ '' if skip_pre_backup | default(false) | bool else %s }}" % expected
 
 
 # ── G14: restore tests run on test slots only ───────────────────────────────────────────────────────────────────

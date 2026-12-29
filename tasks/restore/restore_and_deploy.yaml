@@ -91,76 +91,20 @@
   become: true
   when: hostvars['localhost']._db_archive_map | default({}) | length > 0
 
-- name: Copy production DB backup
-  ansible.posix.synchronize:
-    src: "{{ item.value }}"
-    dest: "/tmp/db_restore_staging/{{ item.value | basename }}"
-    compress: false
-    rsync_opts:
-      - "--timeout={{ rsync_timeout }}"
-      - "--whole-file"
-      - "--chmod=F600"
-  become: true
-  ignore_errors: true  # best-effort — cleanup/recovery; primary op tracked separately
-  register: _db_rsync_result
-  loop: "{{ hostvars['localhost']._db_archive_map | default({}) | dict2items }}"
-  loop_control:
-    label: "{{ item.key }}"
-  when: hostvars['localhost']._db_archive_map | default({}) | length > 0
-
-- name: "Rsync stalled — copy DB backup via Ansible"
-  ansible.builtin.copy:
-    src: "{{ item.value }}"
-    dest: "/tmp/db_restore_staging/{{ item.value | basename }}"
-    mode: "0600"
-  become: true
-  loop: "{{ hostvars['localhost']._db_archive_map | default({}) | dict2items }}"
-  loop_control:
-    label: "{{ item.key }}"
-  when:
-    - hostvars['localhost']._db_archive_map | default({}) | length > 0
-    - _db_rsync_result is failed
-
-# Roles first, per PostgreSQL server (tasks/db/db_restore_pg_roles.yaml): the dumps carry none, so a database owned
-# by its own role (zipline) fails on this fresh server without them. Idempotent; never touches the superuser.
-- name: Copy PostgreSQL roles files to staging
-  ansible.builtin.copy:
-    src: "{{ item.value }}"
-    dest: "/tmp/db_restore_staging/{{ item.value | basename }}"
-    mode: "0600"
-  become: true
-  loop: "{{ hostvars['localhost']._db_pg_roles_map | default({}) | dict2items }}"
-  loop_control:
-    label: "{{ item.key }}"
-
-- name: Restore the PostgreSQL roles of each server
-  ansible.builtin.include_tasks: tasks/db/db_restore_pg_roles.yaml
+# Per server, every database with a dump: one without (allow_missing) or left out (skip_dbs) is not in _db_archive_map.
+# No safety dumps: the databases on this VM are new and empty.
+- name: Restore the databases of each server
+  ansible.builtin.include_tasks: tasks/db/db_restore_set.yaml
   loop: "{{ hostvars['localhost']._db_restore_servers }}"
   loop_control:
     loop_var: _db_server_name
   vars:
-    _db_container: "{{ db_servers[_db_server_name].db_container_name }}"
-    _db_username: "{{ db_servers[_db_server_name].db_username }}"
-    _db_source_file: "/tmp/db_restore_staging/{{ hostvars['localhost']._db_pg_roles_map[_db_container] | basename }}"
-  when: db_servers[_db_server_name].db_container_name in (hostvars['localhost']._db_pg_roles_map | default({}))
-
-# Every database with a dump: one without (allow_missing) or left out (skip_dbs) is not in _db_archive_map
-- name: Restore each database
-  ansible.builtin.include_tasks: tasks/db/db_restore.yaml
-  loop: "{{ hostvars['localhost']._db_archive_map | list }}"
-  loop_control:
-    loop_var: _db_item
-  vars:
-    _db_server: >-
-      {{ hostvars['localhost']._db_restore_servers | map('extract', db_servers)
-         | selectattr('db_names', 'contains', _db_item) | first }}
-    _db_name: "{{ _db_item }}"
-    _db_container: "{{ _db_server.db_container_name }}"
-    _db_username: "{{ _db_server.db_username }}"
-    _db_password: "{{ _db_server.db_password }}"
-    _db_source_file: "/tmp/db_restore_staging/{{ hostvars['localhost']._db_archive_map[_db_item] | basename }}"
-    _db_is_postgres: "{{ _db_server.is_postgres }}"
-    _db_is_mariadb: "{{ _db_server.is_mariadb }}"
+    _set_server: "{{ db_servers[_db_server_name] }}"
+    _set_dumps: >-
+      {{ hostvars['localhost']._db_archive_map | dict2items
+         | selectattr('key', 'in', db_servers[_db_server_name].db_names) | items2dict }}
+    _set_dir: /tmp/db_restore_staging
+    _set_roles: "{{ hostvars['localhost']._db_pg_roles_map[db_servers[_db_server_name].db_container_name] | default('') }}"
 
 - name: Clean up DB restore staging directory
   ansible.builtin.file:

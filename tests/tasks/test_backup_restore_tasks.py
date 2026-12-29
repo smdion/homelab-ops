@@ -353,13 +353,6 @@ def test_db_restore_sql_error_fails_and_cleans_up(env, tmp_path, engine):
 # Finding 4: the pre-restore safety dump is kept and named per restore
 # ---------------------------------------------------------------------------------------------------------------------
 
-def test_restore_app_safety_dump_is_not_in_the_staging_dir():
-    task = playbook_task('restore_app.yaml', 'Create pre-restore safety backup')
-    cleanup = playbook_task('restore_app.yaml', 'Cleanup staging dir')
-    assert task['vars']['_safety_dest_dir'] != cleanup['ansible.builtin.file']['path']
-    assert task['vars']['_safety_dest_dir'] == '{{ _db_server.backup_tmp_dir }}'   # on the database host, not this one
-
-
 def test_safety_dump_names_differ_within_a_day(env, tmp_path):
     dest = tmp_path / 'safety'
     dest.mkdir()
@@ -621,16 +614,15 @@ def test_vm_restore_sends_each_dump_to_its_own_server(env, tmp_path):
     roles = tmp_path / 'roles.sql.gz'
     roles.write_bytes(gzip.compress(b'CREATE ROLE zipline;\n' * 20))
     staging = str(tmp_path / 'staging')
-    wanted = ['Wait for the database servers', 'Create DB restore staging directory', 'Rsync stalled — copy DB backup via Ansible',
-              'Copy PostgreSQL roles files to staging', 'Restore the PostgreSQL roles of each server',
-              'Restore each database']
+    wanted = ['Wait for the database servers', 'Create DB restore staging directory',
+              'Restore the databases of each server']
     pipeline = {t['name']: t for t in yaml.safe_load((ROOT / 'tasks/restore/restore_and_deploy.yaml').read_text())}
     tasks = [json.loads(json.dumps(pipeline[n]).replace('/tmp/db_restore_staging', staging)) for n in wanted]
     # semaphore is on MariaDB, the others on the primary PostgreSQL; mealie has no dump (allow_missing), so no item
     facts = {'_db_archive_map': {n: dumps[n] for n in ('semaphore', 'authentik')},
              '_db_restore_servers': ['db_primary_mariadb', 'db_primary_postgres'],
              '_db_pg_roles_map': {'postgres': str(roles)}}
-    rc, out = env.run([{'ansible.builtin.set_fact': dict(facts, _db_rsync_result={'failed': True})}, *tasks],
+    rc, out = env.run([{'ansible.builtin.set_fact': facts}, *tasks],
                       extra={'app_definitions': APPS, **DB_PASSWORDS}, vars_files=DB_SERVERS)
     assert rc == 0, out
     copied = [(c['argv'][-1].split(':')[0], c['content_head']) for c in env.docker_calls() if c['argv'][0] == 'cp']

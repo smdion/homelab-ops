@@ -106,33 +106,6 @@
           ansible.builtin.set_fact:
             _restore_db_list: "{{ _restore_db_list | select('in', _da_db_map) | list }}"
 
-        - name: Create pre-restore safety backup
-          ansible.builtin.include_tasks: tasks/restore/pre_restore_safety_dump.yaml
-          vars:
-            _safety_db_list: "{{ _restore_db_list }}"
-            _safety_container: "{{ db_container_name }}"
-            _safety_username: "{{ db_username }}"
-            _safety_password: "{{ db_password | default('') }}"
-            _safety_dest_dir: "{{ backup_tmp_dir }}"
-            _safety_ext: "{{ backup_ext | default('sql.gz') }}"
-            _safety_is_postgres: "{{ is_postgres | default(false) }}"
-            _safety_is_mariadb: "{{ is_mariadb | default(false) }}"
-          when:
-            - not (skip_pre_backup | default(false) | bool)
-            - not ansible_check_mode
-
-        - name: Copy backup files to target host
-          ansible.builtin.copy:
-            mode: "0600"
-            src: "{{ _da_db_map[item] }}"
-            dest: "{{ _restore_run_dir }}/restore_{{ item }}.{{ backup_ext | default('sql') }}"
-          loop: "{{ _restore_db_list }}"
-          become: true
-          when: not ansible_check_mode
-
-        # NOTE: Multi-DB restores are not atomic. If restore fails mid-list,
-        # earlier DBs are already restored. Pre-restore backups exist for manual recovery.
-
         - name: Stop dependent containers
           ansible.builtin.command:
             argv: "{{ ['docker', 'stop'] + db_container_deps[item] }}"
@@ -143,54 +116,14 @@
             - db_container_deps[item] | default([]) | length > 0
             - not ansible_check_mode
 
-        # Roles first (idempotent: creates only missing roles, never changes an existing one), so a dump with
-        # OWNER TO <role> restores onto a server that lacks the role. Skipped when allow_missing named the file.
-        - name: Copy the PostgreSQL roles file to target host
-          ansible.builtin.copy:
-            mode: "0600"
-            src: "{{ _da_pg_roles_map[db_container_name] }}"
-            dest: "{{ _restore_run_dir }}/restore_pg_roles.sql.gz"
-          become: true
-          when:
-            - is_postgres | default(false) | bool
-            - db_container_name in _da_pg_roles_map
-            - not ansible_check_mode
-
-        - name: Restore PostgreSQL roles
-          ansible.builtin.include_tasks: tasks/db/db_restore_pg_roles.yaml
+        - name: Restore the databases
+          ansible.builtin.include_tasks: tasks/db/db_restore_set.yaml
           vars:
-            _db_container: "{{ db_container_name }}"
-            _db_username: "{{ db_username }}"
-            _db_source_file: "{{ _restore_run_dir }}/restore_pg_roles.sql.gz"
-          when:
-            - is_postgres | default(false) | bool
-            - db_container_name in _da_pg_roles_map
-            - not ansible_check_mode
-
-        - name: Restore databases
-          ansible.builtin.include_tasks: tasks/db/db_restore.yaml
-          loop: "{{ _restore_db_list }}"
-          vars:
-            _db_name: "{{ item }}"
-            _db_container: "{{ db_container_name }}"
-            _db_username: "{{ db_username }}"
-            _db_password: "{{ db_password | default('') }}"
-            _db_source_file: "{{ _restore_run_dir }}/restore_{{ item }}.{{ backup_ext | default('sql') }}"
-            _db_is_postgres: "{{ is_postgres | default(false) }}"
-            _db_is_mariadb: "{{ is_mariadb | default(false) }}"
-          when: not ansible_check_mode
-
-        - name: Validate restored databases
-          ansible.builtin.include_tasks: tasks/db/db_count.yaml
-          loop: "{{ _restore_db_list }}"
-          vars:
-            _db_name: "{{ item }}"
-            _db_container: "{{ db_container_name }}"
-            _db_username: "{{ db_username }}"
-            _db_password: "{{ db_password | default('') }}"
-            _db_is_postgres: "{{ is_postgres | default(false) }}"
-            _db_is_mariadb: "{{ is_mariadb | default(false) }}"
-          when: not ansible_check_mode
+            _set_server: "{{ db_server }}"
+            _set_dumps: "{{ _da_db_map }}"
+            _set_dir: "{{ _restore_run_dir }}"
+            _set_roles: "{{ _da_pg_roles_map[db_container_name] | default('') }}"  # none when allow_missing named the file
+            _set_safety_dir: "{{ '' if skip_pre_backup | default(false) | bool else backup_tmp_dir }}"
 
         - name: Start dependent containers
           ansible.builtin.command:
