@@ -4,7 +4,7 @@
 #
 # Usage: update_unraid.sh <update_delay_days> <container>...
 # Stdout: a JSON list, one object per container:
-#   name, image, old_id, new_id, tag, updated, pull_failed, pull_error, held, hold_reason
+#   name, image, old_id, new_id, old_tag, tag, updated, pull_failed, pull_error, held, hold_reason
 # Exit:   0 = done, 1 = Docker unreachable. Logs go to stderr.
 #
 # update_delay_days (plan B5, logic review LR-S13): a container whose freshly pulled image is newer than the delay is
@@ -77,6 +77,7 @@ for name in $containers; do
   old_id=$(printf '%s' "$old_full" | cut -c8-19)
   new_full=$(docker image inspect --format '{{.Id}}' "$img" 2>/dev/null)
   new_id="$old_id"
+  old_version=$(label_version "$name" "$img")
   updated=false
   held=false
   hold_reason=""
@@ -112,7 +113,7 @@ for name in $containers; do
   case " $failed_images " in *" $img "*) pull_failed=true ;; esac
   $first || echo ','
   first=false
-  printf '{"name":"%s","image":"%s","old_id":"%s","new_id":"%s","tag":"%s","updated":%s,"pull_failed":%s,"pull_error":"%s","held":%s,"hold_reason":"%s"}' \
-    "$name" "$img" "$old_id" "$new_id" "$version" "$updated" "$pull_failed" "${pull_errors[$img]:-}" "$held" "$hold_reason"
+  printf '{"name":"%s","image":"%s","old_id":"%s","new_id":"%s","old_tag":"%s","tag":"%s","updated":%s,"pull_failed":%s,"pull_error":"%s","held":%s,"hold_reason":"%s"}' \
+    "$name" "$img" "$old_id" "$new_id" "$old_version" "$version" "$updated" "$pull_failed" "${pull_errors[$img]:-}" "$held" "$hold_reason"
 done
 echo ']'

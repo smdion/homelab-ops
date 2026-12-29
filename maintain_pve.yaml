@@ -71,6 +71,7 @@
           ansible.builtin.include_tasks: tasks/common/maintenance_finish.yaml
           vars:
             finish_what: "PVE maintenance"
+            finish_changes: true
 
 # ═══════════════════════════════════════════════════════════════════
 # Play 2 — Verify VIP is reachable from the controller
@@ -203,6 +204,7 @@
           loop_control:
             label: "{{ item.poolid }}"
           when: item.poolid not in _pool_ids
+          changed_when: true
           no_log: "{{ _no_log }}"
 
         # ── Fetch current pool membership (PVE API returns 500 if a VM
@@ -246,8 +248,9 @@
             validate_certs: false
           loop: "{{ _pve_pools }}"
           loop_control:
-            label: "{{ item.poolid }}"
+            label: "{{ item.poolid }} (VM {{ _pool_new_vmids[item.key] | join(', ') or '-' }})"
           when: _pool_new_vmids[item.key] | length > 0
+          changed_when: true
           no_log: "{{ _no_log }}"
 
         - name: Report pool assignments
@@ -269,6 +272,7 @@
             finish_host: "{{ controller_fqdn }}"
             finish_operation: "Pool Sync"
             finish_what: "PVE pool sync"
+            finish_changes: true
 
 # ═══════════════════════════════════════════════════════════════════
 # Play 4 — PVE notifications to Discord (plan live fix L2 / O1, owner decision D8)
@@ -295,6 +299,19 @@
 
     - name: Reconcile the PVE notification config
       ansible.builtin.include_tasks: tasks/pve/pve_notifications.yaml
+
+    - name: Say what was applied to the PVE notifications
+      ansible.builtin.include_tasks: tasks/common/notify.yaml
+      when: _pn_applied | length > 0
+      vars:
+        discord_name: "{{ maintenance_name }}"
+        discord_operation: "Notifications"
+        discord_status: "successful"
+        discord_detail: "set to proxmox_notifications.yaml"
+        discord_color: "{{ discord_color_success }}"
+        discord_url: "{{ semaphore_ext_url }}"
+        discord_author: "{{ controller_fqdn }}"
+        discord_changes: true
 
     - name: Send alert for PVE notification drift
       ansible.builtin.include_tasks: tasks/common/notify.yaml
@@ -348,6 +365,19 @@
 
     - name: Reconcile the PBS notification config
       ansible.builtin.include_tasks: tasks/pve/pbs_notifications.yaml
+
+    - name: Say what was applied to the PBS notifications
+      ansible.builtin.include_tasks: tasks/common/notify.yaml
+      when: _pn_applied | length > 0
+      vars:
+        discord_name: "{{ maintenance_name }}"
+        discord_operation: "Notifications"
+        discord_status: "successful"
+        discord_detail: "set to proxmox_notifications.yaml"
+        discord_color: "{{ discord_color_success }}"
+        discord_url: "{{ semaphore_ext_url }}"
+        discord_author: "{{ inventory_hostname }}"
+        discord_changes: true
 
     - name: Send alert for PBS notification drift
       ansible.builtin.include_tasks: tasks/common/notify.yaml
@@ -455,6 +485,19 @@
 
     - name: Reconcile the PBS datastores and jobs
       ansible.builtin.include_tasks: tasks/pve/pbs_definitions.yaml
+
+    - name: Say what was applied to the PBS definitions
+      ansible.builtin.include_tasks: tasks/common/notify.yaml
+      when: _pbd_applied | length > 0
+      vars:
+        discord_name: "{{ maintenance_name }}"
+        discord_operation: "Definitions"
+        discord_status: "successful"
+        discord_detail: "set to pbs_definitions.yaml"
+        discord_color: "{{ discord_color_success }}"
+        discord_url: "{{ semaphore_ext_url }}"
+        discord_author: "{{ inventory_hostname }}"
+        discord_changes: true
 
     - name: Send alert for PBS definition drift
       ansible.builtin.include_tasks: tasks/common/notify.yaml

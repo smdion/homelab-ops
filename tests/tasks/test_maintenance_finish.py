@@ -111,6 +111,25 @@ def test_a_failed_maintenance_run_alerts_logs_and_fails_the_play(tmp_path):
     assert seen['log_mariadb']['log_status'] == 'failed'
 
 
+def test_a_run_that_brings_something_to_its_state_posts_only_when_it_changed_something(tmp_path, monkeypatch):
+    """finish_changes: the callback's record says whether a step changed something."""
+    record = tmp_path / 'run.json'
+    monkeypatch.setenv('ANSIBLE_RUN_LOG', str(record))
+    include = dict(RUN, finish_changes=True)
+    for name, data, posted in (('a', {}, False), ('b', {'localhost': {'changes': [], 'failures': []}}, False),
+                               ('c', {'other': {'changes': ['Write'], 'failures': []}}, False),
+                               ('d', {'localhost': {'changes': ['Write'], 'failures': []}}, True)):
+        record.write_text(json.dumps(data))
+        code, seen, out = run_finish(tmp_path / name, include, maintenance_failed=False)
+        assert code == 0, out
+        assert bool(seen['notify']) is posted, (name, out)
+        if posted:
+            assert (seen['notify']['discord_status'], seen['notify']['discord_changes']) == ('successful', True)
+    monkeypatch.setenv('ANSIBLE_RUN_LOG', '')           # without the callback: quiet, as before
+    code, seen, out = run_finish(tmp_path / 'e', include, maintenance_failed=False)
+    assert (code, seen['notify']) == (0, None), out
+
+
 def test_status_and_log_can_be_set_by_the_caller(tmp_path):
     code, seen, out = run_finish(tmp_path / 'a', dict(RUN, finish_status='warning'), maintenance_failed=False)
     assert code == 0, out

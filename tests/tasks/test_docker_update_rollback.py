@@ -129,6 +129,7 @@ def test_stack_no_delay_updates_everything(tmp_path):
     r, res = h.run('update_stack.sh', 0, 'web', 'db')
     assert r.returncode == 0, r.stderr
     assert all(x['updated'] and not x['held'] for x in res)
+    assert {x['name']: (x['old_tag'], x['tag']) for x in res} == {'web': ('latest', 'latest'), 'db': ('16', '16')}
     assert [c for c in h.state['calls'] if c[:2] == ['compose', 'up']] == [['compose', 'up', '-d', '--no-deps', 'web', 'db']]
 
 
@@ -158,6 +159,7 @@ def test_unraid_held_image_tagged_back_approved_updated(tmp_path):
     res = by_name(res)
     assert res['web']['held'] is True and res['web']['hold_reason'] == 'too_new' and res['web']['updated'] is False
     assert res['db']['updated'] is True
+    assert (res['db']['old_tag'], res['db']['tag']) == ('16', '16')
     s = h.state
     assert s['tags']['example/web:latest'] == OLD
     assert [c for c in s['calls'] if c[0] == 'update_container'] == [['update_container', 'db']]
