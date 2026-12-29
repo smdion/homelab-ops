@@ -26,5 +26,14 @@ def test_a_rule_in_the_list_must_match_as_a_whole():
     assert firewall.ufw_unnamed_rules(ADDED, rules, 22) == ['allow 3306/tcp', 'allow from 192.0.2.7']
 
 
+def test_only_containers_outside_the_stacks_with_an_open_port_are_listed():
+    lines = ['infra|proxy|0.0.0.0:8181->8181/tcp, [::]:8181->8181/tcp',
+             '|trial|0.0.0.0:8081->8080/tcp, [::]:8081->8080/tcp, 9000/tcp',
+             'old|left-over|0.0.0.0:5000-5002->5000-5002/udp',
+             '|local-only|127.0.0.1:9100->9100/tcp, [::1]:9100->9100/tcp',
+             '|closed|8080/tcp', '|none|']
+    assert firewall.docker_unnamed_ports(lines, ['infra']) == ['left-over (5000-5002/udp)', 'trial (8081/tcp)']
+
+
 def test_a_host_without_rules_has_nothing_to_report():
     assert firewall.ufw_unnamed_rules('(None)', RULES, 22) == firewall.ufw_unnamed_rules('', [], 22) == []

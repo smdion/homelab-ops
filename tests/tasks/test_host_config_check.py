@@ -48,14 +48,20 @@ def run(tmp_path):
 
     def go(states, *args):
         off = {'ansible_connection': 'ssh', 'ansible_host': '127.0.0.1', 'ansible_port': 1}
-        hosts = {f'{name}.example.test': dict(state=state, target=str(target), **(off if state == 'off' else {}))
+        stubs = tmp_path / 'bin'
+        stubs.mkdir(exist_ok=True)
+        (stubs / 'docker').write_text('#!/bin/sh\necho "infra|proxy|0.0.0.0:80->80/tcp"\n'
+                                      'echo "|trial|0.0.0.0:8081->8080/tcp"\n')
+        (stubs / 'docker').chmod(0o755)
+        extra = {'off': off, 'container': {'host_stacks': ['infra']}}
+        hosts = {f'{name}.example.test': dict(state=state, target=str(target), **extra.get(state, {}))
                  for name, state in states.items()}
         (play / 'inventory.yaml').write_text(yaml.safe_dump({'all': {'vars': GROUP_VARS, 'children': {
             'role_base': {'hosts': hosts}, 'proxmox': {}, 'parked': {},
             'on_demand': {'hosts': {h: None for h in hosts if h.startswith('demand')}}}}}))
         env = dict(os.environ, ANSIBLE_NOCOLOR='1', ANSIBLE_CALLBACK_PLUGINS=str(ROOT / 'callback_plugins'),
                    ANSIBLE_CALLBACKS_ENABLED='change_log', ANSIBLE_FILTER_PLUGINS=str(ROOT / 'filter_plugins'),
-                   ANSIBLE_TIMEOUT='5')
+                   ANSIBLE_TIMEOUT='5', PATH='%s:%s' % (stubs, os.environ['PATH']))
         env.pop('ANSIBLE_CONFIG', None)
         proc = subprocess.run([PLAYBOOK_BIN, '-i', 'inventory.yaml', 'maintain_host_config.yaml', *args], cwd=play, env=env,
                               capture_output=True, text=True, timeout=300, check=False)
@@ -79,6 +85,12 @@ def test_a_firewall_rule_in_no_definition_is_a_difference(run):
     rc, rows, alerts, text = run({'core': 'open', 'apps': 'same'}, '--check')
     assert rc == 0 and rows['Config Drift'] == 'warning', text
     assert alerts['Config Drift'].startswith('**core** (1): Firewall rule in no definition: allow 3306/tcp')
+
+
+def test_a_container_of_no_stack_with_an_open_port_is_a_difference(run):
+    rc, rows, alerts, text = run({'core': 'container', 'apps': 'same'}, '--check')
+    assert rc == 0 and rows['Config Drift'] == 'warning', text
+    assert alerts['Config Drift'].startswith('**core** (1): Container of no stack opens a port: trial (8081/tcp)')
 
 
 def test_no_difference_clears_the_row(run):
