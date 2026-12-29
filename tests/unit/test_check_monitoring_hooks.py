@@ -26,7 +26,18 @@ def repo(tmp_path):
 
 def test_the_repo_itself_is_fine():
     found, count = check.problems()
-    assert found == [] and count > 20
+    assert found == [] and count > 12
+
+
+def test_every_settings_only_playbook_exists():
+    assert [n for n in check.CONFIG_ONLY if not (ROOT / f'{n}.yaml').exists()] == []
+
+
+def test_a_settings_only_playbook_does_not_sync(repo):
+    (repo / 'deploy_grafana.yaml').write_text('- hosts: all\n')
+    assert check.problems(repo) == ([], 1)
+    (repo / 'deploy_grafana.yaml').write_text(HOOKED)
+    assert check.problems(repo)[0] == ['deploy_grafana.yaml is in CONFIG_ONLY but imports _sync_monitoring.yaml']
 
 
 def test_hooked_directly_or_through_post_build(repo):
