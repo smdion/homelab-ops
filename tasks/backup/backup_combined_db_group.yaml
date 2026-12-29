@@ -42,7 +42,19 @@
       backup_type: "Servers"
       backup_subtype: "Database"
   block:
-    - name: "Wait for DB container after Docker restart — {{ _db_server_name }}"
+    # An unreachable host is not caught by the rescue below: it would end the run, and with it every backup after this one
+    - name: "Reach the database host — {{ _db_server_name }}"
+      ansible.builtin.ping:
+      delegate_to: "{{ _dbs.db_host }}"
+      ignore_unreachable: true
+      register: _dbs_reach
+
+    - name: "Stop when the database host is unreachable — {{ _db_server_name }}"
+      ansible.builtin.fail:
+        msg: "{{ _dbs.db_host }} is unreachable: {{ _dbs_reach.msg | default('no reason given') }}"
+      when: _dbs_reach is unreachable
+
+    - name: "Wait for the DB container — {{ _db_server_name }}"
       ansible.builtin.include_tasks: tasks/db/wait_db_ready.yaml
       vars: *dbs_scope
 
@@ -134,3 +146,4 @@
         state: absent
         path: "{{ _dbs_run_dir }}"
       delegate_to: "{{ _dbs.db_host }}"
+      when: _dbs_reach is not unreachable

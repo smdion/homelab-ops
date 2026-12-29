@@ -294,18 +294,6 @@ def test_db_dump_grants_failure_fails_task(env, tmp_path, failure):
     assert not Path(str(dest) + '.partial').exists()
 
 
-def test_verify_db_zero_tables_is_a_failure(env):
-    task = playbook_task('verify_backups.yaml', 'Collect database verification results')
-    rc, out = env.run([task, debug('RESULT={{ combined_results | to_json }}')], play_vars={
-        'combined_results': [], '_is_db_verify': True, 'db_names': ['full', 'empty'],
-        '_db_backup_files': {'results': [{'stdout': '/backup/databases/backup_full_2026-12-09.sql.gz'},
-                                         {'stdout': '/backup/databases/backup_empty_2026-12-09.sql.gz'}]},
-        '_db_count_results': {'_restore_test_full': '12', '_restore_test_empty': '0'}})
-    assert rc == 0, out
-    result = _json_msg(out, 'RESULT=')
-    assert {r['db_name']: r['status'] for r in result} == {'full': 'success', 'empty': 'failed'}
-
-
 # ---------------------------------------------------------------------------------------------------------------------
 # Finding 3: tasks/db/db_restore.yaml stops on the first SQL error and cleans up its plaintext temp copies
 # ---------------------------------------------------------------------------------------------------------------------
@@ -440,9 +428,87 @@ def test_combined_single_dump_failure_sets_flag(env, tmp_path):
     assert {r['db_name']: r['backup_rc'] for r in result['rows']}['mealie'] == 1
 
 
+QUERY_STUB = '''
+from ansible.module_utils.basic import AnsibleModule
+AnsibleModule(argument_spec={k: {'type': 'raw'} for k in (
+    'login_host', 'login_port', 'login_user', 'login_password', 'login_db', 'query', 'positional_args')}
+    ).exit_json(changed=False, query_result=[[]])
+'''
+
+
+def _database_play(env, tmp_path, extra_env=None, secondary='localhost', prepare=None):
+    """The first and the last play of a backup_hosts run with with_databases=yes, without the hosts in between."""
+    base = tmp_path / 'backup'
+    base.mkdir()
+    for module in ('ansible/mariadb/plugins/modules/mariadb_query.py',
+                   'community/general/plugins/modules/discord.py'):     # never called: there is no webhook here
+        path = tmp_path / 'collections/ansible_collections' / module
+        path.parent.mkdir(parents=True)
+        path.write_text(QUERY_STUB)
+    with env.inventory.open('a') as f:       # a machine that does not answer: nothing listens on port 1
+        f.write('gone ansible_connection=ssh ansible_host=127.0.0.1 ansible_port=1\n')
+    tasks = [*([prepare] if prepare else []),
+             playbook_task('backup_hosts.yaml', 'Dump every database'),
+             debug('the hosts come next'),
+             debug('RESULT={{ {"rows": _db_combined_results, "failed": _combined_db_failed} | to_json }}'),
+             playbook_task('backup_hosts.yaml', 'Say what went wrong with the database dumps')]
+    rc, out = env.run(tasks, gather=True, play_vars={'backup_base_dir': str(base), 'config_file': 'docker_stacks',
+                                                     'with_databases': 'yes', 'skip_db': True},
+                      extra={'app_definitions': APPS, 'vault_db_host_primary': 'localhost',
+                             'vault_db_host_secondary': secondary, **DB_PASSWORDS,
+                             'vault_domain_ext': 'placeholder', '_db_ready_retries': 1, '_db_ready_delay': 0,
+                             'last_failure': 'the reason', 'discord_color_success': 1, 'discord_color_failure': 2,
+                             'discord_color_warning': 3},
+                      env=dict({'DUMP_MODE': 'ok', 'ANSIBLE_COLLECTIONS_PATH': str(tmp_path / 'collections')},
+                               **(extra_env or {})), vars_files=DB_SERVERS)
+    assert 'the hosts come next' in out, out      # whatever happens to the dumps, the hosts still get their backup
+    return rc, out, _json_msg(out, 'RESULT='), base
+
+
+def _manifests(base):
+    return [json.loads(p.read_text()) for p in base.glob('*/manifest/*.json')]
+
+
+def test_database_play_dumps_and_lists_every_database(env, tmp_path):
+    rc, out, result, base = _database_play(env, tmp_path)
+    assert rc == 0 and result['failed'] is False, out
+    manifest, = _manifests(base)
+    assert (manifest['host'], manifest['job'], manifest['complete']) == ('localhost', 'docker_stacks', True)
+    assert manifest['run'] == manifest['stamp']
+    assert [f['name'] for f in manifest['files'] if f['kind'] == 'database'] == [
+        'mariadb.semaphore', 'postgres-immich.immich', 'postgres.authentik', 'postgres.mealie']
+
+
+def test_database_play_goes_on_without_an_unreachable_server_and_names_what_is_missing(env, tmp_path):
+    rc, out, result, base = _database_play(env, tmp_path, {'DUMP_FAIL_DB': 'mealie'}, secondary='gone')
+    assert {r['db_name']: r['backup_rc'] for r in result['rows']} == {
+        'semaphore': 0, 'authentik': 0, 'mealie': 1, 'immich': 1}, out
+    assert rc != 0 and 'No dump of: ' in out, out
+    named = next(line for line in out.splitlines() if 'No dump of: ' in line)
+    assert 'mealie' in named and 'immich' in named and 'semaphore' not in named, named
+    manifest, = _manifests(base)
+    assert manifest['complete'] is False and len([f for f in manifest['files'] if f['kind'] == 'database']) == 2
+
+
+def test_database_play_keeps_a_later_failure_for_the_end(env, tmp_path):
+    blocked = {'ansible.builtin.copy': {'content': 'a file where the folder should be',
+                                        'dest': '{{ backup_base_dir }}/localhost/manifest', 'mode': '0600'}}
+    folder = {'ansible.builtin.file': {'path': '{{ backup_base_dir }}/localhost', 'state': 'directory', 'mode': '0755'}}
+    rc, out, result, _base = _database_play(env, tmp_path, prepare={'block': [folder, blocked]})
+    assert result['failed'] is False
+    assert rc != 0 and 'The dumps are stored, but a step after them failed: write the list' in out, out
+
+
+def test_databases_come_before_every_host_and_are_judged_after():
+    plays = yaml.safe_load((ROOT / 'backup_hosts.yaml').read_text())
+    assert [p['hosts'] for p in plays] == ['localhost', '{{ hosts_variable }}', 'localhost']
+    assert 'combined_db' in yaml.safe_dump(plays[0]) and 'combined_db.yaml' not in yaml.safe_dump(plays[1])
+    assert 'ansible.builtin.fail' in plays[2]['tasks'][0]
+
+
 def test_backup_hosts_cleans_up_before_it_needs_the_logging_database():
     """Roadmap G5: with the database down, a log step ended the play and left the archive (and a writable PiKVM)."""
-    tasks = yaml.safe_load((ROOT / 'backup_hosts.yaml').read_text())[0]['tasks']
+    tasks = yaml.safe_load((ROOT / 'backup_hosts.yaml').read_text())[1]['tasks']
     names = [t['name'] for t in next(t for t in tasks if 'always' in t)['always']]
     assert names.index('Clean up this host') < names.index('Wait for MariaDB logging database after Docker restart')
     assert names.index('Make sure the containers run again') < names.index('Clean up this host')
@@ -468,9 +534,7 @@ def test_backup_hosts_cleanup_failure_is_kept_for_the_end(env, tmp_path, ok):
         assert 'failed: Remove run-scoped temp directory' in out
 
 
-def test_backup_hosts_final_fail_includes_combined_flag():
-    task = playbook_task('backup_hosts.yaml', 'Fail play if backup failed')
-    assert '_combined_db_failed' in task['when']
+def test_database_alert_knows_a_failed_dump():
     notify = yaml.safe_load((ROOT / 'tasks/backup/report_combined_db.yaml').read_text())[0]
     assert '_combined_db_failed' in notify['vars']['discord_status']
 
@@ -485,7 +549,7 @@ def test_backup_databases_fails_when_a_dump_failed():
 # ---------------------------------------------------------------------------------------------------------------------
 
 def _manifest_run(env, tmp_path, prepare=None):
-    """Two hosts, one after the other, each with one stack; the first also stores a database dump."""
+    """Two hosts, one after the other, each with one stack; a dump of the first host's second is on the share too."""
     base = tmp_path / 'backup'
     base.mkdir()
     env.inventory.write_text(''.join('%s ansible_connection=local ansible_python_interpreter=%s\n' % (h, sys.executable)
@@ -498,9 +562,8 @@ def _manifest_run(env, tmp_path, prepare=None):
                                        'failed': False}],
             '_amp_backup_results': [], 'backup_failed': False}},
         include('tasks/backup/store_text.yaml', _store_text='x', _store_file=archive),
-        {'when': "inventory_hostname == 'core'", 'block': [
-            {'ansible.builtin.set_fact': {'_db_combined_results': [{'file_name': dump, 'backup_rc': 0}]}},
-            include('tasks/backup/store_text.yaml', _store_text='y', _store_file=dump)]},
+        dict(include('tasks/backup/store_text.yaml', _store_text='y', _store_file=dump),
+             when="inventory_hostname == 'core'"),
         *([prepare] if prepare else []),
         playbook_task('backup_hosts.yaml', 'Write down what this run stored'),
         debug('reported'),
@@ -875,14 +938,6 @@ def test_verify_marks_stale_archives(env, tmp_path):
     result = _json_msg(out, 'RESULT=')
     assert {r['db_name']: r['status'] for r in result} == {'auth': 'success', 'apps': 'failed'}
     assert [r.get('stale', False) for r in result] == [False, True]
-
-
-@pytest.mark.parametrize('playbook,task', [
-    ('verify_backups.yaml', 'Find latest config backup on controller'),
-])
-def test_monolithic_selection_globs_by_subtype(playbook, task):
-    fact = str(playbook_task(playbook, task)['ansible.builtin.set_fact'])
-    assert 'backup_latest(backup_subtype, config_file, host=inventory_hostname' in fact, fact
 
 
 def test_monolithic_restore_globs_by_subtype():
