@@ -425,6 +425,7 @@
           ansible.builtin.set_fact:
             verify_failed: true
             _verify_aborted: true
+            _verify_reason: "{{ ansible_failed_result.msg | default('stopped at: ' ~ ansible_failed_task.name) }}"
 
         - name: Drop any leftover temp databases (cleanup on failure)
           ansible.builtin.include_tasks: tasks/db/db_drop_temp.yaml
@@ -467,7 +468,7 @@
               {{ (_verify_discord_fields | default([])) +
                  [{'name': ('❌ ' if item.status == 'failed' else '✅ ') + item.db_name,
                    'value': ('STALE (older than ' ~ (verify_max_age_days | default(8)) ~ ' days)' if item.stale | default(false)
-                             else 'FAILED' ~ (': ' ~ item.problem if item.problem | default('') else '')) if item.status == 'failed' else (item.table_count | string + ' ' + ('tables' if is_postgres | default(false) | bool or is_mariadb | default(false) | bool else 'files')),
+                             else item.problem | default('not usable, the error is below', true)) if item.status == 'failed' else (item.table_count | string + ' ' + ('tables' if is_postgres | default(false) | bool or is_mariadb | default(false) | bool else 'files')),
                    'inline': true}] }}
           loop: "{{ combined_results }}"
           when: combined_results | length > 0
@@ -490,7 +491,7 @@
             discord_name: "{{ backup_name }}"
             discord_operation: "Verification"
             discord_status: "failed"
-            discord_detail: "check Semaphore logs"
+            discord_detail: "stopped before a backup was checked"
             discord_color: "{{ discord_color_failure }}"
             discord_url: "{{ backup_url }}"
 
@@ -525,7 +526,7 @@
             restore_subtype: "{{ backup_subtype }}"
             restore_operation: "verify"
             restore_status: "failed"
-            restore_detail: "Verify failed — check Semaphore logs"
+            restore_detail: "{{ _verify_reason | default('stopped before every backup was checked') | truncate(250) }}"
 
         # The unhandled-failure row above is keyed on backup_name, which a run that gets through never writes (it logs
         # one row per database / stack / instance), so it stayed a failed_restore item for good. A run with results

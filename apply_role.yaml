@@ -42,7 +42,7 @@
   gather_facts: true
   gather_subset: ['!all', 'date_time']
   vars:
-    maintenance_name: "Docker"
+    maintenance_name: "Hosts"
     maintenance_type: "Servers"
     maintenance_subtype: "Apply Role"
 
@@ -96,7 +96,7 @@
   gather_facts: true
   gather_subset: ['!all', 'date_time', 'hardware']
   vars:
-    maintenance_name: "Docker"
+    maintenance_name: "Hosts"
     maintenance_type: "Servers"
     maintenance_subtype: "Apply Role"
 
@@ -158,34 +158,27 @@
             msg: "Hardware resize not yet implemented — requires PVE API drift detection."
           when: resize | default(false) | bool
 
-        - name: Record success
-          ansible.builtin.set_fact:
-            _apply_detail: >-
-              Reconciled {{ _target_role }}:
-              {{ _target_stacks | join(', ') or 'OS+Network only' }}
-
       rescue:
         - name: Set apply failed flag
           ansible.builtin.set_fact:
             _apply_failed: true
-            _apply_detail: "{{ ansible_failed_result.msg | default('', true) | ternary(ansible_failed_result.msg, ansible_failed_task.name | default('check Semaphore logs')) }}"
+            _apply_detail: "{{ ansible_failed_result.msg | default('stopped at: ' ~ ansible_failed_task.name, true) }}"
 
       always:
         - name: Send notification
           ansible.builtin.include_tasks: tasks/common/notify.yaml
           vars:
-            discord_name: "{{ maintenance_name }}"
-            discord_operation: "Apply Role"
+            _deployed: >-
+              {{ [] if (skip_stacks | default(false) | bool) or not (_target_is_docker_vm | bool)
+                 else [stack] if stack is defined else _target_stacks }}
+            discord_name: "{{ _target_role }}"
+            discord_operation: "Host Setup"
             discord_status: "{{ 'failed' if _apply_failed else 'successful' }}"
             discord_color: "{{ discord_color_failure if _apply_failed else discord_color_success }}"
             discord_url: "{{ semaphore_ext_url }}"
-            discord_author: "{{ controller_fqdn }}"
-            discord_fields:
-              - name: "{{ '❌ ' if _apply_failed else '✅ ' }}{{ _target_role }}"
-                value: "{{ _target_vm.vm_name | default(_target_vm.vm_hostname) }}"
-                inline: true
-              - name: "Detail"
-                value: "{{ _apply_detail }}"
+            discord_changes: true
+            discord_fields: >-
+              {{ [{'name': ('❌ ' if _apply_failed else '✅ ') ~ 'Stacks', 'value': _deployed | join(', ')}] if _deployed else [] }}
           when: not ansible_check_mode
 
         - name: Log to MariaDB
