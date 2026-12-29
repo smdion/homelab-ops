@@ -89,6 +89,7 @@ PVE_FIELDS = {
     'api_user': ('pve_node', 'api_user'), 'api_token_id': ('pve_node', 'api_token_id'),
     'api_token_secret': ('pve_node', 'api_token_secret'), 'storage': ('pve_node', 'storage'),
     'wol_mac': ('pve_node', 'wol_mac'), 'ups': ('pve_node', 'ups'),   # PR 16: reported by maintain_pve (pve_cluster)
+    'offline_cpus': ('pve_node', 'offline_cpus'),
 }
 VIP_FIELDS = {'vrrp_router_id': 'router_id', 'vrrp_instance': 'instance', 'vip': 'address'}
 
