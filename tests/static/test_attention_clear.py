@@ -188,7 +188,7 @@ def db():
     return DB()
 
 
-# ── update_systems.yaml: Docker / Plugins run-level failure (failed_update) ─────────────────────────────────────────
+# ── tasks/update/report_{docker,plugins}.yaml: run-level failure (failed_update) ────────────────────────────────────
 
 @pytest.mark.parametrize('scope,fail_task,ok_task,clear_task,results', [
     ('docker', 'Log Docker update failure', 'Log container versions to MariaDB',
@@ -201,18 +201,18 @@ def db():
 def test_update_failure_cleared_by_next_good_run(db, scope, fail_task, ok_task, clear_task, results):
     base = {'update_name': 'Docker' if scope == 'docker' else 'Plugins', 'update_type': 'Servers',
             'update_subtype': 'Container' if scope == 'docker' else 'Plugin',
-            '_is_docker_update': scope == 'docker', '_is_plugin_update': scope == 'plugin',
             'docker_update_results': results, 'plugin_update_results': results}
+    report = 'tasks/update/report_%s.yaml' % ('docker' if scope == 'docker' else 'plugins')
     for host in ('core.lan', 'apps.lan'):
-        db.write(task('update_systems.yaml', fail_task), dict(base, inventory_hostname=host, update_failed=True))
+        db.write(task(report, fail_task), dict(base, inventory_hostname=host, update_failed=True))
     assert db.open('updates') == [('apps.lan', base['update_name']), ('core.lan', base['update_name'])]
 
     good = dict(base, inventory_hostname='core.lan', update_failed=False)
     for item in results:                       # what a good run wrote before: one row per container / plugin
-        db.write(task('update_systems.yaml', ok_task), good, {'item': item})
+        db.write(task(report, ok_task), good, {'item': item})
     assert ('core.lan', base['update_name']) in db.open('updates'), 'the gap: per-item rows never clear it'
 
-    include = task('update_systems.yaml', clear_task)
+    include = task(report, clear_task)
     assert when(include, good)
     assert not when(include, dict(good, update_failed=True))
     assert db.clear(include, good) == [{'hostname': 'core.lan', 'update_type': 'Servers',

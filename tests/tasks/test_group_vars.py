@@ -77,6 +77,61 @@ def test_no_other_host_gets_an_os_update(inventory):
     assert not others
 
 
+def _update_templates():
+    """name -> the extra vars Semaphore gives it: its environment, then its arguments."""
+    registry = yaml.safe_load((ROOT / 'vars/configs/semaphore_templates.yaml').read_text())
+    environments = {e['name']: e['json'] for e in registry['semaphore_environments']}
+    for template in registry['semaphore_templates']:
+        if template['playbook'] == 'update_systems.yaml':
+            args = ' '.join(json.loads(template.get('arguments') or '[]'))
+            yield template['name'], {**environments[template['environment']], **dict(re.findall(r'(\w+)=(\S+)', args))}
+
+
+def test_every_update_template_finds_an_engine_for_every_host(repo, inventory):
+    """The playbook's own expressions, for each template's own hosts. A group without an engine for the scope has none."""
+    play = next(p for p in yaml.safe_load((ROOT / 'update_systems.yaml').read_text()) if 'vars' in p)
+    out = repo.tree / 'engines'
+    out.mkdir()
+    task = {'ansible.builtin.copy': {
+        'dest': str(out) + '/{{ job }}-{{ inventory_hostname }}.json',
+        'content': "{{ {'engine': _update_engine, 'report': _update_report, 'version': "
+                   "(update_version_cmd if _version_scope == 'os' else update_software_version_cmd) is defined} | to_json }}"}}
+    jobs = dict(_update_templates())
+    jobs['no engine'] = {'hosts_variable': 'docker_stacks', 'update_scope': 'software'}
+    plays = [{'hosts': extra['hosts_variable'], 'gather_facts': False, 'connection': 'local',
+              'vars': {**play['vars'], **extra, 'job': name.replace('/', '-')}, 'tasks': [task]}
+             for name, extra in jobs.items()]
+    (repo.tree / 'engines.yaml').write_text(yaml.safe_dump(plays, sort_keys=False))
+    repo('ansible-playbook', 'engines.yaml')
+
+    seen = {}
+    for name, extra in jobs.items():
+        hosts = {h for group in extra['hosts_variable'].split(':') for h in _hosts(inventory, group)}
+        assert hosts, name
+        results = [json.loads((out / f'{name}-{h}.json').read_text()) for h in hosts]
+        seen[name] = {(r['engine'], r['report']) for r in results}
+        assert all(r['version'] for r in results if r['report'] == 'version' and r['engine']), name
+    assert seen.pop('no engine') <= {('', 'version'), ('amp', 'version')}
+    assert seen == {
+        'Update — AMP [Instances]': {('amp', 'version')},
+        'Update — Docker Run [Containers]': {('docker_run', 'docker')},
+        'Update — Docker Stacks [Containers]': {('docker_stacks', 'docker')},
+        'Update — PiKVM [Appliance]': {('pikvm', 'version')},
+        'Update — Proxmox [All]': {('apt', 'version')},
+        'Update — Ubuntu [OS]': {('apt', 'version')},
+        'Update — Ledgr Runners [OS]': {('apt', 'version')},
+        'Update — unRAID [Plugins]': {('unraid_plugins', 'plugins')},
+    }
+    for engine, report in set().union(*seen.values()):
+        assert (ROOT / f'tasks/update/{engine}.yaml').is_file()
+        assert (ROOT / f'tasks/update/report_{report}.yaml').is_file()
+
+
+def _hosts(inventory, group):
+    entry = inventory[group]
+    return {*entry.get('hosts', []), *(h for child in entry.get('children', []) for h in _hosts(inventory, child))}
+
+
 def test_every_host_has_the_backup_kind_of_its_group(inventory):
     expected = {h: 'host' for h in inventory['_meta']['hostvars']}
     for group in BACKUP_KINDS:

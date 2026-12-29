@@ -16,9 +16,18 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-TASKS = yaml.safe_load((ROOT / 'tasks' / 'update' / 'reboot.yaml').read_text())
-SETTLE = next(t for t in TASKS if t.get('name') == 'Wait for HA services to settle after the reboot')
 NODE = 'node1'
+
+
+def _walk(tasks):
+    for task in tasks or []:
+        yield task
+        for key in ('block', 'rescue', 'always'):
+            yield from _walk(task.get(key))
+
+
+SETTLE = next(t for t in _walk(yaml.safe_load((ROOT / 'tasks' / 'update' / 'reboot.yaml').read_text()))
+              if t.get('name') == 'Wait for HA services to settle after the reboot')
 
 
 def _svc(sid, node, state='started', request_state='started'):

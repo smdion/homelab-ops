@@ -1,17 +1,23 @@
 ---
 # Category: Update
 # Update OS packages, Docker containers, and unRAID plugins.
-# Handles apt upgrade (Ubuntu/Proxmox), PiKVM update, AMP update,
-# Docker Compose pull+recreate (a failed docker compose up fails that host), unRAID container updates, and unRAID
-# plugin updates.
-# Saves a rollback snapshot before Docker Compose updates (see rollback_docker.yaml).
-# Sends notification and logs version changes to MariaDB.
+# Goes over the hosts one at a time: checks each one, runs its update engine, then reports (Discord, MariaDB).
+#
+# How a host is updated is its engine, one file each (tasks/update/<engine>.yaml):
+#   apt             scope os        Debian, Ubuntu and Proxmox packages, then the reboot (tasks/update/reboot.yaml)
+#   pikvm           scope os        the PiKVM appliance
+#   amp             scope software  the AMP instances
+#   docker_stacks   scope docker    Compose stacks; saves a rollback snapshot first (see rollback_docker.yaml)
+#   docker_run      scope docker    unRAID containers
+#   unraid_plugins  scope plugin    unRAID plugins
+# For the scope os, the engine and the version command come from group_vars (update_engine, update_version_cmd). A host with
+# no engine for the scope fails: it would otherwise report success and update nothing.
 #
 # Required extra vars:
 #   hosts_variable                          — inventory group to target (pre-filled by Semaphore environment)
 #
 # Optional extra vars:
-#   config_file                             — vars/configs/ file to load (defaults to hosts_variable)
+#   config_file                             — the job: its settings and default scope (defaults to hosts_variable)
 #   update_scope=os|docker|software|plugin  — override auto-detected scope (auto-derived from config_file)
 #   force_reboot=true                       — reboot even hosts with update_auto_reboot: false (standalone Proxmox, PDM);
 #                                             run for one host when you pick the moment (see below)
@@ -74,16 +80,14 @@
            else 'docker' if config_file in ['docker_stacks', 'docker_run']
            else 'os'
          ) }}
+    # The file in tasks/update/ that updates this host; empty = none
+    _update_engine: >-
+      {{ update_engine | default('') if _version_scope == 'os'
+         else {'software': 'amp' if 'amp' in group_names else '',
+               'docker': ['docker_stacks', 'docker_run'] | intersect(group_names) | first | default(''),
+               'plugin': 'unraid_plugins' if 'unraid' in group_names else ''}[_version_scope] }}
+    _update_report: "{{ {'docker': 'docker', 'plugin': 'plugins'}[_version_scope] | default('version') }}"
     _auto_reboot: "{{ force_reboot | default(false) | bool or update_auto_reboot | default(true) | bool }}"
-    # What differs per platform is in group_vars/<group>.yaml: update_engine, update_apt_upgrade, update_version_cmd and
-    # update_software_version_cmd.
-    # Guests treated like the Ubuntu VMs: the `ubuntu` group, the Ledgr test runners (kept out of `ubuntu` so the
-    # Wednesday run skips them; their own template runs them behind the idle gate) and the Debian guests (`debian`: the
-    # bgw-syslog CT). The name predates the Debian guests; every step it gates is Debian-safe
-    # (cloud_init_keep_identity skips hosts without cloud-init).
-    _is_ubuntu: >-
-      {{ inventory_hostname in groups['ubuntu'] | default([]) or inventory_hostname in groups['ledgr_runners'] | default([])
-         or inventory_hostname in groups['debian'] | default([]) }}
   hosts: "{{ hosts_variable }}:!parked"
 
   # A failing host never fails inside this serial play (that would end the run for every later host): pre-flight
@@ -141,12 +145,11 @@
             msg: "{{ inventory_hostname }} is unreachable: {{ _update_facts.msg | default('') }}"
           when: _update_facts is unreachable
 
-        - name: Put device in RW mode
-          ansible.builtin.raw: rw
-          when:
-            - _version_scope == 'os'
-            - inventory_hostname in groups["pikvm"]
-            - not ansible_check_mode
+        - name: Stop when nothing knows how to update this host
+          ansible.builtin.assert:
+            that: _update_engine | length > 0
+            fail_msg: "no update engine for {{ inventory_hostname }} (scope {{ _version_scope }}); see the header"
+            quiet: true
 
         - name: Assert sufficient disk space for update
           ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml
@@ -176,73 +179,6 @@
               when: (_pvecm_pre.stdout | regex_search('Quorate:\\s+Yes')) is none
             - name: Stop unless every cluster node is online and Ceph has all its copies
               ansible.builtin.include_tasks: tasks/pve/assert_cluster_whole.yaml
-
-        - name: Deploy get_push_epoch helper script
-          ansible.builtin.copy:
-            src: files/docker/get_push_epoch.sh
-            dest: /tmp/get_push_epoch.sh
-            mode: "0644"
-          when:
-            - _version_scope == 'docker'
-            - inventory_hostname in groups["docker_stacks"] | default([]) or
-              inventory_hostname in groups["docker_run"] | default([])
-            - update_delay_days | default(0) | int > 0
-
-        - name: Deploy pull_with_retry helper script
-          ansible.builtin.copy:
-            src: files/docker/pull_with_retry.sh
-            dest: /tmp/pull_with_retry.sh
-            mode: "0644"
-          when:
-            - _version_scope == 'docker'
-            - inventory_hostname in groups["docker_stacks"] | default([]) or
-              inventory_hostname in groups["docker_run"] | default([])
-
-        # Run with the command module (stdout = the JSON results, stderr = the log, never mixed).
-        - name: Deploy the Docker update script (update_stack.sh or update_unraid.sh)
-          ansible.builtin.copy:
-            src: "files/docker/{{ _update_script }}"
-            dest: "/tmp/{{ _update_script }}"
-            mode: "0700"
-          vars:
-            _update_script: >-
-              {{ 'update_stack.sh' if inventory_hostname in groups['docker_stacks'] | default([]) else 'update_unraid.sh' }}
-          when:
-            - _version_scope == 'docker'
-            - inventory_hostname in groups["docker_stacks"] | default([]) or
-              inventory_hostname in groups["docker_run"] | default([])
-
-        - name: Assert unRAID update_container script exists
-          ansible.builtin.stat:
-            path: /usr/local/emhttp/plugins/dynamix.docker.manager/scripts/update_container
-          register: _unraid_update_script
-          when:
-            - _version_scope == 'docker'
-            - inventory_hostname in groups["docker_run"] | default([])
-
-        - name: Fail if update_container script missing
-          ansible.builtin.fail:
-            msg: "unRAID update_container script not found — install the Dynamix Docker Manager plugin"
-          when:
-            - _version_scope == 'docker'
-            - inventory_hostname in groups["docker_run"] | default([])
-            - not (_unraid_update_script.stat.exists | default(false))
-
-        - name: Assert unRAID plugin command exists
-          ansible.builtin.stat:
-            path: /usr/local/sbin/plugin
-          register: _unraid_plugin_cmd
-          when:
-            - _version_scope == 'plugin'
-            - inventory_hostname in groups["unraid"] | default([])
-
-        - name: Fail if plugin command missing
-          ansible.builtin.fail:
-            msg: "unRAID plugin command not found at /usr/local/sbin/plugin — expected on unRAID 6.x+"
-          when:
-            - _version_scope == 'plugin'
-            - inventory_hostname in groups["unraid"] | default([])
-            - not (_unraid_plugin_cmd.stat.exists | default(false))
       rescue:
         - name: Record the pre-flight failure (the run fails at the end; later hosts still update)
           ansible.builtin.set_fact:
@@ -269,44 +205,10 @@
         current_version: "N/A"
         update_failed: false
         previous_version: ""
-        _is_docker_update: "{{ config_file in ['docker_stacks', 'docker_run'] }}"
-        _is_plugin_update: "{{ _version_scope == 'plugin' }}"
         docker_update_results: []
         plugin_update_results: []
 
     - block:
-        # Before anything can reboot the host: a reboot after a changed cloud-init drive must not regenerate SSH host keys.
-        - name: Keep SSH host keys across a new cloud-init instance-id
-          ansible.builtin.include_tasks: tasks/vm/cloud_init_keep_identity.yaml
-          when:
-            - _version_scope == 'os'
-            - _is_ubuntu | bool
-
-        - name: Set the unattended-upgrades policy (never reboots; this playbook owns reboots)
-          ansible.builtin.include_role:
-            name: base
-            tasks_from: updates
-          when:
-            - _version_scope == 'os'
-            - _is_ubuntu | bool
-
-        # Proxmox hosts get this from the weekly maintain_pve.yaml.
-        - name: Keep the logs going to CrowdSec and the log server
-          ansible.builtin.include_role:
-            name: base
-            tasks_from: logs
-          when:
-            - _version_scope == 'os'
-            - _is_ubuntu | bool
-
-        # Test runners: wait for idle slots and claim them; a runner with no idle window is reported and ended here.
-        - name: Wait for an idle test runner (update_wait_runner_idle hosts)
-          ansible.builtin.include_tasks: tasks/common/wait_runner_idle.yaml
-          when:
-            - _version_scope == 'os'
-            - update_wait_runner_idle | default(false) | bool
-            - not ansible_check_mode
-
         - name: Get previous version from DB
           vars:
             ansible_python_interpreter: "{{ ansible_playbook_python }}"
@@ -329,454 +231,37 @@
           no_log: "{{ _no_log }}"
           changed_when: false
           check_mode: false
-          when: not (skip_db | default(false) | bool)
+          when:
+            - _update_report == 'version'
+            - not (skip_db | default(false) | bool)
 
         - name: Set previous version fact
           ansible.builtin.set_fact:
             previous_version: "{{ _previous_version_result.query_result[0][0].version | trim if _previous_version_result.query_result[0] | length > 0 else '' }}"
           when: _previous_version_result is not skipped   # skip_db: stays empty
 
-        - name: Clear stale pacman lock if present
-          ansible.builtin.file:
-            path: /var/lib/pacman/db.lck
-            state: absent
-          when:
-            - _version_scope == 'os'
-            - update_engine | default('') == 'pikvm'
-
-        - name: Remove tailscale from PiKVM
-          ansible.builtin.shell: |
-            if pacman -Q tailscale-pikvm &>/dev/null; then
-              systemctl disable --now tailscaled 2>/dev/null || true
-              pacman --noconfirm -R tailscale-pikvm
-            fi
-          when:
-            - _version_scope == 'os'
-            - update_engine | default('') == 'pikvm'
-          changed_when: false
-
-        - name: Update PiKVM
-          ansible.builtin.shell: timeout 600 pikvm-update --no-reboot
-          register: _pikvm_update_result
-          failed_when: _pikvm_update_result.rc not in [0, 32, 100]
-          # rc=32: pikvm-update's internal `ro` call failed (EBUSY — Ansible holds files open).
-          # The update itself succeeded or had nothing to do; our end-of-play ro/reboot handles RO restore.
-          when:
-            - _version_scope == 'os'
-            - update_engine | default('') == 'pikvm'
-
-        - name: Upgrade packages via apt
-          become: true
-          ansible.builtin.apt:
-            update_cache: true
-            upgrade: "{{ update_apt_upgrade | default('yes') }}"
-          when:
-            - _version_scope == 'os'
-            - update_engine | default('') == 'apt'
-
-        # Old proxmox-kernel-* packages left as 'rc' after upgrades pile up in
-        # /usr/lib/modules (~1G each) and previously filled the PBS host's
-        # root disk to 82%. Purge them every run; apt always protects the running
-        # and latest kernel.
-        - name: Remove unused packages and old kernels
-          become: true
-          ansible.builtin.apt:
-            autoremove: true
-            purge: true
-          when:
-            - _version_scope == 'os'
-            - update_engine | default('') == 'apt'
-
-        # Same detection as maintain_health CHECK 35 (reboot_required), so a pending reboot stays visible there.
-        - name: Check whether a reboot is needed
-          ansible.builtin.include_tasks: tasks/host/reboot_needed.yaml
-          when:
-            - _version_scope == 'os'
-            - update_engine | default('') == 'apt'
-
-        # The reboot (cluster nodes: HA maintenance mode and the Ceph flags around it), unchanged in its own file
-        # (remediation #35). No `when:` here: each task keeps its own, so the results the rescue below reads
-        # (_ceph_available, _pve_maint_enabled) are registered, skipped or not, exactly as before.
-        - name: Reboot if needed (cluster nodes drain HA and hold Ceph first)
-          ansible.builtin.include_tasks: tasks/update/reboot.yaml
-
-        - name: Update AMP
-          become: true
-          ansible.builtin.shell: >-
-            sudo -u amp {{ 'ampinstmgr UpgradeInstance ' + amp_instance_filter
-               if amp_instance_filter is defined
-               else 'ampinstmgr upgradeall' }}
-          when:
-            - _version_scope == 'software'
-            - inventory_hostname in groups["amp"]
-          timeout: "{{ amp_upgrade_timeout | default(3600) }}"
-
-        # --- Docker Stacks (compose) update ---
-        # Stack mode: enumerate per-stack and build service map
-        - name: Enumerate stack services (stack mode)
-          become: true
-          ansible.builtin.shell: docker compose config --services
-          args:
-            chdir: "{{ stacks_base_path }}/{{ item }}"
-          register: _stack_services_raw
-          changed_when: false
-          check_mode: false
-          loop: "{{ host_stacks }}"
-          when:
-            - _version_scope == 'docker'
-            - inventory_hostname in groups["docker_stacks"] | default([])
-            - host_stacks | length > 0
-
-        - name: Build stack-to-services map (stack mode)
-          ansible.builtin.set_fact:
-            _stack_service_map: >-
-              {{ dict(_stack_services_raw.results
-                      | selectattr('stdout_lines', 'defined')
-                      | map(attribute='item')
-                      | zip(_stack_services_raw.results
-                            | selectattr('stdout_lines', 'defined')
-                            | map(attribute='stdout_lines'))) }}
-          when:
-            - _version_scope == 'docker'
-            - inventory_hostname in groups["docker_stacks"] | default([])
-            - host_stacks | length > 0
-
-        - name: Set target services from stacks (stack mode)
-          ansible.builtin.set_fact:
-            _docker_target_services: >-
-              {{ _stack_service_map.values() | flatten
-                 | difference(update_exclude_services | default([])) }}
-          when:
-            - _version_scope == 'docker'
-            - inventory_hostname in groups["docker_stacks"] | default([])
-            - host_stacks | length > 0
-
-        # Stack mode: per-stack rollback snapshots
-        - name: Save Docker rollback snapshot (stack mode)
-          become: true
-          ansible.builtin.shell: |
-            echo '{'
-            echo '  "timestamp": "'$(date -u +%Y-%m-%dT%H:%M:%SZ)'",'
-            echo '  "containers": {'
-            first=true
-            for svc in {{ (_stack_service_map[item] | default([])) | difference(update_exclude_services | default([])) | join(' ') }}; do
-              cid=$(docker compose ps -q "$svc" 2>/dev/null)
-              if [ -n "$cid" ]; then
-                img=$(docker inspect --format {% raw %}'{{.Config.Image}}'{% endraw %} "$cid")
-                iid=$(docker inspect --format {% raw %}'{{.Image}}'{% endraw %} "$cid")
-                version=""
-                for label in "org.opencontainers.image.version" "org.label-schema.version" "version"; do
-                  version=$(docker inspect --format {% raw %}'{{index .Config.Labels "'{% endraw %}${label}{% raw %}'"}}'{% endraw %} "$cid" 2>/dev/null)
-                  [ -n "$version" ] && [ "$version" != "<no value>" ] && break
-                  version=""
-                done
-                if [ -z "$version" ]; then
-                  case "$img" in *:*) version="${img##*:}" ;; *) version="latest" ;; esac
-                fi
-                # repo_digest (plan B5, LR-S14): what a rollback pulls when this image has been pruned. The tag
-                # cannot be used, it now names the new image. Empty for a local-only image.
-                digest=$(docker image inspect --format {% raw %}'{{index .RepoDigests 0}}'{% endraw %} "$iid" 2>/dev/null)
-                $first || echo ','
-                first=false
-                printf '    "%s": {"image": "%s", "image_id": "%s", "repo_digest": "%s", "version": "%s"}' \
-                  "$svc" "$img" "$iid" "$digest" "$version"
-              fi
-            done
-            echo ''
-            echo '  }'
-            echo '}'
-          args:
-            chdir: "{{ stacks_base_path }}/{{ item }}"
-          register: _docker_snapshot_stacks
-          loop: "{{ host_stacks }}"
-          when:
-            - _version_scope == 'docker'
-            - inventory_hostname in groups["docker_stacks"] | default([])
-            - host_stacks | length > 0
-            - (_stack_service_map[item] | default([])) | difference(update_exclude_services | default([])) | length > 0
-            - not ansible_check_mode
-
-        - name: Write rollback snapshot per stack (stack mode)
-          become: true
-          ansible.builtin.copy:
-            content: "{{ item.stdout }}"
-            dest: "{{ stacks_base_path }}/{{ item.item }}/.rollback_snapshot.json"
-            mode: '0600'
-          loop: "{{ _docker_snapshot_stacks.results | default([]) | selectattr('stdout', 'defined') | list }}"
-          when:
-            - _version_scope == 'docker'
-            - inventory_hostname in groups["docker_stacks"] | default([])
-            - host_stacks | length > 0
-
-        # Recreated containers are down for a moment: pause the Beszel probes other systems run against this host
-        # (resumed in always).
-        - name: Pause the Beszel probes of this host (stack mode)
-          ansible.builtin.include_tasks: tasks/monitoring/beszel_quiet.yaml
-          vars:
-            beszel_quiet_action: open
-            beszel_quiet_window: false
-          when:
-            - _version_scope == 'docker'
-            - inventory_hostname in groups["docker_stacks"] | default([])
-            - host_stacks | length > 0
-
-        # Stack mode: per-stack pull/recreate
-        # files/docker/update_stack.sh (plan B5): pull, hold the services update_delay_days keeps back (their tag is put back on
-        # the running image, LR-S13), recreate the approved ones with --no-deps, print the JSON results.
-        # rc 3 = the results are valid but docker compose up failed (judged after the results are kept).
-        - name: Pull, recreate, and compare compose containers (stack mode)
-          become: true
-          ansible.builtin.command:
-            argv: >-
-              {{ ['/bin/bash', '/tmp/update_stack.sh', update_delay_days | default(0) | int | string]
-                 + ((_stack_service_map[item] | default([])) | difference(update_exclude_services | default([]))) }}
-            chdir: "{{ stacks_base_path }}/{{ item }}"
-          register: _compose_update_stacks
-          changed_when: true
-          failed_when: _compose_update_stacks.rc not in [0, 3]
-          loop: "{{ host_stacks }}"
-          when:
-            - _version_scope == 'docker'
-            - inventory_hostname in groups["docker_stacks"] | default([])
-            - host_stacks | length > 0
-            - (_stack_service_map[item] | default([])) | difference(update_exclude_services | default([])) | length > 0
-            - not ansible_check_mode
-
-        - name: Set compose update results (stack mode)
-          ansible.builtin.set_fact:
-            docker_update_results: >-
-              {{ _compose_update_stacks.results | default([])
-                 | selectattr('stdout', 'defined')
-                 | map(attribute='stdout')
-                 | map('from_json')
-                 | flatten }}
-          when:
-            - _version_scope == 'docker'
-            - inventory_hostname in groups["docker_stacks"] | default([])
-            - host_stacks | length > 0
-
-        - name: Fail when docker compose up failed (stack mode)
-          ansible.builtin.fail:
-            msg: >-
-              docker compose up failed in {{ _up_failed_stacks | join(', ') }}
-              (services: {{ docker_update_results | selectattr('up_failed', 'defined') | selectattr('up_failed')
-                            | map(attribute='name') | join(', ') | default('none listed', true) }}; states:
-              {{ docker_update_results | selectattr('up_failed', 'defined') | selectattr('up_failed')
-                 | map(attribute='state') | join(', ') | default('-', true) }})
-          vars:
-            _up_failed_stacks: >-
-              {{ _compose_update_stacks.results | default([]) | selectattr('rc', 'defined')
-                 | selectattr('rc', 'eq', 3) | map(attribute='item') | list }}
-          when:
-            - _version_scope == 'docker'
-            - inventory_hostname in groups["docker_stacks"] | default([])
-            - _up_failed_stacks | length > 0
-
-        # A recreated container whose init script failed comes up without what it installs (code-server, 2026-12-09).
-        - name: Deploy checks (homelab.deploy_check labels) (stack mode)
-          ansible.builtin.include_tasks: tasks/docker/deploy_checks.yaml
-          vars:
-            _deploy_check_stacks: "{{ host_stacks }}"
-          when:
-            - _version_scope == 'docker'
-            - inventory_hostname in groups["docker_stacks"] | default([])
-            - host_stacks | length > 0
-            - not ansible_check_mode
-
-        # --- Docker Run (unRAID) update ---
-        - name: Enumerate unRAID containers
-          become: true
-          ansible.builtin.shell: >
-            docker ps --format {% raw %}'{{.Names}}'{% endraw %}
-            {% if update_exclude_containers | length > 0 %}| grep -viE '({{ update_exclude_containers | join("|") }})'{% endif %}
-          register: _unraid_containers_raw
-          changed_when: false
-          check_mode: false
-          failed_when: false  # pre-flight probe — Docker may not be running or no containers exist
-          when:
-            - _version_scope == 'docker'
-            - inventory_hostname in groups["docker_run"] | default([])
-
-        - name: Set target unRAID containers
-          ansible.builtin.set_fact:
-            _docker_target_containers: "{{ _unraid_containers_raw.stdout_lines | default([]) }}"
-          when:
-            - _version_scope == 'docker'
-            - inventory_hostname in groups["docker_run"] | default([])
-
-        # files/docker/update_unraid.sh (plan B5): pull each image once, update through unRAID update_container, hold what
-        # update_delay_days keeps back (tag put back on the running image, LR-S13), print the JSON results.
-        - name: Pull, update, and compare unRAID containers
-          become: true
-          ansible.builtin.command:
-            argv: >-
-              {{ ['/bin/bash', '/tmp/update_unraid.sh', update_delay_days | default(0) | int | string]
-                 + _docker_target_containers }}
-          register: _unraid_update_raw
-          changed_when: true
-          when:
-            - _version_scope == 'docker'
-            - inventory_hostname in groups["docker_run"] | default([])
-            - _docker_target_containers | default([]) | length > 0
-            - not ansible_check_mode
-
-        - name: Set unRAID update results
-          ansible.builtin.set_fact:
-            docker_update_results: "{{ _unraid_update_raw.stdout | from_json }}"
-          when:
-            - _version_scope == 'docker'
-            - inventory_hostname in groups["docker_run"] | default([])
-            - _unraid_update_raw is not skipped
-
-        # --- unRAID Plugin update ---
-        - name: Enumerate installed unRAID plugins
-          become: true
-          ansible.builtin.shell: >
-            for plg in /boot/config/plugins/*.plg; do
-              [ -f "$plg" ] && basename "$plg" .plg;
-            done
-          register: _unraid_plugins_raw
-          changed_when: false
-          check_mode: false
-          when:
-            - _version_scope == 'plugin'
-            - inventory_hostname in groups["unraid"] | default([])
-
-        - name: Set target plugin list
-          ansible.builtin.set_fact:
-            _plugin_target_list: >-
-              {{ _unraid_plugins_raw.stdout_lines | default([])
-                 | difference(update_exclude_plugins | default([])) }}
-          when:
-            - _version_scope == 'plugin'
-            - inventory_hostname in groups["unraid"] | default([])
-
-        - name: Check, update, and compare unRAID plugins
-          become: true
-          ansible.builtin.shell: |
-            delay_days={{ update_delay_days | default(0) }}
-            if [ "$delay_days" -gt 0 ]; then
-              threshold_epoch=$(date -d "-${delay_days} days" +%s)
-            fi
-            echo '['
-            first=true
-            for name in {{ _plugin_target_list | join(' ') }}; do
-              plg_file="/boot/config/plugins/${name}.plg"
-              [ ! -f "$plg_file" ] && continue
-              # Extract version from PLG — handles both ENTITY and PLUGIN tag formats
-              plg_version() {
-                local v
-                v=$(grep -oP '<!ENTITY\s+version\s+"\K[^"]+' "$1" 2>/dev/null)
-                # Fallback: version="..." on its own indented line (PLUGIN tag spans multiple lines)
-                [ -z "$v" ] && v=$(grep -m1 -oP '^\s+version="\K[^"]+' "$1" 2>/dev/null)
-                echo "${v:-unknown}"
-              }
-              old_version=$(plg_version "$plg_file")
-              # Run plugin check to download latest PLG to /tmp/plugins/
-              plugin check "$plg_file" >/dev/null 2>&1 || true
-              # Compare versions: downloaded PLG vs installed PLG
-              downloaded="/tmp/plugins/${name}.plg"
-              has_update=false
-              if [ -f "$downloaded" ]; then
-                dl_version=$(plg_version "$downloaded")
-                if [ "$dl_version" != "unknown" ] && [ "$dl_version" != "$old_version" ]; then
-                  has_update=true
-                fi
-              fi
-              updated=false
-              new_version="$old_version"
-              if $has_update; then
-                apply_update=true
-                # Delay check: use downloaded PLG modified time if delay_days > 0
-                if [ "$delay_days" -gt 0 ] && [ -f "$downloaded" ]; then
-                  remote_epoch=$(stat -c %Y "$downloaded" 2>/dev/null) || remote_epoch=0
-                  [ "$remote_epoch" -gt "$threshold_epoch" ] && apply_update=false
-                fi
-                if $apply_update; then
-                  # Try plugin update first; fall back to copy + install
-                  if plugin update "$plg_file" >/dev/null 2>&1; then
-                    new_version=$(plg_version "$plg_file")
-                  else
-                    cp "$downloaded" "$plg_file" 2>/dev/null
-                    plugin install "$plg_file" >/dev/null 2>&1 || true
-                    new_version=$(plg_version "$plg_file")
-                  fi
-                  [ "$new_version" != "$old_version" ] && updated=true
-                fi
-              fi
-              $first || echo ','
-              first=false
-              printf '{"name":"%s","old_version":"%s","new_version":"%s","updated":%s}' \
-                "$name" "$old_version" "$new_version" "$updated"
-            done
-            echo ']'
-          register: _plugin_update_raw
-          changed_when: true
-          when:
-            - _version_scope == 'plugin'
-            - inventory_hostname in groups["unraid"] | default([])
-            - _plugin_target_list | default([]) | length > 0
-            - not ansible_check_mode
-
-        - name: Set plugin update results
-          ansible.builtin.set_fact:
-            plugin_update_results: "{{ _plugin_update_raw.stdout | from_json }}"
-          when:
-            - _version_scope == 'plugin'
-            - inventory_hostname in groups["unraid"] | default([])
-            - _plugin_update_raw is not skipped
+        - name: Run the update engine of this host
+          ansible.builtin.include_tasks: "tasks/update/{{ _update_engine }}.yaml"
 
         - name: Get current version
-          ansible.builtin.shell: "{{ update_version_cmd }}"
-          register: _version_raw_os
+          ansible.builtin.shell: "{{ _version_cmd }}"
+          vars:
+            _version_cmd: "{{ update_version_cmd if _version_scope == 'os' else update_software_version_cmd }}"
+          register: _version_raw
           changed_when: false
           check_mode: false
-          when:
-            - _version_scope == 'os'
-            - update_version_cmd is defined
+          when: _update_report == 'version'
 
         - name: Set current_version
           ansible.builtin.set_fact:
-            current_version: "{{ _version_raw_os.stdout | trim }}"
-          when:
-            - _version_scope == 'os'
-            - update_version_cmd is defined
-
-        - name: Get current version
-          ansible.builtin.shell: "{{ update_software_version_cmd }}"
-          register: _version_raw_sw
-          changed_when: false
-          check_mode: false
-          when:
-            - _version_scope == 'software'
-            - update_software_version_cmd is defined
-
-        - name: Set current_version
-          ansible.builtin.set_fact:
-            current_version: "{{ _version_raw_sw.stdout | trim }}"
-          when:
-            - _version_scope == 'software'
-            - update_software_version_cmd is defined
+            current_version: "{{ _version_raw.stdout | trim }}"
+          when: _update_report == 'version'
 
       rescue:
         - name: Set update failed flag
           ansible.builtin.set_fact:
             update_failed: true
             _update_failed_step: "{{ ansible_failed_task.name | default('?') }}: {{ ansible_failed_result.msg | default('see log') | truncate(300) }}"
-
-        - name: Best-effort cleanup — unset Ceph flags and disable node maintenance
-          ansible.builtin.shell: |
-            {% if _ceph_available.rc | default(1) == 0 %}
-            ceph osd unset noout; ceph osd unset nobackfill; ceph osd unset norebalance
-            {% endif %}
-            ha-manager crm-command node-maintenance disable {{ ansible_facts.hostname }}
-          become: true
-          failed_when: false  # best-effort — rescue block cleanup; primary error already captured
-          when:
-            - _version_scope == 'os'
-            - inventory_hostname in groups['pve'] | default([])
-            - _pve_maint_enabled is defined
-            - not (_pve_maint_enabled is skipped)
 
       always:
         # After a Docker update, or a reboot that failed before tasks/update/reboot.yaml closed its own window.
@@ -787,208 +272,8 @@
             beszel_quiet_window: false
           when: _beszel_probes_paused | default(false) | bool
 
-        # A reboot already ended the hold; the pid is checked against the holder chain first, so a pid reused after
-        # the reboot is never signalled.
-        - name: Release the test-slot hold (idle-gated runners)
-          ansible.builtin.shell: |
-            H="{{ runner_release_dir }}/.update-hold.pid"
-            [ -f "$H" ] || exit 0
-            pg=$(cat "$H")
-            if [ -n "$pg" ] && ps -o args= -p "$pg" 2>/dev/null | grep -q "flock -n {{ runner_release_dir }}/slot1.lock"; then
-              kill -- "-$pg" 2>/dev/null && echo released
-            fi
-            rm -f "$H"
-          args:
-            executable: /bin/bash
-          become: false
-          register: _runner_release
-          changed_when: "'released' in _runner_release.stdout"
-          failed_when: false  # best effort; the hold also times out by itself (runner_idle_hold_max_min)
-          when: _runner_idle_claimed | default(false) | bool
-
-        - name: Clean up get_push_epoch helper script
-          ansible.builtin.file:
-            path: /tmp/get_push_epoch.sh
-            state: absent
-          when: _version_scope == 'docker'
-
-        - name: Clean up pull_with_retry helper script
-          ansible.builtin.file:
-            path: /tmp/pull_with_retry.sh
-            state: absent
-          when: _version_scope == 'docker'
-
-        - name: Clean up the Docker update scripts
-          ansible.builtin.file:
-            path: "/tmp/{{ item }}"
-            state: absent
-          loop: [update_stack.sh, update_unraid.sh]
-          when: _version_scope == 'docker'
-
-        - name: Send notification
-          ansible.builtin.include_tasks: tasks/common/notify.yaml
-          when: (not _is_docker_update | bool) and (not _is_plugin_update | bool) and (update_failed or current_version != previous_version)
-          vars:
-            discord_name: "{{ update_name }}"
-            discord_operation: "Update"
-            discord_status: "{{ 'failed' if update_failed else 'successful' }}"
-            discord_color: "{{ discord_color_failure if update_failed else discord_color_success }}"
-            discord_url: "{{ backup_url }}"
-            discord_fields:
-              - name: "{{ '❌ ' if update_failed else '✅ ' }}Version"
-                value: "{{ previous_version + ' → ' + current_version }}"
-                inline: true
-
-        - name: Log update to MariaDB
-          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
-          when: (not _is_docker_update | bool) and (not _is_plugin_update | bool) and not ansible_check_mode
-          vars:
-            log_table: updates
-            log_application: "{{ update_name }}"
-            log_hostname: "{{ inventory_hostname }}"
-            log_version: "{{ 'FAILED' if update_failed else current_version }}"
-            log_status: "{{ 'failed' if update_failed else 'success' }}"
-            log_updated: "{{ not update_failed and current_version != previous_version }}"
-
-        - name: Return PiKVM to RO mode
-          ansible.builtin.raw: ro
-          register: _ro_result
-          failed_when: false  # reboot below handles the case where mount is busy
-          when:
-            - _version_scope == 'os'
-            - inventory_hostname in groups["pikvm"]
-            - _pikvm_update_result.rc | default(0) != 100
-            - not ansible_check_mode
-
-        - name: Reboot PiKVM if RO remount failed (filesystem busy after update)
-          ansible.builtin.reboot:
-          when:
-            - _version_scope == 'os'
-            - inventory_hostname in groups["pikvm"]
-            - _ro_result is defined
-            - _ro_result.rc | default(0) != 0
-            - not ansible_check_mode
-
-        - name: Send Docker update notification
-          ansible.builtin.include_tasks: tasks/common/notify.yaml
-          when:
-            - _is_docker_update | bool
-            - update_failed or (docker_update_results | selectattr('updated') | list | length > 0)
-              or (docker_update_results | selectattr('pull_failed', 'defined') | selectattr('pull_failed') | list | length > 0)
-          vars:
-            _pull_failed: "{{ docker_update_results | selectattr('pull_failed', 'defined') | selectattr('pull_failed') | list | length > 0 }}"
-            _updated_names: "{{ docker_update_results | selectattr('updated') | map(attribute='name') | join(', ') }}"
-            _failed_names: "{{ docker_update_results | selectattr('pull_failed', 'defined') | selectattr('pull_failed') | map(attribute='name') | join(', ') }}"
-            discord_name: "{{ update_name }}"
-            discord_operation: "Update"
-            discord_status: "{{ 'failed' if update_failed else 'partial' if _pull_failed else 'successful' }}"
-            discord_detail: "{{ 'images may be stale' if _pull_failed and not update_failed else '' }}"
-            discord_color: "{{ discord_color_failure if update_failed or (_pull_failed) else discord_color_success }}"
-            discord_url: "{{ backup_url }}"
-            _discord_fields_updated:
-              - name: "{{ '❌ ' if update_failed else ('⚠️ ' if _pull_failed else '✅ ') }}Updated"
-                value: "{{ _updated_names if _updated_names | length > 0 else 'None' }}"
-            _discord_fields_pf:
-              - name: "⚠️ Pull failed"
-                value: "{{ _failed_names }}"
-            discord_fields: "{{ _discord_fields_updated + (_discord_fields_pf if _pull_failed else []) }}"
-
-        - name: Log container versions to MariaDB
-          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
-          loop: "{{ docker_update_results | rejectattr('pull_failed') | list }}"
-          when:
-            - _is_docker_update | bool
-            - docker_update_results | rejectattr('pull_failed') | list | length > 0
-          vars:
-            log_table: updates
-            log_application: "{{ item.name }}"
-            log_hostname: "{{ inventory_hostname }}"
-            log_version: "{{ item.tag }} ({{ item.new_id }})"
-            log_status: "success"
-            log_updated: "{{ item.updated | bool }}"
-
-        - name: Log Docker update failure
-          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
-          when:
-            - _is_docker_update | bool
-            - update_failed
-          vars:
-            log_table: updates
-            log_application: "{{ update_name }}"
-            log_hostname: "{{ inventory_hostname }}"
-            log_version: "FAILED"
-            log_status: "failed"
-
-        # The failure above is a run-level row (application = update_name) that a good run never writes again (it logs
-        # one row per container), so without this a failed_update item stayed on Needs Attention for good.
-        - name: Clear an earlier Docker update failure (this run updated the host)
-          ansible.builtin.include_tasks: tasks/common/clear_attention.yaml
-          when:
-            - _is_docker_update | bool
-            - not update_failed
-          vars:
-            _ca_table: updates
-            _ca_application: "{{ update_name }}"
-            _ca_hosts: ["{{ inventory_hostname }}"]
-
-        # A pinned container this run left on the newest release leaves the image_update item at once, not at the
-        # next health run
-        - name: Clear the image updates this host now runs
-          ansible.builtin.include_tasks: tasks/docker/clear_image_updates.yaml
-          when:
-            - _is_docker_update | bool
-            - not update_failed
-
-        - name: Send plugin update notification
-          ansible.builtin.include_tasks: tasks/common/notify.yaml
-          when:
-            - _is_plugin_update | bool
-            - update_failed or (plugin_update_results | selectattr('updated') | list | length > 0)
-          vars:
-            discord_name: "{{ update_name }}"
-            discord_operation: "Update"
-            discord_status: "{{ 'failed' if update_failed else 'successful' }}"
-            discord_color: "{{ discord_color_failure if update_failed else discord_color_success }}"
-            discord_url: "{{ backup_url }}"
-            discord_fields:
-              - name: "{{ '❌ ' if update_failed else '✅ ' }}Updated"
-                value: "{{ plugin_update_results | selectattr('updated') | map(attribute='name') | join(', ') | default('None', true) }}"
-
-        - name: Log plugin versions to MariaDB
-          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
-          loop: "{{ plugin_update_results | list }}"
-          when:
-            - _is_plugin_update | bool
-            - plugin_update_results | list | length > 0
-          vars:
-            log_table: updates
-            log_application: "{{ item.name }}"
-            log_hostname: "{{ inventory_hostname }}"
-            log_version: "{{ item.new_version }}"
-            log_status: "success"
-            log_updated: "{{ item.updated | bool }}"
-
-        - name: Log plugin update failure
-          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
-          when:
-            - _is_plugin_update | bool
-            - update_failed
-          vars:
-            log_table: updates
-            log_application: "{{ update_name }}"
-            log_hostname: "{{ inventory_hostname }}"
-            log_version: "FAILED"
-            log_status: "failed"
-
-        - name: Clear an earlier plugin update failure (this run updated the host)
-          ansible.builtin.include_tasks: tasks/common/clear_attention.yaml
-          when:
-            - _is_plugin_update | bool
-            - not update_failed
-          vars:
-            _ca_table: updates
-            _ca_application: "{{ update_name }}"
-            _ca_hosts: ["{{ inventory_hostname }}"]
+        - name: Report the result (Discord, MariaDB)
+          ansible.builtin.include_tasks: "tasks/update/report_{{ _update_report }}.yaml"
 
         - name: Shut down the on-demand VM again (this run started it)
           ansible.builtin.include_tasks:

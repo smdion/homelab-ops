@@ -1,0 +1,57 @@
+---
+# Update engine `pikvm`: the PiKVM appliance. Its filesystem is read-only: writable for the update, read-only again after.
+#
+# Called by update_systems.yaml for hosts with update_engine: pikvm (group_vars). A failure lands in that playbook's rescue.
+#
+# Required vars:  _auto_reboot (play var of update_systems.yaml)
+
+- name: Update PiKVM with its filesystem writable
+  block:
+    - name: Put device in RW mode
+      ansible.builtin.raw: rw
+      changed_when: false  # only for this run
+      when: not ansible_check_mode
+
+    - name: Clear stale pacman lock if present
+      ansible.builtin.file:
+        path: /var/lib/pacman/db.lck
+        state: absent
+
+    - name: Remove tailscale from PiKVM
+      ansible.builtin.shell: |
+        if pacman -Q tailscale-pikvm &>/dev/null; then
+          systemctl disable --now tailscaled 2>/dev/null || true
+          pacman --noconfirm -R tailscale-pikvm
+        fi
+      changed_when: false
+
+    - name: Update PiKVM
+      ansible.builtin.shell: timeout 600 pikvm-update --no-reboot
+      register: _pikvm_update_result
+      changed_when: true
+      failed_when: _pikvm_update_result.rc not in [0, 32, 100]
+      # rc=32: pikvm-update's internal `ro` call failed (EBUSY — Ansible holds files open).
+      # The update itself succeeded or had nothing to do; the ro/reboot below handles RO restore.
+
+    - name: Reboot PiKVM when the update asks for it (rc 100)
+      ansible.builtin.reboot:
+      become: true
+      when:
+        - _auto_reboot | bool
+        - _pikvm_update_result.rc | default(0) == 100
+
+  always:
+    - name: Return PiKVM to RO mode
+      ansible.builtin.raw: ro
+      register: _ro_result
+      changed_when: false
+      failed_when: false  # reboot below handles the case where mount is busy
+      when:
+        - _pikvm_update_result.rc | default(0) != 100
+        - not ansible_check_mode
+
+    - name: Reboot PiKVM if RO remount failed (filesystem busy after update)
+      ansible.builtin.reboot:
+      when:
+        - _ro_result.rc | default(0) != 0
+        - not ansible_check_mode
