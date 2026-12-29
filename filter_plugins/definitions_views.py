@@ -23,7 +23,7 @@ v2 shape (validated by scripts/schemas/host_model_v2.schema.json, after resolve_
         "base": {...}, "firewall": {...}, "nfs": {...}, "vip": {...}, "crowdsec_bouncer": {...},
         "node_runtime": {...}, "postgres_test": {...}, "docker_stacks": {...}, "unraid_host": {...},
         "thresholds": {"disk": {"warn", "page"}, "memory": {"warn", "page"}, "cpu": {"page", "load_multiplier"}},
-                                             # optional: exceptions to vars/configs/monitoring_thresholds.yaml
+                                             # optional: exceptions to group_vars/all/38_monitoring_thresholds.yaml
         # registrations, read by the localhost reconcilers across all hosts (unchanged shapes)
         "beszel": {...}, "dozzle": {...}, "guacamole": {...}, "unifi": {...}, "proxy": {...} | [...], "backup": {...},
     }}}

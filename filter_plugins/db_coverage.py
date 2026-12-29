@@ -24,7 +24,7 @@ SYSTEM_DATABASES = {
 TEMP_DATABASE_PATTERNS = ('_restore_test_*',)
 
 # Image name (last path component, without registry, tag or digest) -> engine, matched whole (so postgres-exporter or
-# mysqld-exporter are not servers); health_db_engine_images (vars/configs/health.yaml) passes these.
+# mysqld-exporter are not servers); health_db_engine_images (group_vars/all/40_health.yaml) passes these.
 DEFAULT_ENGINE_IMAGES = {
     'postgres': r'postgres|postgis|pgvecto-rs|timescaledb(-ha)?',
     'mariadb': r'mariadb|mysql|percona(-server)?',

@@ -9,7 +9,7 @@ import health
 import yaml
 from conftest import ROOT
 
-CONFIG = yaml.safe_load((ROOT / 'vars' / 'configs' / 'hardware_resilience.yaml').read_text())
+CONFIG = yaml.safe_load((ROOT / 'group_vars' / 'all' / '70_hardware_resilience.yaml').read_text())
 SETTINGS = {'software_identities': CONFIG['hw_resilience_software_identities'],
             'sysctls': CONFIG['hw_resilience_sysctls'], 'pstore_module': 'efi_pstore',
             'sysctl_file': CONFIG['hw_resilience_sysctl_file'], 'unit': CONFIG['hw_resilience_unit'],

@@ -28,7 +28,7 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-HEALTH = yaml.safe_load((ROOT / 'vars' / 'configs' / 'health.yaml').read_text())
+HEALTH = yaml.safe_load((ROOT / 'group_vars' / 'all' / '40_health.yaml').read_text())
 CTRL = 'controller.lan'
 PBS = 'localhost'          # the harness's one host is also the PBS host
 DAY = 86400

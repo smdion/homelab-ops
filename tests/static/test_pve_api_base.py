@@ -1,13 +1,13 @@
 """The Proxmox API address and token header are built in two files only; everything else uses pve_api_base / _pve.base.
 
-vars/configs/pve_platform.yaml builds them for the cluster, tasks/pve/resolve_pve_api.yaml for a standalone node.
+group_vars/all/30_pve_platform.yaml builds them for the cluster, tasks/pve/resolve_pve_api.yaml for a standalone node.
 """
 
 import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-BUILT_IN = {'vars/configs/pve_platform.yaml', 'tasks/pve/resolve_pve_api.yaml'}
+BUILT_IN = {'group_vars/all/30_pve_platform.yaml', 'tasks/pve/resolve_pve_api.yaml'}
 # https://<anything>/api2/json, or a token header put together from its parts
 INLINE = re.compile(r'https://\S.*?/api2/json|PVEAPIToken=')
 

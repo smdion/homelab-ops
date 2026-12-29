@@ -84,7 +84,7 @@ def test_host_without_database_servers():
 
 
 def test_engine_images_from_the_config_are_the_defaults():
-    cfg = yaml.safe_load((ROOT / 'vars/configs/health.yaml').read_text())
+    cfg = yaml.safe_load((ROOT / 'group_vars/all/40_health.yaml').read_text())
     assert cfg['health_db_engine_images'] == dc.DEFAULT_ENGINE_IMAGES
     assert cfg['health_db_coverage_exclude'] == []
 

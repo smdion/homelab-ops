@@ -8,7 +8,7 @@ Rules:
   * its inventory name is its FQDN: `fqdn` if set, else hostname + "." + the domain (local or ext);
   * `inventory: {ansible_host: true}` sets ansible_host to the host's `ip`;
   * `thresholds:` (the host's, else its profile's, per kind) sets the health_* variables of HEALTH_THRESHOLDS, which
-    outrank the defaults in vars/configs/health.yaml;
+    outrank the defaults in group_vars/all/40_health.yaml;
   * every role in `roles:` also puts the host in a `role_<role>` group (D12: the legacy names stay as aliases);
   * every stack in `docker_stacks.stacks` puts the host in a `stack_<name>` group;
   * a group's hosts are in the order of hosts.yaml, which decides the host a serial play takes first, unless

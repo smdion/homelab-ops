@@ -34,7 +34,7 @@ chk = _load('scripts/check_semaphore_templates.py', 'check_semaphore_templates')
 
 REGISTRY = yaml.safe_load((ROOT / 'vars' / 'configs' / 'semaphore_templates.yaml').read_text())['semaphore_templates']
 BY_NAME = {t['name']: t for t in REGISTRY}
-HEALTH = yaml.safe_load((ROOT / 'vars' / 'configs' / 'health.yaml').read_text())
+HEALTH = yaml.safe_load((ROOT / 'group_vars' / 'all' / '40_health.yaml').read_text())
 
 # §6: one template a day, the 10th-15th of the first month of each quarter, 10:00.
 REHEARSAL = {

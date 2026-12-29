@@ -1,4 +1,4 @@
-"""The one threshold set (plan O3, owner decision D19): vars/configs/monitoring_thresholds.yaml.
+"""The one threshold set (plan O3, owner decision D19): group_vars/all/38_monitoring_thresholds.yaml.
 
 maintain_health's disk / memory thresholds and Beszel's CPU / Memory / Disk alerts must come from it, so the two can
 not drift apart again: health's disk "critical" is Beszel's page level, and every warning is below its page.
@@ -10,10 +10,10 @@ import jinja2
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-CONFIGS = ROOT / 'vars' / 'configs'
-THRESHOLDS = yaml.safe_load((CONFIGS / 'monitoring_thresholds.yaml').read_text())
-HEALTH = yaml.safe_load((CONFIGS / 'health.yaml').read_text())
-BESZEL = yaml.safe_load((CONFIGS / 'beszel.yaml').read_text())
+SHARED = ROOT / 'group_vars' / 'all'
+THRESHOLDS = yaml.safe_load((SHARED / '38_monitoring_thresholds.yaml').read_text())
+HEALTH = yaml.safe_load((SHARED / '40_health.yaml').read_text())
+BESZEL = yaml.safe_load((SHARED / '50_beszel.yaml').read_text())
 
 
 def _value(template):
@@ -21,9 +21,10 @@ def _value(template):
     return int(jinja2.Environment().from_string(template).render(**THRESHOLDS))
 
 
-def test_loaded_for_every_play():
-    link = ROOT / 'group_vars' / 'all' / '38_monitoring_thresholds.yaml'
-    assert link.is_symlink() and link.resolve() == (CONFIGS / 'monitoring_thresholds.yaml').resolve()
+def test_settings_for_every_play_live_in_group_vars():
+    """No link from group_vars/all into vars/configs: the folder a settings file is in says how it is loaded."""
+    links = {p.name: p.resolve() for p in SHARED.iterdir() if p.is_symlink()}
+    assert links and not [n for n, target in links.items() if (ROOT / 'vars' / 'configs') in target.parents]
 
 
 def test_health_reads_the_set():

@@ -19,7 +19,7 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-CONFIG = yaml.safe_load((ROOT / 'vars' / 'configs' / 'nut.yaml').read_text())
+CONFIG = yaml.safe_load((ROOT / 'group_vars' / 'all' / '72_nut.yaml').read_text())
 HAVE_ANSIBLE = shutil.which('ansible-playbook') is not None
 
 STUBS = {
