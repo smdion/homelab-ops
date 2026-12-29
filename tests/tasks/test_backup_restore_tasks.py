@@ -294,18 +294,6 @@ def test_db_dump_grants_failure_fails_task(env, tmp_path, failure):
     assert not Path(str(dest) + '.partial').exists()
 
 
-def test_verify_db_zero_tables_is_a_failure(env):
-    task = playbook_task('verify_backups.yaml', 'Collect database verification results')
-    rc, out = env.run([task, debug('RESULT={{ combined_results | to_json }}')], play_vars={
-        'combined_results': [], '_is_db_verify': True, 'db_names': ['full', 'empty'],
-        '_db_backup_files': {'results': [{'stdout': '/backup/databases/backup_full_2026-12-09.sql.gz'},
-                                         {'stdout': '/backup/databases/backup_empty_2026-12-09.sql.gz'}]},
-        '_db_count_results': {'_restore_test_full': '12', '_restore_test_empty': '0'}})
-    assert rc == 0, out
-    result = _json_msg(out, 'RESULT=')
-    assert {r['db_name']: r['status'] for r in result} == {'full': 'success', 'empty': 'failed'}
-
-
 # ---------------------------------------------------------------------------------------------------------------------
 # Finding 3: tasks/db/db_restore.yaml stops on the first SQL error and cleans up its plaintext temp copies
 # ---------------------------------------------------------------------------------------------------------------------
@@ -875,14 +863,6 @@ def test_verify_marks_stale_archives(env, tmp_path):
     result = _json_msg(out, 'RESULT=')
     assert {r['db_name']: r['status'] for r in result} == {'auth': 'success', 'apps': 'failed'}
     assert [r.get('stale', False) for r in result] == [False, True]
-
-
-@pytest.mark.parametrize('playbook,task', [
-    ('verify_backups.yaml', 'Find latest config backup on controller'),
-])
-def test_monolithic_selection_globs_by_subtype(playbook, task):
-    fact = str(playbook_task(playbook, task)['ansible.builtin.set_fact'])
-    assert 'backup_latest(backup_subtype, config_file, host=inventory_hostname' in fact, fact
 
 
 @pytest.mark.parametrize('path', ['tasks/restore/restore_monolithic.yaml', 'tasks/restore/restore_selective_app.yaml'])

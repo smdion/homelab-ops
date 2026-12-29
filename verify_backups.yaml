@@ -1,10 +1,12 @@
 ---
 # Category: Test & Verify
 # Verify that the latest backups are restorable.
-# Database backups: restore to a temp DB on the same container, count tables, drop.
-# Config backups (per-stack): verify each stack's archive, extract to staging, count files. Every defined stack needs an
-#   archive that holds its docker-compose.yaml.
-# Config backups (monolithic): verify gzip integrity, extract to staging dir, count files.
+# This playbook picks the kind of backup, checks its age and reports; each kind has its own task file:
+#   databases     tasks/restore/verify_databases.yaml — restore to a temp DB on the same container, count tables, drop
+#   per name      tasks/restore/verify_archives.yaml — one archive per stack or AMP instance: extract to staging, count
+#                 files. Every defined stack needs an archive that holds its docker-compose.yaml
+#   whole host    tasks/restore/verify_host_archive.yaml — gzip test, extract to staging, count files
+# Each adds its rows to combined_results and its files to _verify_archives.
 # Sends notification and logs result to restores table.
 #
 # Required extra vars:
@@ -92,297 +94,59 @@
              else host_stacks }}
 
     - block:
-        # ===== DATABASE VERIFICATION =====
-        - name: Find latest backup file per database on controller
-          ansible.builtin.set_fact:
-            _db_backup_files:
-              results: >-
-                {{ backup_base_dir | backup_latest_each(db_names, 'database', server=db_container_name,
-                                                        exts=[backup_ext | default('sql')]) }}
+        - name: Verify database dumps
+          ansible.builtin.include_tasks: tasks/restore/verify_databases.yaml
           when: _is_db_verify | bool
 
-        - name: Assert backup files exist
-          ansible.builtin.assert:
-            that: _db_backup_files.results[_idx].stdout | length > 0
-            fail_msg: "No backup found for database {{ item }} on controller"
-          loop: "{{ db_names }}"
-          loop_control:
-            index_var: _idx
-          when: _is_db_verify | bool
+        - name: Verify config archives
+          when: not (_is_db_verify | bool)
+          block:
+            - name: Verify per-stack config archives
+              ansible.builtin.include_tasks: tasks/restore/verify_archives.yaml
+              vars:
+                _verify_names: "{{ _target_stacks }}"
+                _verify_kind: appdata
+                _verify_label: per-stack
+                _verify_all_required: true
+                _verify_compose_root: "{{ stacks_base_path | regex_replace('^/', '') }}"
+              when: inventory_hostname in groups["docker_stacks"] | default([])
 
-        - name: Copy backup files to target host
-          ansible.builtin.copy:
-            mode: "0600"
-            src: "{{ _db_backup_files.results[_idx].stdout }}"
-            dest: "{{ backup_tmp_dir }}/verify_{{ item }}.{{ backup_ext | default('sql') }}"
-          loop: "{{ db_names }}"
-          loop_control:
-            index_var: _idx
-          become: true
-          when: _is_db_verify | bool
+            - name: Discover AMP instances for verification
+              become: true
+              ansible.builtin.find:
+                paths: "{{ amp_home }}/.ampdata/instances"
+                file_type: directory
+                recurse: false
+              register: _amp_verify_instances_found
+              when: inventory_hostname in groups["amp"] | default([])
 
-        - name: Create temp verification databases and restore
-          ansible.builtin.include_tasks: tasks/db/db_restore.yaml
-          loop: "{{ db_names }}"
-          vars:
-            _db_name: "{{ item }}"
-            _db_container: "{{ db_container_name }}"
-            _db_username: "{{ db_username }}"
-            _db_password: "{{ db_password | default('') }}"
-            _db_source_file: "{{ backup_tmp_dir }}/verify_{{ item }}.{{ backup_ext | default('sql') }}"
-            _db_is_postgres: "{{ is_postgres | default(false) }}"
-            _db_is_mariadb: "{{ is_mariadb | default(false) }}"
-            _db_target_name: "_restore_test_{{ item }}"
-          when:
-            - _is_db_verify | bool
-            - not ansible_check_mode
+            - name: Set AMP instance list for verification
+              ansible.builtin.set_fact:
+                _amp_verify_instances: >-
+                  {{ [amp_instance_filter] if amp_instance_filter is defined
+                     else (_amp_verify_instances_found.files
+                           | map(attribute='path') | map('basename') | sort | list) }}
+              when: inventory_hostname in groups["amp"] | default([])
 
-        - name: Count tables in temp databases
-          ansible.builtin.include_tasks: tasks/db/db_count.yaml
-          loop: "{{ db_names }}"
-          vars:
-            _db_name: "_restore_test_{{ item }}"
-            _db_container: "{{ db_container_name }}"
-            _db_username: "{{ db_username }}"
-            _db_password: "{{ db_password | default('') }}"
-            _db_is_postgres: "{{ is_postgres | default(false) }}"
-            _db_is_mariadb: "{{ is_mariadb | default(false) }}"
-          when:
-            - _is_db_verify | bool
-            - not ansible_check_mode
+            - name: Verify AMP instance config archives
+              ansible.builtin.include_tasks: tasks/restore/verify_archives.yaml
+              vars:
+                _verify_names: "{{ _amp_verify_instances | default([]) }}"
+                _verify_kind: game
+                _verify_label: AMP instance
+              when: inventory_hostname in groups["amp"] | default([])
 
-        - name: Drop temp verification databases
-          ansible.builtin.include_tasks: tasks/db/db_drop_temp.yaml
-          loop: "{{ db_names }}"
-          vars:
-            _db_name: "_restore_test_{{ item }}"
-            _db_container: "{{ db_container_name }}"
-            _db_username: "{{ db_username }}"
-            _db_password: "{{ db_password | default('') }}"
-            _db_is_postgres: "{{ is_postgres | default(false) }}"
-            _db_is_mariadb: "{{ is_mariadb | default(false) }}"
-          when:
-            - _is_db_verify | bool
-            - not ansible_check_mode
-
-        - name: Clean up temp backup files on target
-          ansible.builtin.file:
-            path: "{{ backup_tmp_dir }}/verify_{{ item }}.{{ backup_ext | default('sql') }}"
-            state: absent
-          loop: "{{ db_names }}"
-          become: true
-          when: _is_db_verify | bool
-
-        - name: Collect database verification results
-          ansible.builtin.set_fact:
-            combined_results: >-
-              {{
-                combined_results + [{
-                  'db_name': db_names[_idx],
-                  'source_file': _db_backup_files.results[_idx].stdout | basename,
-                  'table_count': _db_count_results['_restore_test_' + db_names[_idx]] | default('0'),
-                  'status': ('failed'
-                             if (_db_count_results['_restore_test_' + db_names[_idx]] | default('0') | int) == 0
-                             else 'success')
-                }]
-              }}
-          loop: "{{ range(0, db_names | length) | list }}"
-          loop_control:
-            loop_var: _idx
-          when:
-            - _is_db_verify | bool
-            - not ansible_check_mode
-
-        # ===== PER-NAME CONFIG ARCHIVES: one per stack (docker_stacks hosts), one per AMP instance (amp hosts) =====
-        # One procedure for both families (tasks/restore/verify_archives.yaml); only the names and the backup kind differ.
-        - name: Verify per-stack config archives
-          ansible.builtin.include_tasks: tasks/restore/verify_archives.yaml
-          vars:
-            _verify_names: "{{ _target_stacks }}"
-            _verify_kind: appdata
-            _verify_label: per-stack
-            _verify_all_required: true
-            _verify_compose_root: "{{ stacks_base_path | regex_replace('^/', '') }}"
-          when:
-            - inventory_hostname in groups["docker_stacks"] | default([])
-            - not (_is_db_verify | bool)
-
-        - name: Discover AMP instances for verification
-          become: true
-          ansible.builtin.find:
-            paths: "{{ amp_home }}/.ampdata/instances"
-            file_type: directory
-            recurse: false
-          register: _amp_verify_instances_found
-          when:
-            - inventory_hostname in groups["amp"] | default([])
-            - not (_is_db_verify | bool)
-
-        - name: Set AMP instance list for verification
-          ansible.builtin.set_fact:
-            _amp_verify_instances: >-
-              {{ [amp_instance_filter] if amp_instance_filter is defined
-                 else (_amp_verify_instances_found.files
-                       | map(attribute='path') | map('basename') | sort | list) }}
-          when:
-            - inventory_hostname in groups["amp"] | default([])
-            - not (_is_db_verify | bool)
-
-        - name: Verify AMP instance config archives
-          ansible.builtin.include_tasks: tasks/restore/verify_archives.yaml
-          vars:
-            _verify_names: "{{ _amp_verify_instances | default([]) }}"
-            _verify_kind: game
-            _verify_label: AMP instance
-          when:
-            - inventory_hostname in groups["amp"] | default([])
-            - not (_is_db_verify | bool)
-
-        # ===== MONOLITHIC CONFIG VERIFICATION (non-docker_stacks hosts) =====
-        # The kind is the config's backup_subtype: unRAID has two, docker_run (Appdata) and unraid_os (Config)
-        - name: Find latest config backup on controller
-          ansible.builtin.set_fact:
-            _config_backup_file:
-              stdout: >-
-                {{ backup_base_dir | backup_latest(backup_subtype, config_file, host=inventory_hostname, exts=['tar.gz']) }}
-          when:
-            - src_raw_files is defined
-            - not (_is_db_verify | bool)
-            - inventory_hostname not in groups["docker_stacks"] | default([])
-
-        - name: Assert config backup file exists
-          ansible.builtin.assert:
-            that: _config_backup_file.stdout | length > 0
-            fail_msg: "No config backup found for {{ inventory_hostname }} on controller"
-          when:
-            - src_raw_files is defined
-            - not (_is_db_verify | bool)
-            - inventory_hostname not in groups["docker_stacks"] | default([])
-
-        - name: Verify config backup integrity
-          ansible.builtin.shell: |
-            {{ _gz_detect }}
-            $_gz -t "{{ _config_backup_file.stdout }}"
-          delegate_to: localhost
-          become: false
-          changed_when: false
-          check_mode: false
-          when:
-            - src_raw_files is defined
-            - not (_is_db_verify | bool)
-            - inventory_hostname not in groups["docker_stacks"] | default([])
-
-        - name: Create staging directory on controller
-          ansible.builtin.file:
-            mode: "0755"
-            state: directory
-            path: "{{ backup_base_dir }}/tmp/verify_staging_{{ inventory_hostname }}"
-          delegate_to: localhost
-          become: false
-          when:
-            - src_raw_files is defined
-            - not (_is_db_verify | bool)
-            - inventory_hostname not in groups["docker_stacks"] | default([])
-            - not ansible_check_mode
-
-        - name: Extract backup to staging directory
-          ansible.builtin.shell: |
-            {{ _gz_detect }}
-            tar -I "$_gz" -xf "{{ _config_backup_file.stdout }}" -C "{{ backup_base_dir }}/tmp/verify_staging_{{ inventory_hostname }}"
-          register: _tar_extract
-          delegate_to: localhost
-          become: false
-          failed_when: _tar_extract.rc != 0 and 'Cannot hard link' not in _tar_extract.stderr
-          when:
-            - src_raw_files is defined
-            - not (_is_db_verify | bool)
-            - inventory_hostname not in groups["docker_stacks"] | default([])
-            - not ansible_check_mode
-
-        - name: Count extracted files
-          ansible.builtin.shell: find "{{ backup_base_dir }}/tmp/verify_staging_{{ inventory_hostname }}" -type f | wc -l
-          register: _extracted_count
-          delegate_to: localhost
-          become: false
-          changed_when: false
-          when:
-            - src_raw_files is defined
-            - not (_is_db_verify | bool)
-            - inventory_hostname not in groups["docker_stacks"] | default([])
-            - not ansible_check_mode
-
-        # unRAID config archives carry unraid-system/ (VM XML, nvram, TPM state, hardware
-        # snapshot; tasks/backup/collect_unraid_system.yaml). Fail if it is missing or a VM file is.
-        - name: Check unRAID system snapshot in config archive
-          ansible.builtin.shell: |
-            set -o pipefail
-            d="{{ backup_base_dir }}/tmp/verify_staging_{{ inventory_hostname }}/unraid-system"
-            test -s "$d/manifest.json" || { echo "missing unraid-system/manifest.json"; exit 1; }
-            python3 - "$d" <<'PY'
-            import json, os, sys
-            d = sys.argv[1]
-            m = json.load(open(os.path.join(d, "manifest.json")))
-            bad = [v["xml_file"] for v in m["vms"] if not os.path.getsize(os.path.join(d, v["xml_file"]))]
-            c = m["counts"]
-            if c["nvram_backup"] != c["nvram_source"] or c["tpm_files_backup"] != c["tpm_files_source"]:
-                bad.append("counts %s" % c)
-            if m["vms"] and not os.path.getsize(os.path.join(d, "libvirt/etc-libvirt-qemu.tar")):
-                bad.append("libvirt/etc-libvirt-qemu.tar empty")
-            print("%d VM(s), nvram %s, TPM files %s" % (len(m["vms"]), c["nvram_backup"], c["tpm_files_backup"]))
-            sys.exit("problems: %s" % bad if bad else 0)
-            PY
-          args:
-            executable: /bin/bash
-          register: _unraid_sys_verify
-          delegate_to: localhost
-          become: false
-          changed_when: false
-          failed_when: false  # reported through the verification result below, not as a task failure
-          when:
-            - config_file == 'unraid_os'
-            - not (_is_db_verify | bool)
-            - not ansible_check_mode
-
-        - name: Clean up staging directory
-          ansible.builtin.file:
-            path: "{{ backup_base_dir }}/tmp/verify_staging_{{ inventory_hostname }}"
-            state: absent
-          delegate_to: localhost
-          become: false
-          when:
-            - src_raw_files is defined
-            - not (_is_db_verify | bool)
-            - inventory_hostname not in groups["docker_stacks"] | default([])
-
-        - name: Collect config verification results
-          ansible.builtin.set_fact:
-            combined_results: >-
-              {{
-                combined_results + [{
-                  'db_name': backup_name,
-                  'source_file': _config_backup_file.stdout | basename,
-                  'table_count': _extracted_count.stdout | default('0') | trim,
-                  'status': ('failed'
-                             if (_extracted_count.stdout | default('0') | trim | int) == 0
-                                or (_unraid_sys_verify.rc | default(0)) != 0
-                             else 'success')
-                }]
-              }}
-          when:
-            - src_raw_files is defined
-            - not (_is_db_verify | bool)
-            - inventory_hostname not in groups["docker_stacks"] | default([])
-            - not ansible_check_mode
+            - name: Verify whole-host config archive
+              ansible.builtin.include_tasks: tasks/restore/verify_host_archive.yaml
+              when:
+                - src_raw_files is defined
+                - inventory_hostname not in groups["docker_stacks"] | default([])
 
         # ===== AGE CHECK (every verified archive / dump) =====
         # A verify that passes on an old archive hides a backup job that stopped producing new ones.
         - name: Collect verified backup paths for the age check
           ansible.builtin.set_fact:
-            _verify_paths: >-
-              {{ ((_db_backup_files.results | default([]))
-                  + (_verify_archives | default([])))
-                 | selectattr('stdout', 'defined') | map(attribute='stdout') | select | list
-                 + ([_config_backup_file.stdout] if (_config_backup_file.stdout | default('')) | length > 0 else []) }}
+            _verify_paths: "{{ _verify_archives | default([]) | map(attribute='stdout') | select | list }}"
           when: not ansible_check_mode
 
         - name: Find backups older than the age limit — days {{ verify_max_age_days | default(8) }}
@@ -428,39 +192,16 @@
             _verify_aborted: true
             _verify_reason: "{{ ansible_failed_result.msg | default('stopped at: ' ~ ansible_failed_task.name) }}"
 
-        - name: Drop any leftover temp databases (cleanup on failure)
-          ansible.builtin.include_tasks: tasks/db/db_drop_temp.yaml
-          loop: "{{ db_names | default([]) }}"
-          vars:
-            _db_name: "_restore_test_{{ item }}"
-            _db_container: "{{ db_container_name }}"
-            _db_username: "{{ db_username }}"
-            _db_password: "{{ db_password | default('') }}"
-            _db_is_postgres: "{{ is_postgres | default(false) }}"
-            _db_is_mariadb: "{{ is_mariadb | default(false) }}"
-          ignore_errors: true  # noqa: ignore-errors failed_when does not apply to include_tasks; best-effort — test restore cleanup tracked separately
-          when: _is_db_verify | bool
-
+        # The other two kinds clean up after themselves
         - name: Clean up per-stack / per-instance staging directories on failure
           ansible.builtin.shell: rm -rf "{{ backup_base_dir }}/tmp/verify_staging_{{ inventory_hostname }}_"*
           delegate_to: localhost
           become: false
+          changed_when: true
           failed_when: false  # best-effort — staging cleanup in rescue; primary error already captured
           when:
             - inventory_hostname in (groups["docker_stacks"] | default([])) + (groups["amp"] | default([]))
             - not (_is_db_verify | bool)
-
-        - name: Clean up staging directory on failure
-          ansible.builtin.file:
-            path: "{{ backup_base_dir }}/tmp/verify_staging_{{ inventory_hostname }}"
-            state: absent
-          delegate_to: localhost
-          become: false
-          failed_when: false  # best-effort — staging cleanup in rescue; primary error already captured
-          when:
-            - src_raw_files is defined
-            - not (_is_db_verify | bool)
-            - inventory_hostname not in groups["docker_stacks"] | default([])
 
       always:
         - name: Build combined notification fields for verification results
