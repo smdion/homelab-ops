@@ -3,6 +3,7 @@
 # Caller: tasks/vm/bootstrap_vm.yaml. Inputs: meta/argument_specs.yaml.
 # A rule taken out of a definition stays on the host. To close a port, keep the rule and add delete: true (same port,
 # proto, src and rule); take it out once every host has run.
+# Sets: firewall_unnamed_rules, the rules on the host that the list does not have (maintain_host_config.yaml reports them).
 
 # The rules first, then the switch: UFW stores them while it is off. A new VM is then never up with default deny and
 # no SSH rule, where a dropped connection would lock Ansible out.
@@ -32,3 +33,15 @@
     state: enabled
     default: deny
     direction: incoming
+
+- name: Read the rules on the host
+  become: true
+  ansible.builtin.command: ufw show added
+  register: _firewall_added
+  changed_when: false
+  check_mode: false
+  failed_when: false   # a new VM in check mode has no UFW yet
+
+- name: Keep the rules that no definition names
+  ansible.builtin.set_fact:
+    firewall_unnamed_rules: "{{ _firewall_added.stdout | default('') | ufw_unnamed_rules(firewall_rules, firewall_ssh_port) }}"

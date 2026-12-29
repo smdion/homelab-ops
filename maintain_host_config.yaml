@@ -2,8 +2,8 @@
 # Category: Maintain
 # Weekly comparison of every host with its definition. REPORT ONLY: it runs the setup itself (the tasks apply_role.yaml
 # and maintain_pve.yaml apply) in Ansible's check mode, which changes nothing, and lists the steps that would have
-# changed something. A difference is a Discord warning plus a `maintenance` warning row, which stays on Needs Attention
-# until a later run finds none.
+# changed something, plus the firewall rules no definition names (roles/firewall). A difference is a Discord warning plus
+# a `maintenance` warning row, which stays on Needs Attention until a later run finds none.
 #
 # It only runs with --check: the Semaphore template passes it, and without it the playbook stops before it connects.
 #
@@ -66,8 +66,9 @@
     - name: Keep what differs (callback_plugins/change_log.py)
       ansible.builtin.set_fact:
         _config_changes: >-
-          {{ (lookup('ansible.builtin.file', lookup('ansible.builtin.env', 'ANSIBLE_CHANGE_LOG')) | from_json)[inventory_hostname]
-             | default([]) }}
+          {{ ((lookup('ansible.builtin.file', lookup('ansible.builtin.env', 'ANSIBLE_CHANGE_LOG')) | from_json)[inventory_hostname]
+              | default([]))
+             + (firewall_unnamed_rules | default([]) | map('regex_replace', '^', 'Firewall rule in no definition: ') | list) }}
 
 - name: Report the differences
   hosts: localhost
@@ -124,10 +125,11 @@
         _drift_items: "{{ _differences }}"
         _drift_lines: "{{ _differences_by_host }}"
         _drift_skipped: "{{ _errors | length > 0 and _differences | length == 0 }}"
-        _drift_what: "setup step(s) would change a host"
+        _drift_what: "difference(s) between a host and its definition"
         _drift_help: >-
           VM or VPS: run Apply — Role [All] with -e role=<host> -e skip_stacks=yes, or bring the definition in line. A
-          Proxmox machine is set right by Maintain — PVE [Config] on Sunday.
+          Proxmox machine is set right by Maintain — PVE [Config] on Sunday. A firewall rule in no definition: add it to
+          the host's firewall rules in hosts.yaml, with delete: true to take it off the host.
 
     - name: Finish (alert on failure, log, fail on failure)
       ansible.builtin.include_tasks: tasks/common/maintenance_finish.yaml
