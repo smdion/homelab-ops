@@ -6,23 +6,16 @@
 #           stack     host_stacks (the definitions)
 #           db        db_names of the combined_db_configs files whose db_host is this host (the definitions)
 #           instance  the AMP instance directories on the host
-# Reads:  host_stacks, combined_db_configs, _dbcov_cfg_<config> (CHECK 41), vars/configs/amp.yaml
+# Reads:  host_stacks, combined_db_configs, _dbcov_cfg_<config> (CHECK 41), group_vars/amp.yaml
 # Sets:   writes estate_apps; a row in host_health_issues only when it fails (value check_error). An empty list is never
 #         written, and a list older than 2 days is ignored, so a failure here can't hide a stale backup for long.
 
 - name: Sync what this host has to back up now
   block:
-    # Under a name of its own: the file sets generic names (backup_name, backup_type) this play must not take over
-    - name: Load the AMP settings
-      ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/vars/configs/amp.yaml"
-        name: _amp_cfg
-      when: inventory_hostname in (groups['amp'] | default([]))
-
     - name: List the AMP instance directories
       become: true
       ansible.builtin.find:
-        paths: "{{ _amp_cfg.amp_home }}/.ampdata/instances"
+        paths: "{{ amp_home }}/.ampdata/instances"
         file_type: directory
         recurse: false
       register: _amp_dirs
@@ -35,7 +28,8 @@
         quiet: true
       when: inventory_hostname in (groups['amp'] | default([]))
 
-    # The names are the ones backup_hosts.yaml logs: <stack>, <database>-db, "<AMP backup_name> — <instance>"
+    # The names are the ones backup_hosts.yaml logs: <stack>, <database>-db, "<AMP backup_name> — <instance>".
+    # amp_backup_name and not backup_name: this play loads docker_stacks.yaml, whose backup_name wins on every host
     - name: Work out the applications per backup level
       ansible.builtin.set_fact:
         _estate_apps:
@@ -46,7 +40,7 @@
                | map(attribute='db_names') | flatten | unique | map('regex_replace', '$', '-db') | list }}
           instance: >-
             {{ _amp_dirs.files | default([]) | map(attribute='path') | map('basename')
-               | map('regex_replace', '^', (_amp_cfg.backup_name | default('')) ~ ' — ') | list }}
+               | map('regex_replace', '^', (amp_backup_name | default('')) ~ ' — ') | list }}
 
     - name: Replace this host's lists in estate_apps
       vars:

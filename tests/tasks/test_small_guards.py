@@ -47,7 +47,7 @@ def test_amp_build_checks_before_it_changes_anything():
     boot = plays[names.index('Bootstrap AMP Ubuntu VM')]
     assert [t.get('ansible.builtin.include_tasks') for t in boot['pre_tasks'][:2]] == \
         [None, 'tasks/restore/refuse_live_amp_data.yaml']
-    assert 'vars/configs/amp.yaml' in boot['vars_files']               # amp_home
+    assert boot['hosts'] == 'amp'               # amp_home is in group_vars/amp.yaml
 
 
 @needs_ansible
@@ -62,7 +62,7 @@ def test_amp_data_is_deleted_only_after_a_fresh_install(env, tmp_path, fresh):
 
 
 def test_amp_installer_is_pinned():
-    cfg = yaml.safe_load((ROOT / 'vars/configs/amp.yaml').read_text())
+    cfg = yaml.safe_load((ROOT / 'group_vars/amp.yaml').read_text())
     assert cfg['amp_installer_url'].startswith('https://')
     assert len(cfg['amp_installer_sha256']) == 64
     get = playbook_task(AMP, 'Download the AMP installer')['ansible.builtin.get_url']
