@@ -268,7 +268,7 @@ container_definitions:
         # Authentik fronts itself with the core VIP (not its VM IP) so login keeps
         # working through a host failover — one of only two services that do (the
         # other is CrowdSec). Everything else on core uses the plain VM IP.
-        url: "http://{{ vault_core_vip }}:9001"
+        url: "http://{{ vip_definitions.core.vip }}:9001"
         version: 2
         secrets: [key]
         fields: ["loginsLast24H", "failedLoginsLast24H"]
@@ -755,19 +755,19 @@ container_definitions:
         type: crowdsec
         # Widget hits the crowdsec container's own LAPI (core VIP), not crowdsec_web_ui —
         # crowdsec_web_ui just serves the /security UI that proxies to it.
-        url: "http://{{ vault_core_vip }}:8080"
+        url: "http://{{ vip_definitions.core.vip }}:8080"
         secrets: [username, password]
     env:
       # CONFIG_INSTANCE_* is the current (non-deprecated) scheme — the legacy
       # CROWDSEC_URL/USER/PASSWORD vars this used to use only apply during the
       # app's one-time first-boot config.yaml migration (long since done here)
       # and were logged every start as "deprecated ... can be removed".
-      CSUI_LAPI_URL: "http://{{ vault_vm_core_ip }}:8080"
+      CSUI_LAPI_URL: "http://{{ host_ips.core }}:8080"
       CSUI_LAPI_USER: "{{ vault_docker_crowdsec_web_ui_user }}"
       CSUI_LAPI_PASSWORD: "{{ vault_docker_crowdsec_web_ui_password }}"
       # CrowdSec's prometheus metrics endpoint (already enabled at level:full on 6060 —
       # see crowdsec container's ports).
-      CSUI_METRICS_URL: "http://{{ vault_vm_core_ip }}:6060/metrics"
+      CSUI_METRICS_URL: "http://{{ host_ips.core }}:6060/metrics"
     compose:
       image_var: CSUI
       base: base
@@ -897,7 +897,7 @@ container_definitions:
       base: base
       # infra stack runs on core, apps, and dev -- one central relay only, same
       # hub/agent split as dozzle above. Other hosts/containers reach it at
-      # {{ vault_apps_vip }}:2525.
+      # {{ vip_definitions.apps.vip }}:2525.
       ports: ["2525:25"]
       environment:
         RELAYHOST: "${RELAYHOST}"
@@ -1405,7 +1405,7 @@ container_definitions:
       - src: files/amp/amp_feed.py
         dest: "${APPSDIR}/amp-feed/amp_feed.py"
     env:
-      AMP_FEED_URL: "http://{{ vault_vm_amp_ip }}:{{ amp_web_port | default(8080) }}"
+      AMP_FEED_URL: "http://{{ host_ips.amp }}:{{ amp_web_port | default(8080) }}"
       AMP_FEED_USERNAME: "{{ vault_amp_monitor_username }}"
       AMP_FEED_PASSWORD: "{{ vault_amp_monitor_password }}"
     compose:
@@ -1768,9 +1768,9 @@ container_definitions:
         # dhcp-boot gives those replies the VIP + the same netboot.xyz file. Firmware PXE
         # (no iPXE user class) and UEFI (workaround path) are unaffected.
         - "--dhcp-userclass=set:ipxe,iPXE"
-        - "--dhcp-boot=tag:ipxe,tag:!skip-default,netboot.xyz.kpxe,,{{ vault_dev_vip }}"
-        - "--dhcp-boot=tag:ipxe,tag:snp,netboot.xyz-undionly.kpxe,,{{ vault_dev_vip }}"
-        - "--dhcp-boot=tag:ipxe,tag:legacy,netboot.xyz-legacy.kpxe,,{{ vault_dev_vip }}"
+        - "--dhcp-boot=tag:ipxe,tag:!skip-default,netboot.xyz.kpxe,,{{ vip_definitions.dev.vip }}"
+        - "--dhcp-boot=tag:ipxe,tag:snp,netboot.xyz-undionly.kpxe,,{{ vip_definitions.dev.vip }}"
+        - "--dhcp-boot=tag:ipxe,tag:legacy,netboot.xyz-legacy.kpxe,,{{ vip_definitions.dev.vip }}"
         # iVentoy (VM iventoy, ISO boot from netboot.xyz's Custom URL Menu, build_iventoy.yaml):
         # its BIOS loader re-DHCPs with user class "iVentoy"; answer it the way iVentoy's
         # External mode expects (next-server = iVentoy, bootfile = its loader; 16000 is
@@ -1779,15 +1779,15 @@ container_definitions:
         # of this: custom.ipxe chains iVentoy's autoexec.ipxe directly (build_iventoy.yaml).
         - "--dhcp-userclass=set:iventoy,iVentoy"
         - "--dhcp-boot=tag:iventoy,iventoy_loader_16000_bios,,{{ vm_definitions.iventoy.vm_ip }}"
-        - "--pxe-service=tag:!skip-default,x86PC,netboot.xyz BIOS,netboot.xyz.kpxe,{{ vault_dev_vip }}"
-        - "--pxe-service=tag:snp,x86PC,netboot.xyz BIOS undionly,netboot.xyz-undionly.kpxe,{{ vault_dev_vip }}"
-        - "--pxe-service=tag:legacy,x86PC,netboot.xyz BIOS legacy,netboot.xyz-legacy.kpxe,{{ vault_dev_vip }}"
-        - "--pxe-service=tag:!skip-default,BC_EFI,netboot.xyz UEFI,netboot.xyz.efi,{{ vault_dev_vip }}"
-        - "--pxe-service=tag:snp,BC_EFI,netboot.xyz UEFI snponly,netboot.xyz-snponly.efi,{{ vault_dev_vip }}"
-        - "--pxe-service=tag:legacy,BC_EFI,netboot.xyz UEFI legacy,netboot.xyz-legacy.efi,{{ vault_dev_vip }}"
-        - "--pxe-service=tag:!skip-default,x86-64_EFI,netboot.xyz UEFI,netboot.xyz.efi,{{ vault_dev_vip }}"
-        - "--pxe-service=tag:snp,x86-64_EFI,netboot.xyz UEFI snponly,netboot.xyz-snponly.efi,{{ vault_dev_vip }}"
-        - "--pxe-service=tag:legacy,x86-64_EFI,netboot.xyz UEFI legacy,netboot.xyz-legacy.efi,{{ vault_dev_vip }}"
+        - "--pxe-service=tag:!skip-default,x86PC,netboot.xyz BIOS,netboot.xyz.kpxe,{{ vip_definitions.dev.vip }}"
+        - "--pxe-service=tag:snp,x86PC,netboot.xyz BIOS undionly,netboot.xyz-undionly.kpxe,{{ vip_definitions.dev.vip }}"
+        - "--pxe-service=tag:legacy,x86PC,netboot.xyz BIOS legacy,netboot.xyz-legacy.kpxe,{{ vip_definitions.dev.vip }}"
+        - "--pxe-service=tag:!skip-default,BC_EFI,netboot.xyz UEFI,netboot.xyz.efi,{{ vip_definitions.dev.vip }}"
+        - "--pxe-service=tag:snp,BC_EFI,netboot.xyz UEFI snponly,netboot.xyz-snponly.efi,{{ vip_definitions.dev.vip }}"
+        - "--pxe-service=tag:legacy,BC_EFI,netboot.xyz UEFI legacy,netboot.xyz-legacy.efi,{{ vip_definitions.dev.vip }}"
+        - "--pxe-service=tag:!skip-default,x86-64_EFI,netboot.xyz UEFI,netboot.xyz.efi,{{ vip_definitions.dev.vip }}"
+        - "--pxe-service=tag:snp,x86-64_EFI,netboot.xyz UEFI snponly,netboot.xyz-snponly.efi,{{ vip_definitions.dev.vip }}"
+        - "--pxe-service=tag:legacy,x86-64_EFI,netboot.xyz UEFI legacy,netboot.xyz-legacy.efi,{{ vip_definitions.dev.vip }}"
       healthcheck:
         test: ["CMD-SHELL", "pgrep -x dnsmasq >/dev/null || exit 1"]
         interval: "30s"
@@ -2226,7 +2226,7 @@ container_definitions:
     env:
       CROWDSEC_AGENT_COLLECTIONS: "crowdsecurity/nginx-proxy-manager crowdsecurity/http-cve crowdsecurity/whitelist-good-actors"
       CROWDSEC_AGENT_HOSTNAME: "vps-agent"
-      CROWDSEC_AGENT_LAPI_URL: "http://{{ vault_vm_core_ip }}:8080"
+      CROWDSEC_AGENT_LAPI_URL: "http://{{ host_ips.core }}:8080"
       CROWDSEC_AGENT_USER: "vps-agent"
       CROWDSEC_AGENT_PASSWORD: "{{ vault_docker_crowdsec_vps_agent_password }}"
     compose:

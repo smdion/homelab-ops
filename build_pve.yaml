@@ -170,15 +170,16 @@
     _cluster_master: "{{ cluster_master | default('homeone') }}"
     _node_short: "{{ inventory_hostname.split('.')[0] }}"
     _master_host: "{{ (groups[_cluster_master] | default([])) | first | default('') }}"
-    _master_ip: "{{ vault_pve_nodes[_cluster_master] | default('') }}"
+    _master_ip: "{{ (pve_definitions[_cluster_master] | default({})).node_ip | default('') }}"
 
   # Join flow (cluster_join=yes). Assumes: an existing, quorate cluster; the join target (cluster_master, default
-  # homeone) in the inventory as its own group and in vault_pve_nodes; a FRESH node with no guests, the same PVE major
-  # release, and its hostname resolving to its management IP (corosync link 0). Joining replaces the node's /etc/pve
-  # with the cluster's. No root password or fingerprint vault keys: `pvecm add --use_ssh` authenticates with the node's
-  # root SSH key, which this play adds to the cluster-wide /etc/pve/priv/authorized_keys first (the join adds it there
-  # anyway). Ceph is NOT set up: the node sees the cluster's storage.cfg but cannot use the RBD pool until Ceph is
-  # installed on it (pveceph install, then a monitor/OSDs if wanted) — a manual step.
+  # homeone) defined in vars/definitions/hosts.yaml with its own inventory group; a FRESH node with no guests, the
+  # same PVE major release, and its hostname resolving to its management IP (corosync link 0). Joining replaces the
+  # node's /etc/pve with the cluster's. No root password or fingerprint vault keys: `pvecm add --use_ssh`
+  # authenticates with the node's root SSH key, which this play adds to the cluster-wide
+  # /etc/pve/priv/authorized_keys first (the join adds it there anyway). Ceph is NOT set up: the node sees the
+  # cluster's storage.cfg but cannot use the RBD pool until Ceph is installed on it (pveceph install, then a
+  # monitor/OSDs if wanted) — a manual step.
   # Re-run safety: a node already in THIS cluster is a no-op; a node in another cluster, a standalone node, the join
   # target itself, a node with guests, or a cluster without quorum is refused. Never a re-join.
   tasks:
@@ -193,7 +194,6 @@
         - name: Assert cluster join prerequisites
           ansible.builtin.assert:
             that:
-              - vault_pve_vip is defined
               - vault_pve_vrrp_password is defined
               - _master_ip | length > 0
               - _master_host | length > 0
@@ -201,9 +201,9 @@
               - inventory_hostname not in (groups['pve_standalone'] | default([]))
               - not ((pve_definitions[_node_short] | default({})).standalone | default(false) | bool)
             fail_msg: >-
-              Cluster join refused for {{ _node_short }}: needs vault_pve_vip, vault_pve_vrrp_password, the join target
-              {{ _cluster_master }} in vault_pve_nodes and as an inventory group, and a node that is neither standalone
-              nor the join target itself.
+              Cluster join refused for {{ _node_short }}: needs vault_pve_vrrp_password, the join target
+              {{ _cluster_master }} in vars/definitions/hosts.yaml and as an inventory group, and a node that is
+              neither standalone nor the join target itself.
 
         - name: Read the cluster's members and quorum from the join target
           ansible.builtin.command: pvesh get /cluster/status --output-format json
@@ -375,10 +375,9 @@
           - ""
           - "Next steps:"
           - "  1. Add API token secret to vars/secrets.yaml (if new)"
-          - "  2. Add node IP to vault_pve_nodes in vars/secrets.yaml"
-          - "  3. Give the node groups: [pve_standalone] or [pve] in vars/definitions/hosts.yaml, run scripts/gen_definitions.py"
-          - "  4. Define VMs in vm_definitions.yaml with pve_target_node: {{ _pve_target_node }}"
-          - "  5. Run: ansible-playbook build_ubuntu.yaml -e vm_name=<name>"
+          - "  2. Give the node its ip and groups: [pve_standalone] or [pve] in vars/definitions/hosts.yaml, run scripts/gen_definitions.py"
+          - "  3. Define VMs in vm_definitions.yaml with pve_target_node: {{ _pve_target_node }}"
+          - "  4. Run: ansible-playbook build_ubuntu.yaml -e vm_name=<name>"
 
 # ═══════════════════════════════════════════════════════════════════
 # Monitoring — register / clean up in Beszel + Dozzle (best effort, see tasks/monitoring/monitoring_hook.yaml)

@@ -98,6 +98,12 @@ def test_add_alias_generate_delete(vault):
     assert rc == 0 and yaml.safe_load(text)['vault_node_map'] == {'a': 1}
 
 
+@pytest.mark.parametrize('value', ['\n  a: 1\n  b:\n    - x\n    - y: 2', '\n  - one\n  - two  # note', ' [a,\n  b]'])
+def test_deleting_a_list_or_map_keeps_the_comment_after_it(value):
+    text = f'vault_a_first: 1\nvault_b_nodes:{value}\n\n# Next part\nvault_c_last: 2\n'
+    assert set_vault_key.delete_key(text, 'vault_b_nodes') == 'vault_a_first: 1\n\n# Next part\nvault_c_last: 2\n'
+
+
 def test_a_reused_value_is_named_not_shown(vault):
     rc, out, _ = vault('vault_last_key', stdin='old-secret')
     assert rc == 0 and 'Same value as: vault_db_password, vault_app_password' in out and 'old-secret' not in out
