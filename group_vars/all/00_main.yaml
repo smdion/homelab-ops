@@ -48,6 +48,27 @@ backup_type: "Servers"             # override to "Appliances" for purpose-built 
 backup_kind: host                  # how backup_hosts.yaml backs the host up (its header has the list); set per group
 update_type: "Servers"             # override to "Appliances" for purpose-built gear
 
+# ── The job a run does ──
+# config_file names it (Semaphore's environment passes it) and is part of the backup's name; a name that fits nothing
+# stops the run (tasks/common/assert_config_file.yaml). Its settings (backup_name, update_name, ...) are in one of:
+#   - group_vars/<group>.yaml, as plain settings with platform_config: one backup and one update job (PiKVM, AMP, ...);
+#   - group_vars/<group>.yaml, under platform_jobs: several jobs, or one that must not touch the host's other runs
+#     (unRAID, the Docker stacks);
+#   - vars/configs/<config_file>.yaml: a job of hosts from several groups (ubuntu_os, synology) or of one database server.
+# The lines below are for platform_jobs: the chosen job's settings under the names the playbooks read. A setting the job
+# does not have stays undefined, and so do all of them in a play that runs no job. Plain settings and files win over
+# them. An update delay can be changed for one run with -e update_delay_days=0.
+platform_job: "{{ (platform_jobs | default({}))[config_file | default('')] | default({}) }}"
+src_raw_files: "{{ platform_job.src_raw_files }}"
+backup_name: "{{ platform_job.backup_name }}"
+backup_description: "{{ platform_job.backup_description }}"
+backup_subtype: "{{ platform_job.backup_subtype }}"
+update_name: "{{ platform_job.update_name }}"
+update_description: "{{ platform_job.update_description }}"
+update_subtype: "{{ platform_job.update_subtype }}"
+update_delay_days: "{{ platform_job.update_delay_days }}"
+update_exclude_services: "{{ platform_job.update_exclude_services }}"   # compose services an update skips
+
 # Database engine flags — all default false; db_*.yaml sets only the true flag
 is_postgres: false
 is_mariadb: false

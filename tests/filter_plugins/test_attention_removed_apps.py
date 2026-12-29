@@ -94,7 +94,7 @@ def test_lists_use_the_names_the_backup_logs():
     assert _lists('core.lan') == {'stack': ['infra', 'auth'], 'db': ['zipline-db', 'ledgr-db'], 'instance': []}
     amp = {'_amp_dirs': {'files': [{'path': '/h/.ampdata/instances/ADS01'}]},
            'backup_name': yaml.safe_load((ROOT / 'group_vars/amp.yaml').read_text())['backup_name']}
-    # A vars_file would win over group_vars: with docker_stacks.yaml loaded, AMP's servers were listed as "Docker — x"
+    # A vars_file would win over group_vars: a job file loaded there would name AMP's servers after that job
     gather = next(p for p in yaml.safe_load((ROOT / 'maintain_health.yaml').read_text()) if 'per-host' in p['name'])
     assert 'vars_files' not in gather
     assert _lists(AMP, **amp) == {'stack': [], 'db': [], 'instance': ['AMP — ADS01']}
