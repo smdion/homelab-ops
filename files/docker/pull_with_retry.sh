@@ -7,6 +7,7 @@
 #     target: image name (mode=run) or service name (mode=compose)
 #     mode:   "run" uses docker pull; "compose" uses docker compose pull
 # Returns: 0 on success, 1 on final failure
+# Sets:    pull_error, on failure: the last line Docker printed, cut to 200 characters and safe inside a JSON string
 
 pull_with_retry() {
   _pwr_target="$1"
@@ -24,6 +25,10 @@ pull_with_retry() {
     _pwr_rc=$?
     printf '%s\n' "$_pwr_out" >&2
     [ "$_pwr_rc" -eq 0 ] && return 0
+    pull_error=$(printf '%s\n' "$_pwr_out" | grep -v '^[[:space:]]*$' | tail -n 1 | tr '"\134' "'/" | LC_ALL=C tr -cd ' -~' | cut -c1-200)
+    [ "$_pwr_rc" -eq 124 ] && pull_error="timed out after 300 seconds"
+    # shellcheck disable=SC2034  # read by the scripts that source this file
+    pull_error="${pull_error:-exit code $_pwr_rc}"
     case "$_pwr_out" in
       *"manifest unknown"*|*"unauthorized"*|*"denied"*|*"not found"*|*"does not exist"*)
         echo "[pull_with_retry] Non-retryable error for '$_pwr_target', aborting." >&2

@@ -4,8 +4,8 @@
 #
 # Called from the always section of update_systems.yaml.
 #
-# Required vars:  update_failed, docker_update_results (list of {name, tag, new_id, updated, pull_failed}), update_name,
-#                 backup_url
+# Required vars:  update_failed, docker_update_results (list of {name, tag, new_id, updated, pull_failed, pull_error}),
+#                 update_name, backup_url
 
 - name: Send Docker update notification
   ansible.builtin.include_tasks: tasks/common/notify.yaml
@@ -15,7 +15,7 @@
   vars:
     _pull_failed: "{{ docker_update_results | selectattr('pull_failed', 'defined') | selectattr('pull_failed') | list | length > 0 }}"
     _updated_names: "{{ docker_update_results | selectattr('updated') | map(attribute='name') | join(', ') }}"
-    _failed_names: "{{ docker_update_results | selectattr('pull_failed', 'defined') | selectattr('pull_failed') | map(attribute='name') | join(', ') }}"
+    _failed_pulls: "{% for r in docker_update_results if r.pull_failed | default(false) %}{{ r.name }}: {{ r.pull_error | default('no reason given', true) }}{{ '' if loop.last else '\n' }}{% endfor %}"
     discord_name: "{{ update_name }}"
     discord_operation: "Update"
     discord_status: "{{ 'failed' if update_failed else 'partial' if _pull_failed else 'successful' }}"
@@ -27,7 +27,7 @@
         value: "{{ _updated_names if _updated_names | length > 0 else 'None' }}"
     _discord_fields_pf:
       - name: "⚠️ Pull failed"
-        value: "{{ _failed_names }}"
+        value: "{{ _failed_pulls }}"
     discord_fields: "{{ _discord_fields_updated + (_discord_fields_pf if _pull_failed else []) }}"
 
 - name: Log container versions to MariaDB
