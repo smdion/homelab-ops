@@ -13,6 +13,8 @@ it. This check:
      variable is left in a group_vars file that loads later (pve_platform.yaml once held pve_pool_exclude_vmids)
   4. renders the Jinja views in vars/definitions/definition_views.yaml (stack_roles, host_roles, all_definitions)
      from the generated data with placeholder domains and compares them with the Python views
+  5. every Guacamole entry (hosts, containers, PiKVM, extra) is in a group of vars/configs/guacamole.yaml and has its
+     own name
 
 Usage: python3 scripts/check_definitions.py     (exit 1 with the problems listed)
 """
@@ -54,6 +56,29 @@ def _render_views(vm, host):
         out[name] = env.from_string(exprs[name]).render(**ctx)
         ctx[name] = out[name]
     return out
+
+
+def guacamole_problems(entries, groups):
+    """entries: [(where, guacamole block)]. The sync creates any group it is given and finds an entry by its name."""
+    problems, seen = [], {}
+    for where, entry in entries:
+        if entry['group'] not in groups:
+            problems.append('guacamole: %s is in group %r, not one of guacamole_connection_groups (%s)'
+                            % (where, entry['group'], ', '.join(groups)))
+        if entry['name'] in seen:
+            problems.append('guacamole: %s and %s are both named %r' % (seen[entry['name']], where, entry['name']))
+        seen[entry['name']] = where
+    return problems
+
+
+def _guacamole_entries(hosts, settings):
+    from pikvm import pikvm_guac_connections
+
+    containers = _file('vars/definitions/container_definitions.yaml')['container_definitions']
+    pikvm = _file('vars/definitions/pikvm_definitions.yaml')['pikvm_definitions']
+    return ([(key, d['guacamole']) for key, d in [*hosts.items(), *containers.items()] if d.get('guacamole')]
+            + [('pikvm_definitions', e) for e in pikvm_guac_connections(pikvm)]
+            + [('guacamole_extra_connections', e) for e in settings.get('guacamole_extra_connections') or []])
 
 
 def run(root=ROOT):
@@ -115,6 +140,9 @@ def run(root=ROOT):
     for name in ('stack_roles', 'host_roles', 'all_definitions'):
         if rendered[name] != views[name]:
             problems.append('%s: definition_views.yaml and the Python view disagree' % name)
+
+    guac = _file('vars/configs/guacamole.yaml')
+    problems += guacamole_problems(_guacamole_entries(hosts, guac), guac['guacamole_connection_groups'])
     return problems, len(hosts)
 
 

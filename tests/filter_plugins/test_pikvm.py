@@ -49,20 +49,19 @@ def test_the_vnc_server_offers_no_encrypted_login():
 def test_every_guacamole_entry_opens_the_source_it_names():
     ports = dict(item.split('=') for item in pikvm.pikvm_relay_sources(DEFS).split())
     entries = pikvm.pikvm_guac_connections(DEFS)
-    assert [e['name'] for e in entries][:2] == ['PiKVM - Current source', 'PiKVM - Defiance']
-    assert len(entries) == len(ports) == len(DEFS['sources']) + 1
+    assert entries[0]['name'] == 'PiKVM - Defiance'
+    assert len(entries) == len(ports) == len(DEFS['sources'])
     names = {s['name']: s['key'] + '_button' for s in DEFS['sources']}
-    for entry in entries[1:]:
+    for entry in entries:
         button = ports[entry['port']]
         assert button == names[entry['name'].split(' - ')[1]]
         assert button in build()['kvmd']['gpio']['scheme']
-    assert ports[entries[0]['port']] == ''
 
 
 def test_the_guacamole_sync_writes_the_picture_settings():
     import guacamole
-    entry = pikvm.pikvm_guac_connections(DEFS)[1]
-    sql = guacamole.guac_connections_sql([entry], {'Appliances': 13}, {})
+    entry = pikvm.pikvm_guac_connections(DEFS)[0]
+    sql = guacamole.guac_connections_sql([entry], {'PiKVM': 13}, {})
     for text in ("'encodings', 'tight'", "'quality-level', '8'", "'hostname', 'pikvm-relay'", "'port', '5901'"):
         assert text in sql
 

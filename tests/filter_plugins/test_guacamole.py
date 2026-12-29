@@ -17,7 +17,7 @@ SYNC = 'tasks/guacamole/sync_guacamole_connections.yaml'
 GUAC_HOST = 'apps.lan'
 PIKVM = {'switches': {'a': {}}, 'link': {'switch': 'a', 'input': 3}, 'power': [],
          'sources': [{'key': 'nas', 'name': 'NAS', 'switch': 'a', 'input': 0}],
-         'guacamole': {'name': 'KVM', 'current': 'Now', 'group': 'Appliances', 'relay': 'kvm-relay'}}
+         'guacamole': {'name': 'KVM', 'group': 'Appliances', 'relay': 'kvm-relay'}}
 
 PVE_DEFINITIONS = {
     'pve1': {'node_ip': '10.0.0.11', 'guacamole': {'name': 'PVE1', 'group': 'Proxmox'}},

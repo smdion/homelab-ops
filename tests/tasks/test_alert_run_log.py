@@ -129,12 +129,14 @@ def test_one_failed_item_of_several_gets_its_own_reason(tmp_path):
     assert fields == {'r': '[|disk full|no route]'}
 
 
-def test_a_drift_alert_in_between_keeps_the_changes_for_the_last_alert(tmp_path):
-    """tasks/pve/drift_alerts.yaml passes discord_run_log: false on its alerts."""
-    first, second = run(tmp_path, [CHANGE] + alert(1, 'warning', discord_run_log=False)
-                        + alert(2, 'successful', discord_changes=True))
+@pytest.mark.parametrize('extra', [{}, {'discord_run_log': False}])
+def test_an_alert_in_between_keeps_the_changes_for_the_last_alert(tmp_path, extra):
+    """The Guacamole sync's orphan warning swallowed the list of new connections (2026-12-29)."""
+    first, second, third = run(tmp_path, [CHANGE] + alert(1, 'warning', **extra)
+                               + alert(2, 'successful', discord_changes=True) + alert(3, 'successful', discord_changes=True))
     assert first == {}
     assert second == {'What changed (1)': '• Write the policy'}
+    assert third == {'What changed': 'Nothing, everything was already as defined'}
 
 
 @pytest.mark.parametrize('action,counted', [('ansible.mariadb.mariadb_query', False), ('ansible.builtin.uri', True)])

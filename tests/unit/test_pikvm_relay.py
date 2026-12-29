@@ -61,11 +61,6 @@ def test_a_source_port_switches_first_then_shows_the_picture(api):
     assert api.events == ['/api/gpio/pulse?channel=sentinel_button&wait=true', 'vnc']
 
 
-def test_the_current_source_port_presses_nothing(api):
-    assert talk(api, '') == b'RFB 003.008\nhello'
-    assert api.events == ['vnc']
-
-
 def test_no_picture_when_the_switch_failed(api):
     """The wrong machine must never show under a source's name."""
     api.status = 503
@@ -74,8 +69,8 @@ def test_no_picture_when_the_switch_failed(api):
 
 
 def test_the_connection_closes_when_the_vnc_server_is_off(api):
-    assert talk(api, '', vnc_up=False) == b''
+    assert talk(api, 'sentinel_button', vnc_up=False) == b''
 
 
 def test_sources_are_read_from_the_environment():
-    assert relay.parse_sources('5900= 5901=defiance_button') == {5900: '', 5901: 'defiance_button'}
+    assert relay.parse_sources('5901=a_button 5902=b_button') == {5901: 'a_button', 5902: 'b_button'}

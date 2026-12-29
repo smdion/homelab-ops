@@ -12,9 +12,9 @@
 # Without the plugin (env var empty) a play must fall back to its own text.
 #
 # A second file (ANSIBLE_RUN_LOG) is for the alerts (tasks/common/notify.yaml, filter_plugins/run_log.py): host ->
-# {"changes": [...], "failures": [{"task", "reason"}, ...]} since the host's last alert, so an alert can say what changed
-# and which step failed with which error, instead of "check the logs". Ignored failures are left out. A no_log task gives
-# its name only: Ansible hands callbacks a censored result.
+# {"changes": [...], "failures": [{"task", "reason"}, ...]}, the changes since an alert last listed them and the failures
+# since the host's last alert, so an alert can say what changed and which step failed with which error. Ignored failures
+# are left out. A no_log task gives its name only: Ansible hands callbacks a censored result.
 
 from __future__ import absolute_import, division, print_function
 
@@ -105,9 +105,15 @@ class CallbackModule(CallbackBase):
         self._write()
 
     def _told(self, result):
-        """An alert told what was recorded for the host: the next one starts from here."""
-        if result._task.get_name().strip().endswith(_TOLD) and self._run.pop(result._host.get_name(), None):
-            self._write()
+        """An alert was sent for the host: the next one starts from here. Changes it did not list stay for a later one, so a
+        warning in the middle of a run does not swallow what the alert at its end has to tell."""
+        host = self._run.get(result._host.get_name())
+        if not host or not result._task.get_name().strip().endswith(_TOLD):
+            return
+        host["failures"] = []
+        if (result._result.get("ansible_facts") or {}).get("_notify_told_changes"):
+            host["changes"] = []
+        self._write()
 
     def v2_runner_item_on_failed(self, result):
         label = result._result.get("_ansible_item_label", result._result.get("item"))
