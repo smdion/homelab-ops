@@ -1,123 +1,109 @@
 ---
-# Back up all databases from a single DB config file.
-# Called in a loop from backup_hosts.yaml (combined mode via with_databases=yes).
+# Back up all databases of one database server.
+# Called in a loop from combined_db.yaml (backup_hosts.yaml with_databases=yes).
 #
 # Expects:
-#   _db_config_file — config file base name (e.g., "db_primary_mariadb")
+#   _db_server_name — a name of db_servers (vars/definitions/db_servers.yaml), e.g. db_primary_mariadb
 #   _db_combined_results — accumulator list (seeded from caller)
 #   backup_base_dir — controller backup base path
 # Inherits from playbook scope:
-#   ansible_facts.date_time (the password comes from the group config: db_password)
+#   ansible_facts.date_time
 # Sets:
-#   _db_combined_results — this group's results appended (one row per database; a failure before a database was
+#   _db_combined_results — this server's results appended (one row per database; a failure before a database was
 #                          reached is still recorded as a failed row, so the caller's status and log see it)
-#   _combined_db_failed  — true when anything in this group failed
+#   _combined_db_failed  — true when anything of this server failed
 #
-# The config is loaded into a namespace (_dbcfg) and handed to the shared tasks as task vars. A bare include_vars
-# would leave every key (is_mariadb, db_container_name, backup_name, backup_subtype, ...) set for the rest of the
-# play: is_mariadb from the MariaDB group made the postgres groups dump "grants" from their postgres containers and
-# overwrite the real grants file with an empty one.
-# One group failing (DB host down, wait_db_ready timing out) is rescued here and recorded; the loop goes on with the
-# next group.
+# The shared tasks get the server's settings as task vars, never as facts: is_mariadb left set from the MariaDB server
+# once made the PostgreSQL ones dump "grants" from their containers and overwrite the real grants file with an empty one.
+# One server failing (its host down, wait_db_ready timing out) is rescued here and recorded; the loop goes on with the
+# next one.
 
-- name: "Seed accumulator — {{ _db_config_file }}"
+- name: "Seed accumulator — {{ _db_server_name }}"
   ansible.builtin.set_fact:
     combined_results: "{{ _db_combined_results }}"
-    _dbcfg_group_start: "{{ _db_combined_results | length }}"
-    _dbcfg_loaded_for: ""
+    _dbs_group_start: "{{ _db_combined_results | length }}"
 
-- name: "Back up database group — {{ _db_config_file }}"
+- name: "Back up database server — {{ _db_server_name }}"
   vars:
-    _dbcfg_run_dir: "{{ backup_base_dir }}/run_{{ ansible_facts.date_time.iso8601_basic_short }}"  # on the DB host
-    # Grants (MariaDB) or roles (PostgreSQL) of this group's server
-    _dbcfg_roles_file: >-
-      {{ _dbcfg.db_host | backup_name('dbroles', _dbcfg.db_container_name, ansible_facts.date_time.epoch) }}
-    # The keys the shared DB tasks read from scope, taken from this group's config only
-    _dbcfg_scope: &dbcfg_scope
-      db_host: "{{ _dbcfg.db_host }}"
-      db_container_name: "{{ _dbcfg.db_container_name }}"
-      db_username: "{{ _dbcfg.db_username }}"
-      db_password: "{{ _dbcfg.db_password }}"
-      is_postgres: "{{ _dbcfg.is_postgres | default(false) }}"
-      is_mariadb: "{{ _dbcfg.is_mariadb | default(false) }}"
-      backup_ext: "{{ _dbcfg.backup_ext | default('sql.gz') }}"
-      backup_type: "{{ _dbcfg.backup_type }}"
-      backup_subtype: "{{ _dbcfg.backup_subtype }}"
+    _dbs: "{{ db_servers[_db_server_name] }}"
+    _dbs_run_dir: "{{ backup_base_dir }}/run_{{ ansible_facts.date_time.iso8601_basic_short }}"  # on the DB host
+    # Grants (MariaDB) or roles (PostgreSQL) of this server
+    _dbs_roles_file: >-
+      {{ _dbs.db_host | backup_name('dbroles', _dbs.db_container_name, ansible_facts.date_time.epoch) }}
+    # The keys the shared DB tasks read from scope
+    _dbs_scope: &dbs_scope
+      db_host: "{{ _dbs.db_host }}"
+      db_container_name: "{{ _dbs.db_container_name }}"
+      db_username: "{{ _dbs.db_username }}"
+      db_password: "{{ _dbs.db_password }}"
+      is_postgres: "{{ _dbs.is_postgres }}"
+      is_mariadb: "{{ _dbs.is_mariadb }}"
+      backup_ext: "sql.gz"
+      backup_type: "Servers"
+      backup_subtype: "Database"
   block:
-    - name: "Load DB config — {{ _db_config_file }}"
-      ansible.builtin.include_vars:
-        file: "vars/configs/{{ _db_config_file }}.yaml"
-        name: _dbcfg
-
-    - name: "Mark config loaded — {{ _db_config_file }}"
-      ansible.builtin.set_fact:
-        _dbcfg_loaded_for: "{{ _db_config_file }}"
-
-    - name: "Wait for DB container after Docker restart — {{ _db_config_file }}"
+    - name: "Wait for DB container after Docker restart — {{ _db_server_name }}"
       ansible.builtin.include_tasks: tasks/db/wait_db_ready.yaml
-      vars: *dbcfg_scope
+      vars: *dbs_scope
 
-    - name: "Create temp directory — {{ _dbcfg.db_host ~ ' / ' ~ _db_config_file }}"
+    - name: "Create temp directory — {{ _dbs.db_host ~ ' / ' ~ _db_server_name }}"
       become: true
       ansible.builtin.file:
         mode: "0755"
         state: directory
-        path: "{{ _dbcfg_run_dir }}"
-      delegate_to: "{{ _dbcfg.db_host }}"
+        path: "{{ _dbs_run_dir }}"
+      delegate_to: "{{ _dbs.db_host }}"
 
-    - name: "Back up databases — {{ _db_config_file }}"
+    - name: "Back up databases — {{ _db_server_name }}"
       ansible.builtin.include_tasks: tasks/backup/backup_single_db.yaml
-      loop: "{{ _dbcfg.db_names }}"
+      loop: "{{ _dbs.db_names }}"
       loop_control:
         loop_var: _current_db
       vars:
-        <<: *dbcfg_scope
-        backup_tmp_dir: "{{ _dbcfg_run_dir }}"
-        _db_delegate_host: "{{ _dbcfg.db_host }}"
+        <<: *dbs_scope
+        backup_tmp_dir: "{{ _dbs_run_dir }}"
+        _db_delegate_host: "{{ _dbs.db_host }}"
 
-    - name: "Dump MariaDB grants — {{ _db_config_file }}"
+    - name: "Dump MariaDB grants — {{ _db_server_name }}"
       ansible.builtin.include_tasks: tasks/db/db_dump_grants.yaml
       vars:
-        _db_container: "{{ _dbcfg.db_container_name }}"
-        _db_username: "{{ _dbcfg.db_username }}"
-        _db_password: "{{ _dbcfg.db_password }}"
-        _db_dest_file: "{{ _dbcfg_run_dir }}/{{ _dbcfg_roles_file }}"
-        _db_delegate_host: "{{ _dbcfg.db_host }}"
-      when: _dbcfg.is_mariadb | default(false) | bool
+        _db_container: "{{ _dbs.db_container_name }}"
+        _db_username: "{{ _dbs.db_username }}"
+        _db_password: "{{ _dbs.db_password }}"
+        _db_dest_file: "{{ _dbs_run_dir }}/{{ _dbs_roles_file }}"
+        _db_delegate_host: "{{ _dbs.db_host }}"
+      when: _dbs.is_mariadb
 
-    - name: "Store MariaDB grants on the controller — {{ _db_config_file }}"
+    - name: "Store MariaDB grants on the controller — {{ _db_server_name }}"
       ansible.builtin.include_tasks: tasks/backup/store_backup.yaml
       vars:
-        _store_src: "{{ _dbcfg_run_dir }}/{{ _dbcfg_roles_file }}"
-        _store_file: "{{ _dbcfg_roles_file }}"
-        _store_delegate_host: "{{ _dbcfg.db_host }}"
-      when: _dbcfg.is_mariadb | default(false) | bool
+        _store_src: "{{ _dbs_run_dir }}/{{ _dbs_roles_file }}"
+        _store_file: "{{ _dbs_roles_file }}"
+        _store_delegate_host: "{{ _dbs.db_host }}"
+      when: _dbs.is_mariadb
 
     # The server roles (tasks/db/db_dump_pg_roles.yaml): the database dumps carry none, so a restore of a database
     # owned by its own role (zipline) needs this file first. Written straight to the controller, beside the dumps.
-    - name: "Dump PostgreSQL roles — {{ _db_config_file }}"
+    - name: "Dump PostgreSQL roles — {{ _db_server_name }}"
       ansible.builtin.include_tasks: tasks/db/db_dump_pg_roles.yaml
       vars:
-        _db_container: "{{ _dbcfg.db_container_name }}"
-        _db_username: "{{ _dbcfg.db_username }}"
-        _db_dest_file: "{{ backup_base_dir | backup_path(_dbcfg_roles_file) }}"
-        _db_delegate_host: "{{ _dbcfg.db_host }}"
-      when: _dbcfg.is_postgres | default(false) | bool
+        _db_container: "{{ _dbs.db_container_name }}"
+        _db_username: "{{ _dbs.db_username }}"
+        _db_dest_file: "{{ backup_base_dir | backup_path(_dbs_roles_file) }}"
+        _db_delegate_host: "{{ _dbs.db_host }}"
+      when: _dbs.is_postgres
 
   rescue:
-    - name: "Find databases this group did not reach — {{ _db_config_file }}"
+    - name: "Find databases this run did not reach — {{ _db_server_name }}"
       ansible.builtin.set_fact:
         _combined_db_failed: true
-        _dbcfg_loaded: "{{ _dbcfg_loaded_for == _db_config_file }}"
-        _dbcfg_missing: >-
-          {{ (_dbcfg.db_names
-              | reject('in', combined_results[(_dbcfg_group_start | int):] | map(attribute='db_name') | list)
-              | list)
-             if _dbcfg_loaded_for == _db_config_file else [] }}
+        _dbs_missing: >-
+          {{ _dbs.db_names
+             | reject('in', combined_results[(_dbs_group_start | int):] | map(attribute='db_name') | list) | list }}
 
-    # One failed row per database the group never reached; if it failed after every database (grants) or before
-    # its config loaded, one row named after the group.
-    - name: "Record group failure — {{ _db_config_file }}"
+    # One failed row per database never reached; if it failed after every database (grants), one row named after the
+    # server.
+    - name: "Record the failure — {{ _db_server_name }}"
       ansible.builtin.set_fact:
         combined_results: >-
           {{ combined_results + [{
@@ -125,29 +111,26 @@
                'backup_rc': 1,
                'reason': last_failure | default(''),
                'file_size': 0,
-               'file_name': ((_dbcfg.db_host if _dbcfg_loaded | bool else 'unknown')
-                             | backup_name('database',
-                                           (_dbcfg.db_container_name ~ '.' if _dbcfg_loaded | bool else '') ~ _failed_name,
-                                           ansible_facts.date_time.epoch)),
-               'db_host': _dbcfg.db_host if _dbcfg_loaded | bool else 'unknown',
-               'backup_type': _dbcfg.backup_type if _dbcfg_loaded | bool else (backup_type | default('')),
-               'backup_subtype': _dbcfg.backup_subtype if _dbcfg_loaded | bool else 'Database'}] }}
-      loop: "{{ _dbcfg_missing if _dbcfg_missing | length > 0 else [_db_config_file] }}"
+               'file_name': _dbs.db_host | backup_name('database', _dbs.db_container_name ~ '.' ~ _failed_name,
+                                                       ansible_facts.date_time.epoch),
+               'db_host': _dbs.db_host,
+               'backup_type': _dbs_scope.backup_type,
+               'backup_subtype': _dbs_scope.backup_subtype}] }}
+      loop: "{{ _dbs_missing if _dbs_missing | length > 0 else [_db_server_name] }}"
       loop_control:
         loop_var: _failed_name
 
   always:
-    - name: "Sync results — {{ _db_config_file }}"
+    - name: "Sync results — {{ _db_server_name }}"
       ansible.builtin.set_fact:
         _db_combined_results: "{{ combined_results }}"
         _combined_db_failed: >-
           {{ (_combined_db_failed | default(false) | bool)
              or (combined_results | selectattr('backup_rc', 'ne', 0) | list | length > 0) }}
 
-    - name: "Clean up temp directory — {{ _db_config_file }}"
+    - name: "Clean up temp directory — {{ _db_server_name }}"
       become: true
       ansible.builtin.file:
         state: absent
-        path: "{{ _dbcfg_run_dir }}"
-      delegate_to: "{{ _dbcfg.db_host }}"
-      when: _dbcfg_loaded_for == _db_config_file
+        path: "{{ _dbs_run_dir }}"
+      delegate_to: "{{ _dbs.db_host }}"

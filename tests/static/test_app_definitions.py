@@ -34,14 +34,11 @@ def test_immich_and_filerun_use_live_names():
 
 
 def test_db_container_deps_name_real_containers():
-    """restore_databases.yaml stops db_container_deps by name, and since plan PR 6 each DB config derives it from
-    app_definitions (filter_plugins/backup.py; the rendered values are pinned in tests/filter_plugins/test_backup.py).
+    """restore_databases.yaml stops db_container_deps by name, and since plan PR 6 it is derived from app_definitions
+    (filter_plugins/backup.py; the rendered values are pinned in tests/filter_plugins/test_backup.py).
     Every app `containers` name it can produce must be a defined compose container or a live unRAID name."""
     defined = set(yaml.safe_load((ROOT / 'vars' / 'definitions' / 'container_definitions.yaml').read_text())[
         'container_definitions'])
-    for cfg in ('db_primary_mariadb', 'db_primary_postgres', 'db_secondary_postgres'):
-        text = yaml.safe_load((ROOT / 'vars' / 'configs' / f'{cfg}.yaml').read_text())['db_container_deps']
-        assert "db_container_deps('%s'" % cfg in text, f'{cfg}: db_container_deps is derived, not hand-kept'
     for name, app in APPS.items():
         for container in app.get('containers') or []:
             assert container in defined | UNRAID | NOT_WEB_UI, (
@@ -59,11 +56,12 @@ def test_apps_whose_database_is_elsewhere_name_its_host():
     with their Postgres on core, and had no db_host until 2026-12)."""
     containers = yaml.safe_load((ROOT / 'vars' / 'definitions' / 'container_definitions.yaml').read_text())[
         'container_definitions']
+    servers = yaml.safe_load((ROOT / 'vars' / 'definitions' / 'db_servers.yaml').read_text())['db_servers']
     checked = 0
     for name, app in APPS.items():
         if not app.get('db_names') or not ({'stack', 'containers'} & set(app)):
             continue     # no databases, or a backup-only entry (semaphore): no app restore accepts it
-        cfg = yaml.safe_load((ROOT / 'vars' / 'configs' / (app['db_config'] + '.yaml')).read_text())
+        cfg = servers[app['db_config']]
         server_stack = containers.get(cfg['db_container_name'], {}).get('stack')
         beside_it = 'stack' in app and server_stack and _roles_with(app['stack']) == _roles_with(server_stack)
         if not beside_it:

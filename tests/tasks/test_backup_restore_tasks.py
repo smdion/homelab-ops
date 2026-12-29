@@ -29,7 +29,7 @@ sys.path.insert(0, str(ROOT / 'filter_plugins'))
 from backup_names import backup_parse, backup_path      # noqa: E402
 
 STUBS = Path(__file__).resolve().parent / 'backup_stubs'
-# One password key per DB server (vars/configs/db_*.yaml db_password), never one shared key.
+# One password key per DB server (vars/definitions/db_servers.yaml db_password), never one shared key.
 DB_PASSWORDS = {'vault_docker_mariadb_password': 'pw', 'vault_docker_postgres_password': 'pw',
                 'vault_db_secondary_postgres_password': 'pw'}
 GZ_DETECT = yaml.safe_load((ROOT / 'group_vars' / 'all' / '00_main.yaml').read_text())['_gz_detect']
@@ -357,7 +357,7 @@ def test_restore_app_safety_dump_is_not_in_the_staging_dir():
     task = playbook_task('restore_app.yaml', 'Create pre-restore safety backup')
     cleanup = playbook_task('restore_app.yaml', 'Cleanup staging dir')
     assert task['vars']['_safety_dest_dir'] != cleanup['ansible.builtin.file']['path']
-    assert task['vars']['_safety_dest_dir'] == '{{ backup_tmp_dir }}'
+    assert task['vars']['_safety_dest_dir'] == '{{ _db_server.backup_tmp_dir }}'   # on the database host, not this one
 
 
 def test_safety_dump_names_differ_within_a_day(env, tmp_path):
@@ -385,6 +385,7 @@ APPS = {
     'mealie': {'stack': 'apps', 'db_config': 'db_primary_postgres', 'db_names': ['mealie']},
     'immich': {'stack': 'media', 'db_config': 'db_secondary_postgres', 'db_names': ['immich']},
 }
+DB_SERVERS = ['vars/definitions/db_servers.yaml']
 
 
 def _combined(env, tmp_path, extra_env=None):
@@ -393,8 +394,7 @@ def _combined(env, tmp_path, extra_env=None):
     tasks = [
         {'ansible.builtin.set_fact': {'_db_combined_results': [], '_combined_db_failed': False}},
         {'name': 'groups', 'ansible.builtin.include_tasks': 'tasks/backup/backup_combined_db_group.yaml',
-         'loop': ['db_primary_mariadb', 'db_primary_postgres', 'db_secondary_postgres'],
-         'loop_control': {'loop_var': '_db_config_file'}},
+         'loop': '{{ db_servers | list }}', 'loop_control': {'loop_var': '_db_server_name'}},
         debug('RESULT={{ {"rows": _db_combined_results, "failed": _combined_db_failed} | to_json }}'),
         debug('LEAK={{ {"is_mariadb": is_mariadb | default("unset"), '
               '"backup_name": backup_name | default("unset")} | to_json }}'),
@@ -403,7 +403,7 @@ def _combined(env, tmp_path, extra_env=None):
                       extra={'app_definitions': APPS, 'vault_db_host_primary': 'localhost',
                              'vault_db_host_secondary': 'localhost', **DB_PASSWORDS,
                              'vault_domain_ext': 'placeholder', '_db_ready_retries': 1, '_db_ready_delay': 0},
-                      env=dict({'DUMP_MODE': 'ok'}, **(extra_env or {})))
+                      env=dict({'DUMP_MODE': 'ok'}, **(extra_env or {})), vars_files=DB_SERVERS)
     if rc != 0:
         return rc, out, None, None, base
     return rc, out, _json_msg(out, 'RESULT='), _json_msg(out, 'LEAK='), base
@@ -594,18 +594,48 @@ def test_rollback_dbs_pick_dump_before_snapshot(env, tmp_path):
     staging = tmp_path / 'staging'
     staging.mkdir()
     dep = {'key': 'authentik', 'value': APPS['authentik']}
-    tasks = [include('tasks/restore/rollback_restore_dbs.yaml', _db_dep=dep),
+    server = playbook_task('rollback_docker.yaml', 'Restore auto-detected DB dumps')['vars']
+    tasks = [include('tasks/restore/rollback_restore_dbs.yaml', _db_dep=dep, **server),
              debug('USED={{ _rollback_backups_used | to_json }}')]
     rc, out = env.run(tasks, gather=True, play_vars={'backup_base_dir': str(base), 'backup_tmp_dir': str(staging)},
                       extra={'rollback_snapshot': {'timestamp': _utc(now - 86400), 'containers': {}},
                              '_snapshot_ts_map': {'auth': _utc(now - 86400)}, **DB_PASSWORDS,
                              'vault_db_host_primary': 'localhost', 'vault_domain_ext': 'placeholder',
                              'skip_pre_backup': True},
-                      env={'DUMP_MODE': 'ok'})
+                      env={'DUMP_MODE': 'ok'}, vars_files=DB_SERVERS)
     assert rc == 0, out
     restored = [c for c in env.docker_calls() if c['argv'][0] == 'cp']
     assert len(restored) == 1 and name_of % 7 in restored[0]['content_head'], restored
     assert name_of % 7 + ' (2.0 days old, 1.0 days before the update)' in out, out
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The database part of tasks/restore/restore_and_deploy.yaml (the restore test of a whole VM), with a stub docker
+# ---------------------------------------------------------------------------------------------------------------------
+
+def test_vm_restore_sends_each_dump_to_its_own_server(env, tmp_path):
+    dumps = {}
+    for name in ('semaphore', 'authentik', 'mealie'):
+        dumps[name] = str(tmp_path / ('%s.sql.gz' % name))
+        Path(dumps[name]).write_bytes(gzip.compress(('-- %s\n' % name).encode() * 20))
+    roles = tmp_path / 'roles.sql.gz'
+    roles.write_bytes(gzip.compress(b'CREATE ROLE zipline;\n' * 20))
+    staging = str(tmp_path / 'staging')
+    wanted = ['Wait for the database servers', 'Create DB restore staging directory', 'Rsync stalled — copy DB backup via Ansible',
+              'Copy PostgreSQL roles files to staging', 'Restore the PostgreSQL roles of each server',
+              'Restore each database']
+    pipeline = {t['name']: t for t in yaml.safe_load((ROOT / 'tasks/restore/restore_and_deploy.yaml').read_text())}
+    tasks = [json.loads(json.dumps(pipeline[n]).replace('/tmp/db_restore_staging', staging)) for n in wanted]
+    # semaphore is on MariaDB, the others on the primary PostgreSQL; mealie has no dump (allow_missing), so no item
+    facts = {'_db_archive_map': {n: dumps[n] for n in ('semaphore', 'authentik')},
+             '_db_restore_servers': ['db_primary_mariadb', 'db_primary_postgres'],
+             '_db_pg_roles_map': {'postgres': str(roles)}}
+    rc, out = env.run([{'ansible.builtin.set_fact': dict(facts, _db_rsync_result={'failed': True})}, *tasks],
+                      extra={'app_definitions': APPS, **DB_PASSWORDS}, vars_files=DB_SERVERS)
+    assert rc == 0, out
+    copied = [(c['argv'][-1].split(':')[0], c['content_head']) for c in env.docker_calls() if c['argv'][0] == 'cp']
+    assert {(where, name) for where, head in copied for name in ('semaphore', 'authentik', 'zipline') if name in head} == {
+        ('mariadb', 'semaphore'), ('postgres', 'authentik'), ('postgres', 'zipline')}, copied
 
 
 # ---------------------------------------------------------------------------------------------------------------------

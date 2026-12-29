@@ -126,9 +126,25 @@ def test_stack_db_dependents():
 
     def dependents(stack, servers):
         return backup.stack_db_dependents(stack, servers, apps, _CONTAINERS, _ROLES, _HOSTS)
-    assert dependents('databases', {'pg': 'postgres', 'immich': 'pg-immich'}) == ['web']
-    assert dependents('auth', {'pg': 'postgres'}) == []          # no database server in this stack
+    servers = {'pg': {'db_container_name': 'postgres'}, 'immich': {'db_container_name': 'pg-immich'}}
+    assert dependents('databases', servers) == ['web']
+    assert dependents('auth', servers) == []                     # no database server in this stack
     assert dependents('databases', {}) == []
+
+
+def test_db_servers_in_stacks():
+    servers = {'pg': {'db_container_name': 'postgres'}, 'immich': {'db_container_name': 'pg-immich'}}
+    assert backup.db_servers_in_stacks(servers, ['auth', 'databases'], _CONTAINERS) == ['pg']
+    # pg-immich has no container definition: in no stack, also not when no stacks are asked for
+    assert backup.db_servers_in_stacks(servers, ['auth'], _CONTAINERS) == []
+    assert backup.db_servers_in_stacks(servers, [], _CONTAINERS) == []
+
+
+def test_db_server_names():
+    apps = {'web': {'db_config': 'pg', 'db_names': ['web', 'log']}, 'two': {'db_config': 'pg', 'db_names': ['log', 'a']},
+            'other': {'db_config': 'my', 'db_names': ['x']}, 'plain': {'stack': 'auth'}, 'none': {'db_config': 'pg'}}
+    assert backup.db_server_names(apps, 'pg') == ['a', 'log', 'web']
+    assert backup.db_server_names(apps, 'gone') == []
 
 
 def _repo_config_deps(cfg):
@@ -137,7 +153,7 @@ def _repo_config_deps(cfg):
     import yaml
     from conftest import ROOT, as_data, render
 
-    config = yaml.safe_load((ROOT / 'vars/configs/{}.yaml'.format(cfg)).read_text())
+    config = yaml.safe_load((ROOT / 'vars/definitions/db_servers.yaml').read_text())['db_servers'][cfg]
     import unraid_catalog as uc
     model = yaml.safe_load((ROOT / 'vars/definitions/hosts.yaml').read_text())['host_model']
     unraid = yaml.safe_load((ROOT / 'vars/definitions/unraid_container_definitions.yaml').read_text())[
@@ -149,7 +165,6 @@ def _repo_config_deps(cfg):
         'container_definitions': yaml.safe_load((ROOT / 'vars/definitions/container_definitions.yaml').read_text())[
             'container_definitions'],
         'stack_roles': views['stack_roles'], 'host_definitions': views['host_definitions'],
-        'db_container_name': config['db_container_name'],
     }
     return as_data(render(config['db_container_deps'], variables))
 

@@ -1,0 +1,61 @@
+---
+# The database servers: the one list of them (loaded for every play as group_vars/all/20_db_servers.yaml).
+#
+# Everything that dumps, restores, verifies or checks databases reads a server from here: db_servers[<name>]. The name is
+# the db_config of the apps in app_definitions.yaml, the homelab.restore.db_config label of their containers, and the
+# hosts_variable / config_file of the database jobs in Semaphore (vars/configs/<name>.yaml, all links to one file,
+# vars/configs/db_server.yaml).
+#
+# A new server: add it here, link vars/configs/<name>.yaml to db_server.yaml, and add its jobs to
+# vars/configs/semaphore_templates.yaml. tests/static/test_db_servers.py checks that these agree.
+#
+#   db_host            the host its container runs on (inventory name)
+#   db_container_name  the container
+#   db_username        its superuser
+#   db_password        the superuser's password (vault). One key per server, never shared across servers (plan L3)
+#   is_mariadb / is_postgres
+#   backup_tmp_dir     staging folder on db_host, also for a play that runs on another host
+#   db_names           its databases, from app_definitions: never listed by hand
+#   db_container_deps  {database: containers to stop around its restore}, only those on db_host itself; [] for an app on
+#                      another host (restore_hosts.yaml -e with_databases=yes does those). filter_plugins/backup.py
+db_servers:
+  db_primary_mariadb:
+    db_host: "{{ vault_db_host_primary }}"
+    db_container_name: "mariadb"
+    db_username: "root"
+    db_password: "{{ vault_docker_mariadb_password }}"  # = the container MYSQL_ROOT_PASSWORD
+    is_mariadb: true
+    is_postgres: false
+    backup_tmp_dir: "/backup"
+    db_names: "{{ app_definitions | db_server_names('db_primary_mariadb') }}"
+    db_container_deps: >-
+      {{ app_definitions | db_container_deps('db_primary_mariadb', 'mariadb', container_definitions,
+                                              stack_roles, host_definitions) }}
+
+  db_primary_postgres:
+    db_host: "{{ vault_db_host_primary }}"
+    db_container_name: "postgres"
+    db_username: "postgres"
+    db_password: "{{ vault_docker_postgres_password }}"  # = the container POSTGRES_PASSWORD
+    is_mariadb: false
+    is_postgres: true
+    backup_tmp_dir: "/backup"
+    db_names: "{{ app_definitions | db_server_names('db_primary_postgres') }}"
+    db_container_deps: >-
+      {{ app_definitions | db_container_deps('db_primary_postgres', 'postgres', container_definitions,
+                                              stack_roles, host_definitions) }}
+
+  # On redemption (bare-metal unRAID): /backup exists only on the VMs. The container is a hand-made unRAID template with
+  # no container definition, so its host is given: db_on.
+  db_secondary_postgres:
+    db_host: "{{ vault_db_host_secondary }}"
+    db_container_name: "postgres-immich"
+    db_username: "postgres"
+    db_password: "{{ vault_db_secondary_postgres_password }}"  # = its POSTGRES_PASSWORD (unRAID template, by hand)
+    is_mariadb: false
+    is_postgres: true
+    backup_tmp_dir: "/mnt/user/Backup/ansibletemp/"
+    db_names: "{{ app_definitions | db_server_names('db_secondary_postgres') }}"
+    db_container_deps: >-
+      {{ app_definitions | db_container_deps('db_secondary_postgres', 'postgres-immich', container_definitions,
+                                              stack_roles, host_definitions, db_on='redemption') }}

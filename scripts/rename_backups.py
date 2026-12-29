@@ -75,10 +75,11 @@ class Facts:
                     self.config[str(d.get('hostname') or host).lower()] = GROUP_CONFIG[group]
         containers = load('vars/definitions/container_definitions.yaml', 'container_definitions')
         self.server_host, self.database = dict(server_host or {}), {}
+        db_servers = load('vars/definitions/db_servers.yaml', 'db_servers')
         for app in load('vars/definitions/app_definitions.yaml', 'app_definitions').values():
             if not app.get('db_config'):
                 continue
-            server = load('vars/configs/%s.yaml' % app['db_config'])['db_container_name']
+            server = db_servers[app['db_config']]['db_container_name']
             for db in app.get('db_names') or []:
                 self.database[db] = server
             host = self.stack_host.get((containers.get(server) or {}).get('stack'))

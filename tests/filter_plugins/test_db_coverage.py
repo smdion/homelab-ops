@@ -1,7 +1,7 @@
 """filter_plugins/db_coverage.py: maintain_health CHECK 41 (plan O11), database backup coverage.
 
 New logic (no Jinja program to compare with). The inputs are shaped like the real ones: `docker ps --format
-'{{.Names}}\\t{{.Image}}'` lines, the vars/configs/db_*.yaml files as Ansible renders them, and the psql / mysql
+'{{.Names}}\\t{{.Image}}'` lines, vars/definitions/db_servers.yaml as Ansible renders it, and the psql / mysql
 database lists. The call-site tests render the check file's own expressions with Ansible's templar.
 """
 
@@ -14,22 +14,24 @@ PS_CORE = ['postgres\tpostgres:16-alpine', 'mariadb\tlscr.io/linuxserver/mariadb
            'pg-exporter\tprometheuscommunity/postgres-exporter:v0.15.0']
 PS_REDEMPTION = ['redis\tbitnami/redis:latest',
                  'postgres-immich\tghcr.io/immich-app/postgres:16-vectorchord0.3.0-pgvectors0.2.0']
-NAMES = ['db_primary_mariadb', 'db_primary_postgres', 'db_secondary_postgres']
-CONFIGS = [
-    {'db_host': 'core.lan', 'db_container_name': 'mariadb', 'db_username': 'root', 'db_password': 'secret',
-     'db_names': ['ansible_logging', 'filerun', 'semaphore'], 'is_mariadb': True},
-    {'db_host': 'core.lan', 'db_container_name': 'postgres', 'db_username': 'postgres', 'db_password': 'secret',
-     'db_names': ['authentik', 'mealie'], 'is_postgres': True},
-    {'db_host': 'redemption.lan', 'db_container_name': 'postgres-immich', 'db_username': 'postgres',
-     'db_password': 'secret', 'db_names': ['immich'], 'is_postgres': True},
-]
+DB_SERVERS = {
+    'db_primary_mariadb': {
+        'db_host': 'core.lan', 'db_container_name': 'mariadb', 'db_username': 'root', 'db_password': 'secret',
+        'db_names': ['ansible_logging', 'filerun', 'semaphore'], 'is_mariadb': True, 'is_postgres': False},
+    'db_primary_postgres': {
+        'db_host': 'core.lan', 'db_container_name': 'postgres', 'db_username': 'postgres', 'db_password': 'secret',
+        'db_names': ['authentik', 'mealie'], 'is_mariadb': False, 'is_postgres': True},
+    'db_secondary_postgres': {
+        'db_host': 'redemption.lan', 'db_container_name': 'postgres-immich', 'db_username': 'postgres',
+        'db_password': 'secret', 'db_names': ['immich'], 'is_mariadb': False, 'is_postgres': True},
+}
 LIVE_CORE = {'mariadb': ['ansible_logging', 'filerun', 'information_schema', 'mysql', 'performance_schema', 'semaphore',
                          'sys'],
              'postgres': ['authentik', 'mealie', 'postgres']}
 
 
 def servers(ps, host, engine_images=None):
-    return dc.db_coverage_servers(ps, CONFIGS, NAMES, host, engine_images)
+    return dc.db_coverage_servers(ps, DB_SERVERS, host, engine_images)
 
 
 def test_servers_on_core():
@@ -89,13 +91,6 @@ def test_engine_images_from_the_config_are_the_defaults():
     assert cfg['health_db_coverage_exclude'] == []
 
 
-def test_combined_db_configs_are_all_database_configs():
-    """Every vars/configs/db_*.yaml is a backup config the check reads (a new server needs a combined_db_configs entry)."""
-    listed = yaml.safe_load((ROOT / 'group_vars/all/45_docker.yaml').read_text())['combined_db_configs']
-    on_disk = sorted(p.stem for p in (ROOT / 'vars/configs').glob('db_*.yaml'))
-    assert sorted(listed) == on_disk
-
-
 # ── the real call sites (tasks/health/41_db_backup_coverage.yaml) ─────────────
 
 def _tasks():
@@ -120,9 +115,8 @@ def test_check_runs_on_docker_hosts_only_and_reads_only():
 def test_call_site_servers_and_row():
     tasks, _ = _tasks()
     servers_expr = tasks['Work out the database servers on this host']['ansible.builtin.set_fact']['_dbcov_servers']
-    variables = {'_dbcov_ps': {'stdout_lines': PS_CORE + ['app-db\tpostgres:17']}, 'combined_db_configs': NAMES,
+    variables = {'_dbcov_ps': {'stdout_lines': PS_CORE + ['app-db\tpostgres:17']}, 'db_servers': DB_SERVERS,
                  'inventory_hostname': 'core.lan', 'health_db_engine_images': dc.DEFAULT_ENGINE_IMAGES}
-    variables.update({'_dbcov_cfg_' + n: c for n, c in zip(NAMES, CONFIGS)})
     got = as_data(render(servers_expr, variables))
     assert got == as_data(servers(PS_CORE + ['app-db\tpostgres:17'], 'core.lan'))
 

@@ -82,7 +82,8 @@ def _run(tmp_path, stack, running=('postgres', 'authentik', 'crowdsec'), unhealt
         'backup_subtype': 'Appdata', 'backup_tmp_dir': str(tmp_path / 'tmp'), 'backup_base_dir': str(tmp_path / 'out'),
         'stacks_base_path': str(tmp_path / 'stacks'), 'docker_maintenance_flag': str(tmp_path / 'flag'),
         '_stack_backup_results': [], '_backup_stack': stack, 'backup_db_health_delay': 0,
-        'combined_db_configs': ['db_primary_postgres', 'db_primary_mariadb'], 'app_definitions': app,
+        'db_servers': {'db_primary_postgres': {'db_container_name': 'postgres'},
+                       'db_primary_mariadb': {'db_container_name': 'mariadb'}}, 'app_definitions': app,
         'container_definitions': CONTAINERS, 'host_definitions': {},
         'stack_roles': {'core': ['databases', 'auth', 'media'], 'apps': ['apps']}}
     (play / 'play.yaml').write_text(yaml.safe_dump([{

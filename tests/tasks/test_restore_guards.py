@@ -236,7 +236,7 @@ def test_run_folder_is_made_and_removed(env, tmp_path, playbook):
 
 @pytest.mark.parametrize('path,expected', [
     ('restore_databases.yaml', '{{ backup_tmp_dir }}'),
-    ('restore_app.yaml', '{{ backup_tmp_dir }}'),
+    ('restore_app.yaml', '{{ _db_server.backup_tmp_dir }}'),
     ('tasks/restore/restore_selective_app.yaml', '{{ _db_vars.backup_tmp_dir }}'),
     ('tasks/restore/rollback_restore_dbs.yaml', '{{ _restore_tmp_base | default(backup_tmp_dir) }}'),
 ])

@@ -17,8 +17,7 @@
 #   ansible_facts.date_time (gathered)
 #   _stack_backup_results — list to append results to (caller initializes to [])
 #   backup_base_dir       — controller-side backup root (for fetch dest)
-#   combined_db_configs   — the database servers (group_vars/all/45_docker.yaml; unset = none)
-#   app_definitions, container_definitions, stack_roles, host_definitions (group_vars)
+#   db_servers, app_definitions, container_definitions, stack_roles, host_definitions (group_vars)
 # Notification: caller (caller's always: block sends notification based on results list)
 
 - name: Set archive filename for {{ _backup_stack }}
@@ -39,17 +38,9 @@
     - name: Find the apps whose database server is in {{ _backup_stack }}
       ansible.builtin.set_fact:
         _backup_db_dependents: >-
-          {{ _backup_stack | stack_db_dependents(_backup_db_servers, app_definitions, container_definitions,
+          {{ _backup_stack | stack_db_dependents(db_servers, app_definitions, container_definitions,
                                                  stack_roles, host_definitions)
              | intersect(_backup_running.stdout_lines) | sort }}
-      vars:
-        _backup_db_servers: >-
-          {%- set out = {} -%}
-          {%- for c in combined_db_configs | default([]) -%}
-            {%- set cfg = lookup('ansible.builtin.file', playbook_dir ~ '/vars/configs/' ~ c ~ '.yaml') | from_yaml -%}
-            {%- set _ = out.update({c: cfg.db_container_name}) -%}
-          {%- endfor -%}
-          {{ out }}
 
     # Stopped cleanly here, or they crash when their database goes away: three false crash alerts on every backup of
     # core (2026-12-26: authentik, authentik_worker, crowdsec).
