@@ -37,13 +37,13 @@
 
   tasks:
     # An on_demand host (sandbox, bgw-syslog) is normally off. ignore_unreachable kept it in the play without facts,
-    # so its tasks failed on ansible_user_id and its failure alert on date_time: the weekly run ended in error
+    # so its tasks failed on ansible_facts.user_id and its failure alert on date_time: the weekly run ended in error
     # (task 30753, 2026-12-06). It is caught up the next time it is found running.
     - name: Skip an on_demand host that is powered off
       ansible.builtin.meta: end_host
       when:
         - inventory_hostname in (groups['on_demand'] | default([]))
-        - ansible_user_id is not defined
+        - ansible_facts.user_id is not defined
 
     - name: Initialize maintenance state
       ansible.builtin.set_fact:
@@ -56,7 +56,7 @@
             # no SSH to scan. It is caught up the next time it is found running.
             _known_hosts_targets: >-
               {%- set off = [] -%}
-              {%- for h in groups['on_demand'] | default([]) if hostvars[h].ansible_user_id is not defined -%}
+              {%- for h in groups['on_demand'] | default([]) if hostvars[h].ansible_facts.user_id is not defined -%}
                 {%- set _ = off.append(h) -%}
               {%- endfor -%}
               {{ groups['health_check']
@@ -65,17 +65,17 @@
         - name: Ensure ~/.ssh directory exists with correct ownership
           become: true
           ansible.builtin.file:
-            path: "/home/{{ ansible_user_id }}/.ssh"
+            path: "/home/{{ ansible_facts.user_id }}/.ssh"
             state: directory
-            owner: "{{ ansible_user_id }}"
+            owner: "{{ ansible_facts.user_id }}"
             mode: "0700"
 
         - name: Ensure known_hosts file exists with correct ownership
           become: true
           ansible.builtin.file:
-            path: "/home/{{ ansible_user_id }}/.ssh/known_hosts"
+            path: "/home/{{ ansible_facts.user_id }}/.ssh/known_hosts"
             state: touch
-            owner: "{{ ansible_user_id }}"
+            owner: "{{ ansible_facts.user_id }}"
             mode: "0644"
             modification_time: preserve
             access_time: preserve

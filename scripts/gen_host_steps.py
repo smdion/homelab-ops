@@ -60,9 +60,6 @@ PLAY = [{
                   " | list }}",
         "vm_user": "tester",
         "deploy_ssh_key": True,
-        "ansible_architecture": "x86_64",
-        "ansible_distribution_release": "noble",
-        "ansible_pkg_mgr": "apt",
         "ansible_facts": FACTS,
     },
     "tasks": [

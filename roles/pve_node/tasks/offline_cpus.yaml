@@ -1,0 +1,34 @@
+---
+# pve_node role: keep the CPU threads in pve_node_offline_cpus switched off. Used by main.yaml.
+#
+# Why: a core that crashes the machine can be taken out of use while the rest of it works on. systemd-tmpfiles writes the
+# switch at every boot; the file is applied at once when it changes. No reboot, and the guests keep running.
+# A thread taken off the list comes back at the next boot.
+
+- name: Keep the listed CPU threads off at boot
+  become: true
+  ansible.builtin.copy:
+    dest: /etc/tmpfiles.d/homelab-cpu-offline.conf
+    content: |
+      # Managed by homelab-ops: CPU threads kept off (pve_node.offline_cpus in vars/definitions/hosts.yaml).
+      {% for cpu in pve_node_offline_cpus %}
+      w /sys/devices/system/cpu/cpu{{ cpu }}/online - - - - 0
+      {% endfor %}
+    owner: root
+    group: root
+    mode: "0644"
+  register: _pve_node_cpu_file
+  when: pve_node_offline_cpus | length > 0
+
+- name: Switch the listed CPU threads off now
+  become: true
+  ansible.builtin.command: systemd-tmpfiles --create /etc/tmpfiles.d/homelab-cpu-offline.conf
+  changed_when: true
+  when: _pve_node_cpu_file is changed   # noqa: no-handler  (now, not after the later steps)
+
+- name: Use every CPU again from the next boot
+  become: true
+  ansible.builtin.file:
+    path: /etc/tmpfiles.d/homelab-cpu-offline.conf
+    state: absent
+  when: pve_node_offline_cpus | length == 0

@@ -12,6 +12,7 @@ instead of letting the post fail:
   - fields past 25 are dropped and the last kept slot says how many ("…" / "+N more fields");
   - while the embed total is over 6000 the last caller field is dropped (counted in that same marker); if
     that is not enough the description is cut.
+And one thing for the reader: a field value that is a long one-line list becomes one bullet per part (as_lines).
 Lengths are counted in UTF-16 code units (what a JavaScript client counts), which is never less than the
 number of characters, so the result is within the limits whichever way Discord counts.
 
@@ -22,6 +23,8 @@ Usage (Ansible):
   extra_fields are appended after the caller's fields and always kept (notify.yaml's Task Log link).
 """
 
+import re
+
 TITLE_MAX = 256
 DESCRIPTION_MAX = 4096
 FIELD_NAME_MAX = 256
@@ -31,6 +34,7 @@ AUTHOR_MAX = 256
 FIELDS_MAX = 25
 TOTAL_MAX = 6000
 EMPTY = '—'
+WALL_MIN = 150   # a one-line list longer than this is a wall of text in Discord
 
 
 def _ulen(text):
@@ -68,10 +72,25 @@ def _non_empty(text, limit):
     return text if text.strip() else EMPTY
 
 
+def as_lines(text):
+    """A long one-line list ("a; b; c" or "a | b | c", three parts or more) with one bullet per part.
+
+    A text with line breaks was laid out by its caller and stays as it is, and so does anything short. A separator
+    inside brackets does not split.
+    """
+    if not isinstance(text, str) or '\n' in text or len(text) <= WALL_MIN:
+        return text
+    for sep in (r'\s\|\s', r';\s'):
+        parts = [p.strip() for p in re.split(sep + r'(?![^(\[]*[)\]])', text) if p.strip()]
+        if len(parts) >= 3:
+            return '\n'.join('• ' + p for p in parts)
+    return text
+
+
 def _field(field):
     field = dict(field) if isinstance(field, dict) else {'value': field}
     out = {'name': _non_empty(field.get('name'), FIELD_NAME_MAX),
-           'value': _non_empty(field.get('value'), FIELD_VALUE_MAX)}
+           'value': _non_empty(as_lines(field.get('value')), FIELD_VALUE_MAX)}
     if 'inline' in field:
         out['inline'] = bool(field['inline'])
     return out

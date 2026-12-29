@@ -302,13 +302,17 @@ def test_vip_and_test_offset():
 
 def test_host_ips_literal_only_and_pve_node_report_fields():
     node = {'hostname': 'n1', 'platform': 'bare_metal', 'roles': ['pve_node'], 'ip': '10.0.0.10',
-            'pve_node': {'wol_mac': 'aa:bb:cc:dd:ee:01', 'ups': {'mode': None, 'monitor': None}}}
+            'pve_node': {'wol_mac': 'aa:bb:cc:dd:ee:01', 'ups': {'mode': None, 'monitor': None}, 'offline_cpus': [4, 5]}}
     v = dv.definitions_views(_v2(
         n1=node, t={'hostname': 't', 'platform': 'pve_vm', 'roles': [], 'ip': '{{ vault_x }}'}))
     assert v['host_ips'] == {'n1': '10.0.0.10'}, 'templated ips stay out (they template only in their own plays)'
     assert v['pve_definitions']['n1']['wol_mac'] == 'aa:bb:cc:dd:ee:01'
     assert v['pve_definitions']['n1']['ups'] == {'mode': None, 'monitor': None}
+    assert v['pve_definitions']['n1']['offline_cpus'] == [4, 5]
     assert _errors({'hosts': {'n1': node}}) == []
+    bad = copy.deepcopy(node)
+    bad['pve_node']['offline_cpus'] = [0]
+    assert _errors({'hosts': {'n1': bad}}), 'CPU 0 cannot be switched off'
     bad = copy.deepcopy(node)
     bad['pve_node']['ups'] = {'mode': 'maybe'}
     assert _errors({'hosts': {'n1': bad}})
