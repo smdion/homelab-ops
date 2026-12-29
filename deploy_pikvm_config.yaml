@@ -1,0 +1,265 @@
+---
+# Category: Deploy
+# Schedule: none
+# PiKVM's settings from vars/definitions/pikvm_definitions.yaml: sources, power buttons, their scripts, the VNC server.
+#
+# The new override.yaml is staged and checked by PiKVM itself (kvmd --dump-config) before it replaces the live one, which
+# is saved first. A failure puts everything back. A change restarts kvmd: open PiKVM sessions drop for a few seconds; the
+# connected machines notice nothing.
+#
+# The VNC port has no login (PiKVM asks for none while its own login is off), so systemd lets only
+# pikvm_definitions.vnc.allowed_hosts reach it. The run proves that: the port must not answer to this controller.
+#
+# Not covered: passwords, certificates, network and sudo rules on the device (/etc/kvmd is in its weekly backup).
+#
+# Usage:
+#   ansible-playbook deploy_pikvm_config.yaml -i inventory.yaml [--check --diff]
+
+- name: Deploy the PiKVM config
+  hosts: pikvm
+  gather_facts: true
+  gather_subset: ['!all', 'date_time']
+
+  vars:
+    pikvm_script_dir: /opt/cmd
+    pikvm_config_backup_root: /var/backups/homelab-config/pikvm
+    _pikvm_override: /etc/kvmd/override.yaml
+    _pikvm_vnc_dropin: /etc/systemd/system/kvmd-vnc.service.d/allowed-hosts.conf
+    maintenance_name: "PiKVM Config"
+    maintenance_type: "Appliances"
+    maintenance_subtype: "Deploy"
+
+  pre_tasks:
+    - name: Run standard pre-flight assertions
+      ansible.builtin.include_tasks: tasks/common/pre_task_assertions.yaml
+      vars:
+        pre_playbook: "deploy_pikvm_config.yaml"
+
+  tasks:
+    - name: Initialize deploy state
+      ansible.builtin.set_fact:
+        maintenance_failed: false
+        _pikvm_saved: false
+        _deploy_detail: ""
+
+    - name: Deploy
+      block:
+        - name: Make the disk writable
+          ansible.builtin.raw: rw
+          changed_when: false  # only for this run
+          when: not ansible_check_mode
+
+        - name: Save the live config
+          ansible.builtin.include_tasks: tasks/docker/config_backup.yaml
+          vars:
+            _cfg_backup_action: save
+            _cfg_backup_root: "{{ pikvm_config_backup_root }}"
+            _cfg_backup_paths: ["{{ _pikvm_override }}", "{{ pikvm_script_dir }}", "{{ _pikvm_vnc_dropin }}"]
+          when: not ansible_check_mode
+
+        - name: Note that the saved copy exists (the rescue may restore it)
+          ansible.builtin.set_fact:
+            _pikvm_saved: "{{ not ansible_check_mode }}"
+
+        - name: Install the script that selects a source on the second switch
+          ansible.builtin.copy:
+            src: files/pikvm/select_source
+            dest: "{{ pikvm_script_dir }}/select_source"
+            owner: root
+            group: root
+            mode: "0755"
+          register: _pikvm_select
+
+        - name: Install the script that switches outlets
+          ansible.builtin.template:
+            src: templates/pikvm/outlet.j2
+            dest: "{{ pikvm_script_dir }}/outlet"
+            owner: root
+            group: root
+            mode: "0755"
+          register: _pikvm_outlet
+
+        - name: Install the Home Assistant login of that script
+          ansible.builtin.copy:
+            content: "Authorization: Bearer {{ vault_ha_bearer_token }}\n"
+            dest: "{{ pikvm_script_dir }}/ha_header"
+            owner: root
+            group: kvmd
+            mode: "0640"
+          register: _pikvm_header
+          no_log: "{{ _no_log }}"
+
+        - name: Stage the new override.yaml
+          ansible.builtin.copy:
+            content: |
+              # {{ ansible_managed }}
+              # From vars/definitions/pikvm_definitions.yaml by deploy_pikvm_config.yaml. Changes made here are overwritten.
+              {{ pikvm_definitions | pikvm_override(pve_definitions, pikvm_script_dir) | to_nice_yaml(indent=4, width=160, sort_keys=false) }}
+            dest: "{{ _pikvm_override }}.new"
+            owner: root
+            group: root
+            mode: "0644"
+          changed_when: false   # the live file below is what changes
+          when: not ansible_check_mode
+
+        - name: Let PiKVM check the staged override.yaml
+          ansible.builtin.command:
+            argv: [kvmd, --override-config, "{{ _pikvm_override }}.new", --dump-config]
+          changed_when: false
+          when: not ansible_check_mode
+
+        - name: Install override.yaml
+          ansible.builtin.copy:
+            content: |
+              # {{ ansible_managed }}
+              # From vars/definitions/pikvm_definitions.yaml by deploy_pikvm_config.yaml. Changes made here are overwritten.
+              {{ pikvm_definitions | pikvm_override(pve_definitions, pikvm_script_dir) | to_nice_yaml(indent=4, width=160, sort_keys=false) }}
+            dest: "{{ _pikvm_override }}"
+            owner: root
+            group: root
+            mode: "0644"
+          register: _pikvm_conf
+
+        - name: Create the folder for the VNC service's own settings
+          ansible.builtin.file:
+            path: "{{ _pikvm_vnc_dropin | dirname }}"
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
+
+        - name: Let only the allowed hosts reach the VNC server
+          ansible.builtin.copy:
+            content: |
+              # {{ ansible_managed }}
+              [Service]
+              IPAddressDeny=any
+              IPAddressAllow=localhost {{ pikvm_definitions.vnc.allowed_hosts | map('extract', host_ips) | join(' ') }}
+            dest: "{{ _pikvm_vnc_dropin }}"
+            owner: root
+            group: root
+            mode: "0644"
+          register: _pikvm_vnc_access
+
+        - name: Restart PiKVM's main service on a changed config
+          ansible.builtin.systemd:
+            name: kvmd
+            state: restarted
+          when: _pikvm_conf is changed   # noqa: no-handler (the rescue undoes these steps in order)
+
+        - name: Start the VNC server, now and at boot
+          ansible.builtin.systemd:
+            name: kvmd-vnc
+            enabled: true
+            state: "{{ 'restarted' if (_pikvm_conf is changed or _pikvm_vnc_access is changed) else 'started' }}"
+            daemon_reload: "{{ _pikvm_vnc_access is changed }}"
+
+        - name: Check that every source button is there
+          ansible.builtin.command:
+            argv: [curl, -sS, -f, -m, "10", --unix-socket, /run/kvmd/kvmd.sock, "http://localhost/gpio"]
+          register: _pikvm_gpio
+          changed_when: false
+          retries: 12
+          delay: 5
+          until: >-
+            _pikvm_gpio.rc == 0 and
+            pikvm_definitions.sources | map(attribute='key') | map('regex_replace', '$', '_button')
+            | difference((_pikvm_gpio.stdout | from_json).result.model.scheme.outputs | list) | length == 0
+          when: not ansible_check_mode
+
+        - name: Check that the VNC server answers on the device
+          ansible.builtin.wait_for:
+            host: 127.0.0.1
+            port: "{{ pikvm_definitions.vnc.port }}"
+            timeout: 30
+          when: not ansible_check_mode
+
+        - name: Check that the VNC server does not answer to a host that is not allowed (this controller)
+          ansible.builtin.wait_for:
+            host: "{{ host_ips.pikvm }}"
+            port: "{{ pikvm_definitions.vnc.port }}"
+            timeout: 5
+          delegate_to: localhost
+          connection: local
+          become: false
+          register: _pikvm_vnc_open
+          failed_when: "'Timeout when waiting' not in _pikvm_vnc_open.msg | default('')"
+          when: not ansible_check_mode
+
+        # Only once the new config runs: the old one still called these.
+        - name: Remove the scripts this config replaced
+          ansible.builtin.file:
+            path: "{{ pikvm_script_dir }}/{{ item }}"
+            state: absent
+          loop: "{{ ['on_server', 'off_server'] | product(range(5)) | map('join') | list + ['select_b_channel'] }}"
+          register: _pikvm_old
+
+        - name: Record what changed
+          ansible.builtin.set_fact:
+            _deploy_detail: >-
+              {{ (['sources and buttons'] if _pikvm_conf is changed else [])
+                 + (['scripts'] if (_pikvm_select is changed or _pikvm_outlet is changed or _pikvm_header is changed) else [])
+                 + (['hosts allowed on the VNC port'] if _pikvm_vnc_access is changed else [])
+                 + (['old scripts removed'] if _pikvm_old is changed else [])
+                 | join(', ') | default('nothing had to change', true) }}
+
+      rescue:
+        - name: Set failure flag
+          ansible.builtin.set_fact:
+            maintenance_failed: true
+            _deploy_detail: "{{ ansible_failed_result.msg | default('stopped at: ' ~ ansible_failed_task.name) }}"
+
+        - name: Put the saved config back
+          when: _pikvm_saved | bool
+          block:
+            - name: Restore the files
+              ansible.builtin.include_tasks: tasks/docker/config_backup.yaml
+              vars:
+                _cfg_backup_action: restore
+                _cfg_backup_root: "{{ pikvm_config_backup_root }}"
+                _cfg_backup_paths: ["{{ _pikvm_override }}", "{{ pikvm_script_dir }}", "{{ _pikvm_vnc_dropin }}"]
+
+            - name: Restart PiKVM's main service on the restored config
+              ansible.builtin.systemd:
+                name: kvmd
+                state: restarted
+
+            # Off, not back to how it was: without its access rule the VNC port would be open to everyone.
+            - name: Switch the VNC server off
+              ansible.builtin.systemd:
+                name: kvmd-vnc
+                enabled: false
+                state: stopped
+                daemon_reload: true
+
+            - name: Say so
+              ansible.builtin.set_fact:
+                _deploy_detail: "{{ _deploy_detail }} | the previous config is back, the VNC server is off"
+
+      always:
+        - name: Remove the staged file
+          ansible.builtin.file:
+            path: "{{ _pikvm_override }}.new"
+            state: absent
+          changed_when: false
+          failed_when: false  # best effort: PiKVM never reads it, and the disk may be read-only again
+          when: not ansible_check_mode
+
+        - name: Make the disk read-only again
+          ansible.builtin.raw: ro
+          register: _pikvm_ro
+          changed_when: false
+          failed_when: false  # reported below; the next update or reboot does it too
+          when: not ansible_check_mode
+
+        - name: Report a disk that stayed writable
+          ansible.builtin.set_fact:
+            _deploy_detail: "{{ _deploy_detail }} | the disk stayed writable until the next reboot (busy)"
+          when: _pikvm_ro.rc | default(0) != 0
+
+        - name: Finish (alert, log, fail on failure)
+          ansible.builtin.include_tasks: tasks/common/maintenance_finish.yaml
+          vars:
+            finish_operation: "Deploy"
+            finish_summary: "{{ _deploy_detail }}"
+            finish_what: "PiKVM config deploy"

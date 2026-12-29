@@ -1,0 +1,41 @@
+---
+# PiKVM: which machines hang on which input, and what its power buttons do.
+# filter_plugins/pikvm.py builds /etc/kvmd/override.yaml from this; deploy_pikvm_config.yaml installs it.
+#
+# Two ezcoo HDMI switches with 4 inputs each. Switch B hangs on the last input of switch A, so a source on B needs both:
+# A to the link, then B to the source.
+
+pikvm_definitions:
+  # Inputs are counted from 0, as PiKVM does.
+  switches:
+    a: { driver: ez, device: "/dev/serial/by-path/platform-fd500000.pcie-pci-0000:01:00.0-usb-0:1.2:1.0-port0" }
+    b: { driver: ez2, device: "/dev/serial/by-path/platform-fd500000.pcie-pci-0000:01:00.0-usb-0:1.1:1.0-port0" }
+  link: { switch: a, input: 3 }   # where switch B is plugged in
+
+  # key: letters, digits and _ only (it names the button: <key>_button). Shown in this order.
+  sources:
+    - { key: defiance, name: Defiance, switch: a, input: 0 }
+    - { key: homeone, name: Homeone, switch: a, input: 1 }
+    - { key: independence, name: Independence, switch: a, input: 2 }
+    - { key: bench, name: Bench, switch: b, input: 0 }
+    - { key: in2, name: IN2, switch: b, input: 1 }
+    - { key: sentinel, name: Sentinel, switch: b, input: 2 }
+    - { key: liberty, name: Liberty, switch: b, input: 3 }
+
+  # WoL wakes the machine; On / Off switch its outlets on the rack PDU through Home Assistant.
+  # wol_mac: only for a machine that is no Proxmox node (those have it in hosts.yaml: pve_node.wol_mac).
+  power:
+    - { key: defiance, name: Defiance, outlets: [switch.rack_pdu_defiance] }
+    - { key: homeone, name: Homeone, outlets: [switch.rack_pdu_homeone] }
+    - { key: independence, name: Independence, outlets: [switch.rack_pdu_independence] }
+    - { key: liberty, name: Liberty, wol_mac: "a0:36:9f:4f:c4:b4", outlets: [switch.rack_pdu_liberty] }
+    - key: viscount
+      name: Viscount
+      wol_mac: "00:11:32:4f:15:a9"
+      outlets: [switch.rack_pdu_viscount1, switch.rack_pdu_viscount2]
+
+  # The VNC server, for Guacamole. PiKVM lets every VNC client in while its own login is off (owner, 2026-12-29: keep it
+  # off), so only these hosts may reach the port.
+  vnc:
+    port: 5900
+    allowed_hosts: [apps]
