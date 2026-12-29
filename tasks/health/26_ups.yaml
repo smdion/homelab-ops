@@ -1,0 +1,74 @@
+---
+# CHECK 26 — UPS. Play 2 (each SSH host in health_check, minus parked) of maintain_health.yaml, which includes this file
+# and sets the run order.
+# Checks: the UPS service (NUT) of an unRAID host answers and its UPS is on mains power with a good battery (unraid
+#         group only: both hosts serve their own UPS; the Proxmox nodes follow Liberty's, group_vars/all/72_nut.yaml).
+# Reads:  group_names
+# Sets:   _ups_raw, _ups_lines; the ups row in host_health_issues (value check_error if the check itself fails)
+#
+# Why: the driver can hang and then nothing reports it. Redemption's did for two days or more (found 2026-12-29): no
+# host would have shut down in a power cut, and unRAID only notifies about "on battery" and "online".
+#
+# Output: `ups;<name>;<status>;<charge>;<runtime s>` per UPS, then `end`. A hung service answers nothing, so every
+# question has a time limit. No `end` = no answer. Status words: OL on mains, OB on battery, LB low battery, RB replace
+# battery. tests/tasks/test_health_probes.py runs this file against a stub upsc under dash and bash.
+
+# ── CHECK 26: UPS (unRAID only) ──────────────────────────────────────────────
+- name: Check the UPS
+  when: "'unraid' in group_names"
+  block:
+    - name: Ask the UPS service for its state
+      become: true
+      ansible.builtin.shell: |
+        names=$(timeout 10 upsc -l 127.0.0.1 2>/dev/null) || exit 1
+        [ -n "$names" ] || exit 1
+        for name in $names; do
+          vars=$(timeout 10 upsc "$name@127.0.0.1" 2>/dev/null) || exit 1
+          awk -F': ' -v n="$name" '
+            $1 == "ups.status" {s = $2} $1 == "battery.charge" {c = $2} $1 == "battery.runtime" {r = $2}
+            END {print "ups;" n ";" s ";" c ";" r}' <<EOF
+        $vars
+        EOF
+        done
+        echo "end"
+      register: _ups_raw
+      changed_when: false
+      failed_when: false  # observational — UPS probe; failure recorded in host_health_issues
+      check_mode: false
+
+    - name: Parse the UPS state
+      ansible.builtin.set_fact:
+        _ups_lines: "{{ _ups_raw.stdout_lines | default([]) | select('match', 'ups;') | map('split', ';') | list }}"
+
+    - name: Record the UPS result
+      vars:
+        _answered: "{{ _ups_raw.rc | default(1) == 0 and (_ups_raw.stdout_lines | default([]) | last | default('')) == 'end' }}"
+        _words: "{{ _ups_lines | map(attribute=2) | join(' ') | split }}"
+        _off_mains: "{{ _ups_lines | map(attribute=2) | reject('search', '\\bOL\\b') | list | length > 0 }}"
+        _what: >-
+          {{ 'not answering' if not _answered
+             else ('not on mains power' if _off_mains
+             else ('battery needs replacing' if 'RB' in _words
+             else 'online')) }}
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{
+            host_health_issues + [{
+              'check_name': 'ups',
+              'status': {'online': 'ok', 'battery needs replacing': 'warning'}[_what] | default('critical'),
+              'value': _what,
+              'detail': (
+                '' if _what == 'online'
+                else ('the UPS service (NUT) gives no answer, so nothing here would shut down in a power cut. '
+                      ~ 'Restart it: /etc/rc.d/rc.nut restart') if _what == 'not answering'
+                else _ups_lines | map('join', ';') | map('regex_replace', '^ups;([^;]*);([^;]*);([^;]*);([^;]*)$',
+                                                         '\1: \2, battery \3%, \4 s left') | join('; ')
+              )
+            }]
+          }}
+
+  rescue:
+    - name: Record UPS check error
+      ansible.builtin.set_fact:
+        host_health_issues: >-
+          {{ host_health_issues + [{'check_name': 'ups', 'status': 'critical', 'value': 'check_error', 'detail': 'ups check task failed'}] }}
