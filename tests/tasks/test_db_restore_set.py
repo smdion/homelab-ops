@@ -166,20 +166,19 @@ def test_what_each_caller_hands_over(env, tmp_path, path, name, known):
 
 def test_no_restore_path_has_its_own_copy():
     """Only the set (and the weekly verify, which restores into a throw-away database) calls the single steps."""
+    def included(node):
+        if isinstance(node, list):
+            for n in node:
+                yield from included(n)
+        elif isinstance(node, dict):
+            inc = node.get('ansible.builtin.include_tasks')
+            yield inc.get('file') if isinstance(inc, dict) else inc
+            for n in node.values():
+                yield from included(n)
     users = {}
     for path in [*ROOT.glob('*.yaml'), *(ROOT / 'tasks').rglob('*.yaml')]:
-        def walk(node, rel=str(path.relative_to(ROOT))):
-            if isinstance(node, list):
-                for n in node:
-                    walk(n, rel)
-            elif isinstance(node, dict):
-                inc = node.get('ansible.builtin.include_tasks')
-                target = inc.get('file') if isinstance(inc, dict) else inc
-                if target:
-                    users.setdefault(target, set()).add(rel)
-                for n in node.values():
-                    walk(n, rel)
-        walk(yaml.safe_load(path.read_text()))
+        for target in included(yaml.safe_load(path.read_text())):
+            users.setdefault(target, set()).add(str(path.relative_to(ROOT)))
     assert users['tasks/db/db_restore.yaml'] == {'tasks/db/db_restore_set.yaml', 'verify_backups.yaml'}
     for single in ('tasks/db/db_restore_pg_roles.yaml', 'tasks/restore/pre_restore_safety_dump.yaml'):
         assert users[single] == {'tasks/db/db_restore_set.yaml'}
