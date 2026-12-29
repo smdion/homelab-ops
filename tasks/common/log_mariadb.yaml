@@ -37,6 +37,10 @@
 #                     with serial: 1, where a failing log step would leave every later host untouched. The playbook's
 #                     last play must then fail the run on _log_db_down. Default: the failed write fails the host.
 #
+#   report_off      — false: write the row in check mode too. Only for a play that reports what a check-mode run found
+#                     (maintain_host_config.yaml), with check_mode: false on the play. notify.yaml and
+#                     clear_attention.yaml take it as well. Default: off in check mode.
+#
 # Contract (remediation #22, #29): the table must be one of _log_mariadb_tables, checked on every run, check mode
 # included. The per-table vars are checked only when the row is written (not skip_db / check mode / dry run): a
 # caller may pass a value built from a result that check mode skipped, and that value is undefined there.
@@ -67,7 +71,10 @@
       (log_hostname {{ 'set' if log_hostname is defined else 'MISSING' }},
       log_application {{ 'set' if log_application is defined else 'MISSING' }})
     quiet: true
-  when: not (skip_db | default(false) | bool) and not ansible_check_mode and not (_is_dry_run | default(false) | bool)
+  when: &write_row
+    - not (skip_db | default(false) | bool)
+    - not (report_off | default(ansible_check_mode))
+    - not (_is_dry_run | default(false) | bool)
 
 - name: Log to MariaDB
   vars:
@@ -136,7 +143,7 @@
   delay: 10
   until: _log_mariadb_result is succeeded
   ignore_errors: "{{ log_db_continue | default(false) | bool }}"
-  when: not (skip_db | default(false) | bool) and not ansible_check_mode and not (_is_dry_run | default(false) | bool)
+  when: *write_row
   no_log: "{{ _no_log }}"
 
 - name: Go on without the logging database
