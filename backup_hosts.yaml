@@ -329,7 +329,7 @@
             discord_url: "{{ backup_url }}"
             discord_fields: >-
               [{"name": "{{ '❌ ' if backup_failed else '✅ ' }}{{ backup_name }}",
-                "value": "{{ 'FAILED' if backup_failed else ((file_size.stat.size / 1024 / 1024) | round(2) | string + ' MB') }}",
+                "value": "{{ 'no backup made' if backup_failed else ((file_size.stat.size / 1024 / 1024) | round(2) | string + ' MB') }}",
                 "inline": true}]
           when: _is_one_archive | bool
 
@@ -354,12 +354,22 @@
             discord_name: "{{ backup_name }}"
             discord_operation: "Backup"
             discord_status: "failed"
-            discord_detail: "containers could not be restarted"
+            discord_detail: "containers stopped for the backup did not start again on {{ inventory_hostname_short }}"
             discord_color: "{{ discord_color_failure }}"
             discord_url: "{{ backup_url }}"
             discord_fields:
-              - name: "Docker Recovery"
-                value: "Manual intervention required"
+              - name: "To do"
+                value: "Start them by hand; the error is below."
+              - name: "Error"
+                value: >-
+                  {%- set out = [] -%}
+                  {%- for start in [_docker_start_stacks | default({}), _docker_start_containers | default({})] -%}
+                  {%- for one in start.results | default([start]) if one.failed | default(false) -%}
+                  {%- set _ = out.append((one.item ~ ': ' if one.item is defined else '')
+                                         ~ (one.stderr | default('', true) | trim or one.msg | default('no message', true))) -%}
+                  {%- endfor -%}
+                  {%- endfor -%}
+                  {{ out | join('; ') | truncate(900) }}
 
         - name: Report the databases
           ansible.builtin.include_tasks: tasks/backup/report_combined_db.yaml

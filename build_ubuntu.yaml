@@ -276,7 +276,7 @@
         - name: Set build failed flag
           ansible.builtin.set_fact:
             build_failed: true
-            _build_detail: "{{ ansible_failed_result.msg | default('check Semaphore logs') }}"
+            _build_detail: "{{ ansible_failed_result.msg | default('stopped at: ' ~ ansible_failed_task.name) }}"
 
       always:
         - name: Send notification (failure only; success deferred to Play 2)
@@ -408,7 +408,7 @@
         - name: Set bootstrap failed flag
           ansible.builtin.set_fact:
             bootstrap_failed: true
-            _bootstrap_detail: "{{ ansible_failed_result.msg | default('check Semaphore logs') }}"
+            _bootstrap_detail: "{{ ansible_failed_result.msg | default('stopped at: ' ~ ansible_failed_task.name) }}"
 
       always:
         - name: Send notification (combined build + bootstrap result)
@@ -659,7 +659,7 @@
         - name: Set restore prep failed flag
           ansible.builtin.set_fact:
             _restore_prep_failed: true
-            _restore_prep_detail: "{{ ansible_failed_result.msg | default('check Semaphore logs') }}"
+            _restore_prep_detail: "{{ ansible_failed_result.msg | default('stopped at: ' ~ ansible_failed_task.name) }}"
 
       always:
         - name: Stop test VM on restore prep failure (free the slot)
@@ -682,7 +682,7 @@
 
         - name: Fail play if restore prep failed
           ansible.builtin.fail:
-            msg: "Restore prep failed: {{ _restore_prep_detail | default('check Semaphore logs') }}"
+            msg: "Restore prep failed: {{ _restore_prep_detail | default('no reason was recorded') }}"
           when: _restore_prep_failed | default(false)
 
 # ═══════════════════════════════════════════════════════════════════
@@ -750,7 +750,7 @@
         - name: Set restore test failed flag
           ansible.builtin.set_fact:
             _restore_test_failed: true
-            _restore_test_detail: "{{ ansible_failed_result.msg | default('check Semaphore logs') }}{{ (' | ' + ansible_failed_result.stdout | trim) if ansible_failed_result.stdout | default('') | trim | length > 0 else '' }}"
+            _restore_test_detail: "{{ ansible_failed_result.msg | default('stopped at: ' ~ ansible_failed_task.name) }}{{ (' | ' + ansible_failed_result.stdout | trim) if ansible_failed_result.stdout | default('') | trim | length > 0 else '' }}"
 
       always:
         - name: Clean up temp restore archive on test VM
@@ -791,7 +791,7 @@
             restore_subtype: "Appdata"
             restore_operation: "test_restore"
             restore_status: "{{ 'failed' if _restore_test_failed else 'success' }}"
-            restore_detail: "{{ _restore_test_detail | default('check Semaphore logs') }}"
+            restore_detail: "{{ _restore_test_detail | default('no reason was recorded') }}"
 
 # ═══════════════════════════════════════════════════════════════════
 # Play 5 — Revert to clean state after restore test
@@ -862,7 +862,7 @@
 
     - name: Fail if restore test failed
       ansible.builtin.fail:
-        msg: "Restore test failed: {{ hostvars[_vm.vm_hostname]._restore_test_detail | default('check Semaphore logs') }}"
+        msg: "Restore test failed: {{ hostvars[_vm.vm_hostname]._restore_test_detail | default('no reason was recorded') }}"
       when: >-
         role is defined and (vm_state | default('present')) == 'present' and
         (hostvars[_vm.vm_hostname]._restore_test_failed | default(false))

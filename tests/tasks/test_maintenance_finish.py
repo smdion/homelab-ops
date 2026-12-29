@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 FINISH = 'tasks/common/maintenance_finish.yaml'
 STUBS = {
     'notify.yaml': ['discord_name', 'discord_operation', 'discord_status', 'discord_detail', 'discord_color',
-                    'discord_url', 'discord_author', 'discord_fields'],
+                    'discord_changes', 'discord_url', 'discord_author', 'discord_fields'],
     'log_mariadb.yaml': ['log_table', 'log_hostname', 'log_application', 'log_type', 'log_subtype', 'log_status'],
 }
 VARS = {
@@ -66,7 +66,8 @@ def test_a_deploys_success_is_posted_and_logged(tmp_path):
     assert code == 0, out
     assert seen['notify'] == {
         'discord_name': 'SWAG', 'discord_operation': 'Deploy', 'discord_status': 'successful', 'discord_detail': '',
-        'discord_color': 'green', 'discord_url': 'https://semaphore.example', 'discord_author': 'ansible.example',
+        'discord_changes': False, 'discord_color': 'green',
+        'discord_url': 'https://semaphore.example', 'discord_author': 'ansible.example',
         'discord_fields': [{'name': '✅ Deploy', 'value': 'Files: 2 changed', 'inline': True}]}
     assert seen['log_mariadb'] == {
         'log_table': 'maintenance', 'log_hostname': 'ansible.example', 'log_application': 'SWAG', 'log_type': 'Servers',
@@ -105,8 +106,8 @@ def test_a_failed_maintenance_run_alerts_logs_and_fails_the_play(tmp_path):
     assert 'SWAG restart failed — see notification for details' in out
     assert seen['notify'] == {
         'discord_name': 'SWAG', 'discord_operation': 'Maintenance', 'discord_status': 'failed',
-        'discord_detail': 'check Semaphore logs', 'discord_color': 'red', 'discord_url': 'https://app.example',
-        'discord_author': 'localhost', 'discord_fields': []}
+        'discord_detail': 'SWAG restart', 'discord_changes': False, 'discord_color': 'red',
+        'discord_url': 'https://app.example', 'discord_author': 'localhost', 'discord_fields': []}
     assert seen['log_mariadb']['log_status'] == 'failed'
 
 
