@@ -223,6 +223,21 @@ def guac_current_connections(lines):
     return out
 
 
+def guac_connection_changes(connections, current):
+    """What the sync is about to do, for the alert: "new: A, B; moved to SSH: C, D", or '' when it moves and adds none.
+
+    connections -- _desired_connections; current -- guac_current_connections. A changed parameter is not named here:
+    the passwords and keys among them never leave the database.
+    """
+    new = sorted(c['name'] for c in connections if c['name'] not in current)
+    moved = {}
+    for c in connections:
+        if c['name'] in current and current[c['name']]['group'] != c['group']:
+            moved.setdefault(c['group'], []).append(c['name'])
+    parts = ['new: ' + ', '.join(new)] if new else []
+    return '; '.join(parts + ['moved to %s: %s' % (g, ', '.join(sorted(names))) for g, names in sorted(moved.items())])
+
+
 def guac_group_user_groups(connections, admin_groups):
     """{connection group: [user groups that need READ on it]} ("Build connection group to user group mapping").
 
@@ -392,6 +407,14 @@ def guac_groups_sql(names):
                      f"VALUES ({_lit(n)}, 'ORGANIZATIONAL') ON CONFLICT DO NOTHING;" for n in names)
 
 
+def guac_delete_group_sql(name):
+    """SQL that deletes a top-level connection group, only while it is empty (a group takes its connections with it)."""
+    return ('DELETE FROM guacamole_connection_group g\n'
+            f'WHERE g.parent_id IS NULL AND g.connection_group_name = {_lit(name)}\n'
+            '  AND NOT EXISTS (SELECT 1 FROM guacamole_connection c WHERE c.parent_id = g.connection_group_id)\n'
+            '  AND NOT EXISTS (SELECT 1 FROM guacamole_connection_group s WHERE s.parent_id = g.connection_group_id);')
+
+
 def guac_user_groups_sql(names):
     """SQL that makes sure each user group exists (its entity and its user_group row)."""
     return '\n'.join(f"""INSERT INTO guacamole_entity (name, type)
@@ -477,10 +500,12 @@ class FilterModule(object):
             'guac_rewrite_self': guac_rewrite_self,
             'guac_group_ids': guac_group_ids,
             'guac_current_connections': guac_current_connections,
+            'guac_connection_changes': guac_connection_changes,
             'guac_group_user_groups': guac_group_user_groups,
             'guac_connections_sql': guac_connections_sql,
             'guac_permissions_sql': guac_permissions_sql,
             'guac_groups_sql': guac_groups_sql,
+            'guac_delete_group_sql': guac_delete_group_sql,
             'guac_user_groups_sql': guac_user_groups_sql,
             'guac_group_permissions_sql': guac_group_permissions_sql,
             'guac_report_change': guac_report_change,

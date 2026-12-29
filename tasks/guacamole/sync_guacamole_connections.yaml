@@ -153,7 +153,7 @@
 # The SQL of this file comes from filter_plugins/guacamole.py, which quotes every value, and goes to psql on stdin with
 # ON_ERROR_STOP: a failing statement fails the task. guac_report_change adds a checksum of the tables before and after,
 # so a run that writes the same rows again reports no change.
-- name: Create missing connection groups
+- name: "Create missing connection groups: {{ _required_groups | difference(_current_groups.keys() | list) | join(', ') }}"
   ansible.builtin.command:
     argv: [docker, exec, -i, "{{ _guac_container }}", psql, -v, ON_ERROR_STOP=1, -U, "{{ _guac_db_user }}",
            -d, "{{ _guac_db_name }}"]
@@ -206,11 +206,10 @@
 
 # One psql run for every connection (guac_connections_sql: find it by name in any group, move it to its group or create
 # it, then rewrite its parameters). On stdin, so the passwords and the private key are not on a command line.
-# The name carries the new ones, so the alert of a run that changed something says which.
-- name: "Create or update connections{{ (' (new: ' ~ (_new_connections | join(', ')) ~ ')') if _new_connections else '' }}"
+# The name carries the new and the moved ones, so the alert of a run that changed something says which.
+- name: "Create or update connections{{ (' (' ~ _connection_changes ~ ')') if _connection_changes else '' }}"
   vars:
-    _new_connections: >-
-      {{ _desired_connections | map(attribute='name') | difference(_current_connections.keys() | list) | sort }}
+    _connection_changes: "{{ _desired_connections | guac_connection_changes(_current_connections) }}"
   ansible.builtin.command:
     argv: [docker, exec, -i, "{{ _guac_container }}", psql, -v, ON_ERROR_STOP=1, -U, "{{ _guac_db_user }}",
            -d, "{{ _guac_db_name }}"]
