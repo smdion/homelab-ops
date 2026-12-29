@@ -30,12 +30,13 @@ SCHEMA = json.loads((ROOT / 'scripts' / 'schemas' / 'host_model_v2.schema.json')
 
 
 def test_a_guacamole_entry_needs_a_known_group_and_its_own_name():
-    good = [('core', {'name': 'Core', 'group': 'SSH'}), ('firefox', {'name': 'Firefox', 'group': 'Desktops'})]
+    good = [('core', {'name': 'Core', 'group': 'SSH'}), ('screen', {'name': 'Core', 'group': 'Desktops'})]
     assert check.guacamole_problems(good, ['SSH', 'Desktops']) == []
-    problems = check.guacamole_problems([*good, ('new', {'name': 'Core', 'group': 'Docker'})], ['SSH', 'Desktops'])
+    problems = check.guacamole_problems([*good, ('new', {'name': 'New', 'group': 'Docker'}),
+                                         ('other', {'name': 'Core', 'group': 'SSH'})], ['SSH', 'Desktops'])
     assert len(problems) == 2
     assert "new is in group 'Docker'" in problems[0]
-    assert "core and new are both named 'Core'" in problems[1]
+    assert "core and other are both named 'Core' in SSH" in problems[1]
 
 
 @pytest.fixture(scope='module')

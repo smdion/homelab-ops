@@ -162,7 +162,9 @@ def test_desired_connections_real_definitions(repo_vars):
 
 
 def test_desired_connections_unit():
-    got = {c['name']: c for c in _desired_by_filters(_sync_vars())}
+    found = _desired_by_filters(_sync_vars())
+    got = {c['name']: c for c in found if c['hostname'] != 'kvm-relay'}
+    assert [(c['group'], c['name']) for c in found if c['hostname'] == 'kvm-relay'] == [('Appliances', 'NAS')]
     assert got['PVE2'] == {'name': 'PVE2', 'group': 'Proxmox', 'protocol': 'ssh', 'hostname': '10.0.0.12',
                            'user_groups': ['Ops']}
     assert 'Sentinel' not in got and 'Test' not in got and 'Switch' not in got
@@ -225,7 +227,8 @@ def test_group_user_groups(admins, frozen):
 
 def test_parsing_unit():
     assert guacamole.guac_group_ids(GROUP_LINES) == {'Docker': 9, 'Hosted Desktops': 7, 'Proxmox': 12, 'Broken': 0}
-    assert guacamole.guac_current_connections(CONNECTION_LINES)['Loose'] == {'id': 16, 'protocol': 'ssh', 'group': ''}
+    assert guacamole.guac_current_connections(CONNECTION_LINES)[2] == {'id': 16, 'name': 'Loose', 'protocol': 'ssh',
+                                                                       'group': ''}
     got = guacamole.guac_group_user_groups(
         [{'group': 'A', 'user_groups': ['x', 'X']}, {'group': 'A', 'user_groups': ['y']}, {'group': 'B'}], [])
     assert got == {'A': ['x', 'y']}
@@ -293,12 +296,21 @@ def test_sql_call_sites_use_the_filters():
 def test_the_alert_names_new_and_moved_connections():
     current = guacamole.guac_current_connections(['1|Core|ssh|Docker', '2|VPS|ssh|SSH', '3|Apps|ssh|Docker'])
     desired = [{'name': n, 'group': 'SSH'} for n in ('Core', 'VPS', 'Apps', 'New')]
-    text = 'new: New; moved to SSH: Apps, Core'
+    text = 'new in SSH: New; moved to SSH: Apps, Core'
     assert guacamole.guac_connection_changes(desired, current) == text
     assert guacamole.guac_connection_changes(desired[1:2], current) == ''
     name = next(t['name'] for t in yaml.safe_load((ROOT / SYNC).read_text()) if 'update connections' in t['name'])
     assert render(name, {'_connection_changes': text}) == f'Create or update connections ({text})'
     assert render(name, {'_connection_changes': ''}) == 'Create or update connections'
+
+
+def test_the_same_name_in_two_groups_is_two_connections():
+    desired = [{'name': 'Core', 'group': g, 'protocol': 'vnc', 'hostname': 'h', 'user_groups': []} for g in ('SSH', 'KVM')]
+    current = guacamole.guac_current_connections(['1|Core|ssh|SSH', '2|KVM - Core|vnc|KVM'])
+    assert guacamole.guac_connection_changes(desired, current) == 'new in KVM: Core'
+    assert [c['id'] for c in guacamole.guac_orphans(current, desired)] == [2]
+    both = guacamole.guac_connections_sql(desired, {'SSH': 4, 'KVM': 9}, SSH_DEFAULTS).split('DO $$')
+    assert 'parent_id NOT IN (9)' in both[1] and 'parent_id NOT IN (4)' in both[2]     # neither takes the other's row
 
 
 def test_only_an_empty_group_is_deleted():

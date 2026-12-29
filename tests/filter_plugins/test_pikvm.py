@@ -49,12 +49,12 @@ def test_the_vnc_server_offers_no_encrypted_login():
 def test_every_guacamole_entry_opens_the_source_it_names():
     ports = dict(item.split('=') for item in pikvm.pikvm_relay_sources(DEFS).split())
     entries = pikvm.pikvm_guac_connections(DEFS)
-    assert entries[0]['name'] == 'PiKVM - Defiance'
+    assert (entries[0]['group'], entries[0]['name']) == ('PiKVM', 'Defiance')
     assert len(entries) == len(ports) == len(DEFS['sources'])
     names = {s['name']: s['key'] + '_button' for s in DEFS['sources']}
     for entry in entries:
         button = ports[entry['port']]
-        assert button == names[entry['name'].split(' - ')[1]]
+        assert button == names[entry['name']]
         assert button in build()['kvmd']['gpio']['scheme']
 
 

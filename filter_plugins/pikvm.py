@@ -111,7 +111,7 @@ def pikvm_relay_sources(defs):
 def pikvm_guac_connections(defs):
     """The Guacamole connections, one per port of the relay (in the shape of filter_plugins/guacamole.py)."""
     guac = defs['guacamole']
-    return [{'name': '%s - %s' % (guac['name'], s['name']), 'group': guac['group'],
+    return [{'name': s['name'], 'group': guac['group'],
              'protocol': 'vnc', 'hostname': guac['relay'], 'port': str(port), 'user_groups': guac.get('user_groups', []),
              # PiKVM sends its picture as JPEG only, which Guacamole asks for with "tight" and a quality
              'parameters': {'encodings': 'tight', 'quality-level': '8'}} for port, s in _relay_ports(defs)]

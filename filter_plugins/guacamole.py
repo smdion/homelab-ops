@@ -214,28 +214,34 @@ def guac_group_ids(lines):
 
 
 def guac_current_connections(lines):
-    """psql 'id|name|protocol|group' lines -> {name: {id, protocol, group}} ("Parse current connections")."""
-    out = {}
-    for line in lines:
-        if '|' in line:
-            parts = line.split('|')
-            out[parts[1]] = {'id': _to_int(parts[0]), 'protocol': parts[2], 'group': parts[3]}
-    return out
+    """psql 'id|name|protocol|group' lines -> [{id, name, protocol, group}] ("Parse current connections")."""
+    rows = [line.split('|') for line in lines if '|' in line]
+    return [{'id': _to_int(r[0]), 'name': r[1], 'protocol': r[2], 'group': r[3]} for r in rows]
+
+
+def guac_orphans(rows, connections):
+    """The connections in the database ([{name, group, ...}]) that no definition produces.
+
+    A connection is its group plus its name: "Sentinel" in PiKVM and "Sentinel" in SSH are two.
+    """
+    desired = {(c['group'], c['name']) for c in connections}
+    return [r for r in rows if (r['group'], r['name']) not in desired]
 
 
 def guac_connection_changes(connections, current):
-    """What the sync is about to do, for the alert: "new: A, B; moved to SSH: C, D", or '' when it moves and adds none.
+    """What the sync is about to do, for the alert: "new in PiKVM: A, B; moved to SSH: C", or '' when it moves and adds none.
 
     connections -- _desired_connections; current -- guac_current_connections. A changed parameter is not named here:
     the passwords and keys among them never leave the database.
     """
-    new = sorted(c['name'] for c in connections if c['name'] not in current)
-    moved = {}
+    there = {(c['group'], c['name']) for c in current}
+    movable = {c['name'] for c in guac_orphans(current, connections)}   # as guac_connections_sql finds them
+    new, moved = {}, {}
     for c in connections:
-        if c['name'] in current and current[c['name']]['group'] != c['group']:
-            moved.setdefault(c['group'], []).append(c['name'])
-    parts = ['new: ' + ', '.join(new)] if new else []
-    return '; '.join(parts + ['moved to %s: %s' % (g, ', '.join(sorted(names))) for g, names in sorted(moved.items())])
+        if (c['group'], c['name']) not in there:
+            (moved if c['name'] in movable else new).setdefault(c['group'], []).append(c['name'])
+    return '; '.join('%s %s: %s' % (what, group, ', '.join(sorted(names)))
+                     for what, found in (('new in', new), ('moved to', moved)) for group, names in sorted(found.items()))
 
 
 def guac_group_user_groups(connections, admin_groups):
@@ -306,12 +312,14 @@ def guac_connections_sql(connections, group_ids, ssh_defaults):
     group_ids    -- _group_ids ({group name: id}, after the missing groups were created)
     ssh_defaults -- guacamole_ssh_defaults (username, private_key, enable_sftp, sftp_root_directory)
 
-    Per connection: find it by name in any group; move it to its group and set its protocol, or create it; then delete
-    its parameters and insert the desired ones.
+    Per connection: find it by name in its group, else in a group where no desired connection has that name (it moved);
+    set its group and protocol, or create it; then delete its parameters and insert the desired ones.
     """
     blocks = []
     for conn in connections:
         name, gid, protocol = _lit(conn['name']), _group_id(group_ids, conn['group']), _lit(conn['protocol'])
+        taken = sorted({int(_group_id(group_ids, c['group'])) for c in connections if c['name'] == conn['name']} - {int(gid)})
+        not_taken = f"\n    AND (parent_id IS NULL OR parent_id NOT IN ({', '.join(map(str, taken))}))" if taken else ''
         params = '\n\n'.join(_param(k, v) for k, v in _connection_params(conn, ssh_defaults))
         blocks.append(f"""DO $$
 DECLARE
@@ -319,7 +327,8 @@ DECLARE
 BEGIN
   SELECT connection_id INTO conn_id
   FROM guacamole_connection
-  WHERE connection_name = {name}
+  WHERE connection_name = {name}{not_taken}
+  ORDER BY (parent_id = {gid}) DESC NULLS LAST, connection_id
   LIMIT 1;
 
   IF conn_id IS NOT NULL THEN
@@ -500,6 +509,7 @@ class FilterModule(object):
             'guac_rewrite_self': guac_rewrite_self,
             'guac_group_ids': guac_group_ids,
             'guac_current_connections': guac_current_connections,
+            'guac_orphans': guac_orphans,
             'guac_connection_changes': guac_connection_changes,
             'guac_group_user_groups': guac_group_user_groups,
             'guac_connections_sql': guac_connections_sql,
