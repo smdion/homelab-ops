@@ -1,10 +1,11 @@
 ---
 # crowdsec_bouncer role: the native CrowdSec firewall bouncer on a host outside the LAN, and its way to core's LAPI.
 # It only blocks: decisions are made by the engine on core. No official Docker image exists for it (checked
-# 2026-07-28), so it is an apt package. Caller: tasks/host/bootstrap_host.yaml. Inputs: meta/argument_specs.yaml. The
-# caller sets become. Its config file, which holds the API key, comes from deploy_crowdsec_configs.yaml.
+# 2026-07-28), so it is an apt package. Caller: tasks/host/bootstrap_host.yaml. Inputs: meta/argument_specs.yaml.
+# Its config file, which holds the API key, comes from deploy_crowdsec_configs.yaml.
 
 - name: Ensure apt keyrings directory exists
+  become: true
   ansible.builtin.file:
     path: "{{ crowdsec_bouncer_keyrings_dir }}"
     state: directory
@@ -13,6 +14,7 @@
 # The key file appears only when the download and the conversion both worked: with `creates`, an empty file left by a
 # failed download would make every later run skip this task.
 - name: Add the CrowdSec apt signing key  # noqa: command-instead-of-module key is dearmored through gpg; get_url cannot do that
+  become: true
   ansible.builtin.shell:
     cmd: |
       set -eu
@@ -24,6 +26,7 @@
     creates: "{{ crowdsec_bouncer_keyrings_dir }}/crowdsec.gpg"
 
 - name: Add the CrowdSec apt repository
+  become: true
   ansible.builtin.apt_repository:
     repo: "deb [signed-by={{ crowdsec_bouncer_keyrings_dir }}/crowdsec.gpg] https://packagecloud.io/crowdsec/crowdsec/any any main"
     filename: crowdsec
@@ -31,6 +34,7 @@
   register: _crowdsec_bouncer_repo
 
 - name: Install the firewall bouncer
+  become: true
   ansible.builtin.apt:
     name: crowdsec-firewall-bouncer-iptables
     state: present
@@ -39,6 +43,7 @@
 # WireGuard runs as a container here, so the tunnel to core exists only inside that container's network. The host
 # reaches the LAPI through the container's pinned address; forwarding is on in there, and the peer already allows core.
 - name: Install the route to the LAPI
+  become: true
   ansible.builtin.template:
     src: lapi-route.service.j2
     dest: "/etc/systemd/system/{{ crowdsec_bouncer_route_unit }}"
@@ -46,6 +51,7 @@
   register: _crowdsec_bouncer_route
 
 - name: Enable and start the route to the LAPI
+  become: true
   ansible.builtin.systemd:
     name: "{{ crowdsec_bouncer_route_unit }}"
     enabled: true
@@ -57,6 +63,7 @@
 # exactly this host to exactly core, so no other container on the bridge reaches the LAN. Both the live file and the
 # image's template are edited, so it survives a regenerated wg0.conf; the keys are in files of their own.
 - name: Let the tunnel carry the bouncer's traffic
+  become: true
   ansible.builtin.lineinfile:
     path: "{{ item.0 }}"
     regexp: "^{{ item.1.key }} = "

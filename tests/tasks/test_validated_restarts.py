@@ -104,6 +104,11 @@ def run_keepalived(e, tmp_path, states, validator_rc=0, changed=NODES, ping_rc=0
              if not {'ansible.builtin.apt', 'ansible.builtin.service'} & set(t) and 'config test' not in t['name']]
     tasks[0]['ansible.builtin.template'].pop('owner')
     tasks[0]['ansible.builtin.template'].pop('group')
+    turn = role / 'tasks' / 'pve_restart_node.yaml'
+    turn_tasks = yaml.safe_load(turn.read_text())
+    for task in tasks + turn_tasks:                       # sudo would drop the stubs from PATH
+        task.pop('become', None)
+    turn.write_text(yaml.safe_dump(turn_tasks, sort_keys=False))
     for task in tasks[-1]['block']:                       # no systemd here: the same restart through the stub
         if task.pop('ansible.builtin.systemd', None):
             task['ansible.builtin.command'] = 'systemctl restart keepalived'

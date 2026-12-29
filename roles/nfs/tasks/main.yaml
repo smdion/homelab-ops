@@ -1,22 +1,25 @@
 ---
 # nfs role: export folders from this host, and mount folders from others. Does nothing for an empty list.
-# Caller: tasks/vm/bootstrap_vm.yaml. Inputs: meta/argument_specs.yaml. The caller sets become.
+# Caller: tasks/vm/bootstrap_vm.yaml. Inputs: meta/argument_specs.yaml.
 # Opening the firewall for the export clients is the caller's part (the firewall role's rules).
 # The role owns /etc/exports.d/homelab.exports: an export taken out of the list is gone at the next run. For the last
 # one, leave an empty list in the definition; without any list the role is not called.
 
 - name: Install NFS server
+  become: true
   ansible.builtin.apt:
     name: nfs-kernel-server
     state: present
   when: nfs_exports | length > 0
 
 - name: Look for the exports file
+  become: true
   ansible.builtin.stat:
     path: /etc/exports.d/homelab.exports
   register: _nfs_exports_stat
 
 - name: Create the exports folder
+  become: true
   ansible.builtin.file:
     path: /etc/exports.d
     state: directory
@@ -24,6 +27,7 @@
   when: nfs_exports | length > 0
 
 - name: Write the NFS exports
+  become: true
   ansible.builtin.copy:
     dest: /etc/exports.d/homelab.exports
     content: |
@@ -37,6 +41,7 @@
 
 # Until 2026-12 the role kept its lines in /etc/exports itself. Can go once core and apps have run this once.
 - name: Take the same exports out of /etc/exports
+  become: true
   ansible.builtin.lineinfile:
     path: /etc/exports
     regexp: "^{{ item.path | regex_escape }}\\s"
@@ -47,6 +52,7 @@
   register: _nfs_exports_old
 
 - name: Reload NFS exports
+  become: true
   ansible.builtin.command: exportfs -ra
   changed_when: true
   when: _nfs_exports_file is changed or _nfs_exports_old is changed  # noqa: no-handler must run before the mounts below
@@ -66,6 +72,7 @@
     label: "{{ item.src.split(':')[0] }}"
 
 - name: Configure NFS mounts
+  become: true
   ansible.posix.mount:
     path: "{{ item.path }}"
     src: "{{ item.src }}"

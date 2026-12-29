@@ -23,6 +23,7 @@
 # Only disable files with active enterprise stanzas — skip files that are
 # already fully commented out or that contain no-subscription content.
 - name: Find potential enterprise repo files
+  become: true
   ansible.builtin.find:
     paths: /etc/apt/sources.list.d
     patterns:
@@ -32,6 +33,7 @@
   register: _pve_node_enterprise_files
 
 - name: Read DEB822 repo file content
+  become: true
   ansible.builtin.slurp:
     src: "{{ item.path }}"
   loop: "{{ _pve_node_enterprise_files.files | selectattr('path', 'search', '\\.sources$') | list }}"
@@ -40,6 +42,7 @@
   register: _pve_node_sources_content
 
 - name: Disable enterprise repos (.sources — DEB822 format)
+  become: true
   ansible.builtin.lineinfile:
     path: "{{ item.item.path }}"
     regexp: '^Enabled:'
@@ -54,6 +57,7 @@
     - (item.content | b64decode) is search('enterprise')
 
 - name: Disable enterprise repos (.list — legacy format)
+  become: true
   ansible.builtin.replace:
     path: "{{ item.path }}"
     regexp: '^(deb\s.*enterprise)'
@@ -69,6 +73,7 @@
 # packages can receive updates on all PVE hosts.
 # The file is written whole, so a stanza of the previous release cannot stay in it.
 - name: Ensure ceph no-subscription repo (replace enterprise if present)
+  become: true
   ansible.builtin.copy:
     content: |
       Types: deb
@@ -87,6 +92,7 @@
 # the legacy .list file to avoid duplicate source warnings. Otherwise,
 # template the .list file for fresh installs that don't have one yet.
 - name: Check for existing PVE no-subscription DEB822 source
+  become: true
   ansible.builtin.shell:
     cmd: grep -rl 'pve-no-subscription' /etc/apt/sources.list.d/*.sources 2>/dev/null || true
   register: _pve_node_nosub_deb822_raw
@@ -98,12 +104,14 @@
     _pve_node_nosub_deb822_exists: "{{ _pve_node_nosub_deb822_raw.stdout | trim | length > 0 }}"
 
 - name: Remove duplicate pve-no-subscription.list (DEB822 source exists)
+  become: true
   ansible.builtin.file:
     path: /etc/apt/sources.list.d/pve-no-subscription.list
     state: absent
   when: _pve_node_nosub_deb822_exists
 
 - name: Template no-subscription repo (no DEB822 source found)
+  become: true
   ansible.builtin.template:
     src: pve-no-subscription.list.j2
     dest: /etc/apt/sources.list.d/pve-no-subscription.list
@@ -116,6 +124,7 @@
 # .bak and .disabled extensions are ignored by apt but are clutter.
 # Disabled .sources files pointing to the previous Debian release are stale.
 - name: Find stale repo files (.bak, .disabled, .dpkg-dist, pve-test)
+  become: true
   ansible.builtin.find:
     paths: /etc/apt/sources.list.d
     patterns:
@@ -127,6 +136,7 @@
   register: _pve_node_stale_repo_files
 
 - name: Remove stale repo files
+  become: true
   ansible.builtin.file:
     path: "{{ item.path }}"
     state: absent
@@ -135,6 +145,7 @@
     label: "{{ item.path | basename }}"
 
 - name: Find disabled .sources files for previous release
+  become: true
   ansible.builtin.shell:
     cmd: >-
       grep -rlP '^Enabled:\s*(false|no|0)' /etc/apt/sources.list.d/*.sources 2>/dev/null
@@ -145,6 +156,7 @@
   when: _pve_node_releases[pve_node_debian_release].previous | length > 0
 
 - name: Remove disabled sources for previous release
+  become: true
   ansible.builtin.file:
     path: "{{ item }}"
     state: absent
@@ -154,6 +166,7 @@
 
 # === Remove subscription nag ===
 - name: Template nag removal script
+  become: true
   ansible.builtin.template:
     src: pve-remove-nag.sh.j2
     dest: /usr/local/bin/pve-remove-nag.sh
@@ -162,10 +175,12 @@
     mode: "0755"
 
 - name: Run nag removal script
+  become: true
   ansible.builtin.command: /usr/local/bin/pve-remove-nag.sh
   changed_when: false
 
 - name: Install APT hook for nag removal after updates
+  become: true
   ansible.builtin.copy:
     content: |
       DPkg::Post-Invoke { "/usr/local/bin/pve-remove-nag.sh"; };

@@ -6,11 +6,12 @@
 # not version-pinned, see homelab-docs infrastructure/monitoring.md).
 #
 # Callers: tasks/vm/bootstrap_vm.yaml (VMs) and tasks/host/bootstrap_host.yaml (non-VM hosts) when the definition has
-# `beszel.agent: binary`, and build_bgw_syslog.yaml. Inputs: meta/argument_specs.yaml. The caller sets become.
+# `beszel.agent: binary`, and build_bgw_syslog.yaml. Inputs: meta/argument_specs.yaml.
 # Firewall (VMs only) is handled by bootstrap_vm's UFW layer, not here.
 # Idempotent: re-running changes nothing unless the unit templates or the vault key changed.
 
 - name: Ensure the beszel service user exists
+  become: true
   ansible.builtin.user:
     name: beszel
     system: true
@@ -18,6 +19,7 @@
     create_home: false
 
 - name: Ensure the agent directory exists
+  become: true
   ansible.builtin.file:
     path: /opt/beszel-agent
     state: directory
@@ -26,6 +28,7 @@
     mode: "0755"
 
 - name: Check whether the agent binary is already installed
+  become: true
   ansible.builtin.stat:
     path: /opt/beszel-agent/beszel-agent
     get_checksum: false
@@ -34,6 +37,7 @@
 # The first install is a fixed release checked against its sha256 (beszel_agent_first_install, group_vars/all/50_beszel.yaml).
 # A host that already has an agent is never touched here: the update timer keeps it on the latest release.
 - name: Install the agent binary (only when absent — the update timer keeps it current afterwards)
+  become: true
   when: not _beszel_agent_binary.stat.exists
   vars:
     _beszel_agent_arch: "{{ 'arm64' if ansible_facts.architecture in ['aarch64', 'arm64'] else 'amd64' }}"
@@ -62,6 +66,7 @@
         state: absent
 
 - name: Install the agent unit (carries the hub public key)
+  become: true
   ansible.builtin.template:
     src: beszel-agent.service.j2
     dest: /etc/systemd/system/beszel-agent.service
@@ -70,6 +75,7 @@
   no_log: true
 
 - name: Install the daily self-update units
+  become: true
   ansible.builtin.template:
     src: "{{ item }}.j2"
     dest: "/etc/systemd/system/{{ item }}"
@@ -80,17 +86,20 @@
   register: _beszel_agent_update_units
 
 - name: Reload systemd when a unit changed
+  become: true
   ansible.builtin.systemd:
     daemon_reload: true
   when: _beszel_agent_unit.changed or (_beszel_agent_update_units.changed | default(false))
 
 - name: Enable and start the agent (restart only if its unit changed)
+  become: true
   ansible.builtin.systemd:
     name: beszel-agent
     enabled: true
     state: "{{ 'restarted' if _beszel_agent_unit.changed else 'started' }}"
 
 - name: Enable the daily update timer
+  become: true
   ansible.builtin.systemd:
     name: beszel-agent-update.timer
     enabled: true
