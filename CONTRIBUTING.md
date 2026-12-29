@@ -17,7 +17,7 @@ Guidelines for modifying or extending this project.
   purpose, keep it in the registry with `active: false` and a `paused_reason` (CI requires the reason): the deploy keeps
   it off, CHECK 28/34 report it as paused rather than drift, and any live mismatch either way is still drift
 - **Vars separation:** Deployment-specific values (URLs, paths, containers, thresholds) go in
-  `vars/configs/`, what exists (hosts, stacks, containers, apps, networks) in `vars/definitions/`. Operation metadata (names, types, descriptions) stays in play-level `vars:`
+  `vars/configs/`, or in `group_vars/<group>.yaml` when they belong to one kind of host; what exists (hosts, stacks, containers, apps, networks) in `vars/definitions/`. Operation metadata (names, types, descriptions) stays in play-level `vars:`
 - **No hardcoded values:** Anything that would change between deployments belongs in a vars file
   or the vault
 - **Hostname source:** Always `inventory_hostname`, never `ansible_fqdn` (avoids unRAID
@@ -110,7 +110,9 @@ ansible-playbook backup_hosts.yaml -i inventory.yaml \
 
 ## Adding a New Platform
 
-1. Create `vars/configs/<platform>.yaml` (copy from `vars/example.yaml`)
+1. A platform with one backup and one update job: put its settings in `group_vars/<platform>.yaml`, with
+   `platform_config: <platform>` (see `group_vars/pikvm.yaml`). One with several jobs on the same hosts: one
+   `vars/configs/<job>.yaml` per job (copy from `vars/example.yaml`)
 2. Add the hosts to `vars/definitions/hosts.yaml` with the new group in `groups`, then run
    `python3 scripts/gen_definitions.py`
 3. Add its Semaphore variable group (`hosts_variable` and `config_file`) and templates to

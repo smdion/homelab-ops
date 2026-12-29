@@ -1,8 +1,13 @@
 ---
-# Pre-task assertion — validates that config_file is defined and non-empty.
-# Catches misconfigured Semaphore variable groups before any work starts.
+# Pre-task check: config_file names settings that exist. Ansible skips a missing vars_files entry without a word, so a
+# mistyped name would run with the wrong settings and store a backup under the wrong name.
 #
-# No required vars — config_file is expected in playbook scope via:
+# config_file is either
+#   - a file, vars/configs/<config_file>.yaml, which the play loads through vars_files, or
+#   - the host's platform_config: a platform with one backup and one update job (Proxmox, PiKVM, UniFi) has its settings
+#     in group_vars/<group>.yaml and no file.
+#
+# No required vars: config_file is expected in playbook scope via
 #   vars:
 #     config_file: "{{ hosts_variable }}"
 
@@ -12,3 +17,12 @@
       - config_file is defined
       - config_file | length > 0
     fail_msg: "config_file is undefined or empty — check hosts_variable in the Semaphore variable group"
+
+- name: Assert the settings config_file names exist
+  ansible.builtin.assert:
+    that: >-
+      config_file == platform_config | default('')
+      or (playbook_dir ~ '/vars/configs/' ~ config_file ~ '.yaml') is file
+    fail_msg: >-
+      config_file '{{ config_file }}' names no settings for {{ inventory_hostname }}: there is no
+      vars/configs/{{ config_file }}.yaml{{ (", and this host needs config_file=" ~ platform_config) if platform_config is defined else "" }}
