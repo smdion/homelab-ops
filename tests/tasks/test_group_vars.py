@@ -86,6 +86,54 @@ def test_every_host_has_the_backup_kind_of_its_group(inventory):
     assert {h: v['backup_kind'] for h, v in inventory['_meta']['hostvars'].items()} == expected
 
 
+def test_platforms_have_their_settings_in_group_vars(inventory):
+    """One backup and one update job each, so no file in vars/configs: the names and labels their rows and files carry."""
+    want = {
+        'pve': ('proxmox', 'PVE', 'Config', 'Proxmox', 'PVE'),
+        'pve_standalone': ('proxmox', 'Proxmox', 'Config', 'Proxmox', 'PVE'),
+        'pbs': ('proxmox', 'PBS', 'Config', 'Proxmox', 'PBS'),
+        'pdm': ('proxmox', 'Proxmox', 'Config', 'Proxmox', 'PVE'),
+        'pikvm': ('pikvm', 'PiKVM', 'Config', 'PiKVM', 'KVM'),
+        'unifi_network': ('unifi_network', 'Unifi Network', 'Config', None, None),
+        'unifi_protect': ('unifi_protect', 'Unifi Protect', 'Config', None, None),
+    }
+    hostvars = inventory['_meta']['hostvars']
+    keys = ('platform_config', 'backup_name', 'backup_subtype', 'update_name', 'update_subtype')
+    for group, expected in want.items():
+        for host in inventory[group]['hosts']:
+            assert tuple(hostvars[host].get(k) for k in keys) == expected, (group, host)
+            assert hostvars[host]['backup_type'] == 'Appliances', host
+            # a file would win over group_vars, so the same setting would live in two places
+            assert not (ROOT / 'vars/configs' / f"{hostvars[host]['platform_config']}.yaml").exists()
+    known = {h for group in want for h in inventory[group]['hosts']}
+    assert {h for h, v in hostvars.items() if 'platform_config' in v} == known
+
+
+@pytest.mark.parametrize('group, config_file, accepted', [
+    ('pikvm', 'pikvm', True),
+    ('pbs', 'proxmox', True),
+    ('pbs', 'pbs', False),              # hosts_variable=pbs without config_file: the backup would be named "pbs"
+    ('unraid', 'unraid_os', True),
+    ('unraid', 'unraid_oss', False),
+])
+def test_config_file_must_name_settings_that_exist(repo, inventory, group, config_file, accepted):
+    host = next(iter(inventory[group]['hosts']))
+    (repo.tree / 'assert.yaml').write_text('''
+- hosts: %s
+  gather_facts: false
+  connection: local
+  tasks:
+    - block:
+        - ansible.builtin.include_tasks: tasks/common/assert_config_file.yaml
+        - ansible.builtin.debug: {msg: "CONFIG ACCEPTED"}
+      rescue:
+        - ansible.builtin.debug: {msg: "CONFIG REFUSED {{ ansible_failed_result.msg }}"}
+''' % host)
+    out = repo('ansible-playbook', 'assert.yaml', '-e', f'config_file={config_file}')
+    assert ('CONFIG ACCEPTED' in out) is accepted, out
+    assert (f"CONFIG REFUSED config_file '{config_file}' names no settings" in out) is not accepted, out
+
+
 def test_docker_run_is_only_unraid(inventory):
     """backup_hosts.yaml handles the docker_run hosts under the kind unraid."""
     assert set(inventory['docker_run']['hosts']) == set(inventory['unraid']['hosts'])
