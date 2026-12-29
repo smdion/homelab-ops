@@ -29,7 +29,7 @@ def backup(amp, extra=None, env=None):
                                                " 'cleanup': _backup_cleanup_failed | default('')} | to_json }}"}}]
     play_vars = {'amp_home': str(amp.home), 'amp_user': getpass.getuser(), 'amp_web_port': free_port(),
                  '_amp_backup_results': [], 'backup_tmp_dir': str(tmp), 'backup_base_dir': str(base),
-                 'backup_name': 'AMP', 'backup_url': '', 'discord_color_failure': 1, 'discord_icon_default': '',
+                 'backup_name': 'AMP', 'discord_color_failure': 1, 'discord_icon_default': '',
                  'discord_thumbnail_default': '', 'amp_backup_port_timeout': 1, 'amp_backup_start_retries': 1,
                  'amp_backup_start_delay': 0}
     rc, out = amp.run(tasks, play_vars=play_vars, extra=extra, env=env, gather=True)

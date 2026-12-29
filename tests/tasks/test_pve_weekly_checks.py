@@ -120,7 +120,7 @@ def api():
 # ── stubs ─────────────────────────────────────────────────────────────────────
 STUB_NOTIFY = [{'name': 'Record the alert (test stub of tasks/common/notify.yaml)', 'ansible.builtin.set_fact': {
     '_rec': "{{ _rec | default([]) + [{'kind': 'notify', 'name': discord_name, 'operation': discord_operation, "
-            "'status': discord_status, 'detail': discord_detail, 'color': discord_color | int, 'url': discord_url, "
+            "'status': discord_status, 'detail': discord_detail, 'color': discord_color | int, "
             "'author': discord_author, 'fields': discord_fields, 'task_url': _semaphore_task_url | default('')}] }}"}}]
 STUB_LOG = [{'name': 'Record the row (test stub of tasks/common/log_mariadb.yaml)', 'ansible.builtin.set_fact': {
     '_rec': "{{ _rec | default([]) + [{'kind': 'row', 'table': log_table, 'application': log_application, "
@@ -244,28 +244,27 @@ def _ages(secs=7 * DAY + 3 * 3600):
 # ── what each check writes for this input ─────────────────────────────────────
 WANT = [
     {'kind': 'notify', 'name': 'Proxmox', 'operation': 'Snapshot Check', 'status': 'warning',
-     'detail': '2 snapshot(s) older than 14 days', 'color': 16753920, 'url': 'https://sem.test', 'author': CTRL,
-     'fields': [{'name': 'Stale Snapshots (>14d)', 'value': 'web (100): old1 — 20d old\ndb (101): pre-upgrade — 30d old'}],
+     'detail': '2 snapshot(s) older than 14 days', 'color': 16753920, 'author': CTRL,
+     'fields': [{'name': 'Stale snapshots (>14d)', 'value': 'web (100): old1 — 20d old\ndb (101): pre-upgrade — 30d old'}],
      'task_url': 'https://sem.test/task/7'},
     {'kind': 'row', 'table': 'maintenance', 'application': 'Proxmox', 'hostname': CTRL, 'type': 'Appliances',
      'subtype': 'Snapshot Check', 'status': 'warning'},
     {'kind': 'notify', 'name': 'Proxmox', 'operation': 'Unused Disk Check', 'status': 'warning',
-     'detail': '2 VM(s) have unused detached disks', 'color': 16753920, 'url': 'https://sem.test', 'author': CTRL,
-     'fields': [{'name': 'VMs with Unused Disks', 'value': 'db (101): unused0, unused1\nbusy (103): unused3'}],
+     'detail': '2 VM(s) have unused detached disks', 'color': 16753920, 'author': CTRL,
+     'fields': [{'name': 'VMs with unused disks', 'value': 'db (101): unused0, unused1\nbusy (103): unused3'}],
      'task_url': 'https://sem.test/task/7'},
     {'kind': 'row', 'table': 'maintenance', 'application': 'Proxmox', 'hostname': CTRL, 'type': 'Appliances',
      'subtype': 'Unused Disk Check', 'status': 'warning'},
     {'kind': 'notify', 'name': 'Proxmox', 'operation': 'Right-Size Check', 'status': 'warning',
-     'detail': '1 production VM(s) may be over-provisioned', 'color': 16753920, 'url': 'https://sem.test',
-     'author': CTRL, 'fields': [{'name': 'Over-Provisioned VMs (CPU <10% AND Mem <30%)',
-                                 'value': 'web (100): CPU 2.0% / Mem 12.5% (1-month avg)'}],
+     'detail': '1 production VM(s) may be over-provisioned', 'color': 16753920, 'author': CTRL,
+     'fields': [{'name': 'Over-provisioned VMs (CPU <10% AND Mem <30%)',
+                 'value': 'web (100): CPU 2.0% / Mem 12.5% (1-month avg)'}],
      'task_url': 'https://sem.test/task/7'},
     {'kind': 'row', 'table': 'maintenance', 'application': 'Proxmox', 'hostname': CTRL, 'type': 'Appliances',
      'subtype': 'Right-Size Check', 'status': 'warning'},
     {'kind': 'notify', 'name': 'PBS', 'operation': 'Task Check', 'status': 'warning',
-     'detail': '2 task(s) with errors since the last check (7.1 days)', 'color': 16753920,
-     'url': 'https://sem.test', 'author': PBS,
-     'fields': [{'name': 'Failed Tasks (last 7.1d)',
+     'detail': '2 task(s) with errors since the last check (7.1 days)', 'color': 16753920, 'author': PBS,
+     'fields': [{'name': 'Failed tasks (last 7.1d)',
                  'value': 'garbage_collection (store1): error: no space left on device\nsyncjob: WARNINGS: 2'}],
      'task_url': 'https://sem.test/task/7'},
     {'kind': 'row', 'table': 'maintenance', 'application': 'PBS', 'hostname': PBS, 'type': 'Appliances',
