@@ -18,6 +18,14 @@
 #   discord_title        — explicit embed title (used when discord_name/discord_operation not set)
 #   discord_description  — explicit embed body text (used when discord_status not set)
 #
+# What happened, said by the alert itself (owner, 2026-12-29: as specific as possible). callback_plugins/change_log.py
+# records per host which steps changed something and which failed, since that host's last alert:
+#   - a failed or partial alert gets a "What failed" field on its own: the step and its error. Never write "check the
+#     Semaphore logs" as a detail (tests/static/test_alert_texts.py)
+#   discord_changes      — true: also list what changed, or say that nothing had to change (runs that set a host up)
+#   discord_run_log      — false: leave the record out, for an alert about something else than this run (the health
+#                          checks set it for their findings)
+#
 # Optional vars — embed content:
 #   discord_url          — clickable link on title (backup/update/maintenance playbooks)
 #   discord_footer       — dict with 'text' and optional 'icon_url' keys (download_videos per-video)
@@ -77,6 +85,21 @@
       description {{ 'set' if discord_description is defined else 'missing' }}
     quiet: true
 
+- name: Work out what this run did and what failed (callback_plugins/change_log.py)
+  vars:
+    _notify_log_path: "{{ lookup('ansible.builtin.env', 'ANSIBLE_RUN_LOG') }}"
+    _notify_record: >-
+      {{ ((lookup('ansible.builtin.file', _notify_log_path) | from_json)[inventory_hostname] | default({}))
+         if _notify_log_path | length > 0 and (discord_run_log | default(true) | bool) else {} }}
+  ansible.builtin.set_fact:
+    _notify_fields: >-
+      {{ ((discord_fields | from_json) if (discord_fields is defined and discord_fields is string)
+          else (discord_fields | default([])))
+         | alert_run_fields(_notify_record, discord_status | default(''),
+                            (discord_detail | default('', true)) ~ ' ' ~ (discord_description | default('', true)),
+                            discord_changes | default(false) | bool) }}
+  no_log: "{{ _no_log }}"
+
 - name: Send Discord notification
   community.general.discord:
     username: "{{ discord_username | default('Ansible Bot') }}"
@@ -89,8 +112,7 @@
           {
             'title': (('⚠️ DRY RUN — ' if (_is_dry_run | default(false) | bool) else '') ~ ((discord_name ~ ' ' ~ discord_operation) if (discord_name is defined and discord_operation is defined) else discord_title)),
             'color': discord_color,
-            'fields': ((discord_fields | from_json) if (discord_fields is defined and discord_fields is string)
-                        else (discord_fields | default([]))),
+            'fields': _notify_fields,
             'timestamp': discord_timestamp | default(ansible_facts.date_time.iso8601),
             'author':
               {'name': discord_author | default(inventory_hostname),
@@ -146,6 +168,12 @@
       {{ (vault_discord_webhook_id is not defined or vault_discord_webhook_token is not defined)
          or (not (report_off | default(ansible_check_mode)) and (_discord_result.http_code | default(-1) | int) in [200, 204]) }}
 
+# callback_plugins/change_log.py knows this task by its name.
+- name: Start a new record for the next alert
+  ansible.builtin.set_fact:
+    _notify_told: true
+  when: discord_run_log | default(true) | bool
+
 # --- Alert log (ansible_logging.alert_log) ---
 # Every failed / partial / warning notification is also recorded with its full content, so the findings aren't only in
 # Discord: the Needs Attention view (Grafana + Homepage) shows them for failed runs and maintenance warnings, and the
@@ -157,9 +185,6 @@
 - name: Record the alert in the logging DB
   vars:
     ansible_python_interpreter: "{{ ansible_playbook_python }}"
-    _alert_fields: >-
-      {{ ((discord_fields | from_json) if (discord_fields is defined and discord_fields is string)
-          else (discord_fields | default([]))) }}
   ansible.mariadb.mariadb_query:
     login_host: "{{ vault_logging_db_host }}"
     login_port: "{{ vault_logging_db_port }}"
@@ -179,7 +204,7 @@
             else '[NOT DELIVERED to Discord: HTTP ' ~ (_discord_result.http_code | default('none')) ~ '] ')
            ~ (discord_detail | default(discord_description | default('')) | string | truncate(2000, true)) }}
       - >-
-        {{ _alert_fields | map(attribute='name', default='') | zip(_alert_fields | map(attribute='value', default=''))
+        {{ _notify_fields | map(attribute='name', default='') | zip(_notify_fields | map(attribute='value', default=''))
            | map('join', ': ') | join(' | ') | truncate(16000, true) }}
       - "{{ _semaphore_task_url | default('') | regex_search('tasks/(\\d+)', '\\1') | default([''], true) | first }}"
   delegate_to: localhost

@@ -187,7 +187,7 @@
         - name: Set build failed flag
           ansible.builtin.set_fact:
             build_failed: true
-            _build_detail: "{{ ansible_failed_result.msg | default('check Semaphore logs') }}"
+            _build_detail: "{{ ansible_failed_result.msg | default('stopped at: ' ~ ansible_failed_task.name) }}"
 
       always:
         - name: Send notification on failure
@@ -268,13 +268,13 @@
 
         - name: Record bootstrap detail
           ansible.builtin.set_fact:
-            _bootstrap_detail: "SSH hardening, UFW, {{ 'Ephemeral' if vm_name is match('test-vm.*') else 'Permanent' }}"
+            _bootstrap_detail: "{{ 'test VM' if vm_name is match('test-vm.*') else 'permanent VM' }}, operating system set up"
 
       rescue:
         - name: Set bootstrap failed flag
           ansible.builtin.set_fact:
             bootstrap_failed: true
-            _bootstrap_detail: "{{ ansible_failed_result.msg | default('check Semaphore logs') }}"
+            _bootstrap_detail: "{{ ansible_failed_result.msg | default('stopped at: ' ~ ansible_failed_task.name) }}"
 
       always:
         - name: Send notification
@@ -415,7 +415,7 @@
         - name: Set install failed flag
           ansible.builtin.set_fact:
             _bootstrap_failed: true
-            _bootstrap_detail: "AMP install failed — {{ ansible_failed_result.msg | default('check Semaphore logs') }}"
+            _bootstrap_detail: "AMP install failed — {{ ansible_failed_result.msg | default('stopped at: ' ~ ansible_failed_task.name) }}"
 
       always:
         - name: Send notification on install failure
@@ -532,7 +532,7 @@
         - name: Set restore failed flag
           ansible.builtin.set_fact:
             _restore_failed: true
-            _restore_detail: "Restore failed — {{ ansible_failed_result.msg | default('check Semaphore logs') }}"
+            _restore_detail: "Restore failed — {{ ansible_failed_result.msg | default('stopped at: ' ~ ansible_failed_task.name) }}"
 
       always:
         - name: Build per-instance notification fields
@@ -540,7 +540,7 @@
             _amp_restore_discord_fields: >-
               {{ (_amp_restore_discord_fields | default([])) +
                  [{'name': ('❌ ' if item.failed else '✅ ') + item.instance,
-                   'value': 'FAILED' if item.failed else (item.archive | backup_when),
+                   'value': 'not restored' if item.failed else (item.archive | backup_when),
                    'inline': true}] }}
           loop: "{{ _amp_restore_results }}"
           when: _amp_restore_results | length > 0
@@ -572,7 +572,7 @@
             restore_operation: "restore"
             restore_status: "{{ 'failed' if _amp_result.failed else 'success' }}"
             restore_detail: >-
-              {{ 'restore failed — check Semaphore logs' if _amp_result.failed
+              {{ 'not restored: ' ~ (_amp_result.reason | default('see the alert of this run', true)) if _amp_result.failed
                  else 'AMP instance ' + _amp_result.instance + ' restored from backup' }}
           when: _amp_restore_results | length > 0
 

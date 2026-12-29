@@ -474,10 +474,9 @@ def _yaml_tasks(path):
 
 
 def _notify_stored_fields(fields):
-    """alert_log.fields as tasks/common/notify.yaml writes it for these discord_fields."""
+    """alert_log.fields as tasks/common/notify.yaml writes it for these discord_fields (a warning adds nothing to them)."""
     task = _yaml_tasks('tasks/common/notify.yaml')['Record the alert in the logging DB']
-    return render(task['ansible.mariadb.mariadb_query']['positional_args'][5], {'discord_fields': fields},
-                  {'_alert_fields': task['vars']['_alert_fields']})
+    return render(task['ansible.mariadb.mariadb_query']['positional_args'][5], {'_notify_fields': fields})
 
 
 def _da_fields(item):

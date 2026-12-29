@@ -222,6 +222,7 @@
         - name: Set restore failed flag
           ansible.builtin.set_fact:
             restore_failed: true
+            _restore_reason: "{{ ansible_failed_result.msg | default('stopped at: ' ~ ansible_failed_task.name) }}"
 
         - name: Restart dependent containers on failure (safety net)
           ansible.builtin.command:
@@ -245,7 +246,7 @@
             _restore_discord_fields: >-
               {{ (_restore_discord_fields | default([])) +
                  [{'name': ('❌ ' if restore_failed else '✅ ') + item.db_name,
-                   'value': 'FAILED' if restore_failed else (item.table_count | string + ' tables'),
+                   'value': 'the run failed, check this database' if restore_failed else (item.table_count | string + ' tables'),
                    'inline': true}] }}
           loop: "{{ combined_results }}"
           when: combined_results | length > 0
@@ -268,7 +269,7 @@
             discord_name: "{{ backup_name }}"
             discord_operation: "Restore"
             discord_status: "failed"
-            discord_detail: "check Semaphore logs"
+            discord_detail: "stopped before a database was restored"
             discord_color: "{{ discord_color_failure }}"
             discord_url: "{{ backup_url }}"
 
@@ -298,7 +299,7 @@
             restore_subtype: "{{ backup_subtype }}"
             restore_operation: "restore"
             restore_status: "failed"
-            restore_detail: "Restore failed — check Semaphore logs"
+            restore_detail: "{{ _restore_reason | default('stopped before a database was restored') | truncate(250) }}"
 
         # The unhandled-failure row above is keyed on backup_name, which a run that gets through never writes (it logs
         # "<db>-db" per database), so it stayed a failed_restore item for good. A run with results clears it.
