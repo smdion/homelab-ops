@@ -1,0 +1,42 @@
+---
+# Find the backup run a restore takes everything from: files and databases of the same run, never the newest of each
+# (docs: restore design, rule 1; roadmap B4). It reads the manifests of the runs and nothing else
+# (filter_plugins/backup_names.py backup_run), so it needs no running container and no logging database.
+#
+# Runs on the controller. Changes nothing. Backups from before 2026-12-29 have no manifest and are not found here.
+#
+# Expects:
+#   _run_parts — what the restore needs: [{kind, name, host}]. For an app:
+#                app_name | app_backup_parts(app_definitions, db_servers, host)
+#   _run_for   — what is restored, for the messages
+# Optional:
+#   restore_date — only a run of this day (YYYY-MM-DD), or this one run (YYYY-MM-DD_HHMMSS)
+# Sets: _run {run, files: {kind: {name: {path, sha256, paths...}}}, newer, skipped, broken}
+
+- name: Find the newest run that holds everything
+  ansible.builtin.set_fact:
+    _run: "{{ backup_base_dir | backup_run(_run_parts, restore_date | default('')) }}"
+
+- name: Refuse a restore without a complete run
+  ansible.builtin.assert:
+    that: _run.run | length > 0
+    fail_msg: >-
+      No backup run{{ ' of ' ~ restore_date if restore_date | default('', true) else '' }} holds everything
+      {{ _run_for }} needs ({{ _run_parts | map(attribute='kind') | zip(_run_parts | map(attribute='name'))
+                               | map('join', ' ') | join(', ') }}).
+      {{ 'Incomplete: ' ~ (_run.skipped[:5] | join('; ')) ~ '.' if _run.skipped else 'No run holds any of it.' }}
+      {{ 'Unreadable manifests: ' ~ (_run.broken | join(', ')) ~ '.' if _run.broken else '' }}
+      Nothing was changed.
+    quiet: true
+
+- name: Show the run
+  vars:
+    _run_all: "{{ _run.files.values() | map('dict2items') | flatten | map(attribute='value') | list }}"
+  ansible.builtin.debug:
+    msg: >-
+      {{ [_run_for ~ ' from the backup run of ' ~ _run.run]
+         + (_run_all | map(attribute='file') | list)
+         + (_run_all | selectattr('failed') | map(attribute='file')
+            | map('regex_replace', '^', 'The backup run reported a failure for ') | list)
+         + (_run.newer | map('regex_replace', '^', 'A later run also holds ') | list)
+         + (_run.broken | map('regex_replace', '^', 'Unreadable manifest: ') | list) }}

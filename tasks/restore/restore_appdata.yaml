@@ -5,6 +5,7 @@
 #   _restore_archive_path  — path to archive on controller
 #   backup_tmp_dir         — temp directory on target host
 # Optional:
+#   _restore_archive_sha256 — its checksum from the manifest of the run (tasks/restore/find_run.yaml)
 #   _restore_extract_path  — relative path within archive (selective extract)
 #   _restore_extract_paths — list of ABSOLUTE host paths to extract (e.g. ["/opt/authentik_worker"]); only those
 #                            members are extracted (plan B1, LR-S18: restore_app restores one app, not its stack's
@@ -32,24 +33,12 @@
 #   - anything else fails the restore: extracting into a guessed root would report success
 #     while the live data stays untouched.
 
-- name: Copy restore archive to target host
-  when: not ansible_check_mode
-  block:
-    - name: Copy restore archive via rsync
-      ansible.posix.synchronize:
-        src: "{{ _restore_archive_path }}"
-        dest: "{{ backup_tmp_dir }}/restore.tar.gz"
-        compress: false
-        rsync_opts:
-          - "--timeout={{ rsync_timeout }}"
-          - "--whole-file"
-          - "--chmod=F600"   # the archive holds .env files and app secrets
-  rescue:
-    - name: "Rsync stalled — falling back to Ansible copy"
-      ansible.builtin.copy:
-        src: "{{ _restore_archive_path }}"
-        dest: "{{ backup_tmp_dir }}/restore.tar.gz"
-        mode: "0600"
+- name: Copy the restore archive to the target host
+  ansible.builtin.include_tasks: tasks/restore/fetch_backup.yaml
+  vars:
+    _fetch_file: "{{ _restore_archive_path }}"
+    _fetch_to: "{{ backup_tmp_dir }}/restore.tar.gz"
+    _fetch_sha256: "{{ _restore_archive_sha256 | default('') }}"
 
 - name: Detect archive root (root-level paths or legacy /opt-relative layout)
   ansible.builtin.shell: |

@@ -22,6 +22,7 @@ backup_files lists directories, on the controller (filters run there). Python st
 """
 
 import hashlib
+import json
 import os
 import re
 import time
@@ -212,9 +213,75 @@ def backup_manifest(base, host, job, epoch, run='', rows=None):
             'complete': not failed, 'failed': sorted(failed), 'files': files}
 
 
+def _manifests(base):
+    """({run: [its files, of all its hosts]}, [names of the manifests that cannot be read]) under ``base``."""
+    runs, broken = {}, []
+    for f in backup_files(base, 'manifest'):
+        try:
+            with open(f['path'], encoding='utf-8') as fh:
+                content = json.load(fh)
+            if content['format'] != 1:
+                raise ValueError('format %r' % content['format'])
+            runs.setdefault(content['run'], []).extend(
+                dict(entry, failed=entry['name'] in content['failed']) for entry in content['files'])
+        except (OSError, ValueError, KeyError, TypeError):
+            broken.append(f['file'])
+    return runs, sorted(broken)
+
+
+def backup_run(base, parts, date=''):
+    """The newest backup run that holds every one of ``parts``, so a restore never mixes two runs.
+
+    Only manifests are read, never dates or file times: the hosts of one run have different stamps, and the nightly
+    dumps of a day are a run of their own.
+
+    parts -- [{kind, name, host}] (backup.py app_backup_parts); host '' = any host
+    date  -- only runs that started on this day (YYYY-MM-DD, or longer: YYYY-MM-DD_HHMMSS names one run)
+
+    Returns {run, files, newer, skipped, broken}:
+      run     -- its stamp, '' when no run holds everything
+      files   -- {kind: {name: {path, file, sha256, failed, paths, missing...}}}; a database is named without its server.
+                 failed: the run stored this file but reported a failure for it (the stack did not start again, say)
+      newer   -- one line per part that a later run also holds: what restoring this run leaves behind
+      skipped -- one line per later run that holds some of the parts and why it was not taken
+      broken  -- manifests that cannot be read
+    """
+    runs, broken = _manifests(base)
+    label = {id(p): '%s %s' % (p['kind'], p['name']) for p in parts}
+    newer, skipped, seen = [], [], set()
+    for run in sorted(runs, reverse=True):
+        found, lacks = {}, []
+        for p in parts:
+            entry = next((e for e in runs[run] if (e['kind'], e['name']) == (p['kind'], p['name'])
+                          and (not p.get('host') or e['host'] == backup_host(p['host']))), None)
+            path = backup_path(base, entry['file']) if entry else ''
+            if not entry:
+                lacks.append('no ' + label[id(p)])
+            elif not os.path.isfile(path):
+                lacks.append('%s is gone from the share' % entry['file'])
+            elif os.path.getsize(path) != entry['size']:
+                lacks.append('%s has another size than the run stored' % entry['file'])
+            else:
+                found[id(p)] = dict(entry, path=path)
+        if found and not lacks and run.startswith(str(date or '').strip()):
+            files = {}
+            for p in parts:
+                name = p['name'].split('.', 1)[-1] if p['kind'] == 'database' else p['name']
+                files.setdefault(p['kind'], {})[name] = found[id(p)]
+            return {'run': run, 'files': files, 'newer': newer, 'skipped': skipped, 'broken': broken}
+        if found and lacks:
+            skipped.append('%s: %s' % (run, ', '.join(lacks)))
+        for p in parts:
+            if id(p) in found and id(p) not in seen:
+                seen.add(id(p))
+                newer.append('%s: %s' % (label[id(p)], run))
+    return {'run': '', 'files': {}, 'newer': newer, 'skipped': skipped, 'broken': broken}
+
+
 class FilterModule(object):
     def filters(self):
         return {
+            'backup_run': backup_run,
             'backup_manifest': backup_manifest,
             'backup_stamp': backup_stamp,
             'backup_name': backup_name,

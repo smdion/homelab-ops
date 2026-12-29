@@ -5,7 +5,8 @@ db_archive_map and the discovery blocks copied in dr_rebuild, build_ubuntu, test
 backup_prune_candidates is new logic (offline retention, backup_offline.yaml). db_container_deps derives the
 restore stop list of each database server (plan Phase 1 PR 6); stack_db_dependents is the same list for the
 backup of one stack. db_server_names and db_servers_in_stacks read the list of database servers
-(vars/definitions/db_servers.yaml). All have direct unit tests.
+(vars/definitions/db_servers.yaml). app_backup_parts lists what a restore of one app needs (tasks/restore/find_run.yaml).
+All have direct unit tests.
 
 Pure Python with no Ansible imports.
 
@@ -202,9 +203,33 @@ def stack_db_dependents(stack, db_servers, app_definitions, container_definition
     return sorted(set(out))
 
 
+def app_backup_parts(app_name, app_definitions, db_servers, host=''):
+    """What a restore of one app needs from one backup run: [{kind, name, host}], for backup_run (backup_names.py).
+
+    The archive of its stack, or of all containers (docker_run) for an app on unRAID, which has no stack; none for an app
+    with appdata_dir none. Each of its databases, and the roles file of a PostgreSQL server.
+
+    host -- where the app runs. A dump is looked for on any host: its name holds the database server.
+    """
+    app = (app_definitions or {}).get(app_name)
+    if not isinstance(app, dict):
+        raise ValueError('app_backup_parts: %r is not in app_definitions' % app_name)
+    out = []
+    if app.get('appdata_dir') != 'none':
+        out.append({'kind': 'appdata', 'name': app.get('stack') or 'docker_run', 'host': host})
+    if app.get('db_names'):
+        server = db_servers[app['db_config']]
+        container = server['db_container_name']
+        out += [{'kind': 'database', 'name': '%s.%s' % (container, db), 'host': ''} for db in app['db_names']]
+        if server['is_postgres']:
+            out.append({'kind': 'dbroles', 'name': container, 'host': ''})
+    return out
+
+
 class FilterModule(object):
     def filters(self):
         return {
+            'app_backup_parts': app_backup_parts,
             'archive_pick': archive_pick,
             'backup_prune_candidates': backup_prune_candidates,
             'share_floor_violations': share_floor_violations,
