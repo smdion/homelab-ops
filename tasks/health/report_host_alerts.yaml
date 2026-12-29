@@ -35,19 +35,16 @@
     discord_color: >-
       {{ discord_color_failure if (_new_issues | selectattr('status', 'equalto', 'critical') | list | length > 0) else discord_color_warning }}
     discord_author: "{{ item }}"
-    # Readable fields: "Reboot required", not reboot_required. The value is shown once: the detail alone when it
-    # already contains it ("97.6% used of 12867MB"), else "value — detail". Long text gets a full-width field
-    # instead of a narrow inline column. Built as a list + to_json, so quotes in a detail can't break the JSON.
+    # Readable fields: "Reboot required", not reboot_required; one line for a short finding, else a bullet per item, only
+    # the new ones when the check was open before (health_alert_text). Long text gets a full-width field instead of a
+    # narrow inline column. Built as a list + to_json, so quotes in a detail can't break the JSON.
     discord_fields: >-
       {%- set out = [] -%}
       {%- for issue in _new_issues -%}
-      {%- set v = issue.value | default('', true) | string -%}
-      {%- set d = issue.detail | default('', true) | string -%}
-      {%- set text = (d if (d and v in d) else (v ~ ((' — ' ~ d) if d else '')))
-                     ~ ((' — new: ' ~ issue.new_items | join(', ')) if issue.new_items | default([]) else '') -%}
+      {%- set text = issue | health_alert_text -%}
       {%- set _ = out.append({
             'name': ('❌ ' if issue.status == 'critical' else '⚠️ ') ~ (issue.check_name | replace('_', ' ') | capitalize),
-            'value': text | truncate(1000, true),
+            'value': text,
             'inline': text | length <= 40}) -%}
       {%- endfor -%}
       {{ out | to_json }}

@@ -28,12 +28,14 @@ reports into one line per kind of difference, and findings_health_row makes the 
 Usage (Ansible):
     {{ [row] | health_alert_plan(_prev_health, controller_fqdn) | first }}
     {{ issues | health_alert_plan(_prev_health, inventory_hostname) | selectattr('action', 'equalto', 'alert') }}
+    {{ planned_issue | health_alert_text }}
     {{ failures | unsuperseded_failures(successes, ['template_id'], 'id') }}
     {{ failures | failures_health_row(open_failures, 'semaphore_tasks', 'tpl_alias', 'critical') }}
 """
 
 import re
 from collections.abc import Mapping
+from datetime import datetime, timezone
 
 # Status order: a higher rank is worse. Unknown non-ok statuses rank as a warning.
 _RANK = {'ok': 0, 'check_warning': 1, 'warning': 1, 'critical': 2}
@@ -248,6 +250,51 @@ def health_alert_plan(current, previous, hostname):
                 new = _readable(new, items)
         out.append(dict(c, action=action, new_items=new))
     return out
+
+
+ALERT_ITEMS_MAX = 10
+_LONG_ID_RE = re.compile(r'\b([0-9a-f]{8})-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}\b')
+_ARCHIVED_RE = re.compile(r'^archived: (\d{10})$')
+
+
+def _alert_item(text):
+    """An item as a person reads it: a boot id or UUID by its first 8 characters, a saved crash trace by its time."""
+    m = _ARCHIVED_RE.match(text)
+    if m:
+        saved = datetime.fromtimestamp(int(m.group(1)), timezone.utc)
+        return 'crash trace saved %s' % saved.strftime('%Y-%m-%d %H:%M UTC')
+    return _LONG_ID_RE.sub(r'\1', text)
+
+
+def _bullets(items):
+    lines = ['• ' + _alert_item(i) for i in items[:ALERT_ITEMS_MAX]]
+    return lines + (['… +%d more' % (len(items) - ALERT_ITEMS_MAX)] if len(items) > ALERT_ITEMS_MAX else [])
+
+
+def health_alert_text(issue):
+    """The text of one check in a Discord alert, for an entry of health_alert_plan.
+
+    Short findings stay one line: the detail alone when it already contains the value ("97.6% used of 12867MB"), else
+    "value — detail". Anything longer is the value, one part per line, then one bullet per item. When the check was
+    open before, only what is new is listed, with a count of the rest (all of it is on Needs Attention).
+    """
+    value, detail = (str(issue.get(k) or '') for k in ('value', 'detail'))
+    rule = ITEM_RULES.get(issue.get('check_name')) or {}
+    new = issue.get('new_items') or []
+    items = _split_top(detail, rule.get('sep', '; ')) if rule.get('sep') != ' ' else [detail]
+    one_line = detail if detail and value in detail else ' — '.join(t for t in (value, detail) if t)
+    if not new and (len(items) < 2 or len(one_line) <= 80):
+        return _alert_item(one_line)
+    lines = [] if value and value in detail else [_alert_item(p) for p in _split_top(value, '; ')]
+    if new:
+        every = health_items(detail, issue.get('check_name'))
+        older = len(_readable(every, every)) - len(new)
+        lines += ['**New**'] + _bullets(new)
+        if older > 0:
+            lines.append('%d older, still open' % older)
+    else:
+        lines += _bullets(items)
+    return '\n'.join(lines)
 
 
 def unsuperseded_failures(failures, successes, key, order):
@@ -475,6 +522,7 @@ class FilterModule(object):
             'semaphore_findings': semaphore_findings,
             'findings_health_row': findings_health_row,
             'health_alert_plan': health_alert_plan,
+            'health_alert_text': health_alert_text,
             'unsuperseded_failures': unsuperseded_failures,
             'failures_health_row': failures_health_row,
             'schedule_coverage_split': schedule_coverage_split,

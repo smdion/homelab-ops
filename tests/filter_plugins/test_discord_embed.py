@@ -56,6 +56,22 @@ def test_empty_values_and_names_become_dash(value):
     assert out['fields'] == [{'name': '—', 'value': '—'}]
 
 
+@pytest.mark.parametrize('sep', ['; ', ' | '])
+def test_a_long_one_line_list_becomes_bullets(sep):
+    parts = ['finding %d (one%stwo) %s' % (i, sep, 'x' * 50) for i in range(3)]
+    out = de.discord_embed_limits({'fields': [{'name': 'n', 'value': sep.join(parts)}]})
+    assert out['fields'][0]['value'].split('\n') == ['• ' + p for p in parts]
+
+
+@pytest.mark.parametrize('text', [
+    'a; b; c',                                              # short
+    'x' * 200 + '; y',                                      # two parts: a sentence
+    'first line; ' + 'x' * 200 + '; c\n• laid out; by; hand',  # the caller made lines
+])
+def test_other_texts_keep_their_form(text):
+    assert de.discord_embed_limits({'fields': [{'name': 'n', 'value': text}]})['fields'][0]['value'] == text
+
+
 def test_non_string_value_is_text():
     out = de.discord_embed_limits({'fields': [{'name': 'Count', 'value': 3, 'inline': 'yes'}]})
     assert out['fields'] == [{'name': 'Count', 'value': '3', 'inline': True}]

@@ -267,7 +267,7 @@ def test_shared_alert_sends_only_what_is_new():
     assert (first['discord_status'], first['discord_color']) == ('warning', 'yellow')
     assert first['discord_detail'] == '2 finding(s)' and first['value'] == 'Missing from hub: a, b\nx'
     known_a = [_prev('beszel_monitoring', 'check_warning', 'Missing from hub: a')]
-    assert _shared_alert(row, ['l'], known_a)['discord_detail'] == '2 finding(s) — new: Missing from hub: b'
+    assert _shared_alert(row, ['l'], known_a)['discord_detail'] == '2 finding(s)\n**New**\n• Missing from hub: b'
     known_both = [_prev('beszel_monitoring', 'check_warning', 'Missing from hub: a, b')]
     assert _shared_alert(row, ['l'], known_both) is None
     failed = _shared_alert(row, ['p', 'q'], [], _alert_status='failed', _alert_sep=', ')
@@ -342,6 +342,36 @@ def _render_host(issues, prev, beszel=(), owners=None, ctx=None):
     return new, fields
 
 
+CRASHES = ['archived: 1798111644', 'unclean boot: ended 2026-12-24 11:27 UTC (boot c6e96f76f57f48f8bf65eeb88992ae5b)',
+           'archived: 1798521240', 'watchdog reset: boot 13bbd43c-0bef-44cd-b0a7-6c1b4d6f2e24']
+
+
+def test_alert_text_lists_what_is_new_and_counts_the_rest():
+    """The defiance alert of 2026-12-28 was one paragraph of every record since November, the new ones twice."""
+    row = _row('crash_records', 'critical', '; '.join(CRASHES), '4 crash record(s), 1 unclean boot(s); text in d/crash/x.txt')
+    prev = [_prev('crash_records', 'critical', '; '.join(CRASHES[:2]))]
+    issue = health.health_alert_plan([row], prev, prev[0]['hostname'])[0]
+    assert health.health_alert_text(issue).split('\n') == [
+        '4 crash record(s), 1 unclean boot(s)', 'text in d/crash/x.txt', '**New**',
+        '• crash trace saved 2026-12-29 05:14 UTC', '• watchdog reset: boot 13bbd43c', '2 older, still open']
+    # never open before: every item, none marked as new
+    text = health.health_alert_text(health.health_alert_plan([row], [], 'h')[0]).split('\n')
+    assert text[2:4] == ['• crash trace saved 2026-12-24 11:27 UTC', '• unclean boot: ended 2026-12-24 11:27 UTC (boot c6e96f76)']
+    assert len(text) == 6
+
+
+@pytest.mark.parametrize('value, detail, text', [
+    ('97.6%', '97.6% used of 12867MB', '97.6% used of 12867MB'),
+    ('pending', 'required by package updates', 'pending — required by package updates'),
+    ('pending', '', 'pending'),
+    ('2 gap(s)', 'a; b', '2 gap(s) — a; b'),
+    ('12 gap(s)', '; '.join('gap number %d' % i for i in range(12)),
+     '12 gap(s)\n' + '\n'.join('• gap number %d' % i for i in range(10)) + '\n… +2 more'),
+])
+def test_alert_text_of_a_check_that_was_not_open(value, detail, text):
+    assert health.health_alert_text({'check_name': 'some_check', 'value': value, 'detail': detail}) == text
+
+
 def test_host_alerts_call_site():
     issues = [_row('docker_health', 'critical', '2 not running: web (missing), db (exited)', 'web (missing), db '
                    '(exited) not running'),
@@ -353,12 +383,12 @@ def test_host_alerts_call_site():
             _prev('smart_health', 'critical', 'sda', host='h1.lan')]
     new, fields = _render_host(issues, prev)
     assert [(i['check_name'], i['new_items']) for i in new] == [('docker_health', ['not running: db'])]
-    assert fields[0]['value'].endswith(' — new: not running: db')
+    assert fields[0]['value'].endswith('**New**\n• not running: db\n1 older, still open')
 
-    # first run: every non-ok issue, no "new" suffix
+    # first run: every non-ok issue, nothing marked as new
     new, fields = _render_host(issues, [])
     assert [i['check_name'] for i in new] == ['docker_health', 'disk_space', 'smart_health']
-    assert not any('— new:' in f['value'] for f in fields)
+    assert not any('**New**' in f['value'] for f in fields)
 
     # Beszel-owned metrics on a Beszel host are left to Beszel
     new, _ = _render_host(issues, [], beszel=['h1'])
