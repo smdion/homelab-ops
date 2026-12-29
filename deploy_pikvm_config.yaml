@@ -90,11 +90,8 @@
           no_log: "{{ _no_log }}"
 
         - name: Stage the new override.yaml
-          ansible.builtin.copy:
-            content: |
-              # {{ ansible_managed }}
-              # From vars/definitions/pikvm_definitions.yaml by deploy_pikvm_config.yaml. Changes made here are overwritten.
-              {{ pikvm_definitions | pikvm_override(pve_definitions, pikvm_script_dir) | to_nice_yaml(indent=4, width=160, sort_keys=false) }}
+          ansible.builtin.template:
+            src: templates/pikvm/override.yaml.j2
             dest: "{{ _pikvm_override }}.new"
             owner: root
             group: root
@@ -109,11 +106,8 @@
           when: not ansible_check_mode
 
         - name: Install override.yaml
-          ansible.builtin.copy:
-            content: |
-              # {{ ansible_managed }}
-              # From vars/definitions/pikvm_definitions.yaml by deploy_pikvm_config.yaml. Changes made here are overwritten.
-              {{ pikvm_definitions | pikvm_override(pve_definitions, pikvm_script_dir) | to_nice_yaml(indent=4, width=160, sort_keys=false) }}
+          ansible.builtin.template:
+            src: templates/pikvm/override.yaml.j2
             dest: "{{ _pikvm_override }}"
             owner: root
             group: root
@@ -129,12 +123,8 @@
             mode: "0755"
 
         - name: Let only the allowed hosts reach the VNC server
-          ansible.builtin.copy:
-            content: |
-              # {{ ansible_managed }}
-              [Service]
-              IPAddressDeny=any
-              IPAddressAllow=localhost {{ pikvm_definitions.vnc.allowed_hosts | map('extract', host_ips) | join(' ') }}
+          ansible.builtin.template:
+            src: templates/pikvm/vnc-allowed-hosts.conf.j2
             dest: "{{ _pikvm_vnc_dropin }}"
             owner: root
             group: root
@@ -197,10 +187,10 @@
         - name: Record what changed
           ansible.builtin.set_fact:
             _deploy_detail: >-
-              {{ (['sources and buttons'] if _pikvm_conf is changed else [])
+              {{ ((['sources and buttons'] if _pikvm_conf is changed else [])
                  + (['scripts'] if (_pikvm_select is changed or _pikvm_outlet is changed or _pikvm_header is changed) else [])
                  + (['hosts allowed on the VNC port'] if _pikvm_vnc_access is changed else [])
-                 + (['old scripts removed'] if _pikvm_old is changed else [])
+                 + (['old scripts removed'] if _pikvm_old is changed else []))
                  | join(', ') | default('nothing had to change', true) }}
 
       rescue:
