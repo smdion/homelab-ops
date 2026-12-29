@@ -124,8 +124,14 @@ def line_end(text, node):
 
 
 def delete_key(text, key):
-    key_node, value_node = scalar_entry(text, key)
-    return text[:key_node.start_mark.index] + text[line_end(text, value_node):]
+    found = entries(text)
+    if key not in found:
+        raise Refused(f"{key} is not in the vault")
+    key_node, last = found[key]
+    # A block list or map "ends" where the next key starts, after the comments between them: go by its last value
+    while isinstance(last, yaml.CollectionNode) and not last.flow_style and last.value:
+        last = last.value[-1][1] if isinstance(last, yaml.MappingNode) else last.value[-1]
+    return text[:key_node.start_mark.index] + text[line_end(text, last):]
 
 
 def check_edit(before, after, key, expected):

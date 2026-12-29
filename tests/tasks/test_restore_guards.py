@@ -247,7 +247,7 @@ def test_safety_dumps_outlive_the_run(path, expected):
 
 # ── G14: restore tests run on test slots only ───────────────────────────────────────────────────────────────────
 
-SLOTS = {'vm_test_slot_base': 1300, 'vm_test_slot_count': 10, 'pve_api_port': 8006, 'vault_pve_vip': '192.0.2.1'}
+SLOTS = {'vm_test_slot_base': 1300, 'vm_test_slot_count': 10, 'pve_api_port': 8006, 'pve_vip': '192.0.2.1'}
 
 
 @needs_ansible

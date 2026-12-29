@@ -243,9 +243,9 @@ def _role_addr(role, vm_definitions, vip_definitions):
     widget (2026-09-19): only Authentik and CrowdSec actually use the core VIP: (.50);
     Tautulli, Seerr, Home Assistant and Grafana all sit on the same roles (core/apps)
     and use the plain VM IP. So VIP is opt-in per tile via an explicit
-    ``widget.url: "http://{{ vault_core_vip }}:..."`` override, not a role default.
+    ``widget.url: "http://{{ vip_definitions.core.vip }}:..."`` override, not a role default.
     ``vip_definitions`` is accepted for that per-tile use (e.g. Proxmox nodes via
-    ``vault_pve_vip``) but is not consulted here.
+    ``pve_vip``) but is not consulted here.
     """
     return (vm_definitions.get(role) or {}).get('vm_ip', '')
 

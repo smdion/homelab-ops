@@ -289,10 +289,10 @@ def test_schema_ha_keys():
 
 
 def test_vip_and_test_offset():
-    vip = {'router_id': 52, 'instance': 'DOCKER_CORE', 'address': '{{ vault_core_vip }}', 'test_offset': '50'}
+    vip = {'router_id': 52, 'instance': 'DOCKER_CORE', 'address': '192.0.2.50', 'test_offset': '50'}
     v = dv.definitions_views(_v2(core={'hostname': 'core', 'platform': 'pve_vm', 'roles': ['vip'], 'vip': vip}))
     assert v['vip_definitions'] == {'core': {'vrrp_router_id': 52, 'vrrp_instance': 'DOCKER_CORE',
-                                             'vip': '{{ vault_core_vip }}'}}
+                                             'vip': '192.0.2.50'}}
     assert v['docker_test_vip_offsets'] == {'core': '50'}
     assert _errors(_one(roles=['vip'], vip=vip)) == []
     no_offset = {k: x for k, x in vip.items() if k != 'test_offset'}

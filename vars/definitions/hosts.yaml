@@ -675,7 +675,7 @@ host_model:
           secret_prefix: proxmox  # one API token shared by all PVE node tiles
           widget:
             type: proxmox
-            url: "https://{{ vault_pve_vip }}:8006"
+            url: "https://{{ pve_vip }}:8006"
             username: "api@pam!homepage"
             node: homeone
             secrets: [password]
@@ -716,7 +716,7 @@ host_model:
           secret_prefix: proxmox  # one API token shared by all PVE node tiles
           widget:
             type: proxmox
-            url: "https://{{ vault_pve_vip }}:8006"
+            url: "https://{{ pve_vip }}:8006"
             username: "api@pam!homepage"
             node: defiance
             secrets: [password]
@@ -755,7 +755,7 @@ host_model:
           secret_prefix: proxmox  # one API token shared by all PVE node tiles
           widget:
             type: proxmox
-            url: "https://{{ vault_pve_vip }}:8006"
+            url: "https://{{ pve_vip }}:8006"
             username: "api@pam!homepage"
             node: independence
             secrets: [password]
@@ -813,7 +813,7 @@ host_model:
           includes: [proxmox]
       pve_node:
         standalone: true
-        api_host: "{{ vault_pve_nodes.sentinel }}"
+        api_host: "{{ host_ips.sentinel }}"
         api_user: "{{ vault_pve_standalone_api_user }}"
         api_token_id: "{{ vault_pve_standalone_api_token_id }}"
         api_token_secret: "{{ vault_pve_standalone_api_token_secret }}"
@@ -1030,7 +1030,7 @@ host_model:
     core:
       hostname: core
       domain: local
-      ip: "{{ vault_vm_core_ip | default('') }}"
+      ip: "10.10.10.40"
       # Exception to the MAC-encodes-VMID pattern: core, apps and dev keep their pre-re-scheme MACs (03:00/03:01/03:02,
       # from the old 3xx VMIDs). The UniFi fixed-IP + local DNS records are keyed by MAC, so a rebuild must reuse these.
       mac: "02:00:00:00:03:00"  # as running (verified 2026-12-01) — stable UniFi client identity across rebuilds
@@ -1057,7 +1057,7 @@ host_model:
         ha: {state: started}  # HA-managed (maintain_pve_ha.yaml): a node reboot migrates it away and back
       # Keepalived VRRP VIP for the role (the vip role, from tasks/vm/bootstrap_vm.yaml). test_offset: the last octet
       # the VIP takes on a test VM's subnet (docker_vip in definition_views.yaml, the dev stack's DOZZLE_REMOTE_AGENT).
-      vip: {router_id: 52, instance: DOCKER_CORE, address: "{{ vault_core_vip }}", test_offset: "50"}
+      vip: {router_id: 52, instance: DOCKER_CORE, address: "10.10.10.50", test_offset: "50"}
       backup: {pbs: pool}  # the cluster's `production` pool job (PBS, nightly)
       beszel: {agent: container} # infra-stack beszel-agent; UFW opens the agent port to the hub (bootstrap_vm)
       base:
@@ -1073,7 +1073,7 @@ host_model:
     apps:
       hostname: apps
       domain: local
-      ip: "{{ vault_vm_apps_ip | default('') }}"
+      ip: "10.10.10.41"
       mac: "02:00:00:00:03:01"  # pre-re-scheme MAC kept on purpose (see core) — UniFi records are keyed by it
       platform: pve_vm
       groups: [apps, ubuntu, docker_stacks]
@@ -1096,7 +1096,7 @@ host_model:
         protection: true  # production: Proxmox refuses removal; only retire_vm.yaml clears it
         args: "-cpu host" # host CPU passthrough — required for AVX2 (numpy/mealie)
         ha: {state: started}
-      vip: {router_id: 53, instance: DOCKER_APPS, address: "{{ vault_apps_vip }}", test_offset: "51"}
+      vip: {router_id: 53, instance: DOCKER_APPS, address: "10.10.10.51", test_offset: "51"}
       backup: {pbs: pool}  # the cluster's `production` pool job (PBS, nightly)
       beszel: {agent: container} # infra-stack beszel-agent; UFW opens the agent port to the hub (bootstrap_vm)
       base:
@@ -1112,7 +1112,7 @@ host_model:
     dev:
       hostname: dev
       domain: local
-      ip: "{{ vault_vm_dev_ip | default('') }}"
+      ip: "10.10.10.42"
       mac: "02:00:00:00:03:02"  # pre-re-scheme MAC kept on purpose (see core) — UniFi records are keyed by it
       platform: pve_vm
       groups: [dev, ubuntu, docker_stacks]
@@ -1136,7 +1136,7 @@ host_model:
         node: "{{ vault_vm_dev_node | default('') }}"
         protection: true  # production: Proxmox refuses removal; only retire_vm.yaml clears it
         ha: {state: started}  # the Claude/dev session host: an HA restart or migration drops the session
-      vip: {router_id: 54, instance: DOCKER_DEV, address: "{{ vault_dev_vip }}", test_offset: "52"}
+      vip: {router_id: 54, instance: DOCKER_DEV, address: "10.10.10.52", test_offset: "52"}
       backup: {pbs: pool}  # the cluster's `production` pool job (PBS, nightly)
       beszel: {agent: container} # infra-stack beszel-agent; UFW opens the agent port to the hub (bootstrap_vm)
       base:
@@ -1145,9 +1145,9 @@ host_model:
         editor: nano  # for ansible-vault
       nfs:
         mounts:  # NFS mounts from core/apps VIPs (test VIP in DR, prod VIP in prod)
-        - src: "{{ vault_core_vip }}:/opt"
+        - src: "{{ vip_definitions.core.vip }}:/opt"
           path: "/mnt/nfs/core"
-        - src: "{{ vault_apps_vip }}:/opt"
+        - src: "{{ vip_definitions.apps.vip }}:/opt"
           path: "/mnt/nfs/apps"
       firewall:
         rules:  # netboot_proxy runs network_mode: host, so UFW filters it (published ports bypass UFW)
@@ -1181,7 +1181,7 @@ host_model:
     amp:
       hostname: amp
       domain: local
-      ip: "{{ vault_vm_amp_ip | default('') }}"
+      ip: "10.10.10.70"
       mac: "02:00:00:00:07:00"  # static MAC — stable Unifi device identity across rebuilds
       platform: pve_vm
       groups: [amp, ubuntu]
