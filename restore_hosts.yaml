@@ -206,13 +206,19 @@
           when: inventory_hostname in groups["docker_stacks"] | default([]) or inventory_hostname in groups["docker_run"] | default([])
 
       always:
-        # Before the reporting, so a logging failure cannot leave the archive behind
+        # Before the reporting, so a logging failure cannot leave the archive behind or PiKVM's disk writable
         - name: Remove the run's own temp folder
           become: true
           ansible.builtin.file:
             path: "{{ backup_tmp_dir }}"
             state: absent
           when: "'/restore_' in backup_tmp_dir"
+
+        - name: Put PiKVM back in RO mode
+          ansible.builtin.raw: ro
+          when:
+            - inventory_hostname in groups["pikvm"]
+            - not ansible_check_mode
 
         # ===== REPORTING (per-stack) =====
         - name: Build per-stack notification fields
@@ -293,12 +299,6 @@
             restore_status: "{{ 'failed' if restore_failed else 'success' }}"
             restore_detail: "{{ _restore_detail | default('no reason was recorded') }}"
           when: _restore_path != 'stack'
-
-        - name: Put PiKVM back in RO mode
-          ansible.builtin.raw: ro
-          when:
-            - inventory_hostname in groups["pikvm"]
-            - not ansible_check_mode
 
         - name: Fail play if restore failed
           ansible.builtin.fail:

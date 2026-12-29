@@ -145,6 +145,17 @@ def test_nothing_changes_before_the_guard(playbook):
     assert _pre_tasks(playbook)[-1]['ansible.builtin.include_tasks'] == 'tasks/restore/confirm_target.yaml'
 
 
+@pytest.mark.parametrize('playbook', ['restore_app.yaml', 'restore_databases.yaml', 'restore_hosts.yaml',
+                                      'restore_amp.yaml', 'rollback_docker.yaml'])
+def test_clean_up_and_alert_come_before_the_logging_database(playbook):
+    """It may be the very thing being restored: without it only the row is missing (restore design, rule 4)."""
+    text = (ROOT / playbook).read_text()
+    first_row = text.index('tasks/restore/log_restore.yaml')
+    for clean_up in ('state: absent', 'ansible.builtin.raw: ro'):
+        assert clean_up not in text[first_row:], clean_up
+    assert 'tasks/common/notify.yaml' in text[:first_row]
+
+
 # ── G12: a config archive never lands on the running system ─────────────────────────────────────────────────────
 
 @needs_ansible
