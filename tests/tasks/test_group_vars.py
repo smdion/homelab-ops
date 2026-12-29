@@ -96,7 +96,7 @@ def test_platforms_have_their_settings_in_group_vars(inventory):
         'pikvm': ('pikvm', 'PiKVM', 'Config', 'PiKVM', 'KVM'),
         'unifi_network': ('unifi_network', 'Unifi Network', 'Config', None, None),
         'unifi_protect': ('unifi_protect', 'Unifi Protect', 'Config', None, None),
-        'amp': ('amp', '{{ amp_backup_name }}', 'Config', 'AMP', 'Game Server'),
+        'amp': ('amp', 'AMP', 'Config', 'AMP', 'Game Server'),
     }
     hostvars = inventory['_meta']['hostvars']
     keys = ('platform_config', 'backup_name', 'backup_subtype', 'update_name', 'update_subtype')
@@ -203,7 +203,6 @@ def test_own_entry_of_real_and_added_hosts(repo, inventory):
       loop: [dr-core, dr-apps, dr-dev, dr-vps, dr-none]
 - hosts: docker_stacks:amp:localhost
   gather_facts: false
-  vars_files: [vars/configs/docker_stacks.yaml]
   vars:
     added: %s
     entry: {key: "{{ host_key }}", definition: "{{ host_definition }}", stacks: "{{ host_stacks }}", vip: "{{ host_vip }}"}
