@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
@@ -102,7 +103,8 @@ def test_platforms_have_their_settings_in_group_vars(inventory):
     keys = ('platform_config', 'backup_name', 'backup_subtype', 'update_name', 'update_subtype')
     for group, expected in want.items():
         for host in inventory[group]['hosts']:
-            assert tuple(hostvars[host].get(k) for k in keys) == expected, (group, host)
+            seen = [hostvars[host].get(k) for k in keys]     # the line of group_vars/all: not set for this group
+            assert tuple(None if v == '{{ platform_job.%s }}' % k else v for k, v in zip(keys, seen)) == expected, (group, host)
             assert hostvars[host]['backup_type'] == ('Servers' if group == 'amp' else 'Appliances'), host
             # a file would win over group_vars, so the same setting would live in two places
             assert not (ROOT / 'vars/configs' / f"{hostvars[host]['platform_config']}.yaml").exists()
@@ -119,7 +121,9 @@ def test_platforms_have_their_settings_in_group_vars(inventory):
     ('unraid', 'synology', True),       # the offline backup's own file, on the same host
     ('amp', 'amp', True),
     ('amp', 'ubuntu_os', True),         # the update of the VM's OS has its own file
+    ('docker_stacks', 'docker_stacks', True),
     ('amp', 'docker_run', False),       # another platform's job
+    ('amp', 'docker_stacks', False),
 ])
 def test_config_file_must_name_settings_that_exist(repo, inventory, group, config_file, accepted):
     host = next(iter(inventory[group]['hosts']))
@@ -142,16 +146,20 @@ def test_config_file_must_name_settings_that_exist(repo, inventory, group, confi
 JOB_KEYS = ('src_raw_files', 'backup_name', 'backup_subtype', 'update_name', 'update_subtype', 'update_delay_days')
 
 
-@pytest.mark.parametrize('play_vars, expected', [
-    ({'config_file': 'docker_run'}, (['/mnt/user/appdata'], 'Docker', 'Appdata', 'Docker', 'Container', 3)),
-    ({'config_file': 'unraid_os'}, (['/boot'], 'unRAID', 'Config', None, None, None)),
-    ({'config_file': 'unraid_plugins'}, (None, None, None, 'Plugins', 'Plugin', 0)),
-    ({}, (None,) * 6),                                                     # a play that runs no job
-    ({'backup_name': 'B2', 'backup_subtype': 'Offsite'}, (None, 'B2', 'Offsite', None, None, None)),
+@pytest.mark.parametrize('group, play_vars, expected', [
+    ('unraid', {'config_file': 'docker_run'}, (['/mnt/user/appdata'], 'Docker', 'Appdata', 'Docker', 'Container', 3)),
+    ('unraid', {'config_file': 'unraid_os'}, (['/boot'], 'unRAID', 'Config', None, None, None)),
+    ('unraid', {'config_file': 'unraid_plugins'}, (None, None, None, 'Plugins', 'Plugin', 0)),
+    ('unraid', {}, (None,) * 6),                                           # a play that runs no job
+    # backup_offsite.yaml, which names itself
+    ('unraid', {'backup_name': 'B2', 'backup_subtype': 'Offsite'}, (None, 'B2', 'Offsite', None, None, None)),
+    ('docker_stacks', {'config_file': 'docker_stacks'}, (['/opt'], 'Docker', 'Appdata', 'Docker', 'Container', 3)),
+    ('docker_stacks', {'config_file': 'ubuntu_os'}, (None,) * 6),          # no delay in the OS update; the file adds names
+    ('ledgr_runners', {'config_file': 'docker_stacks'}, (None,) * 6),      # a host without jobs
 ])
-def test_an_unraid_job_has_its_own_settings_and_no_others(repo, inventory, play_vars, expected):
-    """None: undefined, as `is defined` and default() see it. The last case is backup_offsite.yaml, which names itself."""
-    host = inventory['unraid']['hosts'][0]
+def test_a_job_has_its_own_settings_and_no_others(repo, inventory, group, play_vars, expected):
+    """None: undefined, as `is defined` and default() see it."""
+    host = inventory[group]['hosts'][0]
     checks = ', '.join(f"'{k}': {k} if {k} is defined else none, 'default_{k}': {k} | default('unset')" for k in JOB_KEYS)
     (repo.tree / 'job.yaml').write_text('''
 - hosts: %s
@@ -167,13 +175,18 @@ def test_an_unraid_job_has_its_own_settings_and_no_others(repo, inventory, play_
     seen = json.loads((repo.tree / 'job.json').read_text())
     assert tuple(seen[k] for k in JOB_KEYS) == expected
     assert tuple(seen[f'default_{k}'] for k in JOB_KEYS) == tuple('unset' if v is None else v for v in expected)
-    assert (seen['tmp'], seen['type']) == ('/mnt/user/Backup/ansibletemp/', 'Servers')
+    assert (seen['tmp'], seen['type']) == ('/mnt/user/Backup/ansibletemp/' if group == 'unraid' else '/backup', 'Servers')
 
 
-def test_every_unraid_job_is_only_in_group_vars(inventory):
-    for host in inventory['unraid']['hosts']:
-        for job in inventory['_meta']['hostvars'][host]['platform_jobs']:
+def test_every_platform_job_is_only_in_group_vars(inventory):
+    main = yaml.safe_load((ROOT / 'group_vars/all/00_main.yaml').read_text())
+    hosts = {h: v['platform_jobs'] for h, v in inventory['_meta']['hostvars'].items() if 'platform_jobs' in v}
+    assert set(hosts) == {*inventory['unraid']['hosts'], *inventory['docker_stacks']['hosts']}
+    for jobs in hosts.values():
+        for job, settings in jobs.items():
             assert not (ROOT / 'vars/configs' / f'{job}.yaml').exists(), job
+            for key in settings:      # a setting without its line in 00_main.yaml would never be read
+                assert main[key] == '{{ platform_job.%s }}' % key, (job, key)
 
 
 def test_docker_run_is_only_unraid(inventory):
