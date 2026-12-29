@@ -109,6 +109,31 @@ def test_database_by_server(tmp_path):
         {'item': 'app', 'stdout': a}, {'item': 'none', 'stdout': ''}]
 
 
+def test_manifest_lists_the_run_and_nothing_else(tmp_path):
+    """The run's own files, also a dump taken from another host; not other runs, working folders or older manifests."""
+    archive = 'core_appdata_auth_2026-12-27_020000.tar.gz'
+    dump = 'nas_database_postgres-immich.immich_2026-12-27_020000.sql.gz'
+    for host, kind, name in (('core', 'appdata', archive), ('nas', 'database', dump),
+                             ('core', 'appdata', 'core_appdata_auth_2026-12-20_020000.tar.gz'),
+                             ('core', 'appdata', 'core_appdata_vpn_2026-12-27_020000.tar.gz.partial'),
+                             ('core', 'manifest', 'core_manifest_docker_stacks_2026-12-27_020000.json')):
+        touch(tmp_path / host / kind / name)
+    touch(tmp_path / 'tmp' / archive)
+    rows = [{'file': archive, 'failed': True, 'paths': ['/opt/auth'], 'missing': ['/opt/gone']},
+            {'file_name': dump, 'backup_rc': 0},
+            {'file_name': 'core_database_postgres.mealie_2026-12-27_020000.sql.gz', 'backup_rc': 1}]
+    m = bn.backup_manifest(tmp_path, 'core.example.lan', 'docker_stacks', EPOCH, '2026-12-27_010000', rows)
+    x = '2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881'          # sha256 of the content, "x"
+    assert m == {
+        'format': 1, 'run': '2026-12-27_010000', 'stamp': '2026-12-27_020000', 'host': 'core', 'job': 'docker_stacks',
+        'complete': False, 'failed': ['auth', 'postgres.mealie'],
+        'files': [{'file': archive, 'host': 'core', 'kind': 'appdata', 'name': 'auth', 'size': 1, 'sha256': x,
+                   'paths': ['/opt/auth'], 'missing': ['/opt/gone']},
+                  {'file': dump, 'host': 'nas', 'kind': 'database', 'name': 'postgres-immich.immich', 'size': 1, 'sha256': x}]}
+    empty = bn.backup_manifest(tmp_path, 'core', 'docker_stacks', EPOCH + 1)
+    assert (empty['files'], empty['complete'], empty['run']) == ([], True, '2026-12-27_020001')
+
+
 def test_retention_groups_follow_the_names():
     """backup_offline.yaml keeps the newest copies of each group: one per host, kind and name."""
     def group(*args):
