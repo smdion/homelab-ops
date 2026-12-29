@@ -1,0 +1,49 @@
+---
+# Restore folders from a backup archive in a way that can be undone (restore design, rule 2; roadmap B4). The work is
+# done by files/backup/restore_tree.sh, which says how. Called up to three times in one restore:
+#
+#   restore  unpack beside the live data, then swap. A failure puts the previous data back and fails the task
+#   undo     put the previous data back: the restored app does not start
+#   finish   delete the previous data: the restored app runs
+#
+# The caller stops everything that uses the folders before restore and undo. Needs free space for a second copy.
+#
+# Expects:
+#   _tree_action  — restore, undo or finish
+#   _tree_paths   — the folders or files: absolute paths, as archived (the app's homelab.backup.paths labels)
+#   _tree_archive — restore: path of the archive on this host (tasks/restore/fetch_backup.yaml)
+# Sets:
+#   _tree_id   — names this restore, for the undo or finish after it
+#   _tree_left — restore: what only the previous data has, as "<path>" lines. A backup leaves some folders out on
+#                purpose (homelab.backup.exclude), and finish deletes them with the rest
+
+- name: Name this restore
+  ansible.builtin.set_fact:
+    _tree_id: "{{ now(fmt='%Y%m%d_%H%M%S_%f') }}"
+  when: _tree_action == 'restore'
+
+- name: "Run the folder step: {{ _tree_action }}"
+  ansible.builtin.script:
+    cmd: >-
+      files/backup/restore_tree.sh {{ _tree_action }} {{ _tree_id }}
+      {{ _tree_archive | quote if _tree_action == 'restore' else '' }}
+      {{ _tree_paths | map('quote') | join(' ') }}
+    executable: /bin/bash
+  become: true
+  register: _tree_run
+  changed_when: true
+  when: not ansible_check_mode
+
+- name: Keep what only the previous data has
+  ansible.builtin.set_fact:
+    _tree_left: >-
+      {{ _tree_run.stdout_lines | default([]) | select('match', 'only in the previous data: ')
+         | map('regex_replace', '^only in the previous data: ', '') | list }}
+  when: _tree_action == 'restore'
+
+- name: Show what only the previous data has
+  ansible.builtin.debug:
+    msg: "{{ _tree_left[:20] + (['and ' ~ (_tree_left | length - 20) ~ ' more'] if _tree_left | length > 20 else []) }}"
+  when:
+    - _tree_action == 'restore'
+    - _tree_left | length > 0
