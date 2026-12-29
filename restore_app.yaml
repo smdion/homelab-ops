@@ -158,19 +158,6 @@
           loop: "{{ (([] if _app_db_only else [inventory_hostname]) + [_db_exec_host]) | unique }}"
           when: not ansible_check_mode
 
-        - name: Copy DB backup to staging
-          ansible.builtin.copy:
-            mode: "0600"
-            src: "{{ hostvars['localhost']._db_archive_map[item] }}"
-            dest: "{{ _app_restore_tmp }}/{{ item }}.sql.gz"
-          delegate_to: "{{ _db_exec_host }}"
-          loop: "{{ hostvars['localhost']._app_cfg.db_names | default([]) }}"
-          loop_control:
-            label: "{{ item }}"
-          when:
-            - hostvars['localhost']._app_cfg.db_names | default([]) | length > 0
-            - not ansible_check_mode
-
         - name: Stop stack — {{ hostvars['localhost']._app_cfg.stack }}
           ansible.builtin.include_tasks: tasks/docker/docker_stop.yaml
           vars:
@@ -185,70 +172,16 @@
             - _app_db_only
             - _stop_containers | length > 0
 
-        - name: Create pre-restore safety backup
-          ansible.builtin.include_tasks: tasks/restore/pre_restore_safety_dump.yaml
+        - name: Restore the databases of the app
+          ansible.builtin.include_tasks: tasks/db/db_restore_set.yaml
           vars:
-            _safety_db_list: "{{ hostvars['localhost']._app_cfg.db_names | default([]) }}"
-            _safety_container: "{{ _db_server.db_container_name }}"
-            _safety_username: "{{ _db_server.db_username }}"
-            _safety_password: "{{ _db_server.db_password }}"
-            # The database server's own persistent folder (as restore_databases / rollback use), not the staging dir the
-            # always: block below deletes: the safety dump must outlive the restore it protects.
-            _safety_dest_dir: "{{ _db_server.backup_tmp_dir }}"
-            _safety_ext: "sql.gz"
-            _safety_is_postgres: "{{ _db_server.is_postgres }}"
-            _safety_is_mariadb: "{{ _db_server.is_mariadb }}"
-            _safety_delegate_host: "{{ _db_exec_host }}"
-          when:
-            - hostvars['localhost']._app_cfg.db_names | default([]) | length > 0
-            - not (skip_pre_backup | default(false) | bool)
-            - not ansible_check_mode
-
-        # Roles first (tasks/db/db_restore_pg_roles.yaml): creates only missing roles, never changes an existing one
-        - name: Copy the PostgreSQL roles file to staging
-          ansible.builtin.copy:
-            mode: "0600"
-            src: "{{ hostvars['localhost']._db_pg_roles_map[_db_server.db_container_name] }}"
-            dest: "{{ _app_restore_tmp }}/pg_roles.sql.gz"
-          delegate_to: "{{ _db_exec_host }}"
-          when:
-            - hostvars['localhost']._app_cfg.db_names | default([]) | length > 0
-            - _db_server.is_postgres
-            - _db_server.db_container_name in (hostvars['localhost']._db_pg_roles_map | default({}))
-            - not ansible_check_mode
-
-        - name: Restore PostgreSQL roles
-          ansible.builtin.include_tasks: tasks/db/db_restore_pg_roles.yaml
-          vars:
-            _db_container: "{{ _db_server.db_container_name }}"
-            _db_username: "{{ _db_server.db_username }}"
-            _db_source_file: "{{ _app_restore_tmp }}/pg_roles.sql.gz"
-            _db_delegate_host: "{{ _db_exec_host }}"
-          when:
-            - hostvars['localhost']._app_cfg.db_names | default([]) | length > 0
-            - _db_server.is_postgres
-            - _db_server.db_container_name in (hostvars['localhost']._db_pg_roles_map | default({}))
-            - not ansible_check_mode
-
-        - name: Restore DB — {{ _restore_db_item }}
-          ansible.builtin.include_tasks:
-            file: tasks/db/db_restore.yaml
-            apply:
-              delegate_to: "{{ _db_exec_host }}"
-          loop: "{{ hostvars['localhost']._app_cfg.db_names | default([]) }}"
-          loop_control:
-            loop_var: _restore_db_item
-          vars:
-            _db_name: "{{ _restore_db_item }}"
-            _db_container: "{{ _db_server.db_container_name }}"
-            _db_username: "{{ _db_server.db_username }}"
-            _db_password: "{{ _db_server.db_password }}"
-            _db_source_file: "{{ _app_restore_tmp }}/{{ _restore_db_item }}.sql.gz"
-            _db_is_postgres: "{{ _db_server.is_postgres }}"
-            _db_is_mariadb: "{{ _db_server.is_mariadb }}"
-          when:
-            - hostvars['localhost']._app_cfg.db_names | default([]) | length > 0
-            - not ansible_check_mode
+            _set_server: "{{ _db_server }}"
+            _set_host: "{{ _db_exec_host }}"
+            _set_dumps: "{{ hostvars['localhost']._db_archive_map }}"
+            _set_dir: "{{ _app_restore_tmp }}"
+            _set_roles: "{{ hostvars['localhost']._db_pg_roles_map[_db_server.db_container_name] | default('') }}"
+            _set_safety_dir: "{{ '' if skip_pre_backup | default(false) | bool else _db_server.backup_tmp_dir }}"
+          when: hostvars['localhost']._app_cfg.db_names | default([]) | length > 0
 
         # Plan B1, LR-S18: extract only this app's own paths, not the whole stack archive, which used to rewind every
         # sibling app of the stack to the backup too. The paths are the homelab.backup.paths labels of the app's

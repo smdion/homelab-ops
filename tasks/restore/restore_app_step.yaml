@@ -127,80 +127,14 @@
       vars:
         _docker_selective_stacks: ["{{ _cur_stack }}"]
 
-    - name: Copy production DB backup to test VM staging — {{ _db_name_item }}
-      ansible.posix.synchronize:
-        src: "{{ _db_archive_map[_db_name_item] }}"
-        dest: "/tmp/restore_{{ _test_app }}/{{ _db_archive_map[_db_name_item] | basename }}"
-        compress: false
-        rsync_opts:
-          - "--timeout={{ rsync_timeout }}"
-          - "--whole-file"
-          - "--chmod=F600"
-      become: true
-      ignore_errors: true  # best-effort — cleanup/recovery; primary op tracked separately
-      register: _db_rsync_result
-      loop: "{{ _cur_db_names | default([]) }}"
-      loop_control:
-        loop_var: _db_name_item
-      when:
-        - _cur_db_names | default([]) | length > 0
-        - not ansible_check_mode
-
-    - name: "Rsync stalled — copy DB backup via Ansible — {{ _db_name_item }}"
-      ansible.builtin.copy:
-        src: "{{ _db_archive_map[_db_name_item] }}"
-        dest: "/tmp/restore_{{ _test_app }}/{{ _db_archive_map[_db_name_item] | basename }}"
-        mode: "0600"
-      become: true
-      loop: "{{ _cur_db_names | default([]) }}"
-      loop_control:
-        loop_var: _db_name_item
-      when:
-        - _cur_db_names | default([]) | length > 0
-        - not ansible_check_mode
-        - _db_rsync_result is failed
-
-    # Roles first (tasks/db/db_restore_pg_roles.yaml): idempotent, so the second app on the same server is a no-op
-    - name: Copy the PostgreSQL roles file to test VM staging — {{ _test_app }}
-      ansible.builtin.copy:
-        src: "{{ _db_pg_roles_map[_db_server.db_container_name] }}"
-        dest: "/tmp/restore_{{ _test_app }}/{{ _db_pg_roles_map[_db_server.db_container_name] | basename }}"
-        mode: "0600"
-      become: true
-      when:
-        - _cur_db_names | default([]) | length > 0
-        - _db_server.is_postgres
-        - _db_server.db_container_name in (_db_pg_roles_map | default({}))
-        - not ansible_check_mode
-
-    - name: Restore PostgreSQL roles on test VM — {{ _test_app }}
-      ansible.builtin.include_tasks: tasks/db/db_restore_pg_roles.yaml
+    - name: Restore the databases on the test VM — {{ _test_app }}
+      ansible.builtin.include_tasks: tasks/db/db_restore_set.yaml
       vars:
-        _db_container: "{{ _db_server.db_container_name }}"
-        _db_username: "{{ _db_server.db_username }}"
-        _db_source_file: "/tmp/restore_{{ _test_app }}/{{ _db_pg_roles_map[_db_server.db_container_name] | basename }}"
-      when:
-        - _cur_db_names | default([]) | length > 0
-        - _db_server.is_postgres
-        - _db_server.db_container_name in (_db_pg_roles_map | default({}))
-        - not ansible_check_mode
-
-    - name: Restore DB on test VM — {{ _db_name_item }}
-      ansible.builtin.include_tasks: tasks/db/db_restore.yaml
-      loop: "{{ _cur_db_names | default([]) }}"
-      loop_control:
-        loop_var: _db_name_item
-      vars:
-        _db_name: "{{ _db_name_item }}"
-        _db_container: "{{ _db_server.db_container_name }}"
-        _db_username: "{{ _db_server.db_username }}"
-        _db_password: "{{ _db_server.db_password }}"
-        _db_source_file: "/tmp/restore_{{ _test_app }}/{{ _db_archive_map[_db_name_item] | basename }}"
-        _db_is_postgres: "{{ _db_server.is_postgres }}"
-        _db_is_mariadb: "{{ _db_server.is_mariadb }}"
-      when:
-        - _cur_db_names | default([]) | length > 0
-        - not ansible_check_mode
+        _set_server: "{{ _db_server }}"
+        _set_dumps: "{{ dict(_cur_db_names | zip(_cur_db_names | map('extract', _db_archive_map))) }}"
+        _set_dir: "/tmp/restore_{{ _test_app }}"
+        _set_roles: "{{ (_db_pg_roles_map | default({}))[_db_server.db_container_name] | default('') }}"
+      when: _cur_db_names | default([]) | length > 0
 
     - name: Restore appdata on test VM — {{ _test_app }}
       ansible.builtin.include_tasks: tasks/restore/restore_appdata.yaml
