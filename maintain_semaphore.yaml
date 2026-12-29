@@ -2,7 +2,8 @@
 # Category: Maintain
 # Schedule: none
 # Clean up Semaphore task history.
-# Deletes stopped/error tasks and old successful download tasks from Semaphore DB, but never a template's newest run.
+# Deletes stopped/error tasks and old successful download tasks from Semaphore DB, but never a template's newest real run
+# (dry runs do not count).
 # Needs Attention reads that run: without it a failure nobody fixed disappears (failed_run), and a schedule that did
 # fire looks stuck (stale_schedule). ansible_logging retention is maintain_logging_db.yaml (retention=yes), not this
 # playbook.
@@ -49,7 +50,8 @@
             query: >-
               DELETE FROM task
               WHERE status IN ('stopped', 'error')
-              AND id NOT IN (SELECT id FROM (SELECT MAX(id) AS id FROM task GROUP BY template_id) AS newest)
+              AND id NOT IN (SELECT id FROM (SELECT MAX(id) AS id FROM task
+              WHERE INSTR(COALESCE(params, ''), '"dry_run":true') = 0 GROUP BY template_id) AS newest)
           no_log: "{{ _no_log }}"
 
         - name: Delete old successful download and container-watch tasks from Semaphore DB
@@ -70,7 +72,8 @@
               WHERE pt.name LIKE 'Download %%'
               AND t.status = 'success'
               AND t.created < UTC_TIMESTAMP() - INTERVAL %s DAY
-              AND t.id NOT IN (SELECT id FROM (SELECT MAX(id) AS id FROM task GROUP BY template_id) AS newest)
+              AND t.id NOT IN (SELECT id FROM (SELECT MAX(id) AS id FROM task
+              WHERE INSTR(COALESCE(params, ''), '"dry_run":true') = 0 GROUP BY template_id) AS newest)
             positional_args:
               - "{{ semaphore_project_id }}"
               - "{{ download_task_retention_days }}"

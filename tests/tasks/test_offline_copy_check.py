@@ -133,8 +133,29 @@ def test_b2_data_is_only_read_when_asked(extra, flag):
 
 def test_the_alert_shows_the_end_of_the_error():
     task = playbook_task('verify_offsite.yaml', 'Set verify failed flag')
-    stderr = 'Unable to find image locally\n' + 'pulling layer\n' * 60 + 'Fatal: download cap exceeded'
+    stderr = 'Unable to find image locally\n' + 'pulling layer\n' * 60 + 'Fatal: pack 1a2b is damaged'
     detail = render(task['ansible.builtin.set_fact']['_verify_detail'],
-                    {'ansible_failed_result': {'msg': 'non-zero return code', 'stderr': stderr}})
-    assert detail.startswith('non-zero return code | ') and detail.endswith('Fatal: download cap exceeded')
+                    {'_capped': False, 'ansible_failed_result': {'msg': 'non-zero return code', 'stderr': stderr}})
+    assert detail.startswith('non-zero return code | ') and detail.endswith('Fatal: pack 1a2b is damaged')
     assert len(detail) < 250   # what the restores row keeps
+
+
+@needs_ansible
+@pytest.mark.parametrize('stderr, capped', [
+    ('Load(<data/1a2b>): Cannot download file, download bandwidth or transaction (Class B) cap exceeded.', True),
+    ('s3 error: Transaction Cap Exceeded', True),
+    ('Fatal: pack 1a2b is damaged', False),
+    ('', False),
+])
+def test_the_owners_download_cap_is_no_failure(tmp_path, stderr, capped):
+    task = playbook_task('verify_offsite.yaml', 'Set verify failed flag')
+    rc, out = Env(tmp_path).run(
+        [task, debug('F={{ _verify_failed }} C={{ _verify_capped }} D={{ _verify_detail }}')],
+        {'ansible_failed_result': {'msg': 'non-zero return code', 'stderr': stderr}})
+    assert rc == 0 and f'F={not capped} C={capped}' in out, out
+    assert ('daily cap' in out) is capped
+
+
+def test_a_check_stopped_at_the_cap_writes_no_result():
+    for name in ('Log the offsite proof to the restores table', 'Log the offsite verify to the maintenance table'):
+        assert playbook_task('verify_offsite.yaml', name)['when'] == 'not (_verify_capped | bool)'
