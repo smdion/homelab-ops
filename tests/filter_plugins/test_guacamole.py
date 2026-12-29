@@ -8,12 +8,16 @@ playbook's own expression (read from the YAML) gives the same on the same inputs
 import copy
 
 import guacamole
+import pikvm
 import pytest
 import yaml
 from conftest import ROOT, as_data, call_site, render
 
 SYNC = 'tasks/guacamole/sync_guacamole_connections.yaml'
 GUAC_HOST = 'apps.lan'
+PIKVM = {'switches': {'a': {}}, 'link': {'switch': 'a', 'input': 3}, 'power': [],
+         'sources': [{'key': 'nas', 'name': 'NAS', 'switch': 'a', 'input': 0}],
+         'guacamole': {'name': 'KVM', 'current': 'Now', 'group': 'Appliances', 'relay': 'kvm-relay'}}
 
 PVE_DEFINITIONS = {
     'pve1': {'node_ip': '10.0.0.11', 'guacamole': {'name': 'PVE1', 'group': 'Proxmox'}},
@@ -89,7 +93,7 @@ def _sync_vars(**overrides):
     out = {'pve_definitions': PVE_DEFINITIONS, 'vm_definitions': VM_DEFINITIONS, 'host_definitions': HOST_DEFINITIONS,
            'container_definitions': CONTAINER_DEFINITIONS, 'stack_roles': STACK_ROLES,
            'all_definitions': ALL_DEFINITIONS, 'guacamole_extra_connections': EXTRA, '_guac_host': GUAC_HOST,
-           '_semaphore_inv_creds': INV_CREDS, '_cluster_vms': {'json': {'data': PLACEMENT}}}
+           'pikvm_definitions': PIKVM, '_semaphore_inv_creds': INV_CREDS, '_cluster_vms': {'json': {'data': PLACEMENT}}}
     out.update(overrides)
     if '_vnc_vms' not in out:
         out['_vnc_vms'] = _vnc_vms(out['vm_definitions'])
@@ -103,6 +107,7 @@ def _desired_by_filters(v):
                                              v['pve_definitions'])
             + guacamole.guac_container_connections(v['container_definitions'], v['stack_roles'],
                                                    v['all_definitions'], v['_guac_host'])
+            + pikvm.pikvm_guac_connections(v['pikvm_definitions'])
             + guacamole.guac_extra_connections(v['guacamole_extra_connections'], v['host_definitions'],
                                                v['vm_definitions']))
 

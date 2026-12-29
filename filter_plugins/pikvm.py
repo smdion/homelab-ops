@@ -6,6 +6,8 @@ Usage (Ansible):
     {{ pikvm_definitions | pikvm_override(pve_definitions, '/opt/cmd') }}
       The whole override as a dict: the ezcoo switches, a button per source, the power buttons, the VNC server.
       pve_definitions gives the WoL address of the Proxmox nodes; the last argument is the folder of the scripts.
+    {{ pikvm_definitions | pikvm_relay_sources }}      which port of the pikvm-relay container selects which source
+    {{ pikvm_definitions | pikvm_guac_connections }}   the Guacamole connections to those ports
 
 Names in PiKVM: ch<N>_led / ch<N>_button are the raw inputs (switch a = 0-3, switch b = 4-7), <key>_button selects a source
 whatever switch it is on. A source's button is what an outside caller presses:
@@ -15,6 +17,7 @@ whatever switch it is on. A source's button is what an outside caller presses:
 import re
 
 INPUTS = 4      # per ezcoo switch
+RELAY_FIRST_PORT = 5900
 
 
 def _pulse(driver, pin=0):
@@ -94,8 +97,30 @@ def pikvm_override(defs, pve_definitions, script_dir):
     }
 
 
+def _relay_ports(defs):
+    """[(port, source or None)]: the first port shows the source selected now, then one port per source."""
+    _check(defs)
+    return list(enumerate([None] + defs['sources'], RELAY_FIRST_PORT))
+
+
+def pikvm_relay_sources(defs):
+    """SOURCES of files/pikvm/pikvm_relay.py: "5900= 5901=defiance_button ..."."""
+    return ' '.join('%d=%s' % (port, s['key'] + '_button' if s else '') for port, s in _relay_ports(defs))
+
+
+def pikvm_guac_connections(defs):
+    """The Guacamole connections, one per port of the relay (in the shape of filter_plugins/guacamole.py)."""
+    guac = defs['guacamole']
+    return [{'name': '%s - %s' % (guac['name'], s['name'] if s else guac['current']), 'group': guac['group'],
+             'protocol': 'vnc', 'hostname': guac['relay'], 'port': str(port), 'user_groups': guac.get('user_groups', []),
+             # PiKVM sends its picture as JPEG only, which Guacamole asks for with "tight" and a quality
+             'parameters': {'encodings': 'tight', 'quality-level': '8'}} for port, s in _relay_ports(defs)]
+
+
 class FilterModule(object):
     def filters(self):
         return {
+            'pikvm_guac_connections': pikvm_guac_connections,
+            'pikvm_relay_sources': pikvm_relay_sources,
             'pikvm_override': pikvm_override,
         }
