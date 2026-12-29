@@ -373,6 +373,16 @@
           ansible.builtin.include_tasks: tasks/backup/report_combined_db.yaml
           when: _db_combined_results is defined
 
+        # ===== MANIFEST: which files of this run belong together =====
+        - name: Write down what this run stored
+          ansible.builtin.include_tasks: tasks/backup/write_manifest.yaml
+          vars:
+            _manifest_rows: >-
+              {{ _stack_backup_results + _amp_backup_results + (_db_combined_results | default([]))
+                 + ([{'file': backup_file, 'failed': backup_failed, 'paths': _validated_backup_paths | default([])}]
+                    if _is_one_archive | bool else []) }}
+          when: not ansible_check_mode
+
         - name: Fail play if backup failed
           ansible.builtin.fail:
             msg: >-
@@ -382,5 +392,5 @@
 
         - name: Fail play if the cleanup failed
           ansible.builtin.fail:
-            msg: "The backup is stored, but cleaning up {{ inventory_hostname }} failed: {{ _backup_cleanup_failed }}"
+            msg: "The backup of {{ inventory_hostname }} is done, but a step after it failed: {{ _backup_cleanup_failed }}"
           when: _backup_cleanup_failed | default('') | length > 0

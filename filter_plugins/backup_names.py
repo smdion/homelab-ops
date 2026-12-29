@@ -21,6 +21,7 @@ its old name: run that script on the folder it was restored to before using it.
 backup_files lists directories, on the controller (filters run there). Python standard library only, no Ansible.
 """
 
+import hashlib
 import os
 import re
 import time
@@ -41,6 +42,7 @@ KINDS = {
     'images': ('txt',),                # image versions running when the appdata was archived
     'inventory': ('json', 'txt'),      # lists exported next to a backup (devices, cameras, AMP registry)
     'crash': ('txt',),                 # text of a host's crash records (tasks/host/crash_text.yaml)
+    'manifest': ('json',),             # what one run left behind: backup_manifest below
 }
 
 _NAME_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
@@ -73,10 +75,14 @@ def backup_name(host, kind, name, epoch, ext=''):
     name = str(name)
     if not _NAME_RE.fullmatch(name):
         raise ValueError('backup_name: %r cannot be part of a file name' % name)
+    return '%s_%s_%s_%s.%s' % (backup_host(host), kind, name, backup_stamp(epoch), ext)
+
+
+def backup_stamp(epoch):
+    """The time stamp in the names of a run that started at ``epoch``."""
     if int(epoch) <= 0:
-        raise ValueError('backup_name: no start time')
-    stamp = datetime.fromtimestamp(int(epoch), TIMEZONE).strftime('%Y-%m-%d_%H%M%S')
-    return '%s_%s_%s_%s.%s' % (backup_host(host), kind, name, stamp, ext)
+        raise ValueError('backup_stamp: no start time')
+    return datetime.fromtimestamp(int(epoch), TIMEZONE).strftime('%Y-%m-%d_%H%M%S')
 
 
 def backup_parse(path):
@@ -162,9 +168,55 @@ def backup_latest_each(base, names, kind, **kwargs):
     return [{'item': n, 'stdout': backup_latest(base, kind, n, **kwargs)} for n in names or []]
 
 
+def _sha256(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for block in iter(lambda: f.read(1024 * 1024), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def backup_manifest(base, host, job, epoch, run='', rows=None):
+    """What one backup run of ``host`` left under ``base``: the content of its manifest file.
+
+    Read from the share, not from what the run believes it stored: every file whose name carries the run's stamp, also
+    the database dumps such a run takes from other hosts.
+
+    job  -- the config file of the job (docker_stacks, unraid_os, db_primary_mariadb...)
+    run  -- the stamp of the whole run ('' = this host's own). A run over several hosts gives every host its own stamp
+            and all of them the same ``run``: that is what ties an app on one host to its database on another.
+    rows -- the run's results: {file or file_name, failed or backup_rc, paths (in the archive), missing (paths that were
+            not there)}
+
+    Returns {format, run, stamp, host, job, complete, failed: [name], files: [{file, host, kind, name, size, sha256,
+    paths, missing}]}; paths and missing only where a row names them. ``files`` is empty when nothing was stored.
+    """
+    stamp = backup_stamp(epoch)
+    details, failed = {}, []
+    for row in rows or []:
+        filename = str(row.get('file') or row.get('file_name') or '')
+        details[filename] = {k: list(row[k]) for k in ('paths', 'missing') if row.get(k)}
+        if row.get('failed') or row.get('backup_rc'):
+            failed.append((backup_parse(filename) or {'name': filename})['name'])
+    files = []
+    for h in _listdir(str(base)):
+        for kind in KINDS:
+            for filename in _listdir(os.path.join(str(base), h, kind)) if kind != 'manifest' else []:
+                p = backup_parse(filename)
+                if p and (p['host'], p['kind'], p['stamp']) == (h, kind, stamp):
+                    path = os.path.join(str(base), h, kind, filename)
+                    files.append(dict({'file': filename, 'host': h, 'kind': kind, 'name': p['name'],
+                                       'size': os.path.getsize(path), 'sha256': _sha256(path)},
+                                      **details.get(filename, {})))
+    return {'format': 1, 'run': str(run or stamp), 'stamp': stamp, 'host': backup_host(host), 'job': str(job),
+            'complete': not failed, 'failed': sorted(failed), 'files': files}
+
+
 class FilterModule(object):
     def filters(self):
         return {
+            'backup_manifest': backup_manifest,
+            'backup_stamp': backup_stamp,
             'backup_name': backup_name,
             'backup_when': backup_when,
             'backup_path': backup_path,

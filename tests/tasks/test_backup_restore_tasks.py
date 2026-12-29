@@ -80,8 +80,8 @@ class Env:
                         ANSIBLE_FILTER_PLUGINS=str(ROOT / 'filter_plugins'))
         self.env.pop('ANSIBLE_CONFIG', None)
 
-    def run(self, tasks, play_vars=None, extra=None, env=None, gather=False, vars_files=None):
-        play = {'name': 'test', 'hosts': 'localhost', 'gather_facts': gather,
+    def run(self, tasks, play_vars=None, extra=None, env=None, gather=False, vars_files=None, hosts='localhost'):
+        play = {'name': 'test', 'hosts': hosts, 'serial': 1, 'gather_facts': gather,
                 'vars': dict({'_gz_detect': GZ_DETECT, '_no_log': False, 'rsync_timeout': 30}, **(play_vars or {})),
                 'tasks': tasks}
         if gather:
@@ -485,6 +485,58 @@ def test_backup_hosts_final_fail_includes_combined_flag():
 def test_backup_databases_fails_when_a_dump_failed():
     task = playbook_task('backup_databases.yaml', 'Set failed flag if any database dump failed')
     assert "selectattr('backup_rc', 'ne', 0)" in task['ansible.builtin.set_fact']['backup_db_failed']
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The manifest (tasks/backup/write_manifest.yaml): what one run stored, with the task as backup_hosts.yaml calls it
+# ---------------------------------------------------------------------------------------------------------------------
+
+def _manifest_run(env, tmp_path, prepare=None):
+    """Two hosts, one after the other, each with one stack; the first also stores a database dump."""
+    base = tmp_path / 'backup'
+    base.mkdir()
+    env.inventory.write_text(''.join('%s ansible_connection=local ansible_python_interpreter=%s\n' % (h, sys.executable)
+                                     for h in ('core', 'apps')))
+    archive = "{{ inventory_hostname | backup_name('appdata', 'auth', ansible_facts.date_time.epoch) }}"
+    dump = "{{ 'core' | backup_name('database', 'postgres.app', ansible_facts.date_time.epoch) }}"
+    tasks = [
+        {'ansible.builtin.set_fact': {
+            '_stack_backup_results': [{'stack': 'auth', 'file': archive, 'paths': ['/opt/auth'], 'missing': [],
+                                       'failed': False}],
+            '_amp_backup_results': [], 'backup_failed': False}},
+        include('tasks/backup/store_text.yaml', _store_text='x', _store_file=archive),
+        {'when': "inventory_hostname == 'core'", 'block': [
+            {'ansible.builtin.set_fact': {'_db_combined_results': [{'file_name': dump, 'backup_rc': 0}]}},
+            include('tasks/backup/store_text.yaml', _store_text='y', _store_file=dump)]},
+        *([prepare] if prepare else []),
+        playbook_task('backup_hosts.yaml', 'Write down what this run stored'),
+        debug('reported'),
+        playbook_task('backup_hosts.yaml', 'Fail play if the cleanup failed'),
+        {'ansible.builtin.pause': {'seconds': 1}},                      # the next host starts at another second
+    ]
+    rc, out = env.run(tasks, gather=True, hosts='core,apps', play_vars={
+        'backup_base_dir': str(base), 'config_file': 'docker_stacks', '_is_one_archive': False})
+    return rc, out, base
+
+
+def test_manifest_ties_the_hosts_of_one_run_together(env, tmp_path):
+    rc, out, base = _manifest_run(env, tmp_path)
+    assert rc == 0, out
+    found = {p.parent.parent.name: json.loads(p.read_text()) for p in base.glob('*/manifest/*.json')}
+    assert set(found) == {'core', 'apps'}
+    core, apps = found['core'], found['apps']
+    assert [(f['kind'], f['name']) for f in core['files']] == [('appdata', 'auth'), ('database', 'postgres.app')]
+    assert core['files'][0]['paths'] == ['/opt/auth'] and core['complete'] is True
+    assert [f['host'] for f in apps['files']] == ['apps']               # not the files of the host before it
+    assert core['run'] == apps['run'] == core['stamp'] != apps['stamp']
+
+
+def test_manifest_failure_is_reported_at_the_end(env, tmp_path):
+    blocked = {'ansible.builtin.copy': {'content': 'a file where the folder should be',
+                                        'dest': '{{ backup_base_dir }}/core/manifest'}}
+    rc, out, _ = _manifest_run(env, tmp_path, blocked)
+    assert rc != 0 and 'reported' in out, out
+    assert 'a step after it failed: write the list of what belongs together' in out
 
 
 # ---------------------------------------------------------------------------------------------------------------------
