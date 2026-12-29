@@ -96,13 +96,14 @@ def test_platforms_have_their_settings_in_group_vars(inventory):
         'pikvm': ('pikvm', 'PiKVM', 'Config', 'PiKVM', 'KVM'),
         'unifi_network': ('unifi_network', 'Unifi Network', 'Config', None, None),
         'unifi_protect': ('unifi_protect', 'Unifi Protect', 'Config', None, None),
+        'amp': ('amp', '{{ amp_backup_name }}', 'Config', 'AMP', 'Game Server'),
     }
     hostvars = inventory['_meta']['hostvars']
     keys = ('platform_config', 'backup_name', 'backup_subtype', 'update_name', 'update_subtype')
     for group, expected in want.items():
         for host in inventory[group]['hosts']:
             assert tuple(hostvars[host].get(k) for k in keys) == expected, (group, host)
-            assert hostvars[host]['backup_type'] == 'Appliances', host
+            assert hostvars[host]['backup_type'] == ('Servers' if group == 'amp' else 'Appliances'), host
             # a file would win over group_vars, so the same setting would live in two places
             assert not (ROOT / 'vars/configs' / f"{hostvars[host]['platform_config']}.yaml").exists()
     known = {h for group in want for h in inventory[group]['hosts']}
@@ -116,6 +117,8 @@ def test_platforms_have_their_settings_in_group_vars(inventory):
     ('unraid', 'unraid_os', True),
     ('unraid', 'unraid_oss', False),
     ('unraid', 'synology', True),       # the offline backup's own file, on the same host
+    ('amp', 'amp', True),
+    ('amp', 'ubuntu_os', True),         # the update of the VM's OS has its own file
     ('amp', 'docker_run', False),       # another platform's job
 ])
 def test_config_file_must_name_settings_that_exist(repo, inventory, group, config_file, accepted):

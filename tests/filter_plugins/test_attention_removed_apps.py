@@ -92,7 +92,9 @@ def _lists(host, **extra):
 
 def test_lists_use_the_names_the_backup_logs():
     assert _lists('core.lan') == {'stack': ['infra', 'auth'], 'db': ['zipline-db', 'ledgr-db'], 'instance': []}
-    amp = {'_amp_dirs': {'files': [{'path': '/h/.ampdata/instances/ADS01'}]}, '_amp_cfg': {'backup_name': 'AMP'}}
+    # backup_name is the one of docker_stacks.yaml, which the health run loads on every host
+    amp = {'_amp_dirs': {'files': [{'path': '/h/.ampdata/instances/ADS01'}]}, 'backup_name': 'Docker',
+           'amp_backup_name': yaml.safe_load((ROOT / 'group_vars/amp.yaml').read_text())['amp_backup_name']}
     assert _lists(AMP, **amp) == {'stack': [], 'db': [], 'instance': ['AMP — ADS01']}
     # AMP skipped (a skipped task registers a result without files) and no config loaded: nothing is written
     assert not any(_lists('new.lan', _amp_dirs={'skipped': True}).values())
