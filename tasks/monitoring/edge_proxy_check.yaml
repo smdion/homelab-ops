@@ -1,0 +1,73 @@
+---
+# Compare Nginx Proxy Manager on the VPS with vars/configs/edge_proxy.yaml. REPORT ONLY: nothing is written.
+#   - NPM's own objects through its API: the proxy hosts as count + SHA-256, certificate expiry, and the objects that
+#     must stay empty (filter_plugins/edge_proxy.py).
+#   - The custom nginx files against templates/edge_proxy/, in check mode. deploy_edge_proxy.yaml writes them.
+#
+# Reads (play scope): edge_proxy_npm_api, edge_proxy_npm, edge_proxy_files, edge_proxy_custom_dir,
+#                     edge_proxy_blocked_countries, vault_homepage_npm_username / _password, groups['vps'], vm_user,
+#                     ansible_facts.date_time
+# Sets:
+#   _edge_proxy   {drift: ['<what differs>', ...]}
+# Fails when the API or the VPS cannot be read (drift is not a failure: the caller judges _edge_proxy.drift).
+
+- name: Log in to the NPM API
+  ansible.builtin.uri:
+    url: "{{ edge_proxy_npm_api }}/tokens"
+    method: POST
+    body_format: json
+    body:
+      identity: "{{ vault_homepage_npm_username }}"
+      secret: "{{ vault_homepage_npm_password }}"
+  register: _npm_login
+  check_mode: false
+  no_log: true
+
+# The answers carry domains: not shown or logged; the report shows counts, hashes and certificate ids only.
+- name: Read the NPM objects
+  ansible.builtin.uri:
+    url: "{{ edge_proxy_npm_api }}/nginx/{{ item }}"
+    headers:
+      Authorization: "Bearer {{ _npm_login.json.token }}"
+  loop: [proxy-hosts, certificates, redirection-hosts, streams, dead-hosts, access-lists]
+  register: _npm_read
+  check_mode: false
+  no_log: true
+
+- name: Compare the custom nginx files with their templates
+  ansible.builtin.template:
+    src: "templates/edge_proxy/{{ item }}.j2"
+    dest: "{{ edge_proxy_custom_dir }}/{{ item }}"
+    owner: ansible
+    group: ansible
+    mode: "0644"
+  loop: "{{ edge_proxy_files }}"
+  register: _edge_files
+  delegate_to: "{{ groups['vps'] | first }}"
+  become: true
+  vars:
+    ansible_user: "{{ vm_user }}"
+  check_mode: true
+  diff: true
+
+- name: Compare the NPM objects with edge_proxy_npm
+  ansible.builtin.set_fact:
+    _npm_report: >-
+      {{ edge_proxy_npm | npm_report(dict(_npm_read.results | map(attribute='item')
+                                          | zip(_npm_read.results | map(attribute='json'))),
+                                     ansible_facts.date_time.epoch) }}
+
+- name: Put the findings together
+  ansible.builtin.set_fact:
+    _edge_proxy:
+      drift: >-
+        {{ _npm_report.findings
+           + (_edge_files.results | selectattr('changed') | map(attribute='item')
+              | map('regex_replace', '^(.*)$', 'custom nginx file \1: differs from its template') | list) }}
+
+- name: Show the edge proxy report
+  ansible.builtin.debug:
+    msg: >-
+      {{ _edge_proxy.drift if _edge_proxy.drift | length > 0 else
+         ['Edge proxy: in sync (' ~ _npm_report.proxy_hosts.count ~ ' proxy hosts; certificates: '
+          ~ (_npm_report.certificates | map(attribute='days_left') | map('string') | join('/')) ~ ' days left)'] }}

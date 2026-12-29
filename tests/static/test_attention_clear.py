@@ -377,13 +377,13 @@ def test_post_build_old_combined_row_cleared_on_rebuild(db):
     assert db.open('maintenance') == []
 
 
-# ── maintain_monitoring.yaml: a build's UniFi Client Sync warning; scoped runs re-check every record ─────────────
+# ── maintain_drift.yaml: a build's UniFi Client Sync warning; scoped runs re-check every record ─────────────
 
 def test_unifi_client_sync_cleared_when_no_drift(db):
     db.write(task('tasks/vm/post_build.yaml', 'Log the UniFi client sync warning (Needs Attention)'),
              {'controller_fqdn': CTRL})
     assert db.open('maintenance') == [(CTRL, 'UniFi Client Sync')]
-    include = task('maintain_monitoring.yaml', "Clear a build's UniFi client sync warning (every record matches)")
+    include = task('maintain_drift.yaml', "Clear a build's UniFi client sync warning (every record matches)")
     assert not when(include, {'_unifi_sync': {'drift': ['apps']}})
     assert when(include, {'_unifi_sync': {'drift': []}})
     db.clear(include, {'controller_fqdn': CTRL})
@@ -391,7 +391,7 @@ def test_unifi_client_sync_cleared_when_no_drift(db):
 
 
 def test_unifi_scoped_run_rechecks_every_record():
-    recheck = task('maintain_monitoring.yaml', 'Re-check every UniFi client record after a scoped run (report only)')
+    recheck = task('maintain_drift.yaml', 'Re-check every UniFi client record after a scoped run (report only)')
     assert when(recheck, {'unifi_vm_names': 'apps', '_unifi_sync': {'drift': []}})
     assert not when(recheck, {'_unifi_sync': {'drift': []}})
     desired = task('tasks/monitoring/unifi_client_sync.yaml',

@@ -1,12 +1,9 @@
-"""The weekly Proxmox / PBS checks (maintain_health CHECK 42-45; maintain_pve.yaml Plays 3, 4, 6 and 7 until
-remediation #32), run for real in ansible-playbook against a fake PVE API.
+"""The weekly Proxmox / PBS checks (maintain_health_weekly.yaml, CHECK 42-45), run for real in ansible-playbook against
+a fake PVE API.
 
-The move must leave every row and alert as it was: the same maintenance row (application, subtype, hostname, type,
-status) and the same Discord alert (name, operation, author, detail, fields), so Needs Attention, its alert_log
-detail and the next run's clearing see no difference. The expected values below are what the old maintain_pve plays
-produced for the same input (checked once against those plays before they were deleted). The tests also pin the
-weekly gate (tasks/health/setup_weekly_checks.yaml) and the PBS task window, which now starts where the last logged
-run ended.
+They pin every maintenance row (application, subtype, hostname, type, status) and Discord alert (name, operation,
+author, detail, fields), which Needs Attention, its alert_log detail and the next run's clearing rely on, and the PBS
+task window, which starts where the last logged run ended.
 
 Nothing real is touched: the PVE API is a local HTTP server, proxmox-backup-manager a stub on PATH,
 ansible.mariadb.mariadb_query a stub module that answers from a file, and tasks/common/notify.yaml and log_mariadb.yaml
@@ -134,7 +131,7 @@ COMMON_STUBS = {'notify.yaml': STUB_NOTIFY, 'log_mariadb.yaml': STUB_LOG, 'resol
                 'probe_logging_db.yaml': STUB_NOOP}
 
 STUB_DB = '''#!/usr/bin/python
-# Test stub of ansible.mariadb.mariadb_query: the maintenance ages come from $STUB_DB_AGES
+# Test stub of ansible.mariadb.mariadb_query: the age of the last logged run comes from $STUB_DB_AGES
 # ({"<application>|<subtype>|<hostname>": secs_ago}).
 import json
 import os
@@ -149,10 +146,7 @@ def main():
     with open(os.environ['STUB_DB_AGES']) as f:
         ages = json.load(f)
     args = [str(a) for a in m.params['positional_args']]
-    if 'GROUP BY' in m.params['query']:
-        rows = [dict(zip(('application', 'subtype', 'hostname'), k.split('|')), secs_ago=v) for k, v in ages.items()]
-    else:
-        rows = [{'secs_ago': ages.get('|'.join(args))}]
+    rows = [{'secs_ago': ages.get('|'.join(args))}]
     m.exit_json(changed=False, query_result=[rows], rowcount=[len(rows)])
 
 
@@ -218,8 +212,7 @@ def run(tmp, plays, api, ages, extra=None):
         # no_log masks the password inside every returned value: a short one ('p') would turn 'Snapshot' into
         # 'Sna********shot' in the stub's query result
         'vault_logging_db_password': 'stub-password-never-in-a-value', 'vault_logging_db_name': 'n',
-        **{k: v for k, v in HEALTH.items() if k.startswith(('health_weekly', 'health_snapshot', 'health_pbs_task',
-                                                             'rightsize_'))},
+        **{k: v for k, v in HEALTH.items() if k.startswith(('health_snapshot', 'health_pbs_task', 'rightsize_'))},
         **(extra or {})}
     env = dict(os.environ, ANSIBLE_LOCALHOST_WARNING='false', ANSIBLE_INVENTORY_UNPARSED_WARNING='false',
                ANSIBLE_NOCOLOR='1', ANSIBLE_RETRY_FILES_ENABLED='false',
@@ -233,29 +226,22 @@ def run(tmp, plays, api, ages, extra=None):
     return json.loads(out_file.read_text())
 
 
+PLAYBOOK = ROOT / 'maintain_health_weekly.yaml'
+
+
 def health_plays():
-    """maintain_health's order: setup + CHECK 42-44 in Play 1 (localhost), CHECK 45 in Play 2 (the PBS host)."""
-    inc = 'ansible.builtin.include_tasks'
-    return [
-        {'name': 'Play 1', 'hosts': 'localhost', 'gather_facts': True, 'gather_subset': ['!all', 'date_time'],
-         'tasks': [{'name': 'Init', 'ansible.builtin.set_fact': {'maintenance_failed': False,
-                                                                  '_semaphore_task_url': 'https://sem.test/task/7'}},
-                   {'name': 'Setup', inc: 'tasks/health/setup_weekly_checks.yaml'},
-                   {'name': 'CHECK 42', inc: 'tasks/health/42_pve_stale_snapshots.yaml'},
-                   {'name': 'CHECK 43', inc: 'tasks/health/43_pve_unused_disks.yaml'},
-                   {'name': 'CHECK 44', inc: 'tasks/health/44_pve_rightsize.yaml'}]},
-        {'name': 'Play 2', 'hosts': 'pbs', 'gather_facts': False, 'tasks': [
-            {'name': 'Facts', 'ansible.builtin.setup': {'gather_subset': ['!all', 'date_time', 'hardware']}},
-            {'name': 'CHECK 45', inc: 'tasks/health/45_pbs_task_errors.yaml'}]},
-    ]
+    """Plays 1 and 2 of the playbook itself, without the pre-flight assertions; the ending (Play 3) is shared code."""
+    plays = yaml.safe_load(PLAYBOOK.read_text())[:2]
+    for play in plays:
+        play.pop('pre_tasks', None)
+    return plays
 
 
-def _due_ages(secs=7 * DAY + 3 * 3600):
-    return {'Proxmox|Snapshot Check|' + CTRL: secs, 'Proxmox|Unused Disk Check|' + CTRL: secs,
-            'Proxmox|Right-Size Check|' + CTRL: secs, 'PBS|Task Check|' + PBS: secs}
+def _ages(secs=7 * DAY + 3 * 3600):
+    return {'PBS|Task Check|' + PBS: secs}
 
 
-# ── what the old maintain_pve plays wrote for this input (before = after) ──────
+# ── what each check writes for this input ─────────────────────────────────────
 WANT = [
     {'kind': 'notify', 'name': 'Proxmox', 'operation': 'Snapshot Check', 'status': 'warning',
      'detail': '2 snapshot(s) older than 14 days', 'color': 16753920, 'url': 'https://sem.test', 'author': CTRL,
@@ -288,29 +274,36 @@ WANT = [
 
 
 @needs_ansible
-def test_rows_and_alerts_as_before(tmp_path, api):
-    """Due checks write exactly the rows and alerts maintain_pve wrote (in the health run's order: PBS last)."""
+def test_rows_and_alerts(tmp_path, api):
+    """Each check writes its row and its alert (PBS last)."""
     build(tmp_path)
-    assert run(tmp_path, health_plays(), api, _due_ages()) == WANT
+    assert run(tmp_path, health_plays(), api, _ages()) == WANT
 
 
 @needs_ansible
-def test_not_due_writes_nothing(tmp_path, api):
-    """Inside a week of the last logged run nothing runs: no rows, no alerts (the old weekly cadence)."""
+def test_pbs_window_starts_at_the_last_logged_run(tmp_path, api):
+    """An hour after the last run the window holds only the task with no status: a success row, no alert. Without a
+    row, or with one older than the cap, PBS looks back the cap."""
     build(tmp_path)
-    assert run(tmp_path, health_plays(), api, _due_ages(156 * 3600)) == []
+    assert run(tmp_path, health_plays(), api, _ages(3600)) == WANT[:6] + [dict(WANT[7], status='success')]
+    for ages in ({}, _ages(30 * DAY)):
+        pbs = [r for r in run(tmp_path, health_plays(), api, ages) if r['kind'] == 'notify' and r['name'] == 'PBS'][0]
+        assert pbs['detail'] == '3 task(s) with errors since the last check (8.0 days)'
 
 
 @needs_ansible
-def test_force_and_first_run(tmp_path, api):
-    """health_weekly_checks_force runs them all at once; a check with no row yet runs, and PBS looks back the cap."""
+def test_a_failed_check_does_not_stop_the_others(tmp_path, api):
+    """A check that cannot run logs no row and marks the run failed; the checks after it still run."""
     build(tmp_path)
-    forced = run(tmp_path, health_plays(), api, _due_ages(3600), {'health_weekly_checks_force': True})
-    # PBS last ran an hour ago, so its window holds only the task with no status: a success row, no alert
-    assert forced == WANT[:6] + [dict(WANT[7], status='success')]
-    first = run(tmp_path, health_plays(), api, {})
-    pbs = [r for r in first if r['kind'] == 'notify' and r['name'] == 'PBS'][0]
-    assert pbs['detail'] == '3 task(s) with errors since the last check (8.0 days)'
+    plays = health_plays() + [{'name': 'Play 3', 'hosts': 'localhost', 'gather_facts': False, 'tasks': [
+        {'name': 'Failed?', 'ansible.builtin.assert': {'that': ['maintenance_failed | bool']}}]}]
+    path = '/cluster/resources'    # every Proxmox check reads it first
+    FAIL.add(path)
+    try:
+        rows = run(tmp_path, plays, api, _ages())
+    finally:
+        FAIL.discard(path)
+    assert [r['subtype'] for r in rows if r['kind'] == 'row'] == ['Task Check']
 
 
 @needs_ansible
@@ -325,7 +318,7 @@ def test_clean_run_clears(tmp_path, api):
                 del v[k]
         RRD.clear()
         PBS_TASKS.clear()
-        rows = run(tmp_path, health_plays(), api, _due_ages())
+        rows = run(tmp_path, health_plays(), api, _ages())
     finally:
         SNAPSHOTS.update(saved[0])
         CONFIGS.clear()
@@ -338,20 +331,13 @@ def test_clean_run_clears(tmp_path, api):
         ('Proxmox', 'Right-Size Check', CTRL, 'success'), ('PBS', 'Task Check', PBS, 'success')]
 
 
-def test_wired_into_maintain_health_not_maintain_pve():
-    """maintain_health includes the setup and CHECK 42-45 (setup first, 45 in Play 2); maintain_pve no longer runs
-    or logs them, and every check's alert operation stays equal to its row subtype (the alert_log join)."""
-    plays = yaml.safe_load((ROOT / 'maintain_health.yaml').read_text())
-    incs = [[t.get('ansible.builtin.include_tasks') for t in p['tasks']] for p in plays]
-    p1, p2 = incs[0], incs[1]
-    setup = p1.index('tasks/health/setup_weekly_checks.yaml')
-    assert setup < p1.index('tasks/health/42_pve_stale_snapshots.yaml') < p1.index(
-        'tasks/health/43_pve_unused_disks.yaml') < p1.index('tasks/health/44_pve_rightsize.yaml')
-    assert 'tasks/health/45_pbs_task_errors.yaml' in p2
-    pve = (ROOT / 'maintain_pve.yaml').read_text()
-    for subtype in ('Snapshot Check', 'Task Check', 'Unused Disk Check', 'Right-Size Check'):
-        assert subtype not in pve
+def test_wired_into_the_weekly_run_only():
+    """The weekly playbook includes CHECK 42-45 and the twice-daily one none of them; every check's alert operation
+    stays equal to its row subtype (the alert_log join)."""
+    weekly, daily = PLAYBOOK.read_text(), (ROOT / 'maintain_health.yaml').read_text()
     for f in ('42_pve_stale_snapshots', '43_pve_unused_disks', '44_pve_rightsize', '45_pbs_task_errors'):
+        assert 'tasks/health/%s.yaml' % f in weekly
+        assert f not in daily
         block = yaml.safe_load((ROOT / 'tasks' / 'health' / (f + '.yaml')).read_text())[0]
         notify = [t for t in block['block'] if t.get('ansible.builtin.include_tasks') == 'tasks/common/notify.yaml']
         log = [t for t in block['block'] if t.get('ansible.builtin.include_tasks') == 'tasks/common/log_mariadb.yaml']

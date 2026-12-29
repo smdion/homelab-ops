@@ -2,30 +2,15 @@
 # Category: Maintain
 # Weekly self-heal of the monitoring systems: makes the Beszel hub and the Dozzle log-viewer hub match the definitions
 # in ONE run — Beszel: create/rename systems, default alerts, Discord target (never deletes); Dozzle: the hub's agent
-# list. The build/deploy playbooks already sync at their end (tasks/monitoring/monitoring_hook.yaml, best effort); this is the safety
-# net for anything changed outside them, and for runs that skipped the hook (e.g. --limit). Unlike the hook, a failure
-# here FAILS the run (both syncs are still attempted first), so Semaphore's failure alerting fires.
+# list. The playbooks that add or change a host already sync at their end (tasks/monitoring/monitoring_hook.yaml, best effort);
+# this is the safety net for anything changed outside them, and for runs that skipped the hook (e.g. --limit). Unlike the
+# hook, a failure here FAILS the run (both syncs are still attempted first), so Semaphore's failure alerting fires.
 #
 # Schedule: weekly Wednesday 06:00 — defined in vars/configs/semaphore_templates.yaml (never in Semaphore itself).
 # Read-only equivalents: deploy_beszel_monitoring.yaml / deploy_dozzle_hub.yaml (report-only by default);
 # maintain_health CHECK 32 / 33 alert on drift twice daily.
 # Deleting stale Beszel systems is NOT done here — that stays an explicit `beszel_prune=true` run.
-# Also checks the UniFi client records (fixed IP + local DNS record keyed by each VM's vm_mac, tasks/monitoring/unifi_client_sync.yaml)
-# REPORT ONLY: drift = Discord warning + a `maintenance` warning row (Needs Attention); an API error fails the run.
-# The same for the two Healthchecks.io checks (schedule, timezone, period, grace, paused): vars/configs/healthchecks.yaml,
-# tasks/monitoring/healthchecks_check.yaml.
-# And for the containers on the unRAID hosts (image, network, ports, folders, setting names, devices, start command):
-# vars/definitions/unraid_container_definitions.yaml, tasks/monitoring/unraid_catalog_check.yaml.
-# And for those hosts' User Scripts, Docker, notification, NUT and Scrutiny settings: vars/configs/unraid_settings.yaml,
-# tasks/monitoring/unraid_settings_check.yaml.
-# And for Authentik's own configuration (apps, who may use them, login flows, policies), as fingerprints:
-# vars/configs/authentik.yaml, tasks/monitoring/authentik_check.yaml.
-# And for the settings of the media and smart-home apps (Sonarr, Radarr, Prowlarr, SABnzbd, Seerr, Tautulli, Cleanuparr,
-# Immich, Zigbee2MQTT, Mosquitto, go2rtc): vars/configs/media_settings.yaml, tasks/monitoring/media_settings_check.yaml.
-#
-# Optional extra vars:
-#   unifi_apply=true        also write the UniFi client records (create / fix drifted fields; never a CONFLICT entry)
-#   unifi_vm_names=a,b      limit the UniFi part to these vm_definitions keys
+# What is only compared and never written (UniFi, unRAID, Authentik, app settings, ...): maintain_drift.yaml.
 #
 # How it works: homelab-docs infrastructure/monitoring.md
 
@@ -33,12 +18,6 @@
   hosts: localhost
   gather_facts: true
   gather_subset: ['!all', 'date_time']
-  vars_files:
-    - vars/configs/authentik.yaml
-    - vars/configs/healthchecks.yaml
-    - vars/configs/media_settings.yaml
-    - vars/configs/unraid_settings.yaml
-    - vars/definitions/unraid_container_definitions.yaml
   vars:
     _mon_failures: []
   tasks:
@@ -68,163 +47,6 @@
         - name: Remember the Dozzle failure
           ansible.builtin.set_fact:
             _mon_failures: "{{ _mon_failures + ['Dozzle: ' ~ (ansible_failed_result.msg | default('failed'))] }}"
-
-    # UniFi client records (fixed IP + local DNS record per VM MAC) — REPORT ONLY unless the run passes
-    # -e unifi_apply=true (optionally -e unifi_vm_names=a,b); the build hook writes per VM on its own. Drift left after
-    # the run = Discord warning + a maintenance warning row (UniFi / Client Drift), so it stays on Needs Attention until a
-    # later run finds none. CONFLICT entries (IP/DNS name held by another MAC) are never written: fix them by hand.
-    - name: Check UniFi client records
-      block:
-        - name: Compare UniFi client records with the definitions (report only unless unifi_apply=true)
-          ansible.builtin.include_tasks: tasks/monitoring/unifi_client_sync.yaml
-
-        # The drift row below is one row for every record. A run scoped with -e unifi_vm_names saw only those VMs, so
-        # it would log success while other VMs still drift (hiding them until the next weekly run). Re-check every
-        # record, report only, so the warning, the row and its clearing always describe all of them.
-        - name: Re-check every UniFi client record after a scoped run (report only)
-          ansible.builtin.include_tasks: tasks/monitoring/unifi_client_sync.yaml
-          when:
-            - unifi_vm_names | default([]) | length > 0
-            - not (_unifi_sync.skipped | default(false))
-          vars:
-            _unifi_names: []
-            _unifi_write: false
-            _unifi_clear: false
-
-        - name: Report UniFi client drift
-          ansible.builtin.include_tasks: tasks/monitoring/drift_report.yaml
-          vars:
-            _drift_name: "UniFi"
-            _drift_subtype: "Client Drift"
-            _drift_type: "Appliances"
-            _drift_items: "{{ _unifi_sync.drift }}"
-            _drift_lines: "{{ _unifi_sync['items'] | selectattr('key', 'in', _unifi_sync.drift) | map(attribute='action') | zip(_unifi_sync.drift) | map('join', ' ') | list }}"
-            _drift_skipped: "{{ _unifi_sync.skipped | default(false) }}"
-            _drift_what: "VM(s) differ from the definitions"
-            _drift_help: "CREATE/UPDATE: run Maintain — Monitoring [Sync] with -e unifi_apply=true (optionally -e unifi_vm_names=<vm>). CONFLICT: the IP or DNS name belongs to another MAC; fix the definition or the UniFi record by hand."
-
-        # A build whose UniFi step failed logs "UniFi / Client Sync: warning" (tasks/vm/post_build.yaml) and points here.
-        # No drift on any record = that record is right now, so clear it.
-        - name: Clear a build's UniFi client sync warning (every record matches)
-          ansible.builtin.include_tasks: tasks/common/clear_attention.yaml
-          when:
-            - not (_unifi_sync.skipped | default(false))
-            - _unifi_sync.drift | length == 0
-          vars:
-            _ca_table: maintenance
-            _ca_application: "UniFi"
-            _ca_subtype: "Client Sync"
-            _ca_hosts: ["{{ controller_fqdn }}"]
-      rescue:
-        - name: Remember the UniFi failure
-          ansible.builtin.set_fact:
-            _mon_failures: "{{ _mon_failures + ['UniFi: ' ~ (ansible_failed_result.msg | default('failed'))] }}"
-
-    # Healthchecks.io (the dead man's switches outside the homelab) — REPORT ONLY, the API key is read-only. Drift = Discord
-    # warning + a maintenance warning row (Healthchecks.io / Check Drift) until a later run finds none.
-    - name: Check Healthchecks.io
-      block:
-        - name: Compare the Healthchecks.io checks with the definitions (report only)
-          ansible.builtin.include_tasks: tasks/monitoring/healthchecks_check.yaml
-
-        - name: Report Healthchecks.io drift
-          ansible.builtin.include_tasks: tasks/monitoring/drift_report.yaml
-          vars:
-            _drift_name: "Healthchecks.io"
-            _drift_subtype: "Check Drift"
-            _drift_type: "Appliances"
-            _drift_items: "{{ _healthchecks.drift }}"
-            _drift_skipped: "{{ _healthchecks.skipped }}"
-            _drift_what: "setting(s) differ from the definitions"
-            _drift_help: "Fix it in the Healthchecks.io UI, or change vars/configs/healthchecks.yaml if the new value is wanted."
-      rescue:
-        - name: Remember the Healthchecks.io failure
-          ansible.builtin.set_fact:
-            _mon_failures: "{{ _mon_failures + ['Healthchecks.io: ' ~ (ansible_failed_result.msg | default('the API could not be read'))] }}"
-
-    # unRAID containers — REPORT ONLY: unRAID's Docker page owns them. Drift = Discord warning + a maintenance warning
-    # row (unRAID / Catalog Drift) until a later run finds none.
-    - name: Check the unRAID container catalog
-      block:
-        - name: Compare the unRAID containers with the catalog (report only)
-          ansible.builtin.include_tasks: tasks/monitoring/unraid_catalog_check.yaml
-
-        - name: Report unRAID catalog drift
-          ansible.builtin.include_tasks: tasks/monitoring/drift_report.yaml
-          vars:
-            _drift_name: "unRAID"
-            _drift_subtype: "Catalog Drift"
-            _drift_items: "{{ _unraid_catalog.drift }}"
-            _drift_what: "difference(s) between the containers and the catalog"
-            _drift_help: "If the change was wanted, record it in vars/definitions/unraid_container_definitions.yaml. If not, undo it on the unRAID Docker page."
-      rescue:
-        - name: Remember the unRAID catalog failure
-          ansible.builtin.set_fact:
-            _mon_failures: "{{ _mon_failures + ['unRAID catalog: ' ~ (ansible_failed_result.msg | default('a host could not be read'))] }}"
-
-    # unRAID settings and User Scripts — REPORT ONLY, made by hand in the web UI. Drift = Discord warning + a maintenance
-    # warning row (unRAID / Settings Drift) until a later run finds none.
-    - name: Check the unRAID settings and User Scripts
-      block:
-        - name: Compare the unRAID settings with the definitions (report only)
-          ansible.builtin.include_tasks: tasks/monitoring/unraid_settings_check.yaml
-
-        - name: Report unRAID settings drift
-          ansible.builtin.include_tasks: tasks/monitoring/drift_report.yaml
-          vars:
-            _drift_name: "unRAID"
-            _drift_subtype: "Settings Drift"
-            _drift_items: "{{ _unraid_settings.drift }}"
-            _drift_what: "setting(s) differ from the definitions"
-            _drift_help: "Undo it in the unRAID or Scrutiny web UI, or record the wanted value: settings in vars/configs/unraid_settings.yaml, User Scripts in vars/definitions/hosts.yaml. Script content: run Deploy — unRAID [User Scripts]."
-      rescue:
-        - name: Remember the unRAID settings failure
-          ansible.builtin.set_fact:
-            _mon_failures: "{{ _mon_failures + ['unRAID settings: ' ~ (ansible_failed_result.msg | default('a host could not be read'))] }}"
-
-    # Authentik — REPORT ONLY: it is changed in its own UI. Drift = Discord warning (with Authentik's own change log) + a
-    # maintenance warning row (Authentik / Config Drift) until a later run finds none.
-    - name: Check the Authentik configuration
-      block:
-        - name: Compare Authentik with the recorded fingerprints (report only)
-          ansible.builtin.include_tasks: tasks/monitoring/authentik_check.yaml
-
-        - name: Report Authentik drift
-          ansible.builtin.include_tasks: tasks/monitoring/drift_report.yaml
-          vars:
-            _drift_name: "Authentik"
-            _drift_subtype: "Config Drift"
-            _drift_items: "{{ _authentik.drift }}"
-            _drift_what: "section(s) differ from what was recorded"
-            _drift_fields:
-              - name: "Changes in the last {{ authentik_change_log_days }} days"
-                value: "{{ (_authentik.changes | join('\n') | truncate(1000)) or 'None in the Authentik event log (an Authentik update can also cause this)' }}"
-                inline: false
-            _drift_help: "If you made the change, record the new values from the task output in vars/configs/authentik.yaml. If not, undo it in Authentik."
-      rescue:
-        - name: Remember the Authentik failure
-          ansible.builtin.set_fact:
-            _mon_failures: "{{ _mon_failures + ['Authentik: ' ~ (ansible_failed_result.msg | default('it could not be read'))] }}"
-
-    # Media and smart-home apps — REPORT ONLY: they are changed in their own UIs or files. Drift = Discord warning + a
-    # maintenance warning row (App Settings / Config Drift) until a later run finds none.
-    - name: Check the app settings
-      block:
-        - name: Compare the media and smart-home apps with the recorded settings (report only)
-          ansible.builtin.include_tasks: tasks/monitoring/media_settings_check.yaml
-
-        - name: Report app settings drift
-          ansible.builtin.include_tasks: tasks/monitoring/drift_report.yaml
-          vars:
-            _drift_name: "App Settings"
-            _drift_subtype: "Config Drift"
-            _drift_items: "{{ _media_settings.drift }}"
-            _drift_what: "setting(s) differ from what was recorded"
-            _drift_help: "If you made the change, record it in vars/configs/media_settings.yaml (new values are in the task output). If not, undo it in the app."
-      rescue:
-        - name: Remember the app settings failure
-          ansible.builtin.set_fact:
-            _mon_failures: "{{ _mon_failures + ['App settings: ' ~ (ansible_failed_result.msg | default('one could not be read'))] }}"
 
     - name: Report monitoring sync failures on Discord
       ansible.builtin.include_tasks: tasks/common/notify.yaml
