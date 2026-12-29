@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 FINISH = 'tasks/common/maintenance_finish.yaml'
 STUBS = {
     'notify.yaml': ['discord_name', 'discord_operation', 'discord_status', 'discord_detail', 'discord_color',
-                    'discord_changes', 'discord_url', 'discord_author', 'discord_fields'],
+                    'discord_changes', 'discord_author', 'discord_fields'],
     'log_mariadb.yaml': ['log_table', 'log_hostname', 'log_application', 'log_type', 'log_subtype', 'log_status'],
 }
 VARS = {
@@ -67,7 +67,7 @@ def test_a_deploys_success_is_posted_and_logged(tmp_path):
     assert seen['notify'] == {
         'discord_name': 'SWAG', 'discord_operation': 'Deploy', 'discord_status': 'successful', 'discord_detail': '',
         'discord_changes': False, 'discord_color': 'green',
-        'discord_url': 'https://semaphore.example', 'discord_author': 'ansible.example',
+        'discord_author': 'ansible.example',
         'discord_fields': [{'name': '✅ Deploy', 'value': 'Files: 2 changed', 'inline': True}]}
     assert seen['log_mariadb'] == {
         'log_table': 'maintenance', 'log_hostname': 'ansible.example', 'log_application': 'SWAG', 'log_type': 'Servers',
@@ -94,20 +94,20 @@ def test_a_quiet_deploy_success_is_logged_but_not_posted(tmp_path):
 
 
 def test_a_maintenance_success_is_logged_but_not_posted(tmp_path):
-    code, seen, out = run_finish(tmp_path, RUN, maintenance_failed=False, maintenance_url='https://app.example')
+    code, seen, out = run_finish(tmp_path, RUN, maintenance_failed=False)
     assert code == 0, out
     assert seen['notify'] is None
     assert (seen['log_mariadb']['log_hostname'], seen['log_mariadb']['log_status']) == ('localhost', 'success')
 
 
 def test_a_failed_maintenance_run_alerts_logs_and_fails_the_play(tmp_path):
-    code, seen, out = run_finish(tmp_path, RUN, maintenance_failed=True, maintenance_url='https://app.example')
+    code, seen, out = run_finish(tmp_path, RUN, maintenance_failed=True)
     assert code != 0
     assert 'SWAG restart failed — see notification for details' in out
     assert seen['notify'] == {
         'discord_name': 'SWAG', 'discord_operation': 'Maintenance', 'discord_status': 'failed',
         'discord_detail': 'SWAG restart', 'discord_changes': False, 'discord_color': 'red',
-        'discord_url': 'https://app.example', 'discord_author': 'localhost', 'discord_fields': []}
+        'discord_author': 'localhost', 'discord_fields': []}
     assert seen['log_mariadb']['log_status'] == 'failed'
 
 

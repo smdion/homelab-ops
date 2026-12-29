@@ -31,6 +31,11 @@ def test_no_alert_field_says_only_failed():
     assert _hits(BARE) == []
 
 
+def test_only_a_downloaded_video_puts_a_link_on_the_title():
+    """The one link of an alert is "View in Semaphore", to its own job (owner, 2026-12-29)."""
+    assert [h.split(':')[0] for h in _hits(re.compile(r'\bdiscord_url:'))] == ['download_videos.yaml']
+
+
 def test_the_patterns_find_the_old_texts():
     for text in ('check Semaphore logs', 'see Semaphore log', 'see the task log', 'check the Semaphore logs'):
         assert VAGUE.search(text), text

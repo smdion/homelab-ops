@@ -17,7 +17,7 @@ from test_backup_restore_tasks import Env, ROOT
 PLAYBOOK = Path(os.environ.get('MAINTAIN_DRIFT', ROOT / 'maintain_drift.yaml'))   # to compare two versions
 CHECKS = ('unifi_client_sync', 'healthchecks_check', 'unraid_catalog_check', 'unraid_settings_check',
           'authentik_check', 'media_settings_check', 'edge_proxy_check')
-KEYS = {'notify': ['discord_name', 'discord_operation', 'discord_status', 'discord_detail', 'discord_color', 'discord_url',
+KEYS = {'notify': ['discord_name', 'discord_operation', 'discord_status', 'discord_detail', 'discord_color',
                    'discord_author', 'discord_fields'],
         'log_mariadb': ['log_table', 'log_application', 'log_hostname', 'log_type', 'log_subtype', 'log_status']}
 
