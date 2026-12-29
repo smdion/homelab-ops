@@ -1,6 +1,6 @@
 """NPM (the VPS edge proxy): proxy hosts and certificates against vars/configs/edge_proxy.yaml (plan PR 19 part b).
 
-Report only. Used by deploy_edge_proxy.yaml Play 2; unit-tested in tests/filter_plugins/test_edge_proxy.py.
+Report only. Used by tasks/monitoring/edge_proxy_check.yaml; unit-tested in tests/filter_plugins/test_edge_proxy.py.
 
 The proxy hosts hold domains (some of them not in the vault, e.g. the excluded FreshJams host's), so they are recorded
 as a count plus a SHA-256 of their normalized settings, like the UniFi DNS records (filter_plugins/unifi_network.py):

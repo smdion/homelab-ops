@@ -1,0 +1,78 @@
+---
+# Category: Maintain
+# Schedule: weekly
+# The weekly Proxmox and PBS checks: stale VM snapshots, unused VM disks, VM right-sizing (PVE API) and PBS tasks that
+# ended with an error. They look at slow changes, so once a week is enough; the twice-daily checks are
+# maintain_health.yaml. Each check writes its own maintenance row ("Proxmox / Snapshot Check", ...), which Needs
+# Attention reads (a warning shows until the next clean run), and warns on Discord when it finds something.
+#
+# A check that cannot run fails this run, after the other checks. A PBS host that does not answer fails it too.
+# Thresholds: group_vars/all/40_health.yaml.
+
+- name: Check Proxmox through its API
+  hosts: localhost
+  gather_facts: true
+  gather_subset: ['!all', 'date_time']
+
+  pre_tasks:
+    - name: Run standard pre-flight assertions
+      ansible.builtin.include_tasks: tasks/common/pre_task_assertions.yaml
+      vars:
+        pre_playbook: "maintain_health_weekly.yaml"
+        pre_hostname: "{{ controller_fqdn }}"
+
+  tasks:
+    - name: Initialize maintenance state
+      ansible.builtin.set_fact:
+        maintenance_failed: false
+
+    - name: Resolve Semaphore task URL for notifications
+      ansible.builtin.include_tasks: tasks/common/resolve_semaphore_task.yaml
+
+    - name: CHECK 42 — Stale VM snapshots
+      ansible.builtin.include_tasks: tasks/health/42_pve_stale_snapshots.yaml
+
+    - name: CHECK 43 — Unused VM disks
+      ansible.builtin.include_tasks: tasks/health/43_pve_unused_disks.yaml
+
+    - name: CHECK 44 — PVE right-sizing
+      ansible.builtin.include_tasks: tasks/health/44_pve_rightsize.yaml
+
+- name: Check the PBS hosts
+  hosts: pbs:!parked
+  gather_facts: false
+  ignore_unreachable: true
+  timeout: 120    # as in maintain_health.yaml: one hung probe must not hold the run
+  tasks:
+    - name: Gather facts (SSH probe)
+      ansible.builtin.setup:
+        gather_subset: ['!all', 'date_time']
+      register: _facts_probe
+
+    - name: Fail the run at its end when the host does not answer
+      ansible.builtin.set_fact:
+        maintenance_failed: true
+      delegate_to: localhost
+      delegate_facts: true
+      when: _facts_probe.unreachable | default(false)
+
+    - name: Stop on an unreachable host
+      ansible.builtin.meta: end_host
+      when: _facts_probe.unreachable | default(false)
+
+    - name: CHECK 45 — PBS task errors
+      ansible.builtin.include_tasks: tasks/health/45_pbs_task_errors.yaml
+
+- name: Finish the weekly checks
+  hosts: localhost
+  gather_facts: false
+  vars:
+    maintenance_name: "Semaphore"
+    maintenance_type: "Local"
+    maintenance_subtype: "Weekly Health Check"
+  tasks:
+    - name: Finish (alert on failure, log, fail on failure)
+      ansible.builtin.include_tasks: tasks/common/maintenance_finish.yaml
+      vars:
+        finish_host: "{{ controller_fqdn }}"
+        finish_what: "Weekly health checks"

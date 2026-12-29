@@ -1,4 +1,4 @@
-"""tasks/monitoring/drift_report.yaml: the shared ending of the weekly drift checks in maintain_monitoring.yaml.
+"""tasks/monitoring/drift_report.yaml: the shared ending of the weekly drift checks in maintain_drift.yaml.
 
 The real playbook tasks run in ansible-playbook, with the checks replaced by fixed results and notify / log_mariadb
 replaced by stubs that write down what they were given.
@@ -14,9 +14,9 @@ import yaml
 
 from test_backup_restore_tasks import Env, ROOT
 
-PLAYBOOK = Path(os.environ.get('MAINTAIN_MONITORING', ROOT / 'maintain_monitoring.yaml'))   # to compare two versions
-CHECKS = ('beszel_sync', 'dozzle_sync', 'unifi_client_sync', 'healthchecks_check', 'unraid_catalog_check',
-          'unraid_settings_check', 'authentik_check', 'media_settings_check')
+PLAYBOOK = Path(os.environ.get('MAINTAIN_DRIFT', ROOT / 'maintain_drift.yaml'))   # to compare two versions
+CHECKS = ('unifi_client_sync', 'healthchecks_check', 'unraid_catalog_check', 'unraid_settings_check',
+          'authentik_check', 'media_settings_check', 'edge_proxy_check')
 KEYS = {'notify': ['discord_name', 'discord_operation', 'discord_status', 'discord_detail', 'discord_color', 'discord_url',
                    'discord_author', 'discord_fields'],
         'log_mariadb': ['log_table', 'log_application', 'log_hostname', 'log_type', 'log_subtype', 'log_status']}
@@ -29,6 +29,7 @@ def results(drift, skipped=False):
                         'items': [{'key': k, 'action': 'UPDATE'} for k in d] + [{'key': 'fine', 'action': 'OK'}]},
         '_healthchecks': {'drift': d, 'skipped': skipped},
         '_unraid_catalog': {'drift': d}, '_unraid_settings': {'drift': d}, '_media_settings': {'drift': d},
+        '_edge_proxy': {'drift': d},
         '_authentik': {'drift': d, 'changes': ['someone changed it'] if drift else []},
     }
 
@@ -61,7 +62,8 @@ def run(tmp_path, facts, task_id='5'):
 
 ROWS = [('UniFi', 'Appliances', 'Client Drift'), ('Healthchecks.io', 'Appliances', 'Check Drift'),
         ('unRAID', 'Servers', 'Catalog Drift'), ('unRAID', 'Servers', 'Settings Drift'),
-        ('Authentik', 'Servers', 'Config Drift'), ('App Settings', 'Servers', 'Config Drift')]
+        ('Authentik', 'Servers', 'Config Drift'), ('App Settings', 'Servers', 'Config Drift'),
+        ('NPM', 'Servers', 'Edge Proxy Hosts')]
 
 
 @pytest.mark.parametrize('drift', [True, False])
@@ -83,7 +85,7 @@ def test_every_check_logs_its_row_and_warns_only_on_drift(tmp_path, drift):
 
 def test_a_skipped_check_logs_nothing(tmp_path):
     rows = [c['log_application'] for kind, c in run(tmp_path, results(False, skipped=True)) if kind == 'log_mariadb']
-    assert rows == ['unRAID', 'unRAID', 'Authentik', 'App Settings']
+    assert rows == ['unRAID', 'unRAID', 'Authentik', 'App Settings', 'NPM']
 
 
 def test_a_hand_run_does_not_post(tmp_path):
