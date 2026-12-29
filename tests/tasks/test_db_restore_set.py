@@ -121,7 +121,8 @@ def _task(path, name):
     return next(walk(yaml.safe_load((ROOT / path).read_text())))
 
 
-# What each caller has at that point. The rollback and the VM restore run in test_backup_restore_tasks.py.
+# What each caller has at that point. The rollback and the VM restore run in test_backup_restore_tasks.py, the restore of
+# one app in test_restore_one_app.py.
 @needs_ansible
 @pytest.mark.parametrize('path,name,known', [
     ('restore_databases.yaml', 'Restore the databases',
@@ -130,18 +131,10 @@ def _task(path, name):
     ('restore_databases.yaml', 'Restore the databases',       # allow_missing named the roles file
      {'db_server': POSTGRES, 'db_container_name': 'postgres', '_da_db_map': {'zipline': 'DUMP'},
       '_da_pg_roles_map': {}, '_restore_run_dir': 'RUN', 'backup_tmp_dir': 'KEEP'}),
-    ('restore_app.yaml', 'Restore the databases of the app',
-     {'_db_server': dict(POSTGRES, backup_tmp_dir='KEEP'), '_db_exec_host': 'localhost', '_app_restore_tmp': 'RUN',
-      '_app_cfg': {'db_names': ['zipline']}, '_db_archive_map': {'zipline': 'DUMP'},
-      '_db_pg_roles_map': {'postgres': 'ROLES'}}),
-    ('tasks/restore/restore_selective_app.yaml', 'Restore the databases of the app on the DB host',
-     {'_db_vars': dict(POSTGRES, backup_tmp_dir='KEEP'), 'with_databases': 'yes', '_restore_db_run_dir': 'RUN',
-      '_app_cfg': {'db_names': ['zipline'], 'db_host': 'localhost'},
-      '_db_backup_files': {'results': [{'item': 'zipline', 'stdout': 'DUMP'}]}}),
     ('tasks/restore/restore_app_step.yaml', 'Restore the databases on the test VM — {{ _test_app }}',
      {'_db_server': POSTGRES, '_test_app': 'x', '_cur_db_names': ['zipline'],
       '_db_archive_map': {'zipline': 'DUMP', 'other': 'nowhere'}, '_db_pg_roles_map': {'postgres': 'ROLES'}}),
-], ids=['databases', 'databases-no-roles', 'app', 'selective', 'app-step'])
+], ids=['databases', 'databases-no-roles', 'app-step'])
 def test_what_each_caller_hands_over(env, tmp_path, path, name, known):
     (tmp_path / 'run').mkdir()
     (tmp_path / 'keep').mkdir()
@@ -183,6 +176,5 @@ def test_no_restore_path_has_its_own_copy():
     for single in ('tasks/db/db_restore_pg_roles.yaml', 'tasks/restore/pre_restore_safety_dump.yaml'):
         assert users[single] == {'tasks/db/db_restore_set.yaml'}
     assert users['tasks/db/db_restore_set.yaml'] == {
-        'restore_app.yaml', 'restore_databases.yaml', 'tasks/restore/restore_and_deploy.yaml',
-        'tasks/restore/restore_app_step.yaml', 'tasks/restore/restore_selective_app.yaml',
-        'tasks/restore/rollback_restore_dbs.yaml'}
+        'restore_databases.yaml', 'tasks/restore/restore_and_deploy.yaml', 'tasks/restore/restore_app_step.yaml',
+        'tasks/restore/restore_one_app.yaml', 'tasks/restore/rollback_restore_dbs.yaml'}

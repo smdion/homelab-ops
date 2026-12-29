@@ -1,6 +1,6 @@
-"""Plan B1, restore safety: LR-S18 (an app restore leaves its stack siblings alone), LR-S17 (an AMP restore tests the
-archive first and keeps a pre-restore copy until the instance runs) and LR-S20b (only instances that were running
-or were restored are started).
+"""Plan B1, restore safety: LR-S17 (an AMP restore tests the archive first and keeps a pre-restore copy until the
+instance runs) and LR-S20b (only instances that were running or were restored are started). LR-S18 (an app restore
+leaves its stack siblings alone) is in test_restore_one_app.py.
 
 The real task files run with ansible-playbook against localhost, as in tests/tasks/test_backup_restore_tasks.py (its Env,
 stub docker and tar wrapper are reused). AMP is faked: `sudo` runs the command it is given, `ampinstmgr` and `tmux`
@@ -219,69 +219,3 @@ def test_failed_check_puts_the_previous_data_back(amp, tmp_path, failure):
     assert (amp.home / '.ampdata' / 'instances' / 'Minecraft01' / 'data.txt').read_text() == 'original'
     kept = pre_restore_dir(amp)
     assert len(kept) == 1 and kept[0].startswith('Minecraft01.failed-restore-'), kept
-
-
-# ---------------------------------------------------------------------------------------------------------------------
-# LR-S18: restore_app extracts only the app's own paths
-# ---------------------------------------------------------------------------------------------------------------------
-
-def _stack_archive(path, entries):
-    return make_tar(path, entries)
-
-
-def test_app_restore_leaves_sibling_apps_unchanged(tmp_path):
-    env = Env(tmp_path)
-    archive = _stack_archive(tmp_path / 'backup_auth.tar.gz',
-                             ['opt/authentik_worker/media/a.png', 'opt/crowdsec/config/local.yaml',
-                              'opt/stacks/auth/docker-compose.yaml'])
-    sibling = env.root / 'opt' / 'crowdsec' / 'config' / 'local.yaml'
-    sibling.parent.mkdir(parents=True)
-    sibling.write_text('live sibling content')
-    staging = tmp_path / 'staging'
-    staging.mkdir()
-    rc, out = env.run([include('tasks/restore/restore_appdata.yaml', _restore_archive_path=str(archive),
-                               backup_tmp_dir=str(staging), _restore_app_name='authentik',
-                               _restore_extract_paths=['/opt/authentik_worker'])],
-                      vars_files=['vars/definitions/app_definitions.yaml'])
-    assert rc == 0, out
-    assert (env.root / 'opt' / 'authentik_worker' / 'media' / 'a.png').exists()
-    assert sibling.read_text() == 'live sibling content'
-    assert not (env.root / 'opt' / 'stacks').exists()
-
-
-def test_app_restore_legacy_opt_layout_maps_paths(tmp_path):
-    env = Env(tmp_path)
-    archive = _stack_archive(tmp_path / 'backup_auth.tar.gz', ['authentik_worker/media/a.png', 'crowdsec/x.yaml'])
-    staging = tmp_path / 'staging'
-    staging.mkdir()
-    rc, out = env.run([include('tasks/restore/restore_appdata.yaml', _restore_archive_path=str(archive),
-                               backup_tmp_dir=str(staging), _restore_app_name='authentik',
-                               _restore_extract_paths=['/opt/authentik_worker'])],
-                      vars_files=['vars/definitions/app_definitions.yaml'])
-    assert rc == 0, out
-    assert (env.root / 'opt' / 'authentik_worker' / 'media' / 'a.png').exists()
-    assert not (env.root / 'opt' / 'crowdsec').exists()
-
-
-def test_app_restore_fails_when_its_path_is_not_in_the_archive(tmp_path):
-    env = Env(tmp_path)
-    archive = _stack_archive(tmp_path / 'backup_auth.tar.gz', ['opt/crowdsec/config/local.yaml'])
-    staging = tmp_path / 'staging'
-    staging.mkdir()
-    rc, out = env.run([include('tasks/restore/restore_appdata.yaml', _restore_archive_path=str(archive),
-                               backup_tmp_dir=str(staging), _restore_app_name='authentik',
-                               _restore_extract_paths=['/opt/authentik_worker'])],
-                      vars_files=['vars/definitions/app_definitions.yaml'])
-    assert rc != 0
-    assert 'not in the archive' in out, out
-    assert not any(p.is_file() for p in env.root.rglob('*'))
-
-
-def test_restore_app_passes_only_the_app_paths():
-    task = playbook_task('restore_app.yaml', 'Restore appdata')
-    assert '_restore_extract_paths' in task['vars']
-    assert 'restore_whole_stack' in task['vars']['_restore_extract_paths']
-    discover = playbook_task('restore_app.yaml', "Discover the app's backup paths from its container labels — "
-                                                 "{{ restore_app }}")
-    assert 'homelab.restore.app={{ restore_app }}' in discover['ansible.builtin.shell']
-    assert 'homelab.backup.paths' in discover['ansible.builtin.shell']

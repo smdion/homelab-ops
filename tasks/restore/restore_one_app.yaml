@@ -1,0 +1,251 @@
+---
+# Restore one app: its folders and its databases from the same backup run, with a way back (restore design, rules 1 and
+# 2; roadmap B5). Used by restore_app.yaml, on the host the app runs on.
+#
+# Everything that can be checked is checked before the app stops: the run, the archive, the disk space, the checksum.
+# Then: stop, swap the folders, dump and restore the databases, start, and look whether the app runs. When a step fails,
+# the previous folders and databases are put back and the app is started on them.
+#
+# Expects:
+#   _app_name       — the app: a key of app_definitions
+#   _app_plan       — what it touches: app_name | app_restore_plan(...) (filter_plugins/backup.py)
+#   _app_run        — the backup run: _run of tasks/restore/find_run.yaml
+#   _app_dir        — the run's own folder on this host (created and removed here)
+#   _app_db_server  — its database server: an entry of db_servers. Read only when the run has databases
+#   _app_db_host    — the host that server runs on
+#   _app_db_dir     — the run's own folder there (created and removed here)
+#   _app_safety_dir — folder there for the dumps of the databases as they are now ('' = none: no way back for them)
+# Optional:
+#   _app_keep       — true: leave the previous folders beside the restored ones
+# Sets: _app_result {failed, detail}. Never fails itself: the caller reports, then fails the run.
+
+- name: Start with a clean record
+  ansible.builtin.set_fact:
+    _app_result: { failed: false, detail: '' }
+    _app_stopped: false       # from here on a failure has something to put back
+    _app_swapped: false       # the folders are the restored ones
+    _app_db_touched: false    # the restore of the databases has begun
+    _app_archive: "{{ (_app_run.files.appdata | default({})).values() | first | default({}) }}"
+    _app_dumps: >-
+      {{ dict((_app_run.files.database | default({})).keys()
+              | zip((_app_run.files.database | default({})).values() | map(attribute='path'))) }}
+    _app_roles: "{{ (_app_run.files.dbroles | default({})).values() | map(attribute='path') | first | default('') }}"
+
+- name: Restore the app
+  vars:
+    _app_folders: "{{ _app_plan.paths | length > 0 }}"
+    _app_databases: "{{ _app_dumps | length > 0 }}"
+    # Stop and start its whole stack, or only its own containers. Neither for an app without containers (dev_ledgr)
+    _app_switch: "{{ _app_plan.stack | length > 0 or _app_plan.containers | length > 0 }}"
+    _app_reason: >-
+      {{ ((ansible_failed_result.stderr_lines | default([], true) | last | default('', true))
+          or ansible_failed_result.msg | default('', true) or 'stopped at: ' ~ ansible_failed_task.name)
+         | trim | regex_replace('[.]+$', '') }}.
+  block:
+    - name: Restore the app, step by step
+      block:
+        - name: Check the archive before anything stops
+          ansible.builtin.include_tasks: tasks/restore/check_archive_paths.yaml
+          vars:
+            _check_archive: "{{ _app_archive.path }}"
+            _check_size: "{{ _app_archive.size }}"
+            _check_paths: "{{ _app_plan.paths }}"
+            _check_tmp: "{{ _app_dir | dirname }}"
+          when: _app_folders | bool
+
+        - name: Create the run's own folder
+          ansible.builtin.file:
+            path: "{{ item.path }}"
+            state: directory
+            mode: "0700"
+          delegate_to: "{{ item.host }}"
+          become: true
+          loop: >-
+            {{ ([{'host': inventory_hostname, 'path': _app_dir}] if _app_folders | bool else [])
+               + ([{'host': _app_db_host, 'path': _app_db_dir}] if _app_databases | bool else []) }}
+          loop_control:
+            label: "{{ item.host }}: {{ item.path }}"
+
+        - name: Copy the archive to this host
+          ansible.builtin.include_tasks: tasks/restore/fetch_backup.yaml
+          vars:
+            _fetch_file: "{{ _app_archive.path }}"
+            _fetch_to: "{{ _app_dir }}/restore.tar.gz"
+            _fetch_sha256: "{{ _app_archive.sha256 }}"
+          when: _app_folders | bool
+
+        - name: Note that the app stops now
+          ansible.builtin.set_fact:
+            _app_stopped: true
+
+        - name: Stop the app
+          ansible.builtin.include_tasks: tasks/restore/switch_app.yaml
+          vars:
+            _switch_to: stop
+          when: _app_switch | bool
+
+        - name: Swap the folders
+          ansible.builtin.include_tasks: tasks/restore/restore_tree.yaml
+          vars:
+            _tree_action: restore
+            _tree_paths: "{{ _app_plan.paths }}"
+            _tree_archive: "{{ _app_dir }}/restore.tar.gz"
+          when: _app_folders | bool
+
+        - name: Note what a failure has to put back
+          ansible.builtin.set_fact:
+            _app_swapped: "{{ _app_folders | bool }}"
+            _app_db_touched: "{{ _app_databases | bool }}"
+
+        - name: Restore the databases of the app
+          ansible.builtin.include_tasks: tasks/db/db_restore_set.yaml
+          vars:
+            _set_server: "{{ _app_db_server }}"
+            _set_host: "{{ _app_db_host }}"
+            _set_dumps: "{{ _app_dumps }}"
+            _set_dir: "{{ _app_db_dir }}"
+            _set_roles: "{{ _app_roles }}"
+            _set_safety_dir: "{{ _app_safety_dir }}"
+          when: _app_databases | bool
+
+        - name: Start the app
+          ansible.builtin.include_tasks: tasks/restore/switch_app.yaml
+          vars:
+            _switch_to: start
+          when: _app_switch | bool
+
+        - name: Look whether the app runs
+          ansible.builtin.include_tasks: tasks/restore/switch_app.yaml
+          vars:
+            _switch_to: check
+
+        - name: Record the restore
+          ansible.builtin.set_fact:
+            _app_result:
+              failed: false
+              detail: >-
+                {{ _app_name }} {{ 'would be restored from' if ansible_check_mode else 'runs on' }} the backup run of
+                {{ _app_run.run }}:
+                {{ (_app_plan.paths + (_app_dumps | map('regex_replace', '^', 'database ') | list)) | join(', ') }}
+
+      rescue:
+        - name: Record the failure
+          ansible.builtin.set_fact:
+            _app_result:
+              failed: true
+              detail: "{{ _app_reason | trim }}{{ '' if _app_stopped | bool else ' The app was not stopped and nothing was changed.' }}"
+
+        # Databases restored without a safety dump cannot go back, and old folders do not fit restored databases: leave
+        # the restored state, and the previous folders beside it, for a decision by hand
+        - name: Put the previous data back
+          when: _app_stopped | bool
+          vars:
+            _app_stuck: "{{ _app_db_touched | bool and not _app_safety_dir }}"
+          block:
+            - name: Stop the app before the way back
+              ansible.builtin.include_tasks: tasks/restore/switch_app.yaml
+              vars:
+                _switch_to: stop
+              when:
+                - _app_switch | bool
+                - not _app_stuck
+
+            - name: Put the previous folders back
+              ansible.builtin.include_tasks: tasks/restore/restore_tree.yaml
+              vars:
+                _tree_action: undo
+                _tree_paths: "{{ _app_plan.paths }}"
+              when:
+                - _app_swapped | bool
+                - not _app_stuck
+
+            # Without safety dumps in the record their making failed, so no database was touched yet
+            - name: Put the previous databases back
+              ansible.builtin.include_tasks: tasks/db/db_restore_set.yaml
+              vars:
+                _set_server: "{{ _app_db_server }}"
+                _set_host: "{{ _app_db_host }}"
+                _set_dumps: "{{ dict(_app_dumps | zip(_safety_dump_files)) }}"
+                _set_dir: "{{ _app_safety_dir }}"
+                _set_there: true
+              when:
+                - _app_db_touched | bool
+                - not _app_stuck
+                - _safety_dump_files is defined
+
+            - name: Start the app again
+              ansible.builtin.include_tasks: tasks/restore/switch_app.yaml
+              vars:
+                _switch_to: start
+              when: _app_switch | bool
+
+            - name: Record the way back
+              ansible.builtin.set_fact:
+                _app_result:
+                  failed: true
+                  detail: >-
+                    {{ _app_result.detail }}
+                    {{ 'The databases were restored without a safety dump, so nothing was put back.'
+                       ~ (' The previous folders are in .restore-' ~ _tree_id ~ ' beside the restored ones.'
+                          if _app_swapped | bool else '') if _app_stuck
+                       else 'The previous data was put back and the app started on it.' }}
+
+          rescue:
+            - name: Record that the way back failed too
+              ansible.builtin.set_fact:
+                _app_result:
+                  failed: true
+                  detail: >-
+                    {{ _app_result.detail }} PUTTING THE PREVIOUS DATA BACK FAILED TOO: {{ _app_reason | trim }}
+                    {{ 'Folders: look for .restore-' ~ _tree_id ~ ' beside ' ~ (_app_plan.paths | join(', ')) ~ '.'
+                       if _app_swapped | bool else '' }}
+
+            - name: Start what is there (best effort)
+              ansible.builtin.include_tasks: tasks/restore/switch_app.yaml
+              vars:
+                _switch_to: start
+                _docker_ignore_errors: true
+              when: _app_switch | bool
+
+    # Outside the block above: the app runs, so a failure here must not put anything back
+    - name: Delete the previous folders
+      when:
+        - _app_swapped | bool
+        - not _app_result.failed
+        - not (_app_keep | default(false) | bool)
+      block:
+        - name: Delete the previous folders, the app runs without them
+          ansible.builtin.include_tasks: tasks/restore/restore_tree.yaml
+          vars:
+            _tree_action: finish
+            _tree_paths: "{{ _app_plan.paths }}"
+      rescue:
+        - name: Record the leftover
+          ansible.builtin.set_fact:
+            _app_result:
+              failed: false
+              detail: "{{ _app_result.detail }}. The previous folders could not be deleted: .restore-{{ _tree_id }}"
+
+    - name: Record where the previous folders stay
+      ansible.builtin.set_fact:
+        _app_result:
+          failed: false
+          detail: "{{ _app_result.detail }}. The previous folders are in .restore-{{ _tree_id }} beside the restored ones"
+      when:
+        - _app_swapped | bool
+        - not _app_result.failed
+        - _app_keep | default(false) | bool
+
+  always:
+    - name: Remove the run's own folder
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: absent
+      delegate_to: "{{ item.host }}"
+      become: true
+      loop: >-
+        {{ ([{'host': inventory_hostname, 'path': _app_dir}] if _app_folders | bool else [])
+           + ([{'host': _app_db_host, 'path': _app_db_dir}] if _app_databases | bool else []) }}
+      loop_control:
+        label: "{{ item.host }}: {{ item.path }}"
+      failed_when: false  # best-effort — a leftover folder must not hide the result of the restore

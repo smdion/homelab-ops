@@ -10,12 +10,15 @@ Plays the database containers the backup / restore tasks talk to and logs every 
   DOCKER_EXEC_FAIL  container name for which every `docker exec` fails
   PG_ROLES_JSON     the JSON the roles query (db_dump_pg_roles.yaml) prints (default [])
   ROLES_FAIL        1: the roles query fails
+  APP_STATE         "<status> <health>" of every container (default "running healthy")
+  APP_RESTARTS      1: every look finds another start time
 """
 
 import json
 import os
 import subprocess
 import sys
+import time
 
 ctr_root = os.environ.get('FAKE_CTR', '/nonexistent')
 
@@ -66,6 +69,9 @@ def main(argv):
         return 0
     if argv[0] != 'exec':
         log({'argv': argv})
+        if argv[0] == 'inspect' and '.State.StartedAt' in ' '.join(argv):     # verify_app_containers.yaml
+            print(os.environ.get('APP_STATE', 'running healthy'),
+                  time.time() if os.environ.get('APP_RESTARTS') else '2027-01-03T03:00:00Z')
         return 0
     # docker exec [-e K=V] [-u U] [-i] <container> <cmd...>
     i = 1

@@ -2,7 +2,7 @@
 # Category: Restore
 # Schedule: none
 # Restore config/appdata archives from backup.
-# Three paths: per-stack (docker_stacks), selective app (docker_run), monolithic (full host).
+# Two paths: per-stack (docker_stacks), monolithic (full host). One app, with its databases: restore_app.yaml.
 # Every run names what it overwrites with one scope selector and repeats that name in confirm; without a name nothing
 # is restored (tasks/restore/confirm_target.yaml).
 # A config archive (Proxmox /etc, unRAID /boot, PiKVM) is never unpacked over the running system: it goes to a new
@@ -11,17 +11,16 @@
 #
 # Required extra vars:
 #   hosts_variable      — inventory group to target (pre-filled by Semaphore environment)
-#   confirm=<name>      — safety gate: the stack, role, app or host being restored (containers are stopped meanwhile)
+#   confirm=<name>      — safety gate: the stack, role or host being restored (containers are stopped meanwhile)
 #
 # Scope selectors:
 #   stack=<name>        — restore a single stack, auto-resolves host (docker_stacks only)
 #   app=<name>          — restore a single app's whole stack, resolves via app_definitions; confirm names the stack (docker_stacks only)
 #   role=<name>         — restore all stacks in a role, auto-resolves host (docker_stacks only)
-#   restore_app=<name>  — restore one app from monolithic archive (docker_run only)
 #   restore_host=<name> — restore everything of one host, by its short name (e.g. sentinel)
 #
 # Options:
-#   with_databases=yes  — coordinated restore: appdata + databases together (cross-host via delegate_to)
+#   restore_date=YYYY-MM-DD — take the backup of this day (default: the newest)
 #
 # Usage:
 #   # Restore a specific stack's appdata
@@ -32,12 +31,6 @@
 #
 #   # Unpack one Proxmox host's config archive to a folder on that host
 #   ansible-playbook restore_hosts.yaml -e hosts_variable=proxmox -e restore_host=sentinel -e confirm=sentinel
-#
-#   # Restore ONE specific app's appdata (monolithic archive)
-#   ansible-playbook restore_hosts.yaml -e hosts_variable=docker_run --limit <hostname> -e restore_app=sonarr -e confirm=sonarr
-#
-#   # COORDINATED RESTORE — appdata + databases together (cross-host via delegate_to)
-#   ansible-playbook restore_hosts.yaml -e hosts_variable=docker_run --limit <hostname> -e restore_app=sonarr -e with_databases=yes -e confirm=sonarr
 
 - name: Restore config/appdata from backup
   hosts: "{{ hosts_variable }}"
@@ -80,20 +73,28 @@
         that: inventory_hostname not in groups["unifi_protect"] | default([])
         fail_msg: "UNVR .unf backups require manual restore via the Protect UI"
 
-    # Only the selectors that work on this kind of host count: restore_app on a stacks host (or stack on unRAID) used
-    # to be ignored, and the run restored everything instead.
+    # Never ignored: next to restore_host the run would restore the whole host instead of the app
+    - name: Refuse an app, which has its own playbook
+      ansible.builtin.assert:
+        that: restore_app | default('', true) | length == 0
+        fail_msg: >-
+          Nothing was changed: one app is restored, with its databases, by restore_app.yaml (Semaphore: Restore — App
+          [Production]) with restore_app={{ restore_app | default('') }}, restore_target=<host> and
+          confirm={{ restore_app | default('') }}.
+        quiet: true
+
+    # Only the selectors that work on this kind of host count: stack on unRAID used to be ignored, and the run restored
+    # everything instead.
     - name: Refuse a restore that does not name and confirm its target
       ansible.builtin.include_tasks: tasks/restore/confirm_target.yaml
       vars:
         _on_stacks_host: "{{ inventory_hostname in groups['docker_stacks'] | default([]) }}"
         _is_appdata: "{{ backup_subtype | lower == 'appdata' }}"
         _confirm_target: >-
-          {{ (stack | default('', true) or role | default('', true) or restore_host | default('', true))
-             if _on_stacks_host | bool
-             else ((restore_app | default('', true) if _is_appdata | bool else '') or restore_host | default('', true)) }}
+          {{ ((stack | default('', true) or role | default('', true)) if _on_stacks_host | bool else '')
+             or restore_host | default('', true) }}
         _confirm_scopes: >-
           {{ 'stack=<name>, app=<name>, role=<name> or restore_host=<name>' if _on_stacks_host | bool
-             else 'restore_app=<name> or restore_host=<name>' if _is_appdata | bool
              else 'restore_host=<name>' }}
         _confirm_what: >-
           {{ 'overwrites live data with the backup of' if _is_appdata | bool
@@ -152,10 +153,7 @@
 
     - name: Compute restore path
       ansible.builtin.set_fact:
-        _restore_path: >-
-          {{ 'stack' if _target_stacks | length > 0
-             else 'app' if restore_app | default('') | length > 0 and backup_subtype | lower == 'appdata'
-             else 'monolithic' }}
+        _restore_path: "{{ 'stack' if _target_stacks | length > 0 else 'monolithic' }}"
 
     # As backup_hosts.yaml: two runs never share a file, and a failed run leaves nothing behind (roadmap G15). Owned by
     # the login user, because rsync writes into it without sudo.
@@ -185,10 +183,6 @@
           ansible.builtin.set_fact:
             restore_failed: "{{ _stack_restore_results | selectattr('failed') | list | length > 0 }}"
           when: _restore_path == 'stack'
-
-        # ===== SELECTIVE APP PATH (docker_run with restore_app) =====
-        - ansible.builtin.include_tasks: tasks/restore/restore_selective_app.yaml
-          when: _restore_path == 'app'
 
         # ===== MONOLITHIC PATH (full host archive) =====
         - ansible.builtin.include_tasks: tasks/restore/restore_monolithic.yaml
@@ -269,15 +263,13 @@
                  else 'restore of ' + _stack_result.stack }}
           when: _restore_path == 'stack'
 
-        # ===== REPORTING (single result — app / monolithic) =====
+        # ===== REPORTING (single result — monolithic) =====
         - name: Send notification
           ansible.builtin.include_tasks: tasks/common/notify.yaml
           vars:
             discord_name: "{{ backup_name }}"
             discord_operation: "Restore"
             discord_status: "{{ 'failed' if restore_failed else 'successful' }}"
-            discord_detail: >-
-              {{ restore_app if restore_app | default('') | length > 0 else '' }}
             discord_color: "{{ discord_color_failure if restore_failed else discord_color_success }}"
             discord_fields:
               - name: "{{ '❌ ' if restore_failed else '✅ ' }}{{ backup_name }}"
@@ -291,7 +283,7 @@
           ansible.builtin.include_tasks: tasks/restore/log_restore.yaml
           vars:
             log_hostname: "{{ inventory_hostname }}"
-            restore_application: "{{ restore_app | default(backup_name) }}"
+            restore_application: "{{ backup_name }}"
             restore_source_file: "{{ _restore_source_file }}"
             restore_type: "{{ backup_type }}"
             restore_subtype: "{{ backup_subtype }}"
