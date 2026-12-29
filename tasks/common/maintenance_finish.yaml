@@ -1,7 +1,8 @@
 ---
 # End of a maintenance run's or config deploy's main block (its always:): send the alert, log the result to the
-# maintenance table, fail the play on failure. A maintenance run posts failures only; a deploy (finish_summary) also
-# posts its success, with what it did.
+# maintenance table, fail the play on failure. A deploy (finish_summary) also posts its success, with what it did; a run
+# that brings something to its defined state (finish_changes) posts one when it had to change something; housekeeping
+# (restarts, clean-ups) posts failures only.
 #
 # Expects (play vars + block state):
 #   maintenance_name, maintenance_type, maintenance_subtype
@@ -20,12 +21,19 @@
 #   finish_summary    — what the run did, or the error: shown as a field of the alert (default: none; a failure names
 #                       finish_what, and notify.yaml adds the step and its error)
 #   finish_changes    — true: the alert also lists the steps that changed something (discord_changes of notify.yaml)
-#   finish_notify     — post a success too (default: true with finish_summary, else false); a failure is always posted
+#   finish_notify     — post a success too (default: true with finish_summary; with finish_changes only when a step changed
+#                       something, so a scheduled run that had nothing to do stays quiet; else false). A failure is
+#                       always posted
 
 - name: Send the alert
   ansible.builtin.include_tasks: tasks/common/notify.yaml
-  when: (maintenance_failed | bool) or (finish_notify | default(finish_summary is defined) | bool)
+  when: (maintenance_failed | bool) or (finish_notify | default(finish_summary is defined or _finish_changed | bool) | bool)
   vars:
+    _finish_log: "{{ lookup('ansible.builtin.env', 'ANSIBLE_RUN_LOG') }}"
+    _finish_changed: >-
+      {{ (finish_changes | default(false) | bool) and _finish_log | length > 0
+         and (((lookup('ansible.builtin.file', _finish_log) | from_json)[inventory_hostname] | default({})).changes
+              | default([]) | length > 0) }}
     discord_name: "{{ maintenance_name }}"
     discord_operation: "{{ finish_operation | default('Maintenance') }}"
     discord_status: "{{ 'failed' if maintenance_failed | bool else 'successful' }}"

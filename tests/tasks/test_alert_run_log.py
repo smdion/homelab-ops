@@ -2,14 +2,17 @@
 filter_plugins/run_log.py words it. Run by ansible-playbook; the alert's fields are read from the fact notify.yaml sets.
 """
 
+import importlib.util
 import json
 import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 CHANGE = {'name': 'Write the policy', 'ansible.builtin.command': 'true', 'changed_when': True}
@@ -110,6 +113,40 @@ def test_an_alert_about_something_else_leaves_the_record_for_the_last_one(tmp_pa
     first, second = run(tmp_path, [fails(task, alert(1) + alert(2, discord_run_log=True))], discord_run_log=False)
     assert first == {}
     assert second == {'🛑 What failed': '**Ask the database**: timeout'}
+
+
+def test_one_failed_item_of_several_gets_its_own_reason(tmp_path):
+    """group_vars last_failure, used by the backup loops: each item keeps the error of its own step."""
+    last_failure = yaml.safe_load((ROOT / 'group_vars/all/00_main.yaml').read_text())['last_failure']
+
+    def item(n, msg):
+        note = {'name': 'Note', 'ansible.builtin.set_fact': {'r%d' % n: '{{ last_failure }}'}}
+        return fails({'name': 'Dump', 'ansible.builtin.fail': {'msg': msg}}, [note])
+
+    before = {'name': 'Note', 'ansible.builtin.set_fact': {'r0': '{{ last_failure }}'}}
+    fields, = run(tmp_path, [before, item(1, 'disk full'), item(2, 'no route')] + alert(
+        1, 'successful', discord_fields=[{'name': 'r', 'value': '[{{ r0 }}|{{ r1 }}|{{ r2 }}]'}]), last_failure=last_failure)
+    assert fields == {'r': '[|disk full|no route]'}
+
+
+def test_a_drift_alert_in_between_keeps_the_changes_for_the_last_alert(tmp_path):
+    """tasks/pve/drift_alerts.yaml passes discord_run_log: false on its alerts."""
+    first, second = run(tmp_path, [CHANGE] + alert(1, 'warning', discord_run_log=False)
+                        + alert(2, 'successful', discord_changes=True))
+    assert first == {}
+    assert second == {'What changed (1)': '• Write the policy'}
+
+
+@pytest.mark.parametrize('action,counted', [('ansible.mariadb.mariadb_query', False), ('ansible.builtin.uri', True)])
+def test_a_row_in_the_logging_database_is_not_a_change(monkeypatch, action, counted):
+    spec = importlib.util.spec_from_file_location('change_log', ROOT / 'callback_plugins/change_log.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    callback = module.CallbackModule()
+    task = SimpleNamespace(action=action, _uuid='1', get_name=lambda: 'Log it')
+    callback.v2_runner_on_ok(SimpleNamespace(_task=task, _result={'changed': True},
+                                             _host=SimpleNamespace(get_name=lambda: 'h')))
+    assert callback._run.get('h', {}).get('changes', []) == (['Log it'] if counted else [])
 
 
 def test_fields_given_as_text_still_work(tmp_path):

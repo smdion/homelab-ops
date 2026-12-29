@@ -1,23 +1,32 @@
 ---
 # Report an update that has one version per host (engines apt, pikvm and amp): one alert when it changed or failed, one row.
+# The version of an apt host is its kernel or Proxmox release, so the alert also lists the packages: most runs upgrade
+# packages without a new kernel.
 #
 # Called from the always section of update_systems.yaml.
 #
 # Required vars:  update_failed, current_version, previous_version, update_name, backup_url
+# Optional vars:  _apt_upgrade (tasks/update/apt.yaml), _update_reboot (tasks/update/reboot.yaml)
 
 - name: Send notification
   ansible.builtin.include_tasks: tasks/common/notify.yaml
-  when: update_failed or current_version != previous_version
+  when: update_failed or current_version != previous_version or _packages | length > 0
   vars:
+    _packages: "{{ (_apt_upgrade | default({})).stdout | default('') | apt_upgraded }}"
+    _rebooted: "{{ (_update_reboot | default({})).rebooted | default(false) }}"
     discord_name: "{{ update_name }}"
     discord_operation: "Update"
     discord_status: "{{ 'failed' if update_failed else 'successful' }}"
     discord_color: "{{ discord_color_failure if update_failed else discord_color_success }}"
     discord_url: "{{ backup_url }}"
-    discord_fields:
-      - name: "{{ '❌ ' if update_failed else '✅ ' }}Version"
-        value: "{{ previous_version + ' → ' + current_version }}"
-        inline: true
+    discord_fields: >-
+      {{ [{'name': ('❌ ' if update_failed else '✅ ') ~ 'Version', 'inline': true,
+           'value': (previous_version or 'unknown') ~ ', the update did not finish' if update_failed
+                    else current_version ~ ' (unchanged)' if current_version == previous_version
+                    else (previous_version ~ ' → ' ~ current_version) if previous_version else current_version}]
+         + ([{'name': 'Rebooted', 'value': _reboot_reason | default('', true) or 'required by package updates', 'inline': true}]
+            if _rebooted else [])
+         + ([{'name': 'Packages (' ~ (_packages | length) ~ ')', 'value': _packages | alert_lines}] if _packages else []) }}
 
 - name: Log update to MariaDB
   ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml

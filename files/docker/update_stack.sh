@@ -4,7 +4,7 @@
 #
 # Usage: update_stack.sh <update_delay_days> <service>...
 # Stdout: a JSON list, one object per service that has a container:
-#   name, image, old_id, new_id, tag, updated, pull_failed, pull_error, up_failed, held, hold_reason, state
+#   name, image, old_id, new_id, old_tag, tag, updated, pull_failed, pull_error, up_failed, held, hold_reason, state
 # Exit:   0 = done, 3 = results valid but `docker compose up` failed, 1 = Docker unreachable.
 # Logs go to stderr.
 #
@@ -51,7 +51,7 @@ label_version() {  # <container> <image ref>
   case "$2" in *:*) echo "${2##*:}" ;; *) echo latest ;; esac
 }
 
-before() {  # <service> <field: 2 short id, 3 full id, 4 image ref>
+before() {  # <service> <field: 2 short id, 3 full id, 4 image ref, 5 version>
   grep "^${1}|" "$before_file" | head -n1 | cut -d'|' -f"$2"
 }
 
@@ -61,7 +61,7 @@ for svc in $target_services; do
   [ -n "$cid" ] || continue
   full=$(docker inspect --format '{{.Image}}' "$cid")
   img=$(docker inspect --format '{{.Config.Image}}' "$cid")
-  echo "${svc}|$(printf '%s' "$full" | cut -c8-19)|${full}|${img}" >> "$before_file"
+  echo "${svc}|$(printf '%s' "$full" | cut -c8-19)|${full}|${img}|$(label_version "$cid" "$img")" >> "$before_file"
 done
 
 # 2. Pull. A batch failure falls back to one service at a time.
@@ -167,8 +167,8 @@ for svc in $target_services; do
   case " $retag_failed " in *" $svc "*) hold_reason="${hold_reason}_retag_failed" ;; esac
   $first || echo ','
   first=false
-  printf '{"name":"%s","image":"%s","old_id":"%s","new_id":"%s","tag":"%s","updated":%s,"pull_failed":%s,"pull_error":"%s","up_failed":%s,"held":%s,"hold_reason":"%s","state":"%s"}' \
-    "$svc" "$img" "$old_id" "$new_id" "$version" "$updated" "$pull_failed" "${pull_errors[$svc]:-}" "$up_failed" "$held" \
+  printf '{"name":"%s","image":"%s","old_id":"%s","new_id":"%s","old_tag":"%s","tag":"%s","updated":%s,"pull_failed":%s,"pull_error":"%s","up_failed":%s,"held":%s,"hold_reason":"%s","state":"%s"}' \
+    "$svc" "$img" "$old_id" "$new_id" "$(before "$svc" 5)" "$version" "$updated" "$pull_failed" "${pull_errors[$svc]:-}" "$up_failed" "$held" \
     "$hold_reason" "${state:-unknown}"
 done
 echo ']'

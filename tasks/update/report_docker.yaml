@@ -4,7 +4,7 @@
 #
 # Called from the always section of update_systems.yaml.
 #
-# Required vars:  update_failed, docker_update_results (list of {name, tag, new_id, updated, pull_failed, pull_error}),
+# Required vars:  update_failed, docker_update_results (list of {name, old_tag, tag, new_id, updated, pull_failed, pull_error}),
 #                 update_name, backup_url
 
 - name: Send Docker update notification
@@ -14,7 +14,6 @@
     or (docker_update_results | selectattr('pull_failed', 'defined') | selectattr('pull_failed') | list | length > 0)
   vars:
     _pull_failed: "{{ docker_update_results | selectattr('pull_failed', 'defined') | selectattr('pull_failed') | list | length > 0 }}"
-    _updated_names: "{{ docker_update_results | selectattr('updated') | map(attribute='name') | join(', ') }}"
     _failed_pulls: "{% for r in docker_update_results if r.pull_failed | default(false) %}{{ r.name }}: {{ r.pull_error | default('no reason given', true) }}{{ '' if loop.last else '\n' }}{% endfor %}"
     discord_name: "{{ update_name }}"
     discord_operation: "Update"
@@ -24,7 +23,7 @@
     discord_url: "{{ backup_url }}"
     _discord_fields_updated:
       - name: "{{ '❌ ' if update_failed else ('⚠️ ' if _pull_failed else '✅ ') }}Updated"
-        value: "{{ _updated_names if _updated_names | length > 0 else 'None' }}"
+        value: "{{ docker_update_results | update_lines | alert_lines | default('None', true) }}"
     _discord_fields_pf:
       - name: "⚠️ Pull failed"
         value: "{{ _failed_pulls }}"

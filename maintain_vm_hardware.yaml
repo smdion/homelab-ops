@@ -238,6 +238,7 @@
           loop_control:
             label: "{{ item.vmid }} {{ item.name }} {{ item.diff }}"
           when: hw_apply | bool
+          changed_when: true
           no_log: "{{ _no_log }}"
 
         - name: Restart running VMs that have a hardware change to apply (graceful, applies pending)
@@ -251,6 +252,7 @@
           loop_control:
             label: "{{ item.vmid }} {{ item.name }}"
           when: (hw_apply | bool) and (hw_restart | bool)
+          changed_when: true
           no_log: "{{ _no_log }}"
 
         - name: Wait for the restarted VMs to be running with no pending hardware change
@@ -341,6 +343,7 @@
             finish_host: "{{ controller_fqdn }}"
             finish_log: "{{ hw_apply | bool }}"
             finish_what: "VM hardware maintenance"
+            finish_changes: true
 
 # ═══════════════════════════════════════════════════════════════════
 # LXC guests — live `pct config` (+ backup job) vs the spec in their vars/configs file. Report only unless hw_apply.
@@ -510,6 +513,7 @@
           loop_control:
             label: "{{ item.name }} {{ item.fix }}"
           when: hw_apply | bool
+          changed_when: true
           register: _lxc_written
           no_log: "{{ _no_log }}"
 
@@ -553,16 +557,11 @@
           ansible.builtin.set_fact:
             maintenance_failed: true
 
-        - name: Alert on failure
-          ansible.builtin.include_tasks: tasks/common/notify.yaml
+      always:
+        - name: Finish (alert, log, fail on failure)
+          ansible.builtin.include_tasks: tasks/common/maintenance_finish.yaml
           vars:
-            discord_name: "{{ maintenance_name }}"
-            discord_operation: "{{ maintenance_subtype }}"
-            discord_status: "failed"
-            discord_detail: "the containers could not be compared with their definitions"
-            discord_color: "{{ discord_color_failure }}"
-            discord_author: "{{ controller_fqdn }}"
-
-        - name: Fail play
-          ansible.builtin.fail:
-            msg: "LXC config drift check failed — see notification for details"
+            finish_host: "{{ controller_fqdn }}"
+            finish_log: false   # each container has its own row, above
+            finish_what: "Comparing the containers with their definitions"
+            finish_changes: true

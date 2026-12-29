@@ -150,9 +150,12 @@ class CallbackModule(CallbackBase):
         if not result._result.get("changed"):
             return
         task = result._task
-        # set_fact / add_host / debug report changed for bookkeeping only, not a change on the host.
+        # set_fact / add_host / debug report changed for bookkeeping only, not a change on the host; so does a row written to
+        # the logging database.
         if task.action in ("set_fact", "ansible.builtin.set_fact", "add_host", "ansible.builtin.add_host",
-                           "debug", "ansible.builtin.debug", "include_vars", "ansible.builtin.include_vars"):
+                           "debug", "ansible.builtin.debug", "include_vars", "ansible.builtin.include_vars",
+                           "ansible.mariadb.mariadb_query"):
+            self._items.pop(self._key(result), None)
             return
         name = task.get_name().strip()
         items = self._items.pop(self._key(result), [])

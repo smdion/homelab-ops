@@ -72,6 +72,7 @@
             owner: root
             group: root
             mode: "0600"
+          changed_when: false  # a staging file; "Activate validated config" says whether the live one changed
           no_log: "{{ _no_log }}"
       rescue:
         - ansible.builtin.fail:
@@ -108,6 +109,7 @@
         owner: root
         group: root
         mode: "0644"
+      changed_when: false  # a staging file
 
     - name: "Check for docker-compose.override.j2 — {{ _current_stack }}"
       ansible.builtin.stat:
@@ -134,6 +136,7 @@
         owner: root
         group: root
         mode: "0644"
+      changed_when: false  # a staging file
       when:
         - _test_mode | default(false) | bool
         - _docker_stacks_test_override_j2.stat.exists | default(false)
@@ -146,6 +149,7 @@
         owner: root
         group: root
         mode: "0644"
+      changed_when: false  # a staging file
       when:
         - _docker_stacks_override_j2.stat.exists
         - not (_test_mode | default(false) | bool and _docker_stacks_test_override_j2.stat.exists | default(false))
@@ -294,11 +298,14 @@
 - name: "Activate validated config — {{ _current_stack }}"
   become: true
   ansible.builtin.shell: |
-    mv -f {{ _docker_stacks_dir }}/.env.new {{ _docker_stacks_dir }}/.env
-    mv -f {{ _docker_stacks_dir }}/docker-compose.yaml.new {{ _docker_stacks_dir }}/docker-compose.yaml
-    {% if _docker_stacks_override_staged | bool %}
-    mv -f {{ _docker_stacks_dir }}/docker-compose.override.yaml.new {{ _docker_stacks_dir }}/docker-compose.override.yaml
-    {% endif %}
+    for f in .env docker-compose.yaml{{ ' docker-compose.override.yaml' if _docker_stacks_override_staged | bool else '' }}; do
+      cmp -s "$f.new" "$f" || echo "changed: $f"
+      mv -f "$f.new" "$f" || exit 1
+    done
+  args:
+    chdir: "{{ _docker_stacks_dir }}"
+  register: _docker_stacks_activated
+  changed_when: "'changed: ' in _docker_stacks_activated.stdout"
   when:
     - not ansible_check_mode
     - not (docker_stacks_stage_only | bool)
@@ -469,6 +476,19 @@
   loop: >-
     {{ ((_docker_stacks_copy_result.results | default([])) + (_docker_stacks_sync_result.results | default([])))
        | selectattr('changed', 'defined') | selectattr('changed') | selectattr('item.restart') | map(attribute='item.container') | unique | list }}
+  register: _docker_stacks_restarted
+  when:
+    - not ansible_check_mode
+    - not (docker_stacks_stage_only | bool)
+
+- name: "Collect what the deploy did to the containers — {{ _current_stack }}"
+  ansible.builtin.set_fact:
+    docker_stacks_deploy_report: >-
+      {{ docker_stacks_deploy_report | default([])
+         + [{'stack': _current_stack,
+             'changes': _docker_stacks_up.actions | default([])
+                        | container_changes(_docker_stacks_restarted.results | default([]) | selectattr('changed', 'defined')
+                                            | selectattr('changed') | map(attribute='item') | list)}] }}
   when:
     - not ansible_check_mode
     - not (docker_stacks_stage_only | bool)
