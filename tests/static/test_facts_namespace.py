@@ -9,11 +9,12 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-# What `ansible -m setup` returns on Debian, Ubuntu, Proxmox and unRAID; names of one family by their start.
+# What `ansible -m setup` returns on Debian, Ubuntu, Proxmox and unRAID; names of one family by their start. Without
+# ansible_local, which Ansible keeps as a variable in any case.
 FACT = re.compile(
     r'\bansible_(?:(?:bios|board|chassis|default_ipv|distribution|effective|processor|product|real|selinux|system|swap|virtualization'
     r'|userspace)\w*|all_ipv[46]_addresses|apparmor|architecture|cmdline|date_time|device_links|devices|dns|domain|env|fips|flags'
-    r'|form_factor|fqdn|hostname|interfaces|is_chroot|kernel(?:_version)?|loadavg|local|lsb|lvm|machine(?:_id)?'
+    r'|form_factor|fqdn|hostname|interfaces|is_chroot|kernel(?:_version)?|loadavg|lsb|lvm|machine(?:_id)?'
     r'|mem(?:free|total|ory)_mb|mounts|nodename|os_family|pkg_mgr|proc_cmdline|python|python_version|service_mgr'
     r'|uptime_seconds|user_(?:dir|gecos|gid|id|shell|uid))\b(?!\s*=|/)')
 SUFFIXES = {'.yaml', '.yml', '.j2', '.py', '.sh'}
