@@ -280,6 +280,7 @@ def _connection_params(conn, ssh_defaults):
             rows.append(('command', conn['command']))
     if protocol == 'vnc' and conn.get('password'):
         rows.append(('password', conn['password']))
+    rows += list(conn.get('parameters', {}).items())    # any other Guacamole parameter, by its own name
     return rows
 
 
