@@ -170,6 +170,37 @@ def test_unraid_unknown_push_age_holds(tmp_path):
     assert h.state['tags']['example/web:latest'] == OLD
 
 
+# ── a failed pull says why ──────────────────────────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize('script,state', [('update_unraid.sh', unraid_state), ('update_stack.sh', stack_state)])
+def test_a_failed_pull_carries_dockers_reason(tmp_path, script, state):
+    st = state(web_push_age_days=30)
+    st['images'][OLD]['repo_digests'] = [DIGEST]          # from a registry, so not "local only"
+    st['pull_fail'] = ['example/web:latest']
+    r, res = Host(tmp_path, st).run(script, 0, 'web', 'db')
+    assert r.returncode == 0, r.stderr
+    res = by_name(res)
+    assert res['web']['pull_failed'] and not res['web']['updated']
+    assert res['web']['pull_error'] == 'Error response from daemon: manifest unknown: example/web:latest'
+    assert res['db']['pull_error'] == '' and res['db']['updated']
+
+
+@pytest.mark.parametrize('body,reason', [
+    ('printf \'Pulling\\nError: Get "https://x/v2/": bad \\\\ gateway\\n\\n\'; exit 1', "Error: Get 'https://x/v2/': bad / gateway"),
+    ('exit 124', 'timed out after 300 seconds'),
+    ('exit 1', 'exit code 1'),
+    ('head -c 900 /dev/zero | tr "\\\\0" x; exit 1', 'x' * 200),
+])
+def test_the_reason_is_one_short_line_that_fits_in_json(tmp_path, body, reason):
+    for name, text in (('docker', body), ('sleep', 'exit 0')):
+        (tmp_path / name).write_text('#!/bin/sh\n%s\n' % text)
+        (tmp_path / name).chmod(0o755)
+    env = dict(os.environ, PATH='%s:%s' % (tmp_path, os.environ['PATH']))
+    r = subprocess.run(['/bin/bash', '-c', '. "%s"; pull_with_retry x run || printf \'{"e":"%%s"}\' "$pull_error"'
+                        % (ROOT / 'files/docker/pull_with_retry.sh')], env=env, capture_output=True, text=True, timeout=30)
+    assert json.loads(r.stdout) == {'e': reason}, r.stderr
+
+
 # ── rollback_images.yaml (LR-S14) ───────────────────────────────────────────────────────────────────────────────────
 
 def run_rollback(tmp_path, snapshot_entry, state):

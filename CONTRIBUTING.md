@@ -9,7 +9,8 @@ Guidelines for modifying or extending this project.
 - **Roles and inventory plugins:** `roles/<name>/` for host roles with handlers, templates and
   `meta/argument_specs.yaml`; `inventory_plugins/` for the inventory built from `vars/definitions/hosts.yaml`.
   Both are in the CI rails (ruff, ansible-lint, the include check, and the task-parse check below). Shared task files
-  that are not a role stay in `tasks/<area>/`
+  that are not a role stay in `tasks/<area>/`. A role sets `become` on its own tasks and never counts on the play that
+  includes it (`tests/static/test_role_become.py`)
 - **Data transforms:** Anything beyond a short expression (loops, `namespace()`, nested `map`/`selectattr`/`combine`) goes in a Python filter in `filter_plugins/`, with pytest in `tests/filter_plugins/` (render the call site with Ansible's templar where it replaced Jinja)
 - **Shell:** `/bin/sh` is dash on Debian/Ubuntu/PVE: keep `shell:` blocks POSIX, or set `executable: /bin/bash`; pipes whose failure matters need bash with `set -o pipefail`. A probe that produced nothing parseable records `check_error`, never ok
 - **Dashboard state:** A job that can put an item on Needs Attention must clear it when a later run fixes it — finish maintain runs and config deploys with `tasks/common/maintenance_finish.yaml`, and clear superseded items with `tasks/common/clear_attention.yaml` (same key as the failure, so the view's "latest row per key" drops it)
@@ -118,8 +119,8 @@ ansible-playbook backup_hosts.yaml -i inventory.yaml \
    `python3 scripts/gen_definitions.py`
 3. Add its Semaphore variable group (`hosts_variable` and `config_file`) and templates to
    `vars/configs/semaphore_templates.yaml`; never create them by hand in the Semaphore UI
-4. If `update_systems.yaml` updates its OS, set `update_engine` (`apt` or `pikvm`) and `update_version_cmd` in
-   `group_vars/<platform>.yaml`, and add the group to `tests/tasks/test_group_vars.py`. If its backup needs more than one
+4. If `update_systems.yaml` updates its OS, set `update_engine` (`apt` or `pikvm`, or a new file in `tasks/update/`) and
+   `update_version_cmd` in `group_vars/<platform>.yaml`, and add the group to `tests/tasks/test_group_vars.py`. If its backup needs more than one
    archive of its folders, give it a `backup_kind` there and handle that kind in `backup_hosts.yaml`
 5. Platform-specific health checks need `when: "'<platform>' in group_names"` on the check's block in its
    `tasks/health/<nn>_<name>.yaml` file

@@ -1,10 +1,10 @@
 #!/bin/bash
 # update_stack.sh — pull, hold and recreate the services of ONE compose stack (Update — Docker Stacks).
-# Run by update_systems.yaml (ansible.builtin.script, chdir = the stack directory, become) on docker_stacks hosts.
+# Run by tasks/update/docker_stacks.yaml (update_systems.yaml) as root, in the stack directory.
 #
 # Usage: update_stack.sh <update_delay_days> <service>...
 # Stdout: a JSON list, one object per service that has a container:
-#   name, image, old_id, new_id, tag, updated, pull_failed, up_failed, held, hold_reason, state
+#   name, image, old_id, new_id, tag, updated, pull_failed, pull_error, up_failed, held, hold_reason, state
 # Exit:   0 = done, 3 = results valid but `docker compose up` failed, 1 = Docker unreachable.
 # Logs go to stderr.
 #
@@ -14,7 +14,7 @@
 # deploy would start the new image anyway. An image whose push age is unknown is held too, never treated as old.
 # Recreates use --no-deps, so updating one service never recreates a held dependency.
 #
-# Helpers (copied to /tmp by update_systems.yaml): get_push_epoch.sh, pull_with_retry.sh.
+# Helpers (copied to /tmp by tasks/update/docker_scripts.yaml): get_push_epoch.sh, pull_with_retry.sh.
 # UPDATE_HELPER_DIR overrides that directory (tests).
 
 helper_dir="${UPDATE_HELPER_DIR:-/tmp}"
@@ -66,6 +66,8 @@ done
 
 # 2. Pull. A batch failure falls back to one service at a time.
 failed_services=""
+pull_error=""            # set by pull_with_retry
+declare -A pull_errors   # service -> why its pull failed
 # shellcheck disable=SC2086
 timeout 600 docker compose pull --ignore-buildable $target_services >/dev/null 2>&1
 batch_rc=$?
@@ -79,6 +81,7 @@ if [ "$batch_rc" -ne 0 ]; then
         echo "[update] $svc has no RepoDigests; treating as local-only." >&2
       else
         failed_services="$failed_services $svc"
+        pull_errors[$svc]="$pull_error"
       fi
     fi
   done
@@ -164,9 +167,9 @@ for svc in $target_services; do
   case " $retag_failed " in *" $svc "*) hold_reason="${hold_reason}_retag_failed" ;; esac
   $first || echo ','
   first=false
-  printf '{"name":"%s","image":"%s","old_id":"%s","new_id":"%s","tag":"%s","updated":%s,"pull_failed":%s,"up_failed":%s,"held":%s,"hold_reason":"%s","state":"%s"}' \
-    "$svc" "$img" "$old_id" "$new_id" "$version" "$updated" "$pull_failed" "$up_failed" "$held" "$hold_reason" \
-    "${state:-unknown}"
+  printf '{"name":"%s","image":"%s","old_id":"%s","new_id":"%s","tag":"%s","updated":%s,"pull_failed":%s,"pull_error":"%s","up_failed":%s,"held":%s,"hold_reason":"%s","state":"%s"}' \
+    "$svc" "$img" "$old_id" "$new_id" "$version" "$updated" "$pull_failed" "${pull_errors[$svc]:-}" "$up_failed" "$held" \
+    "$hold_reason" "${state:-unknown}"
 done
 echo ']'
 # rc 3 = the results above are valid but docker compose up failed (judged by the caller after the results are kept)

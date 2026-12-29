@@ -1,0 +1,104 @@
+---
+# Update engine `unraid_plugins`: the plugins of an unRAID host.
+#
+# Called by update_systems.yaml for the unraid group with config_file=unraid_plugins. A failure lands in that playbook's
+# rescue.
+#
+# Optional vars:  update_delay_days (default 0), update_exclude_plugins (default none)
+# Sets:           plugin_update_results (list of {name, old_version, new_version, updated}, tasks/update/report_plugins.yaml)
+
+- name: Look for the unRAID plugin command
+  ansible.builtin.stat:
+    path: /usr/local/sbin/plugin
+  register: _unraid_plugin_cmd
+
+- name: Fail if plugin command missing
+  ansible.builtin.fail:
+    msg: "unRAID plugin command not found at /usr/local/sbin/plugin — expected on unRAID 6.x+"
+  when: not _unraid_plugin_cmd.stat.exists
+
+- name: Enumerate installed unRAID plugins
+  become: true
+  ansible.builtin.shell: >
+    for plg in /boot/config/plugins/*.plg; do
+      [ -f "$plg" ] && basename "$plg" .plg;
+    done
+  register: _unraid_plugins_raw
+  changed_when: false
+  check_mode: false
+
+- name: Set target plugin list
+  ansible.builtin.set_fact:
+    _plugin_target_list: >-
+      {{ _unraid_plugins_raw.stdout_lines | default([])
+         | difference(update_exclude_plugins | default([])) }}
+
+- name: Check, update, and compare unRAID plugins
+  become: true
+  ansible.builtin.shell: |
+    delay_days={{ update_delay_days | default(0) }}
+    if [ "$delay_days" -gt 0 ]; then
+      threshold_epoch=$(date -d "-${delay_days} days" +%s)
+    fi
+    echo '['
+    first=true
+    for name in {{ _plugin_target_list | join(' ') }}; do
+      plg_file="/boot/config/plugins/${name}.plg"
+      [ ! -f "$plg_file" ] && continue
+      # Extract version from PLG — handles both ENTITY and PLUGIN tag formats
+      plg_version() {
+        local v
+        v=$(grep -oP '<!ENTITY\s+version\s+"\K[^"]+' "$1" 2>/dev/null)
+        # Fallback: version="..." on its own indented line (PLUGIN tag spans multiple lines)
+        [ -z "$v" ] && v=$(grep -m1 -oP '^\s+version="\K[^"]+' "$1" 2>/dev/null)
+        echo "${v:-unknown}"
+      }
+      old_version=$(plg_version "$plg_file")
+      # Run plugin check to download latest PLG to /tmp/plugins/
+      plugin check "$plg_file" >/dev/null 2>&1 || true
+      # Compare versions: downloaded PLG vs installed PLG
+      downloaded="/tmp/plugins/${name}.plg"
+      has_update=false
+      if [ -f "$downloaded" ]; then
+        dl_version=$(plg_version "$downloaded")
+        if [ "$dl_version" != "unknown" ] && [ "$dl_version" != "$old_version" ]; then
+          has_update=true
+        fi
+      fi
+      updated=false
+      new_version="$old_version"
+      if $has_update; then
+        apply_update=true
+        # Delay check: use downloaded PLG modified time if delay_days > 0
+        if [ "$delay_days" -gt 0 ] && [ -f "$downloaded" ]; then
+          remote_epoch=$(stat -c %Y "$downloaded" 2>/dev/null) || remote_epoch=0
+          [ "$remote_epoch" -gt "$threshold_epoch" ] && apply_update=false
+        fi
+        if $apply_update; then
+          # Try plugin update first; fall back to copy + install
+          if plugin update "$plg_file" >/dev/null 2>&1; then
+            new_version=$(plg_version "$plg_file")
+          else
+            cp "$downloaded" "$plg_file" 2>/dev/null
+            plugin install "$plg_file" >/dev/null 2>&1 || true
+            new_version=$(plg_version "$plg_file")
+          fi
+          [ "$new_version" != "$old_version" ] && updated=true
+        fi
+      fi
+      $first || echo ','
+      first=false
+      printf '{"name":"%s","old_version":"%s","new_version":"%s","updated":%s}' \
+        "$name" "$old_version" "$new_version" "$updated"
+    done
+    echo ']'
+  register: _plugin_update_raw
+  changed_when: true
+  when:
+    - _plugin_target_list | length > 0
+    - not ansible_check_mode
+
+- name: Set plugin update results
+  ansible.builtin.set_fact:
+    plugin_update_results: "{{ _plugin_update_raw.stdout | from_json }}"
+  when: _plugin_update_raw is not skipped

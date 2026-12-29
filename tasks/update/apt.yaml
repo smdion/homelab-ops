@@ -1,0 +1,81 @@
+---
+# Update engine `apt`: Debian, Ubuntu and Proxmox hosts. Upgrade the packages, then reboot if they ask for it.
+#
+# Called by update_systems.yaml for hosts with update_engine: apt (group_vars). A failure lands in that playbook's rescue.
+#
+# Required vars:  what tasks/update/reboot.yaml needs
+# Optional vars:  update_apt_upgrade (default yes; Proxmox: full), update_wait_runner_idle (the Ledgr test runners)
+# Sets:           _reboot_needed, _reboot_reason (tasks/host/reboot_needed.yaml), _runner_idle_claimed
+
+- name: Upgrade the packages and reboot if needed
+  vars:
+    # The guests this repo keeps the base settings of. Proxmox hosts get theirs from the weekly maintain_pve.yaml.
+    _update_base_guest: "{{ ['ubuntu', 'ledgr_runners', 'debian'] | intersect(group_names) | length > 0 }}"
+  block:
+    # Before anything can reboot the host: a reboot after a changed cloud-init drive must not regenerate SSH host keys.
+    # Skips a host without cloud-init.
+    - name: Keep SSH host keys across a new cloud-init instance-id
+      ansible.builtin.include_tasks: tasks/vm/cloud_init_keep_identity.yaml
+      when: _update_base_guest | bool
+
+    - name: Set the unattended-upgrades policy (never reboots; this playbook owns reboots)
+      ansible.builtin.include_role:
+        name: base
+        tasks_from: updates
+      when: _update_base_guest | bool
+
+    - name: Keep the logs going to CrowdSec and the log server
+      ansible.builtin.include_role:
+        name: base
+        tasks_from: logs
+      when: _update_base_guest | bool
+
+    # Test runners: wait for idle slots and claim them; a runner with no idle window is reported and ended here.
+    - name: Wait for an idle test runner (update_wait_runner_idle hosts)
+      ansible.builtin.include_tasks: tasks/common/wait_runner_idle.yaml
+      when:
+        - update_wait_runner_idle | default(false) | bool
+        - not ansible_check_mode
+
+    - name: Upgrade packages via apt
+      become: true
+      ansible.builtin.apt:
+        update_cache: true
+        upgrade: "{{ update_apt_upgrade | default('yes') }}"
+
+    # Old proxmox-kernel-* packages left as 'rc' after upgrades pile up in /usr/lib/modules (~1G each) and previously
+    # filled the PBS host's root disk to 82%. Purge them every run; apt always protects the running and latest kernel.
+    - name: Remove unused packages and old kernels
+      become: true
+      ansible.builtin.apt:
+        autoremove: true
+        purge: true
+
+    # Same detection as maintain_health CHECK 35 (reboot_required), so a pending reboot stays visible there.
+    - name: Check whether a reboot is needed
+      ansible.builtin.include_tasks: tasks/host/reboot_needed.yaml
+
+    - name: Reboot if needed (cluster nodes drain HA and hold Ceph first)
+      ansible.builtin.include_tasks: tasks/update/reboot.yaml
+      when: _reboot_needed | bool
+
+  always:
+    # A reboot already ended the hold; the pid is checked against the holder chain first, so a pid reused after the
+    # reboot is never signalled.
+    - name: Release the test-slot hold (idle-gated runners)
+      ansible.builtin.shell: |
+        set -o pipefail
+        H="{{ runner_release_dir }}/.update-hold.pid"
+        [ -f "$H" ] || exit 0
+        pg=$(cat "$H")
+        if [ -n "$pg" ] && ps -o args= -p "$pg" 2>/dev/null | grep -q "flock -n {{ runner_release_dir }}/slot1.lock"; then
+          kill -- "-$pg" 2>/dev/null && echo released
+        fi
+        rm -f "$H"
+      args:
+        executable: /bin/bash
+      become: false
+      register: _runner_release
+      changed_when: "'released' in _runner_release.stdout"
+      failed_when: false  # best effort; the hold also times out by itself (runner_idle_hold_max_min)
+      when: _runner_idle_claimed | default(false) | bool

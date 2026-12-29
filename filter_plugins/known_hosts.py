@@ -56,8 +56,9 @@ def known_hosts_complete(hosts, hostvars):
             continue
         report = _var(hostvars, host, '_keyscan')
         scans = (_var(hostvars, host, '_keyscan_results') or {}).get('results') or []
-        if (_var(hostvars, host, 'maintenance_failed', True) or _var(hostvars, host, 'ansible_user_id') is None
-                or report is None or any(scan.get('unreachable') for scan in scans)):
+        facts = _var(hostvars, host, 'ansible_facts') or {}
+        if (_var(hostvars, host, 'maintenance_failed', True) or facts.get('user_id') is None or report is None
+                or any(scan.get('unreachable') for scan in scans)):
             return []
         targets += wanted
         incomplete.update(report['failed'])

@@ -54,7 +54,9 @@ def test_hosts_groups_and_vars(repo):
     assert data['stacks']['hosts'] == ['b.example', 'a.lan']        # group_order
     assert data['docker']['children'] == ['stacks'] and data['role_vip']['hosts'] == ['a.lan']
     assert data['stack_web']['hosts'] == data['stack_db']['hosts'] == ['a.lan']
-    hostvars = data['_meta']['hostvars']
+    # Ansible itself adds an empty ansible_local to every host while facts are not injected as variables
+    hostvars = {host: {k: v for k, v in found.items() if k != 'ansible_local'}
+                for host, found in data['_meta']['hostvars'].items()}
     assert hostvars['localhost'] == {'ansible_connection': 'local'}
     # plain text, not __ansible_unsafe
     assert hostvars['a.lan'] == {

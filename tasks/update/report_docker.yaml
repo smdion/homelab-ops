@@ -1,0 +1,67 @@
+---
+# Report a Docker update (engines docker_stacks and docker_run): one alert when something changed or failed, one row per
+# container, and Needs Attention items this run settled.
+#
+# Called from the always section of update_systems.yaml.
+#
+# Required vars:  update_failed, docker_update_results (list of {name, tag, new_id, updated, pull_failed, pull_error}),
+#                 update_name, backup_url
+
+- name: Send Docker update notification
+  ansible.builtin.include_tasks: tasks/common/notify.yaml
+  when: >-
+    update_failed or (docker_update_results | selectattr('updated') | list | length > 0)
+    or (docker_update_results | selectattr('pull_failed', 'defined') | selectattr('pull_failed') | list | length > 0)
+  vars:
+    _pull_failed: "{{ docker_update_results | selectattr('pull_failed', 'defined') | selectattr('pull_failed') | list | length > 0 }}"
+    _updated_names: "{{ docker_update_results | selectattr('updated') | map(attribute='name') | join(', ') }}"
+    _failed_pulls: "{% for r in docker_update_results if r.pull_failed | default(false) %}{{ r.name }}: {{ r.pull_error | default('no reason given', true) }}{{ '' if loop.last else '\n' }}{% endfor %}"
+    discord_name: "{{ update_name }}"
+    discord_operation: "Update"
+    discord_status: "{{ 'failed' if update_failed else 'partial' if _pull_failed else 'successful' }}"
+    discord_detail: "{{ 'images may be stale' if _pull_failed and not update_failed else '' }}"
+    discord_color: "{{ discord_color_failure if update_failed or (_pull_failed) else discord_color_success }}"
+    discord_url: "{{ backup_url }}"
+    _discord_fields_updated:
+      - name: "{{ '❌ ' if update_failed else ('⚠️ ' if _pull_failed else '✅ ') }}Updated"
+        value: "{{ _updated_names if _updated_names | length > 0 else 'None' }}"
+    _discord_fields_pf:
+      - name: "⚠️ Pull failed"
+        value: "{{ _failed_pulls }}"
+    discord_fields: "{{ _discord_fields_updated + (_discord_fields_pf if _pull_failed else []) }}"
+
+- name: Log container versions to MariaDB
+  ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
+  loop: "{{ docker_update_results | rejectattr('pull_failed') | list }}"
+  vars:
+    log_table: updates
+    log_application: "{{ item.name }}"
+    log_hostname: "{{ inventory_hostname }}"
+    log_version: "{{ item.tag }} ({{ item.new_id }})"
+    log_status: "success"
+    log_updated: "{{ item.updated | bool }}"
+
+- name: Log Docker update failure
+  ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
+  when: update_failed
+  vars:
+    log_table: updates
+    log_application: "{{ update_name }}"
+    log_hostname: "{{ inventory_hostname }}"
+    log_version: "FAILED"
+    log_status: "failed"
+
+# The failure above is a run-level row (application = update_name) that a good run never writes again (it logs
+# one row per container), so without this a failed_update item stayed on Needs Attention for good.
+- name: Clear an earlier Docker update failure (this run updated the host)
+  ansible.builtin.include_tasks: tasks/common/clear_attention.yaml
+  when: not update_failed
+  vars:
+    _ca_table: updates
+    _ca_application: "{{ update_name }}"
+    _ca_hosts: ["{{ inventory_hostname }}"]
+
+# A pinned container this run left on the newest release leaves the image_update item at once, not at the next health run
+- name: Clear the image updates this host now runs
+  ansible.builtin.include_tasks: tasks/docker/clear_image_updates.yaml
+  when: not update_failed

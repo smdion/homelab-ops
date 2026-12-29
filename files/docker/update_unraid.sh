@@ -1,10 +1,10 @@
 #!/bin/bash
 # update_unraid.sh — pull, hold and update unRAID dockerman containers (Update — Docker Run [Containers]).
-# Run by update_systems.yaml (ansible.builtin.script, become) on docker_run hosts.
+# Run by tasks/update/docker_run.yaml (update_systems.yaml) as root.
 #
 # Usage: update_unraid.sh <update_delay_days> <container>...
 # Stdout: a JSON list, one object per container:
-#   name, image, old_id, new_id, tag, updated, pull_failed, held, hold_reason
+#   name, image, old_id, new_id, tag, updated, pull_failed, pull_error, held, hold_reason
 # Exit:   0 = done, 1 = Docker unreachable. Logs go to stderr.
 #
 # update_delay_days (plan B5, logic review LR-S13): a container whose freshly pulled image is newer than the delay is
@@ -12,7 +12,7 @@
 # a reboot or the next update does not start the new image early. An unknown push age holds, never counts as old.
 # Updates go through unRAID own update_container (rebuilds the container from its template).
 #
-# Helpers (copied to /tmp by update_systems.yaml): get_push_epoch.sh, pull_with_retry.sh.
+# Helpers (copied to /tmp by tasks/update/docker_scripts.yaml): get_push_epoch.sh, pull_with_retry.sh.
 # UPDATE_HELPER_DIR overrides that directory and UPDATE_CONTAINER_CMD the update_container command (tests).
 
 helper_dir="${UPDATE_HELPER_DIR:-/tmp}"
@@ -48,6 +48,8 @@ label_version() {  # <container> <image ref>
 
 # 1. Pull every image once.
 failed_images=""
+pull_error=""            # set by pull_with_retry
+declare -A pull_errors   # image ref -> why its pull failed
 images=""
 for name in $containers; do
   images="$images $(docker inspect --format '{{.Config.Image}}' "$name")"
@@ -61,6 +63,7 @@ for img in $(printf '%s\n' $images | sort -u); do
       echo "[update] $img has no RepoDigests; treating as local-only." >&2
     else
       failed_images="$failed_images $img"
+      pull_errors[$img]="$pull_error"
     fi
   fi
 done
@@ -109,7 +112,7 @@ for name in $containers; do
   case " $failed_images " in *" $img "*) pull_failed=true ;; esac
   $first || echo ','
   first=false
-  printf '{"name":"%s","image":"%s","old_id":"%s","new_id":"%s","tag":"%s","updated":%s,"pull_failed":%s,"held":%s,"hold_reason":"%s"}' \
-    "$name" "$img" "$old_id" "$new_id" "$version" "$updated" "$pull_failed" "$held" "$hold_reason"
+  printf '{"name":"%s","image":"%s","old_id":"%s","new_id":"%s","tag":"%s","updated":%s,"pull_failed":%s,"pull_error":"%s","held":%s,"hold_reason":"%s"}' \
+    "$name" "$img" "$old_id" "$new_id" "$version" "$updated" "$pull_failed" "${pull_errors[$img]:-}" "$held" "$hold_reason"
 done
 echo ']'

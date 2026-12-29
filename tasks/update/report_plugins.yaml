@@ -1,0 +1,48 @@
+---
+# Report an unRAID plugin update (engine unraid_plugins): one alert when something changed or failed, one row per plugin.
+#
+# Called from the always section of update_systems.yaml.
+#
+# Required vars:  update_failed, plugin_update_results (list of {name, new_version, updated}), update_name, backup_url
+
+- name: Send plugin update notification
+  ansible.builtin.include_tasks: tasks/common/notify.yaml
+  when: update_failed or (plugin_update_results | selectattr('updated') | list | length > 0)
+  vars:
+    discord_name: "{{ update_name }}"
+    discord_operation: "Update"
+    discord_status: "{{ 'failed' if update_failed else 'successful' }}"
+    discord_color: "{{ discord_color_failure if update_failed else discord_color_success }}"
+    discord_url: "{{ backup_url }}"
+    discord_fields:
+      - name: "{{ '❌ ' if update_failed else '✅ ' }}Updated"
+        value: "{{ plugin_update_results | selectattr('updated') | map(attribute='name') | join(', ') | default('None', true) }}"
+
+- name: Log plugin versions to MariaDB
+  ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
+  loop: "{{ plugin_update_results }}"
+  vars:
+    log_table: updates
+    log_application: "{{ item.name }}"
+    log_hostname: "{{ inventory_hostname }}"
+    log_version: "{{ item.new_version }}"
+    log_status: "success"
+    log_updated: "{{ item.updated | bool }}"
+
+- name: Log plugin update failure
+  ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
+  when: update_failed
+  vars:
+    log_table: updates
+    log_application: "{{ update_name }}"
+    log_hostname: "{{ inventory_hostname }}"
+    log_version: "FAILED"
+    log_status: "failed"
+
+- name: Clear an earlier plugin update failure (this run updated the host)
+  ansible.builtin.include_tasks: tasks/common/clear_attention.yaml
+  when: not update_failed
+  vars:
+    _ca_table: updates
+    _ca_application: "{{ update_name }}"
+    _ca_hosts: ["{{ inventory_hostname }}"]
