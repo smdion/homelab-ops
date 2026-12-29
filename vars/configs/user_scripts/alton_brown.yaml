@@ -1,0 +1,57 @@
+---
+# User Scripts job (format: deploy_unraid_user_scripts.yaml): Alton Brown's "Cooks Food" from YouTube into Sonarr, on
+# liberty. Entry: alton-brown-sync.
+#
+# The series is on YouTube only, so no indexer will ever have it. Once a day files/sonarr/alton_brown_sync.py downloads
+# the episodes that Sonarr knows and has no file for, and puts them into Sonarr's library. It posts to the download
+# channel when it added episodes, when one failed, and when a run could not finish.
+#
+# Every deploy ends with a --dry-run, which downloads nothing, posts nothing, and proves the config, the Sonarr key,
+# YouTube's listing and the mounted share.
+series_scripts_dir: /mnt/user/appdata/scripts
+series_config:
+  sonarr_url: "{{ arr_local_urls.sonarr }}"   # vars/definitions/definition_views.yaml
+  sonarr_key: "{{ vault_sonarr_api_key }}"
+  series_id: 238
+  series_folder: "Alton Brown Cooks Food (2025)"
+  # All uploads of the channel, not the "Cooks Food" playlist, which gets new videos a day or two late (episode 41,
+  # 2026-09-12). The channel's "QQ" series also has "Episode N" titles; the script goes by the full series title.
+  source_url: "https://www.youtube.com/@AltonBrown/videos"
+  tv_root: /mnt/remotes/REDEMPTION.SEANDION_TV
+  # The same directory, as the host and as the metube container see it.
+  staging_host_dir: /mnt/user/temp/alton_brown_sync
+  staging_container_dir: /tempvideo/alton_brown_sync
+  cookies_path: /configs/default/www.youtube.com_cookies.txt   # in the metube container
+  # Videos without an episode number in the title. Add one by hand the rare time it happens.
+  manual_overrides:
+    - {season: 0, episode: 1, url: "https://www.youtube.com/watch?v=CRglbaevJkQ"}
+    - {season: 0, episode: 2, url: "https://www.youtube.com/watch?v=H3XN-jHzUp0"}
+    - {season: 1, episode: 19, url: "https://www.youtube.com/watch?v=0CcNxTkwrxE"}
+    - {season: 0, episode: 3, url: "https://www.youtube.com/watch?v=SiI0GX2VhYM"}
+    - {season: 0, episode: 4, url: "https://www.youtube.com/watch?v=pBBhKfpe820"}
+  # Same embed style as tasks/common/notify.yaml (colors + images from group_vars/all/00_main.yaml).
+  discord:
+    webhook_id: "{{ vault_discord_download_webhook_id }}"
+    webhook_token: "{{ vault_discord_download_webhook_token }}"
+    author: "{{ inventory_hostname }}"
+    icon: "{{ discord_icon_default }}"
+    thumbnail: "{{ discord_thumbnail_default }}"
+    color_success: "{{ discord_color_success }}"
+    color_failure: "{{ discord_color_failure }}"
+
+user_script_job:
+  dirs:
+    - path: "{{ series_scripts_dir }}"
+  files:   # what the script imports, then the script
+    - {src: filter_plugins/discord_embed.py, dest: "{{ series_scripts_dir }}/discord_embed.py"}
+    - {src: files/pia/discord_post.py, dest: "{{ series_scripts_dir }}/discord_post.py"}
+    - {src: files/sonarr/alton_brown_sync.py, dest: "{{ series_scripts_dir }}/alton_brown_sync.py", mode: "0755"}
+  secrets:
+    # User Scripts runs the entry as root.
+    - {dest: "{{ series_scripts_dir }}/alton_brown_sync.json", owner: root, group: root, content: "{{ series_config | to_nice_json }}"}
+  entries:
+    alton-brown-sync: |
+      #!/bin/bash
+      python3 {{ series_scripts_dir }}/alton_brown_sync.py
+  run:
+    argv: [python3, "{{ series_scripts_dir }}/alton_brown_sync.py", --dry-run]

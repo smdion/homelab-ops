@@ -1,9 +1,10 @@
 """Post the Discord embed of tasks/common/notify.yaml from a script that runs outside Ansible.
 
-Used by pia_wg_rotate.py and pia_port_forward.py on liberty. The pia_port_forward User Scripts job copies this file and
-filter_plugins/discord_embed.py (Discord's size limits, the same filter notify.yaml applies before every post; pure
-Python) next to them. Same shape as every other Ansible alert: "{name} {operation}" title, "Status — detail"
-description, the host as author, colors and images from group_vars via config.json "discord".
+Used by pia_wg_rotate.py, pia_port_forward.py and files/sonarr/alton_brown_sync.py on liberty. Their User Scripts jobs
+(vars/configs/user_scripts/) copy this file and filter_plugins/discord_embed.py (Discord's size limits, the same filter
+notify.yaml applies before every post; pure Python) next to them. Same shape as every other Ansible alert:
+"{name} {operation}" title, "Status — detail" description, the host as author, colors and images from group_vars via
+"discord" in the script's config.
 """
 
 import json
