@@ -111,8 +111,9 @@ ansible-playbook backup_hosts.yaml -i inventory.yaml \
 ## Adding a New Platform
 
 1. A platform with one backup and one update job: put its settings in `group_vars/<platform>.yaml`, with
-   `platform_config: <platform>` (see `group_vars/pikvm.yaml`). One with several jobs on the same hosts: one
-   `vars/configs/<job>.yaml` per job (copy from `vars/example.yaml`)
+   `platform_config: <platform>` (see `group_vars/pikvm.yaml`). One with several jobs on the same hosts: a
+   `platform_jobs` list there, one entry per job, which `config_file` picks from (see `group_vars/unraid.yaml`).
+   `vars/example.yaml` explains the settings
 2. Add the hosts to `vars/definitions/hosts.yaml` with the new group in `groups`, then run
    `python3 scripts/gen_definitions.py`
 3. Add its Semaphore variable group (`hosts_variable` and `config_file`) and templates to
