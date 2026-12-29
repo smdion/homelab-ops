@@ -267,7 +267,7 @@ def test_shared_alert_sends_only_what_is_new():
     assert (first['discord_status'], first['discord_color']) == ('warning', 'yellow')
     assert first['discord_detail'] == '2 finding(s)' and first['value'] == 'Missing from hub: a, b\nx'
     known_a = [_prev('beszel_monitoring', 'check_warning', 'Missing from hub: a')]
-    assert _shared_alert(row, ['l'], known_a)['discord_detail'] == '2 finding(s) — new: Missing from hub: b'
+    assert _shared_alert(row, ['l'], known_a)['discord_detail'] == '2 finding(s)\n**New**\n• Missing from hub: b'
     known_both = [_prev('beszel_monitoring', 'check_warning', 'Missing from hub: a, b')]
     assert _shared_alert(row, ['l'], known_both) is None
     failed = _shared_alert(row, ['p', 'q'], [], _alert_status='failed', _alert_sep=', ')
