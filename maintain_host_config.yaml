@@ -1,0 +1,140 @@
+---
+# Category: Maintain
+# Weekly comparison of every host with its definition. REPORT ONLY: it runs the setup itself (the tasks apply_role.yaml
+# and maintain_pve.yaml apply) in Ansible's check mode, which changes nothing, and lists the steps that would have
+# changed something. A difference is a Discord warning plus a `maintenance` warning row, which stays on Needs Attention
+# until a later run finds none.
+#
+# It only runs with --check: the Semaphore template passes it, and without it the playbook stops before it connects.
+#
+# Hosts: every VM with the base role, the VPS, and every Proxmox machine. A host that does not answer fails the run at
+# its end; an on_demand host that is off is left out. Not covered: the log container bgw-syslog (its setup is part of
+# build_bgw_syslog.yaml), unRAID (maintain_drift.yaml), and the Docker stacks (Deploy — Docker Stacks [Validate]).
+#
+# To fix what it reports: apply_role.yaml -e role=<host> -e skip_stacks=yes for a VM or the VPS; a Proxmox machine is
+# set right by maintain_pve.yaml every Sunday.
+#
+# Schedule: weekly Wednesday 06:30 — defined in vars/configs/semaphore_templates.yaml (never in Semaphore itself).
+
+- name: Check that this run cannot change anything
+  hosts: localhost
+  gather_facts: true
+  gather_subset: ['!all', 'date_time']
+  tasks:
+    - name: Refuse to run without check mode
+      ansible.builtin.assert:
+        that: ansible_check_mode
+        fail_msg: "This playbook only compares. Run it with --check; to change a host use apply_role.yaml."
+        quiet: true
+
+    - name: Resolve Semaphore task URL for notifications
+      ansible.builtin.include_tasks: tasks/common/resolve_semaphore_task.yaml
+
+- name: Compare every host with its definition
+  hosts: role_base:proxmox:!parked
+  become: true
+  gather_facts: false
+  tasks:
+    # On localhost, for the report: a host that does not answer is missing from the comparison (--limit is respected).
+    - name: Keep which hosts this run should compare
+      ansible.builtin.set_fact:
+        _config_hosts: "{{ ansible_play_hosts_all }}"
+      delegate_to: localhost
+      delegate_facts: true
+      run_once: true
+
+    - name: Gather facts (SSH probe)
+      ansible.builtin.setup:
+        gather_subset: ['!all', 'date_time', 'hardware']
+      register: _facts_probe
+      ignore_unreachable: true
+
+    - name: Leave out a host that does not answer
+      ansible.builtin.meta: end_host
+      when: _facts_probe.unreachable | default(false)
+
+    - name: Compare the host's setup
+      block:
+        - name: Run the setup in check mode
+          ansible.builtin.include_tasks: tasks/host/configure_host.yaml
+
+      rescue:
+        - name: Keep the step that could not be compared
+          ansible.builtin.set_fact:
+            _config_error: "{{ ansible_failed_task.name }}"
+
+    - name: Keep what differs (callback_plugins/change_log.py)
+      ansible.builtin.set_fact:
+        _config_changes: >-
+          {{ (lookup('ansible.builtin.file', lookup('ansible.builtin.env', 'ANSIBLE_CHANGE_LOG')) | from_json)[inventory_hostname]
+             | default([]) }}
+
+- name: Report the differences
+  hosts: localhost
+  gather_facts: false
+  check_mode: false   # the report itself is written: the rows and the alert, nothing on a host
+  vars:
+    report_off: false
+    maintenance_name: "Hosts"
+    maintenance_type: "Servers"
+    maintenance_subtype: "Host Config Check"
+    _compared: "{{ _config_hosts | sort | map('extract', hostvars) | selectattr('_config_changes', 'defined') | list }}"
+    _not_compared: >-
+      {{ _config_hosts | sort | difference(_compared | map(attribute='inventory_hostname')) | difference(groups['on_demand'] | default([])) }}
+    # "core: Install the packages", one entry per step
+    _differences: >-
+      {%- set out = [] -%}
+      {%- for host in _compared -%}
+      {%- for change in host._config_changes -%}
+      {%- set _ = out.append(host.inventory_hostname_short ~ ': ' ~ change) -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ out }}
+    # For the alert, which has room for about 1000 characters: one line per host
+    _differences_by_host: >-
+      {%- set out = [] -%}
+      {%- for host in _compared if host._config_changes | length > 0 -%}
+      {%- set _ = out.append('**' ~ host.inventory_hostname_short ~ '** (' ~ host._config_changes | length ~ '): '
+                             ~ (host._config_changes | map('regex_replace', '^\S+ : ', '') | join('; ') | truncate(90))) -%}
+      {%- endfor -%}
+      {{ out }}
+    _errors: >-
+      {%- set out = [] -%}
+      {%- for host in _compared if host._config_error is defined -%}
+      {%- set _ = out.append(host.inventory_hostname_short ~ ': stopped at "' ~ host._config_error ~ '"') -%}
+      {%- endfor -%}
+      {%- for host in _not_compared -%}
+      {%- set _ = out.append(host.split('.')[0] ~ ': no answer') -%}
+      {%- endfor -%}
+      {{ out }}
+  tasks:
+    - name: Show the result
+      ansible.builtin.debug:
+        msg:
+          compared: "{{ _compared | map(attribute='inventory_hostname_short') | list }}"
+          differences: "{{ _differences }}"
+          not_compared: "{{ _errors }}"
+
+    # Without a full comparison "no differences" would be a guess, so the row is then left as it is.
+    - name: Report host config drift
+      ansible.builtin.include_tasks: tasks/monitoring/drift_report.yaml
+      vars:
+        _drift_name: "Hosts"
+        _drift_subtype: "Config Drift"
+        _drift_items: "{{ _differences }}"
+        _drift_lines: "{{ _differences_by_host }}"
+        _drift_skipped: "{{ _errors | length > 0 and _differences | length == 0 }}"
+        _drift_what: "setup step(s) would change a host"
+        _drift_help: >-
+          VM or VPS: run Apply — Role [All] with -e role=<host> -e skip_stacks=yes, or bring the definition in line. A
+          Proxmox machine is set right by Maintain — PVE [Config] on Sunday.
+
+    - name: Finish (alert on failure, log, fail on failure)
+      ansible.builtin.include_tasks: tasks/common/maintenance_finish.yaml
+      vars:
+        maintenance_failed: "{{ _errors | length > 0 }}"
+        finish_host: "{{ controller_fqdn }}"
+        finish_what: "Host config check"
+        finish_operation: "Host Config Check"
+        finish_summary: "{{ _errors | join('\n') }}"
+        finish_notify: false

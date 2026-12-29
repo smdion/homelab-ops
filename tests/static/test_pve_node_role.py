@@ -1,6 +1,6 @@
 """roles/pve_node (roadmap PR 14a): each kind of Proxmox machine gets its own parts and no others.
 
-maintain_pve.yaml picks the product from the inventory groups. A cluster node also takes part in the VIP and has Ceph
+group_vars/proxmox.yaml picks the product from the inventory groups. A cluster node also takes part in the VIP and has Ceph
 disks; the backup server gets no repository change, because it has its own.
 """
 
@@ -14,17 +14,12 @@ ROOT = Path(__file__).resolve().parents[2]
 ROLE = ROOT / 'roles/pve_node'
 
 
-def node_task():
-    play = yaml.safe_load((ROOT / 'maintain_pve.yaml').read_text())[0]
-    tasks = [t for outer in play['tasks'] for t in outer.get('block', [outer])]
-    return next(t for t in tasks if t.get('ansible.builtin.include_role', {}).get('name') == 'pve_node')
-
-
 def parts(groups):
     env = jinja2.Environment()
     env.filters['intersect'] = lambda a, b: [x for x in a if x in b]
-    given = {k: env.from_string(str(v)).render(group_names=groups, pve_debian_release='trixie').strip()
-             for k, v in node_task()['vars'].items() if k != 'pve_node_offline_cpus'}
+    inputs = yaml.safe_load((ROOT / 'group_vars/proxmox.yaml').read_text())
+    given = {k: env.from_string(str(v)).render(group_names=groups, ansible_facts={'distribution_release': 'trixie'}).strip()
+             for k, v in inputs.items() if k.startswith('pve_node_') and k != 'pve_node_offline_cpus'}
     given['pve_node_cluster'] = given['pve_node_cluster'] == 'True'
     out = []
     for task in yaml.safe_load((ROOT / 'roles/pve_node/tasks/main.yaml').read_text()):

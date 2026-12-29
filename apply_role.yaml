@@ -135,42 +135,9 @@
             tasks_from: preflight
           when: _target_is_docker_vm | bool
 
-        # ===== OS + NETWORK LAYERS =====
-        - name: Apply OS + Network layers (bootstrap)
-          ansible.builtin.include_tasks: tasks/vm/bootstrap_vm.yaml
-          vars:
-            _vm: "{{ _target_vm }}"
-          when:
-            - _target_is_vm | bool
-            - not (skip_bootstrap | default(false) | bool)
-
-        # ===== OS LAYER (non-VM hosts) =====
-        - name: Apply host-level OS provisioning (non-VM hosts)
-          ansible.builtin.include_tasks: tasks/host/bootstrap_host.yaml
-          vars:
-            _host: "{{ _target_vm }}"
-          when:
-            - not (_target_is_vm | bool)
-            - not (skip_bootstrap | default(false) | bool)
-
-        # ===== DOCKER LAYER =====
-        - name: Ensure shared Docker network exists
-          ansible.builtin.include_role:
-            name: docker_host
-            tasks_from: network
-          vars:
-            docker_host_network: "{{ docker_network_name }}"
-          when:
-            - _target_is_docker_vm | bool
-            - _target_role in vm_definitions
-
-        - name: Install boot recovery for containers on a shared (service:) network
-          ansible.builtin.include_role:
-            name: docker_host
-            tasks_from: netns_recovery
-          when:
-            - _target_is_docker_vm | bool
-            - inventory_hostname in groups["docker_stacks"] | default([])
+        # ===== OS + NETWORK + DOCKER LAYERS (skip_bootstrap leaves only Docker) =====
+        - name: Set the host up as its definition says
+          ansible.builtin.include_tasks: tasks/host/configure_host.yaml
 
         # ===== APPLICATION + VERIFICATION LAYERS (roles/docker_stacks, the deploy_stacks.yaml path) =====
         # skip_stacks=yes deploys nothing but still verifies; skip_verify=yes skips the checks.

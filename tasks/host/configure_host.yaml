@@ -1,0 +1,53 @@
+---
+# Everything Ansible sets up on one host, from its definition: the operating system, the network and Docker, not the
+# stacks. The kind of machine decides the path; within it, the definition's `roles` list decides what is applied.
+# Callers: apply_role.yaml (applies it) and maintain_host_config.yaml (every week in check mode, to report differences).
+# Both set become: true and gather facts.
+#
+# Expects:
+#   host_definition  the host's own entry (inventory_plugins/homelab_definitions.py; a test VM gets its role's)
+#   vm_user          the user Ansible connects as
+# Optional:
+#   skip_bootstrap   true: only the Docker part (default false)
+
+- name: Set up a Proxmox machine
+  ansible.builtin.include_role:
+    name: pve_node
+  when:
+    - "'proxmox' in group_names"
+    - not (skip_bootstrap | default(false) | bool)
+
+- name: Set up a VM
+  ansible.builtin.include_tasks: tasks/vm/bootstrap_vm.yaml
+  vars:
+    _vm: "{{ host_definition }}"
+  when:
+    - "'proxmox' not in group_names"
+    - host_definition.vm_id is defined
+    - not (skip_bootstrap | default(false) | bool)
+
+- name: Set up a host that is not a VM
+  ansible.builtin.include_tasks: tasks/host/bootstrap_host.yaml
+  vars:
+    _host: "{{ host_definition }}"
+  when:
+    - "'proxmox' not in group_names"
+    - host_definition.vm_id is not defined
+    - not (skip_bootstrap | default(false) | bool)
+
+# The stacks of the VPS have their own networks.
+- name: Ensure shared Docker network exists
+  ansible.builtin.include_role:
+    name: docker_host
+    tasks_from: network
+  vars:
+    docker_host_network: "{{ docker_network_name }}"
+  when:
+    - host_definition.stacks is defined
+    - host_definition.vm_id is defined
+
+- name: Install boot recovery for containers on a shared (service:) network
+  ansible.builtin.include_role:
+    name: docker_host
+    tasks_from: netns_recovery
+  when: "'docker_stacks' in group_names"
