@@ -2,7 +2,7 @@
 
 - compose.j2 gives every service without its own `logging:` the docker_logging_default (local driver, rotated).
 - Services that set `logging:` keep theirs (authentik's syslog to CrowdSec, homepage and swag's capped json-file).
-- A renderer that does not load docker_stacks.yaml keeps the old output (no logging block).
+- Without docker_logging_default the output has no logging block.
 - roles/docker_host/tasks/daemon_config.yaml merges the log defaults into any existing daemon.json, validates it with
   dockerd, and never restarts the daemon.
 """
@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DEFS = yaml.safe_load((ROOT / 'vars' / 'definitions' / 'container_definitions.yaml').read_text())['container_definitions']
 STACKS = yaml.safe_load((ROOT / 'vars' / 'definitions' / 'stack_definitions.yaml').read_text())['stack_definitions']
 SECRETS = yaml.safe_load((ROOT / 'vars' / 'secrets.yaml.example').read_text())
-DEFAULT = yaml.safe_load((ROOT / 'vars' / 'configs' / 'docker_stacks.yaml').read_text())['docker_logging_default']
+DEFAULT = yaml.safe_load((ROOT / 'group_vars' / 'all' / '45_docker.yaml').read_text())['docker_logging_default']
 # Vault keys the definitions read that the example vault does not hold: a placeholder each, so every stack renders.
 PLACEHOLDERS = {k: '10.0.0.1' for k in sorted(set(re.findall(
     r'\bvault_[a-z0-9_]+', (ROOT / 'vars' / 'definitions' / 'container_definitions.yaml').read_text())) - set(SECRETS))}

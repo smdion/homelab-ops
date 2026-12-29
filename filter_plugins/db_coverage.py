@@ -1,5 +1,5 @@
 """Database backup coverage (maintain_health CHECK 41, plan O11): every live MariaDB / PostgreSQL database on a Docker
-host must be in the db_names of a backup config in combined_db_configs (vars/configs/docker_stacks.yaml), which
+host must be in the db_names of a backup config in combined_db_configs (group_vars/all/45_docker.yaml), which
 backup_hosts.yaml with_databases dumps. db_names come from app_definitions (each app's db_config + db_names).
 
 tasks/health/41_db_backup_coverage.yaml lists the running containers, works out the database servers with

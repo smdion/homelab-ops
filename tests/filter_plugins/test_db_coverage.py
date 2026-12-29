@@ -91,7 +91,7 @@ def test_engine_images_from_the_config_are_the_defaults():
 
 def test_combined_db_configs_are_all_database_configs():
     """Every vars/configs/db_*.yaml is a backup config the check reads (a new server needs a combined_db_configs entry)."""
-    listed = yaml.safe_load((ROOT / 'vars/configs/docker_stacks.yaml').read_text())['combined_db_configs']
+    listed = yaml.safe_load((ROOT / 'group_vars/all/45_docker.yaml').read_text())['combined_db_configs']
     on_disk = sorted(p.stem for p in (ROOT / 'vars/configs').glob('db_*.yaml'))
     assert sorted(listed) == on_disk
 
