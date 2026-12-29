@@ -135,7 +135,7 @@ def test_the_alert_shows_the_end_of_the_error():
     task = playbook_task('verify_offsite.yaml', 'Set verify failed flag')
     stderr = 'Unable to find image locally\n' + 'pulling layer\n' * 60 + 'Fatal: pack 1a2b is damaged'
     detail = render(task['ansible.builtin.set_fact']['_verify_detail'],
-                    {'_capped': False, 'ansible_failed_result': {'msg': 'non-zero return code', 'stderr': stderr}})
+                    {'_capped': False, 'ansible_failed_task': {'name': 'Check'}, 'ansible_failed_result': {'msg': 'non-zero return code', 'stderr': stderr}})
     assert detail.startswith('non-zero return code | ') and detail.endswith('Fatal: pack 1a2b is damaged')
     assert len(detail) < 250   # what the restores row keeps
 
@@ -151,7 +151,8 @@ def test_the_owners_download_cap_is_no_failure(tmp_path, stderr, capped):
     task = playbook_task('verify_offsite.yaml', 'Set verify failed flag')
     rc, out = Env(tmp_path).run(
         [task, debug('F={{ _verify_failed }} C={{ _verify_capped }} D={{ _verify_detail }}')],
-        {'ansible_failed_result': {'msg': 'non-zero return code', 'stderr': stderr}})
+        {'ansible_failed_task': {'name': 'Check'},
+         'ansible_failed_result': {'msg': 'non-zero return code', 'stderr': stderr}})
     assert rc == 0 and f'F={not capped} C={capped}' in out, out
     assert ('daily cap' in out) is capped
 
