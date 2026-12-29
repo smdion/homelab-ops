@@ -1,0 +1,131 @@
+---
+# Verify the newest whole-host archive of one job (Proxmox, PiKVM, unRAID config, unRAID appdata, ...): gzip test,
+# extract to a staging dir on the controller, count the files. An unRAID config archive must also hold its VM files.
+# verify_backups.yaml calls it for every host whose job archives folders (src_raw_files) and is not a Docker stacks
+# host; those have one archive per stack (tasks/restore/verify_archives.yaml).
+#
+# Runs on the controller (delegate_to localhost). Check mode runs the lookup, the assert and the gzip test only.
+#
+# Expects (the job's settings): config_file, backup_subtype, backup_name. The kind of the archive is backup_subtype:
+# unRAID has two, docker_run (Appdata) and unraid_os (Config).
+#
+# Results (facts), the same as tasks/restore/verify_archives.yaml:
+#   combined_results  - one row appended: db_name (the job), source_file, table_count (files), problem ('' = none), status
+#   _verify_archives  - the archive this run verified (item = job, stdout = path); the playbook's age check reads it
+#
+# Fails when there is no archive; a failed gzip test or extract fails the task. The staging dir is removed either way.
+
+- name: Find latest config backup on controller
+  ansible.builtin.set_fact:
+    _verify_file: >-
+      {{ backup_base_dir | backup_latest(backup_subtype, config_file, host=inventory_hostname, exts=['tar.gz']) }}
+
+- name: Assert config backup file exists
+  ansible.builtin.assert:
+    that: _verify_file | length > 0
+    fail_msg: "No config backup found for {{ inventory_hostname }} on controller"
+
+- name: Record the archive for the age check
+  ansible.builtin.set_fact:
+    _verify_archives: "{{ _verify_archives | default([]) + [{'item': config_file, 'stdout': _verify_file}] }}"
+
+- name: Verify config backup integrity
+  ansible.builtin.shell: |
+    {{ _gz_detect }}
+    $_gz -t "{{ _verify_file }}"
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  check_mode: false
+
+- name: Unpack the archive and look inside
+  when: not ansible_check_mode
+  vars:
+    _verify_staging: "{{ backup_base_dir }}/tmp/verify_staging_{{ inventory_hostname }}"
+  block:
+    - name: Create staging directory on controller
+      ansible.builtin.file:
+        mode: "0755"
+        state: directory
+        path: "{{ _verify_staging }}"
+      delegate_to: localhost
+      become: false
+
+    - name: Extract backup to staging directory
+      ansible.builtin.shell: |
+        {{ _gz_detect }}
+        tar -I "$_gz" -xf "{{ _verify_file }}" -C "{{ _verify_staging }}"
+      register: _tar_extract
+      delegate_to: localhost
+      become: false
+      changed_when: true
+      failed_when: _tar_extract.rc != 0 and 'Cannot hard link' not in _tar_extract.stderr
+
+    - name: Count extracted files
+      ansible.builtin.shell: |
+        set -o pipefail
+        find "{{ _verify_staging }}" -type f | wc -l
+      args:
+        executable: /bin/bash
+      register: _extracted_count
+      delegate_to: localhost
+      become: false
+      changed_when: false
+
+    # unRAID config archives carry unraid-system/ (VM XML, nvram, TPM state, hardware
+    # snapshot; tasks/backup/collect_unraid_system.yaml). Fail if it is missing or a VM file is.
+    - name: Check unRAID system snapshot in config archive
+      ansible.builtin.shell: |
+        set -o pipefail
+        d="{{ _verify_staging }}/unraid-system"
+        test -s "$d/manifest.json" || { echo "missing unraid-system/manifest.json" >&2; exit 1; }
+        python3 - "$d" <<'PY'
+        import json, os, sys
+        d = sys.argv[1]
+        m = json.load(open(os.path.join(d, "manifest.json")))
+        bad = [v["xml_file"] for v in m["vms"] if not os.path.getsize(os.path.join(d, v["xml_file"]))]
+        c = m["counts"]
+        if c["nvram_backup"] != c["nvram_source"] or c["tpm_files_backup"] != c["tpm_files_source"]:
+            bad.append("counts %s" % c)
+        if m["vms"] and not os.path.getsize(os.path.join(d, "libvirt/etc-libvirt-qemu.tar")):
+            bad.append("libvirt/etc-libvirt-qemu.tar empty")
+        print("%d VM(s), nvram %s, TPM files %s" % (len(m["vms"]), c["nvram_backup"], c["tpm_files_backup"]))
+        sys.exit("problems: %s" % bad if bad else 0)
+        PY
+      args:
+        executable: /bin/bash
+      register: _unraid_sys_verify
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      failed_when: false  # reported through the verification result below, not as a task failure
+      when: config_file == 'unraid_os'
+
+    - name: Collect config verification results
+      ansible.builtin.set_fact:
+        combined_results: >-
+          {{
+            combined_results + [{
+              'db_name': backup_name,
+              'source_file': _verify_file | basename,
+              'table_count': _files,
+              'problem': _problem,
+              'status': 'failed' if _problem else 'success'
+            }]
+          }}
+      vars:
+        _files: "{{ _extracted_count.stdout | trim }}"
+        # The last line of the error: a missing VM file ends in a Python traceback
+        _problem: >-
+          {{ 'the archive is empty' if _files | int == 0
+             else 'unRAID system files: ' ~ (_unraid_sys_verify.stderr_lines | default([]) | last | default('unreadable'))
+                  if (_unraid_sys_verify.rc | default(0)) != 0
+             else '' }}
+
+  always:
+    - name: Clean up staging directory
+      ansible.builtin.file:
+        path: "{{ _verify_staging }}"
+        state: absent
+      delegate_to: localhost
+      become: false

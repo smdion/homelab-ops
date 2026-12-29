@@ -224,7 +224,8 @@ def test_monolithic_restore_target(env, tmp_path, subtype, extra):
 # ── G15: temp files are private, one folder per run, gone afterwards; safety dumps stay ─────────────────────────
 
 RESTORE_FILES = sorted(set((ROOT / 'tasks' / 'restore').glob('*.yaml')) | {ROOT / p for p in GUARD}
-                       - {ROOT / 'tasks' / 'restore' / 'verify_archives.yaml'})   # reads on the controller only
+                       - {ROOT / 'tasks' / 'restore' / 'verify_archives.yaml',       # both read on the controller only
+                          ROOT / 'tasks' / 'restore' / 'verify_host_archive.yaml'})
 
 
 @pytest.mark.parametrize('path', RESTORE_FILES, ids=lambda p: p.name)
