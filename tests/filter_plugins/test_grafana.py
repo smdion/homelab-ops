@@ -98,6 +98,15 @@ def test_homepage_links_to_the_dashboard():
     assert links and set(links) == {REPO['uid']}
 
 
+def test_homepage_and_grafana_show_the_whole_needs_attention_list():
+    """Both read v_attention. Homepage cut it at 12 items; Grafana hides the hosts its host picker does not know."""
+    config = yaml.safe_load((ROOT / 'vars' / 'configs' / 'homepage.yaml').read_text())
+    tile = next(e for e in config['homepage_externals'] if e['name'] == 'Open Items')
+    assert 'limit' not in tile['widget']['mappings']
+    picker = next(v for v in REPO['templating']['list'] if v['name'] == 'hostname')
+    assert 'SELECT DISTINCT hostname FROM v_attention' in picker['query']
+
+
 def test_a_changed_uid_removes_the_old_file_before_its_dashboard():
     text = (ROOT / 'deploy_grafana.yaml').read_text()
     steps = ['Write the dashboard', 'Find dashboards of an earlier uid', 'Remove the files of an earlier uid',
