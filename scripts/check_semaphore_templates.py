@@ -110,7 +110,7 @@ def unscheduled_not_exempt(templates):
     `# Schedule-exempt: <text>` line whose text appears in the template name. Otherwise the health run alerts."""
     import re
 
-    with open(os.path.join(ROOT, "vars", "configs", "health.yaml")) as f:
+    with open(os.path.join(ROOT, "group_vars", "all", "40_health.yaml")) as f:
         cfg = yaml.safe_load(f)
     marker, pattern = cfg["schedule_exempt_marker"], cfg["schedule_exempt_pattern"]
     problems = []

@@ -127,7 +127,7 @@ def test_beszel_host_probes():
 
 def test_beszel_probe_hosts_are_definitions():
     """A typo in `hosts` would silently leave the probe running during that host's planned work."""
-    monitors = yaml.safe_load((ROOT / 'vars/configs/beszel.yaml').read_text())['beszel_network_monitors']
+    monitors = yaml.safe_load((ROOT / 'group_vars/all/50_beszel.yaml').read_text())['beszel_network_monitors']
     named = {h for probes in monitors.values() for m in probes for h in m.get('hosts', [])}
     assert named and named <= set(monitors)
 

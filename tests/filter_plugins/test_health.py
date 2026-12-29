@@ -367,7 +367,7 @@ def test_host_alerts_call_site():
 
 # ── O4: one pager per signal (health_alert_owners) ────────────────────────────
 
-OWNERS = yaml.safe_load((ROOT / 'vars/configs/health.yaml').read_text())['health_alert_owners']
+OWNERS = yaml.safe_load((ROOT / 'group_vars/all/40_health.yaml').read_text())['health_alert_owners']
 
 
 def _docker_row(stopped=(), unhealthy=()):
@@ -470,8 +470,8 @@ def test_recoveries_call_site_skips_owned():
 
 def test_appliance_check_reads_beszel_monitors():
     """O5: CHECK 8's targets are the core tcp 443 monitors (defined once), and it doesn't page while owned."""
-    beszel = yaml.safe_load((ROOT / 'vars/configs/beszel.yaml').read_text())
-    hc = yaml.safe_load((ROOT / 'vars/configs/health.yaml').read_text())
+    beszel = yaml.safe_load((ROOT / 'group_vars/all/50_beszel.yaml').read_text())
+    hc = yaml.safe_load((ROOT / 'group_vars/all/40_health.yaml').read_text())
     targets = as_data(render(hc['appliance_check_hosts'], {'beszel_network_monitors': beszel['beszel_network_monitors']}))
     # (the YAML strings stay unrendered here; Ansible renders vault_domain_local where they are used)
     assert targets == ['udmp.{{ vault_domain_local }}', 'unvr.{{ vault_domain_local }}',

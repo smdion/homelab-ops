@@ -20,7 +20,7 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-CONFIG = yaml.safe_load((ROOT / 'vars' / 'configs' / 'hardware_resilience.yaml').read_text())
+CONFIG = yaml.safe_load((ROOT / 'group_vars' / 'all' / '70_hardware_resilience.yaml').read_text())
 PROBE_FILE = ROOT / 'tasks' / 'host' / 'hardware_resilience_probe.yaml'
 TOOLS = ['awk', 'basename', 'cat', 'cut', 'date', 'grep', 'head', 'ln', 'mkdir', 'readlink', 'sed', 'sort', 'tail',
          'tr', 'wc']
@@ -348,7 +348,7 @@ class Runner:
     def run(self, tasks, extra=None, check=False):
         out_file = self.tmp / ('out_%s.json' % self.name)
         play = {'name': self.name, 'hosts': 'localhost', 'connection': 'local', 'gather_facts': False,
-                'vars_files': [str(ROOT / 'vars' / 'configs' / 'hardware_resilience.yaml')],
+                'vars_files': [str(ROOT / 'group_vars' / 'all' / '70_hardware_resilience.yaml')],
                 'environment': self.env,
                 'tasks': tasks + [{'name': 'Save', 'ansible.builtin.copy': {
                     'content': '{{ _out | to_json }}', 'dest': str(out_file)},

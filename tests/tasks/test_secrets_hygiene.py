@@ -168,7 +168,7 @@ def test_vault_has_no_other_action(vault):
 # ── Beszel agent ────────────────────────────────────────────────────────────────────────────────
 
 def test_the_first_beszel_install_is_a_fixed_checked_release():
-    pin = yaml.safe_load((ROOT / 'vars/configs/beszel.yaml').read_text())['beszel_agent_first_install']
+    pin = yaml.safe_load((ROOT / 'group_vars/all/50_beszel.yaml').read_text())['beszel_agent_first_install']
     assert set(pin['sha256']) == {'amd64', 'arm64'}
     assert all(len(digest) == 64 for digest in pin['sha256'].values())
     tasks = yaml.safe_load((ROOT / 'roles/beszel_agent/tasks/main.yaml').read_text())

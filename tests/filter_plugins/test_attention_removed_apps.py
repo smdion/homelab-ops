@@ -20,7 +20,7 @@ AMP = 'amp.lan'
 
 def _statements():
     """As setup_attention.yaml does it: drop whole-line comments, then split on semicolons."""
-    health = yaml.safe_load((ROOT / 'vars/configs/health.yaml').read_text())
+    health = yaml.safe_load((ROOT / 'group_vars/all/40_health.yaml').read_text())
     values = {**{k: v for k, v in health.items() if not isinstance(v, str)}, 'controller_fqdn': 'c.lan',
               'semaphore_db_name': 's'}
     sql = re.sub(r'(?m)^[ \t]*--[^\n]*$', '', jinja2.Environment().from_string(SQL).render(values))

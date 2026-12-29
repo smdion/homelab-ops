@@ -140,7 +140,7 @@ def test_threshold_pages_become_beszel_alerts():
 
 
 def test_real_thresholds_warn_no_later_than_page(model):
-    shared = yaml.safe_load((ROOT / 'vars/configs/monitoring_thresholds.yaml').read_text())['monitoring_thresholds']
+    shared = yaml.safe_load((ROOT / 'group_vars/all/38_monitoring_thresholds.yaml').read_text())['monitoring_thresholds']
     for key, e in dv.resolve_profiles(model)['hosts'].items():
         for kind in ('disk', 'memory'):
             levels = {**shared[kind], **e.get('thresholds', {}).get(kind, {})}
@@ -320,7 +320,7 @@ def test_repo_vip_router_ids_unique_and_no_hand_kept_pool_list():
     views = dv.definitions_views(dv.resolve_profiles(gen.load_model(ROOT)), 'l', 'e')
     ids = [x['vrrp_router_id'] for x in views['vip_definitions'].values()]
     assert len(ids) == len(set(ids)) == 3
-    assert yaml.safe_load((ROOT / 'vars/configs/pve_platform.yaml').read_text()).get('pve_pool_exclude_vmids') is None
+    assert yaml.safe_load((ROOT / 'group_vars/all/30_pve_platform.yaml').read_text()).get('pve_pool_exclude_vmids') is None
 
 
 def test_views_do_not_mutate_input(model):

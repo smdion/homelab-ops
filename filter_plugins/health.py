@@ -364,7 +364,7 @@ def health_owned_checks(hostname, owners, ctx):
 def health_paged_issues(issues, hostname, owners, ctx):
     """O4 'one pager per signal': the issues health itself sends to Discord for one host.
 
-    owners (vars/configs/health.yaml health_alert_owners) maps a check to the pager that owns it:
+    owners (group_vars/all/40_health.yaml health_alert_owners) maps a check to the pager that owns it:
       "<owner>"               the whole check (disk_space: beszel)
       {"<part>": "<owner>"}   only that part of the row (docker_health: {unhealthy: beszel})
     ctx maps each owner to the hosts it covers (see _owner_live). A row of a whole-owned check is dropped. A row with

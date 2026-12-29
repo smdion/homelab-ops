@@ -73,7 +73,9 @@ def test_excludes_match_the_same_containers_as_before(cat, key, old):
 
 
 def test_no_later_file_overrides_the_generated_excludes():
-    for path in (ROOT / 'vars' / 'configs').glob('*.yaml'):
+    settings = [p for p in (ROOT / 'group_vars').rglob('*.yaml') if not p.is_symlink()]
+    assert settings
+    for path in [*(ROOT / 'vars' / 'configs').glob('*.yaml'), *settings]:
         assert not re.search(r'^(backup|update)_exclude_containers:', path.read_text(), re.M), path.name
 
 

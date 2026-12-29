@@ -107,8 +107,8 @@ def run(root=ROOT):
         elif vmids.count(r['vmid']) > 1:
             problems.append('ha: vmid %s is in more than one ha block' % r['vmid'])
     for key in ('pve_pool_exclude_vmids',):
-        if key in _file('vars/configs/pve_platform.yaml'):
-            problems.append('%s is derived since PR 6: remove it from vars/configs/pve_platform.yaml (it would '
+        if key in _file('group_vars/all/30_pve_platform.yaml'):
+            problems.append('%s is derived since PR 6: remove it from group_vars/all/30_pve_platform.yaml (it would '
                             'override the generated value)' % key)
 
     rendered = _render_views(views['vm_definitions'], views['host_definitions'])
