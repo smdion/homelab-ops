@@ -199,7 +199,7 @@ def test_nothing_restored_is_readable_by_others(path):
         copy, sync = t.get('ansible.builtin.copy'), t.get('ansible.posix.synchronize')
         if copy and 'src' in copy:
             assert copy['mode'] == '0600', t['name']
-        if sync and 'amp' not in path.name:             # AMP: private through its 0700 folder
+        if sync:
             assert '--chmod=F600' in sync['rsync_opts'], t['name']
         if (t.get('ansible.builtin.file') or {}).get('state') == 'directory' and 'temp' in t.get('name', '').lower():
             assert t['ansible.builtin.file']['mode'] == '0700', t['name']

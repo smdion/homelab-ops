@@ -1,0 +1,48 @@
+---
+# Bring one backup file from the controller to the host it is restored on, and prove it arrived whole (roadmap B4).
+# rsync, and Ansible's copy when rsync stalls. Mode 0600: an archive holds .env files and app secrets.
+#
+# Expects:
+#   _fetch_file    — path of the backup on the controller
+#   _fetch_to      — path of the copy on this host, in the run's own folder
+# Optional:
+#   _fetch_sha256  — its checksum, from the manifest of the run ('' = no check: backups without a manifest)
+#   _fetch_timeout — rsync's timeout in seconds without progress (default: rsync_timeout)
+
+- name: Fetch a backup
+  when: not ansible_check_mode
+  block:
+    - name: Copy the backup to this host
+      block:
+        - name: Copy the backup with rsync
+          ansible.posix.synchronize:
+            src: "{{ _fetch_file }}"
+            dest: "{{ _fetch_to }}"
+            compress: false
+            rsync_opts:
+              - "--timeout={{ _fetch_timeout | default(rsync_timeout, true) }}"
+              - "--whole-file"
+              - "--chmod=F600"
+      rescue:
+        - name: Copy the backup without rsync (it stalled)
+          ansible.builtin.copy:
+            src: "{{ _fetch_file }}"
+            dest: "{{ _fetch_to }}"
+            mode: "0600"
+
+    - name: Read the checksum of the copy
+      ansible.builtin.stat:
+        path: "{{ _fetch_to }}"
+        checksum_algorithm: sha256
+      become: true
+      register: _fetch_copy
+      when: _fetch_sha256 | default('', true) | length > 0
+
+    - name: Refuse a copy that is not the file of the backup run
+      ansible.builtin.assert:
+        that: _fetch_copy.stat.checksum == _fetch_sha256
+        fail_msg: >-
+          {{ _fetch_file | basename }} is not the file its backup run stored: the checksum differs from the manifest.
+          It was damaged on the backup share or on the way here. Nothing was restored from it.
+        quiet: true
+      when: _fetch_sha256 | default('', true) | length > 0
