@@ -1,0 +1,28 @@
+---
+# The scripts a Docker update runs on the host: put them in /tmp, or take them away again.
+#
+# Called by tasks/update/docker_stacks.yaml and docker_run.yaml.
+#
+# Required vars:  _update_script (update_stack.sh or update_unraid.sh)
+# Optional vars:  _update_scripts_state: absent removes them (default: copy them)
+
+- name: Copy the Docker update scripts
+  ansible.builtin.copy:
+    src: "files/docker/{{ item.name }}"
+    dest: "/tmp/{{ item.name }}"
+    mode: "{{ item.mode }}"
+  loop: "{{ _update_script_files }}"
+  loop_control: { label: "{{ item.name }}" }
+  vars:
+    _update_script_files:
+      - { name: get_push_epoch.sh, mode: "0644" }
+      - { name: pull_with_retry.sh, mode: "0644" }
+      - { name: "{{ _update_script }}", mode: "0700" }
+  when: _update_scripts_state | default('present') != 'absent'
+
+- name: Remove the Docker update scripts
+  ansible.builtin.file:
+    path: "/tmp/{{ item }}"
+    state: absent
+  loop: ["get_push_epoch.sh", "pull_with_retry.sh", "{{ _update_script }}"]
+  when: _update_scripts_state | default('present') == 'absent'

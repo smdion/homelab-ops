@@ -1,6 +1,6 @@
 #!/bin/bash
 # update_unraid.sh — pull, hold and update unRAID dockerman containers (Update — Docker Run [Containers]).
-# Run by update_systems.yaml (ansible.builtin.script, become) on docker_run hosts.
+# Run by tasks/update/docker_run.yaml (update_systems.yaml) as root.
 #
 # Usage: update_unraid.sh <update_delay_days> <container>...
 # Stdout: a JSON list, one object per container:
@@ -12,7 +12,7 @@
 # a reboot or the next update does not start the new image early. An unknown push age holds, never counts as old.
 # Updates go through unRAID own update_container (rebuilds the container from its template).
 #
-# Helpers (copied to /tmp by update_systems.yaml): get_push_epoch.sh, pull_with_retry.sh.
+# Helpers (copied to /tmp by tasks/update/docker_scripts.yaml): get_push_epoch.sh, pull_with_retry.sh.
 # UPDATE_HELPER_DIR overrides that directory and UPDATE_CONTAINER_CMD the update_container command (tests).
 
 helper_dir="${UPDATE_HELPER_DIR:-/tmp}"

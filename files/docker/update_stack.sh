@@ -1,6 +1,6 @@
 #!/bin/bash
 # update_stack.sh — pull, hold and recreate the services of ONE compose stack (Update — Docker Stacks).
-# Run by update_systems.yaml (ansible.builtin.script, chdir = the stack directory, become) on docker_stacks hosts.
+# Run by tasks/update/docker_stacks.yaml (update_systems.yaml) as root, in the stack directory.
 #
 # Usage: update_stack.sh <update_delay_days> <service>...
 # Stdout: a JSON list, one object per service that has a container:
@@ -14,7 +14,7 @@
 # deploy would start the new image anyway. An image whose push age is unknown is held too, never treated as old.
 # Recreates use --no-deps, so updating one service never recreates a held dependency.
 #
-# Helpers (copied to /tmp by update_systems.yaml): get_push_epoch.sh, pull_with_retry.sh.
+# Helpers (copied to /tmp by tasks/update/docker_scripts.yaml): get_push_epoch.sh, pull_with_retry.sh.
 # UPDATE_HELPER_DIR overrides that directory (tests).
 
 helper_dir="${UPDATE_HELPER_DIR:-/tmp}"
