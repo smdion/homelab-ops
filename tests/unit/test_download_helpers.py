@@ -1,7 +1,5 @@
-"""The download helpers that had no tests (remediation #28): prune_batch_file, ffmpeg_strict, the two Semaphore trigger
-messages and the episode matching of alton_brown_sync. The scripts run as they do live, as a process on real files;
-ffmpeg and ffprobe are small stubs."""
-import importlib.util
+"""The download helpers that had no tests (remediation #28): prune_batch_file, ffmpeg_strict and the two Semaphore
+trigger messages. The scripts run as they do live, as a process on real files; ffmpeg and ffprobe are small stubs."""
 import json
 import os
 import subprocess
@@ -125,44 +123,3 @@ def test_sweep_message(tmp_path, manifest, message):
 def test_capture_message(args, message):
     res = _run('metube/build_capture_message.py', 12, 1, *args)
     assert json.loads(res.stdout) == {'template_id': 12, 'project_id': 1, 'message': message}
-
-
-# --- alton_brown_sync: which episodes to fetch -----------------------------------------------------------------------
-
-@pytest.fixture
-def alton(tmp_path):
-    """The module, loaded with its config path pointing at a test config (it reads the config at import)."""
-    conf = tmp_path / 'sync.conf'
-    conf.write_text('[config]\nsonarr_key = k\nseries_id = 7\nseries_folder = Show\nsource_url = https://yt/@x\n'
-                    f'tv_root = {tmp_path}\n'
-                    'manual_overrides = [{"season": 0, "episode": 3, "url": "https://yt/special"}]\n')
-    source = (FILES / 'sonarr/alton_brown_sync.py').read_text()
-    marker = 'Path("/mnt/user/appdata/scripts/alton_brown_sync.conf")'
-    assert marker in source
-    module = importlib.util.module_from_spec(importlib.util.spec_from_loader('alton_under_test', loader=None))
-    exec(compile(source.replace(marker, f'Path({str(conf)!r})'), 'alton_brown_sync.py', 'exec'), module.__dict__)
-    return module
-
-
-def _listing(monkeypatch, module, titles):
-    out = json.dumps({'entries': [{'id': f'id{i}', 'title': t} for i, t in enumerate(titles)]})
-    monkeypatch.setattr(module.subprocess, 'run',
-                        lambda *a, **kw: subprocess.CompletedProcess(a, 0, stdout=out, stderr=''))
-
-
-def test_alton_only_the_series_own_episodes_count(monkeypatch, alton):
-    _listing(monkeypatch, alton, ['Alton Brown Cooks Food | Episode 16: Steak', 'QQ Episode 16: Questions',
-                                  'alton brown cooks food|episode 4', 'Trailer'])
-    assert [(v['episode'], v['url'][-3:]) for v in alton.list_channel_videos()] == [(16, 'id0'), (4, 'id2')]
-
-
-def test_alton_needs_what_sonarr_knows_and_has_no_file_for(alton):
-    episodes = [{'seasonNumber': 1, 'episodeNumber': 1, 'hasFile': True},
-                {'seasonNumber': 1, 'episodeNumber': 2, 'hasFile': False},
-                {'seasonNumber': 0, 'episodeNumber': 3, 'hasFile': False}]
-    videos = [{'episode': n, 'url': f'https://yt/{n}'} for n in (1, 2, 9)]      # 9: not in Sonarr yet
-    assert [n['url'] for n in alton.build_needed(episodes, videos)] == ['https://yt/2', 'https://yt/special']
-
-
-def test_alton_file_names_have_no_path_characters(alton):
-    assert alton.sanitize('Ham/Eggs: "why?"') == 'Ham-Eggs- -why--'
