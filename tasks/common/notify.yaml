@@ -5,7 +5,8 @@
 # Standard operational vars (preferred for all playbooks):
 #   discord_name         — system name (Database, Docker, unRAID, etc.)
 #   discord_operation    — operation name (Backup, Verification, Restore, Deploy, etc.)
-#                          Combined with discord_name to auto-build title: "{name} {operation}"
+#                          Combined with discord_name to auto-build title: "{name} {operation}", with a capital on every
+#                          word and names in their own spelling (alert_title). Field names get one on the first word.
 #   discord_status       — "successful", "failed", "partial" or "warning" (a few callers pass "ok")
 #                          Auto-builds description; combine with discord_detail for "Status — detail".
 #                          failed / partial / warning are also recorded in alert_log (below)
@@ -57,7 +58,7 @@
 # Size limits: the embed goes through discord_embed_limits (filter_plugins/discord_embed.py) before the post. Discord
 # rejects a whole post with 400 when one part is too long (field value > 1024, description > 4096, > 25 fields, an
 # empty field value, > 6000 in all, ...), so long finding lists are cut with "… +N more" instead of losing the alert.
-# The Task Log field is always kept.
+# The "Task log" field is always kept.
 #
 # Sets:
 #   _notify_delivered    — true when Discord answered 200/204, or when no Discord webhook is configured (nothing
@@ -110,9 +111,9 @@
       - >-
         {{
           {
-            'title': (('⚠️ DRY RUN — ' if (_is_dry_run | default(false) | bool) else '') ~ ((discord_name ~ ' ' ~ discord_operation) if (discord_name is defined and discord_operation is defined) else discord_title)),
+            'title': (('⚠️ DRY RUN — ' if (_is_dry_run | default(false) | bool) else '') ~ ((discord_name ~ ' ' ~ discord_operation) | alert_title if (discord_name is defined and discord_operation is defined) else discord_title)),
             'color': discord_color,
-            'fields': _notify_fields,
+            'fields': _notify_fields | alert_headings,
             'timestamp': discord_timestamp | default(ansible_facts.date_time.iso8601),
             'author':
               {'name': discord_author | default(inventory_hostname),
@@ -131,7 +132,7 @@
           | combine({'footer': discord_footer} if discord_footer is defined else {})
           | combine({'image': {'url': discord_image}} if discord_image | default('') | length > 0 else {})
           | discord_embed_limits(
-              [{'name': '🔗 Task Log', 'value': '[View in Semaphore](' ~ _semaphore_task_url ~ ')', 'inline': false}]
+              [{'name': '🔗 Task log', 'value': '[View in Semaphore](' ~ _semaphore_task_url ~ ')', 'inline': false}]
               if _semaphore_task_url | default('') | length > 0 else [])
         }}
   register: _discord_result

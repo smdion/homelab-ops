@@ -272,7 +272,7 @@ def test_oversized_and_empty_fields_are_clamped_and_delivered(tmp_path):
     assert got[2]['inline'] is True and got[2]['name'].endswith('more chars'), got[2]
     assert got[2]['value'].endswith('more chars') and 1000 < len(got[2]['value']) <= 1024, got[2]
     assert len(got) < 25, 'the 6000 total, not the 25-field cap, decides here'
-    assert got[-1]['name'] == '🔗 Task Log' and '/tasks/42' in got[-1]['value'], got[-1]
+    assert got[-1]['name'] == '🔗 Task log' and '/tasks/42' in got[-1]['value'], got[-1]
     assert got[-2]['name'] == '…' and got[-2]['value'].endswith('more fields not shown'), got[-2]
     assert embed['title'].startswith('Test RRR') and embed['description'].startswith('Warning — ddd'), embed['title']
 
