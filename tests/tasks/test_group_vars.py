@@ -115,6 +115,8 @@ def test_platforms_have_their_settings_in_group_vars(inventory):
     ('pbs', 'pbs', False),              # hosts_variable=pbs without config_file: the backup would be named "pbs"
     ('unraid', 'unraid_os', True),
     ('unraid', 'unraid_oss', False),
+    ('unraid', 'synology', True),       # the offline backup's own file, on the same host
+    ('amp', 'docker_run', False),       # another platform's job
 ])
 def test_config_file_must_name_settings_that_exist(repo, inventory, group, config_file, accepted):
     host = next(iter(inventory[group]['hosts']))
@@ -132,6 +134,43 @@ def test_config_file_must_name_settings_that_exist(repo, inventory, group, confi
     out = repo('ansible-playbook', 'assert.yaml', '-e', f'config_file={config_file}')
     assert ('CONFIG ACCEPTED' in out) is accepted, out
     assert (f"CONFIG REFUSED config_file '{config_file}' names no settings" in out) is not accepted, out
+
+
+JOB_KEYS = ('src_raw_files', 'backup_name', 'backup_subtype', 'update_name', 'update_subtype', 'update_delay_days')
+
+
+@pytest.mark.parametrize('play_vars, expected', [
+    ({'config_file': 'docker_run'}, (['/mnt/user/appdata'], 'Docker', 'Appdata', 'Docker', 'Container', 3)),
+    ({'config_file': 'unraid_os'}, (['/boot'], 'unRAID', 'Config', None, None, None)),
+    ({'config_file': 'unraid_plugins'}, (None, None, None, 'Plugins', 'Plugin', 0)),
+    ({}, (None,) * 6),                                                     # a play that runs no job
+    ({'backup_name': 'B2', 'backup_subtype': 'Offsite'}, (None, 'B2', 'Offsite', None, None, None)),
+])
+def test_an_unraid_job_has_its_own_settings_and_no_others(repo, inventory, play_vars, expected):
+    """None: undefined, as `is defined` and default() see it. The last case is backup_offsite.yaml, which names itself."""
+    host = inventory['unraid']['hosts'][0]
+    checks = ', '.join(f"'{k}': {k} if {k} is defined else none, 'default_{k}': {k} | default('unset')" for k in JOB_KEYS)
+    (repo.tree / 'job.yaml').write_text('''
+- hosts: %s
+  gather_facts: false
+  connection: local
+  vars: %s
+  tasks:
+    - ansible.builtin.copy:
+        dest: "{{ playbook_dir }}/job.json"
+        content: "{{ {%s, 'tmp': backup_tmp_dir, 'type': backup_type} | to_json }}"
+''' % (host, json.dumps(play_vars), checks))
+    repo('ansible-playbook', 'job.yaml')
+    seen = json.loads((repo.tree / 'job.json').read_text())
+    assert tuple(seen[k] for k in JOB_KEYS) == expected
+    assert tuple(seen[f'default_{k}'] for k in JOB_KEYS) == tuple('unset' if v is None else v for v in expected)
+    assert (seen['tmp'], seen['type']) == ('/mnt/user/Backup/ansibletemp/', 'Servers')
+
+
+def test_every_unraid_job_is_only_in_group_vars(inventory):
+    for host in inventory['unraid']['hosts']:
+        for job in inventory['_meta']['hostvars'][host]['platform_jobs']:
+            assert not (ROOT / 'vars/configs' / f'{job}.yaml').exists(), job
 
 
 def test_docker_run_is_only_unraid(inventory):
