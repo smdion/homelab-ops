@@ -24,7 +24,7 @@ def parts(groups):
     env = jinja2.Environment()
     env.filters['intersect'] = lambda a, b: [x for x in a if x in b]
     given = {k: env.from_string(str(v)).render(group_names=groups, pve_debian_release='trixie').strip()
-             for k, v in node_task()['vars'].items()}
+             for k, v in node_task()['vars'].items() if k != 'pve_node_offline_cpus'}
     given['pve_node_cluster'] = given['pve_node_cluster'] == 'True'
     out = []
     for task in yaml.safe_load((ROOT / 'roles/pve_node/tasks/main.yaml').read_text()):
@@ -35,10 +35,10 @@ def parts(groups):
 
 
 @pytest.mark.parametrize('groups,want', [
-    (['proxmox', 'pve'], ['repos.yaml', 'vip', 'base', 'ceph_units.yaml']),
-    (['proxmox', 'pve_standalone'], ['repos.yaml', 'base']),
-    (['proxmox', 'pdm'], ['repos_pdm.yaml', 'base']),
-    (['proxmox', 'pbs'], ['base']),
+    (['proxmox', 'pve'], ['repos.yaml', 'vip', 'base', 'offline_cpus.yaml', 'ceph_units.yaml']),
+    (['proxmox', 'pve_standalone'], ['repos.yaml', 'base', 'offline_cpus.yaml']),
+    (['proxmox', 'pdm'], ['repos_pdm.yaml', 'base', 'offline_cpus.yaml']),
+    (['proxmox', 'pbs'], ['base', 'offline_cpus.yaml']),
 ])
 def test_each_machine_gets_its_own_parts(groups, want):
     assert parts(groups) == want
