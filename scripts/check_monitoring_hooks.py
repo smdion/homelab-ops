@@ -21,7 +21,7 @@ PLAY = "_sync_monitoring.yaml"
 POST_BUILD = "tasks/vm/post_build.yaml"
 GLOBS = ["build_*.yaml", "deploy_*.yaml"]
 EXTRA = ["bootstrap_amp", "apply_role", "dr_rebuild", "reip_vmid", "retire_vm", "cleanup_test_vms",
-         "restore_hosts", "restore_app", "restore_databases", "restore_amp"]
+         "restore_hosts", "restore_app", "restore_databases"]
 EXEMPT = {
     "deploy_beszel_monitoring": "it IS the Beszel sync (tasks/monitoring/beszel_sync.yaml); hooking it would run the sync twice",
     "deploy_dozzle_hub": "it IS the Dozzle sync (tasks/monitoring/dozzle_sync.yaml); hooking it would run the sync twice",

@@ -37,7 +37,7 @@ def test_amp_build_refuses_a_machine_with_game_servers(env, tmp_path, instances,
     rc, out = env.run([include('tasks/restore/refuse_live_amp_data.yaml')], extra={'amp_home': str(home)})
     assert (rc == 0) is ok, out
     if not ok:
-        assert 'ADS01, Icarus01' in out and 'restore_amp.yaml' in out
+        assert 'ADS01, Icarus01' in out and 'restore_hosts.yaml' in out
 
 
 def test_amp_build_checks_before_it_changes_anything():

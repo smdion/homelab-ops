@@ -1,0 +1,64 @@
+---
+# Restore AMP game servers from backup: one (amp_instance_filter), or every one that has a backup (restore_host). Called
+# by restore_hosts.yaml for the hosts of the amp group.
+#
+# Per instance (restore_single_amp_instance.yaml): tests the archive first (nothing is touched if it is corrupt), stops
+# the instance, moves its data to a pre-restore copy, extracts. Then (amp_restore_finish.yaml) starts only the instances
+# that were running before plus the restored ones, and keeps each pre-restore copy until its instance runs and the AMP
+# panel port answers; otherwise it puts the copy back. (Plan B1: LR-S17, LR-S20b)
+#
+# Every archive is looked up before the first instance is touched. Check mode does that and says what it would restore.
+#
+# Expects (group_vars/amp.yaml): amp_home, amp_user, amp_web_port, rsync_timeout_amp
+# Optional: amp_instance_filter, restore_date
+# Needs root for more than the tasks that say so: the caller applies become: true
+# Sets: _amp_restore_results — [{instance, archive, failed, reason, ...}]
+
+- name: Find the archive of each game server
+  ansible.builtin.set_fact:
+    _amp_archives: >-
+      {{ backup_base_dir | backup_latest_each(_names, 'game', host=inventory_hostname, date=_day) }}
+  vars:
+    _day: "{{ restore_date | default('', true) }}"
+    _names: >-
+      {{ [amp_instance_filter] if amp_instance_filter | default('', true)
+         else (backup_base_dir | backup_files('game', host=inventory_hostname, date=_day)
+               | map(attribute='name') | unique | sort | list) }}
+
+- name: Refuse a restore without an archive
+  ansible.builtin.assert:
+    that:
+      - _amp_archives | length > 0
+      - _without | length == 0
+    fail_msg: >-
+      Nothing was changed: no AMP backup of {{ _without | join(', ') or 'any game server' }} on
+      {{ inventory_hostname_short }}{{ ' from ' ~ restore_date if restore_date | default('', true) else '' }}.
+    quiet: true
+  vars:
+    _without: "{{ _amp_archives | selectattr('stdout', 'eq', '') | map(attribute='item') | list }}"
+
+- name: Record which instances are running before the restore
+  ansible.builtin.include_tasks: tasks/restore/amp_running_instances.yaml
+
+- name: Say what this run would restore (check mode)
+  ansible.builtin.debug:
+    msg: >-
+      Would restore {{ item.item }} ({{ 'running' if item.item in _amp_running_before else 'stopped' }} now)
+      from {{ item.stdout | basename }}
+  loop: "{{ _amp_archives }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: ansible_check_mode
+
+- name: Restore AMP instance
+  ansible.builtin.include_tasks: tasks/restore/restore_single_amp_instance.yaml
+  loop: "{{ _amp_archives | map(attribute='item') | list }}"
+  loop_control:
+    loop_var: _amp_instance
+  vars:
+    _restore_archive_map: "{{ dict(_amp_archives | map(attribute='item') | zip(_amp_archives | map(attribute='stdout'))) }}"
+  when: not ansible_check_mode
+
+- name: Start, verify, and clean up or roll back
+  ansible.builtin.include_tasks: tasks/restore/amp_restore_finish.yaml
+  when: not ansible_check_mode

@@ -28,7 +28,6 @@ GUARD = {
     'restore_hosts.yaml': 'Refuse a restore that does not name and confirm its target',
     'restore_databases.yaml': 'Refuse a restore that does not name and confirm its target',
     'restore_app.yaml': 'Refuse a restore that does not name and confirm its target',
-    'restore_amp.yaml': 'Refuse a restore that does not name and confirm its target',
     'rollback_docker.yaml': 'Refuse a rollback that does not name and confirm its target',
     'dr_rebuild.yaml': 'Refuse a rebuild that does not confirm its VM',
 }
@@ -50,7 +49,7 @@ STACKS = {'backup_subtype': 'Appdata', 'stack_assignments': {'localhost': ['auth
 RUN = {'backup_subtype': 'Appdata', 'stack_assignments': {}}
 CONFIG = {'backup_subtype': 'Config', 'stack_assignments': {}}
 PG = {'hosts_variable': 'db_primary_postgres'}
-AMP = {'restore_target': 'amp.example.test'}
+APP = {'restore_target': 'apps.example.test'}
 
 # playbook, inventory group, play vars, extra vars, the target it expects (None = nothing named)
 CASES = [
@@ -66,11 +65,13 @@ CASES = [
     ('restore_databases.yaml', 'docker_stacks', PG, {}, None),
     ('restore_databases.yaml', 'docker_stacks', PG, {'restore_db': 'authentik'}, 'authentik'),
     ('restore_databases.yaml', 'docker_stacks', PG, {'restore_db': 'all'}, 'db_primary_postgres'),
-    ('restore_app.yaml', 'docker_stacks', AMP, {}, None),
-    ('restore_app.yaml', 'docker_stacks', AMP, {'restore_app': 'seerr'}, 'seerr'),
-    ('restore_amp.yaml', 'docker_stacks', AMP, {}, None),
-    ('restore_amp.yaml', 'docker_stacks', AMP, {'amp_instance_filter': 'Minecraft01'}, 'Minecraft01'),
-    ('restore_amp.yaml', 'docker_stacks', AMP, {'amp_instance_filter': 'all'}, 'amp'),
+    ('restore_app.yaml', 'docker_stacks', APP, {}, None),
+    ('restore_app.yaml', 'docker_stacks', APP, {'restore_app': 'seerr'}, 'seerr'),
+    ('restore_hosts.yaml', 'amp', CONFIG, {}, None),
+    ('restore_hosts.yaml', 'amp', CONFIG, {'stack': 'auth'}, None),
+    ('restore_hosts.yaml', 'amp', CONFIG, {'amp_instance_filter': 'Minecraft01'}, 'Minecraft01'),
+    ('restore_hosts.yaml', 'amp', CONFIG, {'restore_host': 'localhost'}, 'localhost'),
+    ('restore_hosts.yaml', 'proxmox', CONFIG, {'amp_instance_filter': 'Minecraft01'}, None),
     ('rollback_docker.yaml', 'docker_stacks', STACKS, {}, None),
     ('rollback_docker.yaml', 'docker_stacks', STACKS, {'stack': 'auth'}, 'auth'),
     ('rollback_docker.yaml', 'docker_stacks', STACKS, {'role': 'core'}, 'core'),
@@ -176,7 +177,7 @@ def test_nothing_changes_before_the_guard(playbook):
 
 
 @pytest.mark.parametrize('playbook', ['restore_app.yaml', 'restore_databases.yaml', 'restore_hosts.yaml',
-                                      'restore_amp.yaml', 'rollback_docker.yaml'])
+                                      'rollback_docker.yaml'])
 def test_clean_up_and_alert_come_before_the_logging_database(playbook):
     """It may be the very thing being restored: without it only the row is missing (restore design, rule 4)."""
     text = (ROOT / playbook).read_text()
