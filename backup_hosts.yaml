@@ -17,7 +17,8 @@
 #                    pbs            pbs_export.yaml
 #                    pikvm          its disk is made writable for the backup
 #                    host           nothing
-# Databases: tasks/backup/combined_db.yaml (with_databases=yes)
+# Databases (with_databases=yes): tasks/backup/combined_db.yaml, a play of its own before the hosts. The dumps come first
+# so that every file a dump mentions is in the archive made after it.
 #
 # Required extra vars:
 #   hosts_variable  — inventory group to target (pre-filled by Semaphore environment)
@@ -28,7 +29,7 @@
 #   role=<name>         — back up all stacks in a role, auto-resolves host (docker_stacks only)
 #
 # Options:
-#   with_databases=yes  — also dump MariaDB + Postgres after appdata backup (docker_stacks/docker_run only)
+#   with_databases=yes  — also dump every MariaDB + Postgres database, before the hosts are backed up
 #
 # Usage:
 #   ansible-playbook backup_hosts.yaml -e hosts_variable=proxmox
@@ -38,6 +39,19 @@
 #   ansible-playbook backup_hosts.yaml -e hosts_variable=docker_stacks -e role=core
 #   ansible-playbook backup_hosts.yaml -e hosts_variable=docker_stacks -e with_databases=yes
 #   ansible-playbook backup_hosts.yaml -e hosts_variable=docker_stacks -e with_databases=yes -e role=core
+
+- name: Back up the databases (with_databases=yes)
+  hosts: localhost
+  gather_facts: true
+  gather_subset: ['!all', 'date_time']
+  vars:
+    config_file: "{{ hosts_variable }}"
+  tasks:
+    - name: Dump every database
+      ansible.builtin.include_tasks: tasks/backup/combined_db.yaml
+      when:
+        - with_databases | default('') == 'yes'
+        - not ansible_check_mode
 
 - name: Back up host configurations and appdata
   gather_facts: true
@@ -294,15 +308,6 @@
           check_mode: false
           ignore_errors: true  # best-effort — logging DB may still be starting; backup result already captured
 
-        # ===== DATABASES (with_databases=yes): once per run, with the first host =====
-        - name: Back up the databases
-          ansible.builtin.include_tasks: tasks/backup/combined_db.yaml
-          when:
-            - with_databases | default('') == 'yes'
-            - backup_kind in ['docker_stacks', 'unraid']
-            - not (hostvars['localhost']['_combined_db_done'] | default(false))
-            - not ansible_check_mode
-
         # ===== REPORTING: alert + MariaDB rows =====
         - name: Report the stacks
           ansible.builtin.include_tasks: tasks/backup/report_items.yaml
@@ -369,28 +374,39 @@
                   {%- endfor -%}
                   {{ out | join('; ') | truncate(900) }}
 
-        - name: Report the databases
-          ansible.builtin.include_tasks: tasks/backup/report_combined_db.yaml
-          when: _db_combined_results is defined
-
         # ===== MANIFEST: which files of this run belong together =====
         - name: Write down what this run stored
           ansible.builtin.include_tasks: tasks/backup/write_manifest.yaml
           vars:
             _manifest_rows: >-
-              {{ _stack_backup_results + _amp_backup_results + (_db_combined_results | default([]))
+              {{ _stack_backup_results + _amp_backup_results
                  + ([{'file': backup_file, 'failed': backup_failed, 'paths': _validated_backup_paths | default([])}]
                     if _is_one_archive | bool else []) }}
           when: not ansible_check_mode
 
         - name: Fail play if backup failed
           ansible.builtin.fail:
-            msg: >-
-              Backup failed{{ ' (combined database backup)' if (_combined_db_failed | default(false) | bool) else '' }}
-              — see notification for details
-          when: (backup_failed | bool) or (_combined_db_failed | default(false) | bool)
+            msg: "Backup failed — see notification for details"
+          when: backup_failed | bool
 
         - name: Fail play if the cleanup failed
           ansible.builtin.fail:
             msg: "The backup of {{ inventory_hostname }} is done, but a step after it failed: {{ _backup_cleanup_failed }}"
           when: _backup_cleanup_failed | default('') | length > 0
+
+- name: Fail the run if the databases of the first play had a problem
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Say what went wrong with the database dumps
+      ansible.builtin.fail:
+        msg: "{{ _db_problems | join('. ') }}"
+      vars:
+        _db_problems: >-
+          {{ (['No dump of: ' ~ (_db_combined_results | default([]) | selectattr('backup_rc', 'ne', 0)
+                                 | map(attribute='db_name') | join(', ') or 'any database')]
+              if _combined_db_failed | default(false) | bool else [])
+             + (['The dumps are stored, but a step after them failed: ' ~ _backup_cleanup_failed]
+                if _backup_cleanup_failed | default('') else [])
+             + (['The logging database did not answer: ' ~ _log_db_down] if _log_db_down | default('') else []) }}
+      when: _db_problems | length > 0
