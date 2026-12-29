@@ -139,8 +139,9 @@ def test_an_alert_in_between_keeps_the_changes_for_the_last_alert(tmp_path, extr
     assert third == {'What changed': 'Nothing, everything was already as defined'}
 
 
-@pytest.mark.parametrize('action,counted', [('ansible.mariadb.mariadb_query', False), ('ansible.builtin.uri', True)])
-def test_a_row_in_the_logging_database_is_not_a_change(monkeypatch, action, counted):
+@pytest.mark.parametrize('action,counted', [('ansible.mariadb.mariadb_query', False),
+                                            ('community.general.discord', False), ('ansible.builtin.uri', True)])
+def test_a_logged_row_or_a_sent_alert_is_not_a_change(monkeypatch, action, counted):
     spec = importlib.util.spec_from_file_location('change_log', ROOT / 'callback_plugins/change_log.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

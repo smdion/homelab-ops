@@ -285,9 +285,26 @@ def test_sql_call_sites_use_the_filters():
     for t in writers:
         argv = t['ansible.builtin.command']['argv']
         assert 'ON_ERROR_STOP=1' in argv and argv[:3] == ['docker', 'exec', '-i']
-        if t['name'] != 'Create missing connection groups':      # runs only when one is missing
+        if not t['name'].startswith('Create missing connection groups'):      # runs only when one is missing
             assert '| guac_report_change' in t['ansible.builtin.command']['stdin']
             assert t['changed_when'] == t['register'] + '.stdout | guac_changed'
+
+
+def test_the_alert_names_new_and_moved_connections():
+    current = guacamole.guac_current_connections(['1|Core|ssh|Docker', '2|VPS|ssh|SSH', '3|Apps|ssh|Docker'])
+    desired = [{'name': n, 'group': 'SSH'} for n in ('Core', 'VPS', 'Apps', 'New')]
+    text = 'new: New; moved to SSH: Apps, Core'
+    assert guacamole.guac_connection_changes(desired, current) == text
+    assert guacamole.guac_connection_changes(desired[1:2], current) == ''
+    name = next(t['name'] for t in yaml.safe_load((ROOT / SYNC).read_text()) if 'update connections' in t['name'])
+    assert render(name, {'_connection_changes': text}) == f'Create or update connections ({text})'
+    assert render(name, {'_connection_changes': ''}) == 'Create or update connections'
+
+
+def test_only_an_empty_group_is_deleted():
+    sql = guacamole.guac_delete_group_sql("Ops' desk")
+    assert "g.connection_group_name = 'Ops'' desk'" in sql
+    assert sql.count('NOT EXISTS') == 2     # no connection and no group inside: both would go with it
 
 
 def test_group_sql_quotes_names():
