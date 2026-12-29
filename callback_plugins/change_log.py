@@ -157,10 +157,10 @@ class CallbackModule(CallbackBase):
             return
         task = result._task
         # set_fact / add_host / debug report changed for bookkeeping only, not a change on the host; so does a row written to
-        # the logging database.
+        # the logging database or an alert sent to Discord.
         if task.action in ("set_fact", "ansible.builtin.set_fact", "add_host", "ansible.builtin.add_host",
                            "debug", "ansible.builtin.debug", "include_vars", "ansible.builtin.include_vars",
-                           "ansible.mariadb.mariadb_query"):
+                           "ansible.mariadb.mariadb_query", "community.general.discord"):
             self._items.pop(self._key(result), None)
             return
         name = task.get_name().strip()

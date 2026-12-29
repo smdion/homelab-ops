@@ -241,22 +241,31 @@
             _ca_subtype: "Orphans"
             _ca_hosts: ["{{ controller_fqdn }}"]
 
-        # Clean up empty connection groups not in the managed list
-        - name: Remove empty unmanaged connection groups
+        # Clean up empty connection groups not in the managed list ("Unmanaged" too: move mode makes it again)
+        - name: Look for empty connection groups that are not in the list
           ansible.builtin.shell: |
-            docker exec -i {{ _guac_container }} psql -U {{ _guac_db_user }} -d {{ _guac_db_name }} <<'ENDSQL'
-            DELETE FROM guacamole_connection_group
-            WHERE parent_id IS NULL
-              AND connection_group_name NOT IN ({{ (guacamole_connection_groups + ['Unmanaged']) | map('regex_replace', '^(.*)$', "'\1'") | join(',') }})
-              AND connection_group_id NOT IN (
-                SELECT DISTINCT parent_id FROM guacamole_connection WHERE parent_id IS NOT NULL
-              );
+            docker exec -i {{ _guac_container }} psql -U {{ _guac_db_user }} -d {{ _guac_db_name }} -t -A <<'ENDSQL'
+            SELECT g.connection_group_name FROM guacamole_connection_group g
+            WHERE g.parent_id IS NULL
+              AND NOT EXISTS (SELECT 1 FROM guacamole_connection c WHERE c.parent_id = g.connection_group_id)
+              AND NOT EXISTS (SELECT 1 FROM guacamole_connection_group s WHERE s.parent_id = g.connection_group_id)
+            ORDER BY 1;
             ENDSQL
           delegate_to: guac_target
+          register: _empty_groups
+          changed_when: false
+          check_mode: false
+          when: remove_unmanaged | default('') == 'yes'
+
+        - name: Remove empty connection groups
+          ansible.builtin.command:
+            argv: [docker, exec, -i, "{{ _guac_container }}", psql, -v, ON_ERROR_STOP=1, -U, "{{ _guac_db_user }}",
+                   -d, "{{ _guac_db_name }}"]
+            stdin: "{{ item | guac_delete_group_sql }}"
+          delegate_to: guac_target
           changed_when: true
-          when:
-            - remove_unmanaged | default('') == 'yes'
-            - not ansible_check_mode
+          loop: "{{ _empty_groups.stdout_lines | default([]) | difference(guacamole_connection_groups) }}"
+          when: remove_unmanaged | default('') == 'yes'
 
         # A build whose Guacamole step failed logs "Post-build / Guacamole: warning" under the VM and tells you to run
         # this playbook (tasks/vm/post_build.yaml). Every connection converged above, so that item is fixed: clear it.
