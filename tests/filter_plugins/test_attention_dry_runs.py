@@ -1,0 +1,42 @@
+"""A dry run is no result: a failed one is not a problem, and a successful one does not clear a real failure.
+
+Four failed dry runs stood on Needs Attention as failed jobs (2026-12-29). The view's own SQL runs in SQLite.
+"""
+
+import re
+import sqlite3
+
+import pytest
+import yaml
+from conftest import ROOT
+from test_attention_removed_apps import _attention_source
+
+DRY = '{"diff":true,"dry_run":true}'
+
+
+@pytest.mark.parametrize('runs, listed', [
+    ([('error', '{}')], [1]),
+    ([('success', '{}'), ('error', DRY)], []),
+    ([('error', '{}'), ('success', DRY)], [1]),
+    ([('error', DRY)], []),
+    ([('error', None), ('success', '{}')], []),
+    ([('success', ''), ('stopped', '{"debug":true}')], [2]),
+])
+def test_failed_run(runs, listed):
+    sql = _attention_source('failed_run')
+    source = 'SELECT t.id FROM s.task t' + sql.split('FROM s.task t', 1)[1]
+    db = sqlite3.connect(':memory:')
+    db.execute("ATTACH ':memory:' AS s")
+    db.execute('CREATE TABLE s.task (id INTEGER PRIMARY KEY, template_id, status, params)')
+    db.execute('CREATE TABLE s.project__template (id, name)')
+    db.execute("INSERT INTO s.project__template VALUES (7, 'Job')")
+    db.executemany('INSERT INTO s.task (template_id, status, params) VALUES (7, ?, ?)', runs)
+    assert [r[0] for r in db.execute(source)] == listed
+
+
+def test_the_schedule_source_and_the_health_check_leave_dry_runs_out_too():
+    real = re.compile(r"INSTR\(COALESCE\((t\.)?params, ''\), '\"dry_run\":true'\) = 0")
+    assert len(real.findall(_attention_source('stale_schedule'))) == 1
+    block = yaml.safe_load((ROOT / 'tasks/health/01_semaphore_tasks.yaml').read_text())[0]['block']
+    queries = [t['ansible.mariadb.mariadb_query']['query'] for t in block if 'ansible.mariadb.mariadb_query' in t]
+    assert [len(real.findall(q)) for q in queries] == [1, 1, 0]   # the last one only reads user names

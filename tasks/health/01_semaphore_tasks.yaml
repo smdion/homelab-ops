@@ -15,6 +15,7 @@
 # Cleared by a later success (filter_plugins/health.py unsuperseded_failures, the rule CHECK 4 shares): a failure is
 # superseded when a LATER task (higher id) of the same template ended in success. That is the key and the order
 # Needs Attention's failed_run uses (the latest task per template). A later stopped or failed run clears nothing.
+# Dry runs are left out of both: one did nothing, so it is neither a failure nor the success that clears one.
 # Only open failures are sent to Discord: an alert for a job that has succeeded since reads as a new failure. The row
 # still counts the superseded ones and names them.
 - name: Check Semaphore for failed tasks
@@ -38,6 +39,7 @@
           JOIN project__template tp ON tp.id = t.template_id
           WHERE tp.project_id = %s
             AND t.status = 'error'
+            AND INSTR(COALESCE(t.params, ''), '"dry_run":true') = 0
             AND t.end > STR_TO_DATE(%s, '%%Y-%%m-%%dT%%H:%%i:%%sZ')
           ORDER BY t.id
         positional_args:
@@ -64,6 +66,7 @@
           JOIN project__template tp ON tp.id = t.template_id
           WHERE tp.project_id = %s
             AND t.status = 'success'
+            AND INSTR(COALESCE(t.params, ''), '"dry_run":true') = 0
           GROUP BY t.template_id
         positional_args:
           - "{{ project_id }}"

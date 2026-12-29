@@ -9,7 +9,8 @@
 #    dumped from the LATEST snapshot and compared with the copy on disk: a real file restored from B2, to stdout
 #    only. Nothing is written back to a share and no production data is touched.
 # Writes a restores row (operation "offsite_verify") that Needs Attention stale_proof watches; a failure is a
-# failed_restore item and a Discord alert.
+# failed_restore item and a Discord alert. A check that Backblaze stops at the daily cap is no failure: it proved
+# nothing either way, so the last result stands, no row is written, and Discord says so.
 #
 # Runs on the same host and with the same restic container as backup_offsite.yaml (the _restic_* vars below are
 # kept identical to that playbook's; tests/unit/test_dr_rehearsal.py fails CI if they drift).
@@ -94,6 +95,7 @@
     - name: Initialize verify state
       ansible.builtin.set_fact:
         _verify_failed: false
+        _verify_capped: false
         _verify_detail: ""
         _canary_state: "skipped"
 
@@ -149,18 +151,25 @@
             _verify_detail: "restic check ({{ _check_scope }}) OK; canary {{ _canary_state }}"
 
       rescue:
+        # Backblaze refuses downloads over the account's daily cap with "... cap exceeded" (the owner sets the cap).
         - name: Set verify failed flag
+          vars:
+            _capped: "{{ ansible_failed_result.stderr | default('') is search('cap exceeded', ignorecase=true) }}"
           ansible.builtin.set_fact:
-            _verify_failed: true
+            _verify_failed: "{{ not (_capped | bool) }}"
+            _verify_capped: "{{ _capped | bool }}"
             # The end of stderr: it starts with the image download, and restic says last what went wrong.
             _verify_detail: >-
-              {{ (ansible_failed_result.msg | default('check Semaphore logs'))
+              {{ 'Backblaze stopped the downloads at the daily cap; nothing was proven, run it again another day'
+                 if _capped | bool else
+                 (ansible_failed_result.msg | default('check Semaphore logs'))
                  ~ ((' | ' ~ ((ansible_failed_result.stderr | default('') | trim)[-200:]))
                     if ansible_failed_result.stderr | default('') | trim | length > 0 else '') }}
 
       always:
         - name: Log the offsite proof to the restores table
           ansible.builtin.include_tasks: tasks/restore/log_restore.yaml
+          when: not (_verify_capped | bool)
           vars:
             log_hostname: "{{ inventory_hostname }}"
             restore_application: "B2"
@@ -173,6 +182,7 @@
 
         - name: Log the offsite verify to the maintenance table
           ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
+          when: not (_verify_capped | bool)
           vars:
             log_table: maintenance
             log_application: "{{ maintenance_name }}"
@@ -186,13 +196,15 @@
           vars:
             discord_name: "{{ maintenance_name }}"
             discord_operation: "Offsite Verify"
-            discord_status: "{{ 'failed' if _verify_failed | bool else 'successful' }}"
+            discord_status: "{{ 'failed' if _verify_failed | bool else 'stopped at the download cap' if _verify_capped | bool else 'successful' }}"
             discord_detail: "{{ _verify_detail }}"
-            discord_color: "{{ discord_color_failure if _verify_failed | bool else discord_color_success }}"
+            discord_color: >-
+              {{ discord_color_failure if _verify_failed | bool
+                 else discord_color_warning if _verify_capped | bool else discord_color_success }}
             discord_url: "{{ semaphore_ext_url }}"
             discord_author: "{{ inventory_hostname }}"
             discord_fields:
-              - name: "{{ '❌' if _verify_failed | bool else '✅' }} restic check"
+              - name: "{{ '❌' if _verify_failed | bool else '⚠️' if _verify_capped | bool else '✅' }} restic check"
                 value: "{{ _check_scope }}"
                 inline: true
               - name: "Canary"
