@@ -14,7 +14,7 @@ it. This check:
   4. renders the Jinja views in vars/definitions/definition_views.yaml (stack_roles, host_roles, all_definitions)
      from the generated data with placeholder domains and compares them with the Python views
   5. every Guacamole entry (hosts, containers, PiKVM, extra) is in a group of vars/configs/guacamole.yaml and has its
-     own name
+     own name there
 
 Usage: python3 scripts/check_definitions.py     (exit 1 with the problems listed)
 """
@@ -59,15 +59,16 @@ def _render_views(vm, host):
 
 
 def guacamole_problems(entries, groups):
-    """entries: [(where, guacamole block)]. The sync creates any group it is given and finds an entry by its name."""
+    """entries: [(where, guacamole block)]. The sync creates any group it is given and finds an entry by group and name."""
     problems, seen = [], {}
     for where, entry in entries:
         if entry['group'] not in groups:
             problems.append('guacamole: %s is in group %r, not one of guacamole_connection_groups (%s)'
                             % (where, entry['group'], ', '.join(groups)))
-        if entry['name'] in seen:
-            problems.append('guacamole: %s and %s are both named %r' % (seen[entry['name']], where, entry['name']))
-        seen[entry['name']] = where
+        key = (entry['group'], entry['name'])
+        if key in seen:
+            problems.append('guacamole: %s and %s are both named %r in %s' % (seen[key], where, entry['name'], entry['group']))
+        seen[key] = where
     return problems
 
 
