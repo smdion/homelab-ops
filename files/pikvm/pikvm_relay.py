@@ -2,14 +2,14 @@
 """pikvm_relay — one VNC port per PiKVM source, so a Guacamole entry can open a machine instead of "whatever is selected".
 
 Runs in the pikvm-relay container (apps stack). On a connection it presses the source's button on PiKVM, waits until that
-is done, then passes the VNC stream through. A port without a button only passes through (the source selected now).
+is done, then passes the VNC stream through.
 PiKVM has one picture: switching for one viewer switches it for everyone who has it open.
 
 Every connection to a source port switches PiKVM, so no port is published: only containers on the same Docker network
 (Guacamole) reach them, and the health check has a port of its own.
 
 Env: PIKVM_HOST, PIKVM_VNC_PORT (default 5900), PIKVM_API (default https://<host>/api), HEALTH_PORT (default 8000),
-SOURCES ("5900= 5901=defiance_button ..."). Standard library only (runs on the stock python image).
+SOURCES ("5901=defiance_button ..."). Standard library only (runs on the stock python image).
 """
 import asyncio
 import os
@@ -23,7 +23,7 @@ CONNECT_TIMEOUT = 10
 
 
 def parse_sources(text):
-    """'5900= 5901=defiance_button' -> {5900: '', 5901: 'defiance_button'}"""
+    """'5901=defiance_button ...' -> {5901: 'defiance_button', ...}"""
     return {int(port): button for port, button in (item.split('=', 1) for item in text.split())}
 
 
@@ -56,16 +56,14 @@ class Relay:
 
     async def handle(self, button, reader, writer):
         try:
-            if button:
-                async with self.switching:
-                    await asyncio.to_thread(press, self.api, button)
-                print('switched: %s' % button, flush=True)
+            async with self.switching:
+                await asyncio.to_thread(press, self.api, button)
+            print('switched: %s' % button, flush=True)
             up_reader, up_writer = await asyncio.wait_for(
                 asyncio.open_connection(self.host, self.vnc_port), CONNECT_TIMEOUT)
         except (OSError, asyncio.TimeoutError) as error:
             # Closed without a picture: Guacamole shows an error instead of the wrong machine.
-            print('no connection for %s: %s' % (button or 'the current source', error or 'timeout'),
-                  file=sys.stderr, flush=True)
+            print('no connection for %s: %s' % (button, error or 'timeout'), file=sys.stderr, flush=True)
             writer.close()
             return
         await asyncio.gather(pump(reader, up_writer), pump(up_reader, writer))
