@@ -1,4 +1,5 @@
-"""Health probes run against stub binaries: SMART (15), ZFS (24), BTRFS (25), journal errors (12), OOM kills (13).
+"""Health probes run against stub binaries: SMART (15), ZFS (24), BTRFS (25), journal errors (12), OOM kills (13),
+UPS (26).
 
 Two layers, nothing touches a real disk, pool or journal:
   - the probe's shell script, taken verbatim from the task file, runs under dash AND bash (Debian, Ubuntu and PVE run
@@ -62,6 +63,16 @@ echo "$*" >> "$STUB_LOG"
 [ -n "$JOURNAL_ERR" ] && echo "$JOURNAL_ERR" >&2
 printf '%b' "$JOURNAL_OUT"
 exit "${JOURNAL_RC:-0}"
+''',
+    'upsc': r'''#!/bin/sh
+if [ "$1" = "-l" ]; then printf '%b' "$UPS_NAMES"; exit 0; fi
+printf '%b' "$UPS_VARS"
+''',
+    # A service that hangs: the real timeout would stop upsc after 10 s with exit code 124
+    'timeout': r'''#!/bin/sh
+shift
+if [ "$UPS_HANG" = "$2" ]; then exit 124; fi
+exec "$@"
 ''',
 }
 
@@ -145,7 +156,28 @@ OOM = [
     ('no_journalctl', {}, ('journalctl',), ('ok', 'not applicable', '')),
 ]
 
+
+
+def _ups(status):
+    return 'battery.charge: 100\\nbattery.runtime: 675\\nups.status: %s\\nups.status.x: OB\\n' % status
+
+
+UPS = [
+    ('mains', {'UPS_NAMES': 'Liberty\\n', 'UPS_VARS': _ups('OL')}, (), ('ok', 'online', '')),
+    ('charging', {'UPS_NAMES': 'Liberty\\n', 'UPS_VARS': _ups('OL CHRG')}, (), ('ok', 'online', '')),
+    ('on_battery', {'UPS_NAMES': 'Liberty\\n', 'UPS_VARS': _ups('OB DISCHRG')}, (),
+     ('critical', 'not on mains power', 'Liberty: OB DISCHRG, battery 100%, 675 s left')),
+    ('old_battery', {'UPS_NAMES': 'Liberty\\n', 'UPS_VARS': _ups('OL RB')}, (),
+     ('warning', 'battery needs replacing', 'Liberty: OL RB')),
+    ('hung', {'UPS_HANG': '-l'}, (), ('critical', 'not answering', '/etc/rc.d/rc.nut restart')),
+    ('hung_driver', {'UPS_NAMES': 'Liberty\\n', 'UPS_HANG': 'Liberty@127.0.0.1'}, (),
+     ('critical', 'not answering', 'power cut')),
+    ('no_ups', {'UPS_NAMES': ''}, (), ('critical', 'not answering', 'power cut')),
+    ('no_nut', {}, ('upsc',), ('critical', 'not answering', 'power cut')),
+]
+
 PROBES = {
+    '26_ups.yaml': ('Ask the UPS service for its state', 'ups', UPS),
     '15_smart_health.yaml': ('Check SMART health on all checkable disks', 'smart_health', SMART),
     '24_zfs_pool.yaml': ('Check ZFS pool health status', 'zfs_pool', ZFS),
     '25_btrfs_health.yaml': ('Check BTRFS device error counters', 'btrfs_health', BTRFS),
@@ -216,7 +248,7 @@ def test_probe_script_same_under_dash_and_bash(tmp_path, bin_dirs, filename, sce
         outputs[shell] = (proc.returncode, proc.stdout, log.read_text() if log.exists() else '')
     assert outputs['dash'] == outputs['bash'], outputs
     rc, out, calls = outputs['dash']
-    if name in ('journal_fails', 'list_error'):
+    if name in ('journal_fails', 'list_error', 'hung', 'hung_driver', 'no_ups', 'no_nut'):
         assert rc != 0, out
     else:
         assert rc == 0, out
@@ -263,7 +295,9 @@ def test_probe_task_records_the_right_row(tmp_path, bin_dirs, filename):
     env = dict(os.environ, ANSIBLE_LOCALHOST_WARNING='false', ANSIBLE_INVENTORY_UNPARSED_WARNING='false',
                ANSIBLE_NOCOLOR='1', ANSIBLE_RETRY_FILES_ENABLED='false')
     env.pop('ANSIBLE_CONFIG', None)
-    proc = subprocess.run([playbook_bin, '-i', 'localhost,', str(playbook)], cwd=tmp_path, env=env,
+    inventory = tmp_path / 'hosts'
+    inventory.write_text('[unraid]\nlocalhost\n' if filename == '26_ups.yaml' else 'localhost\n')
+    proc = subprocess.run([playbook_bin, '-i', str(inventory), str(playbook)], cwd=tmp_path, env=env,
                           capture_output=True, text=True, timeout=300, check=False)
     out = proc.stdout + proc.stderr
     assert proc.returncode == 0, out
