@@ -1,9 +1,10 @@
 """deploy_pikvm_config.yaml: its own file tasks, run by ansible-playbook into a scratch folder, and what the scripts do."""
+import json
 import subprocess
 
 import pytest
 import yaml
-from test_backup_restore_tasks import ROOT, Env, playbook_task
+from test_backup_restore_tasks import ROOT, Env, debug, playbook_task
 
 PLAYBOOK = 'deploy_pikvm_config.yaml'
 FILE_TASKS = ['Install the script that selects a source on the second switch', 'Install the script that switches outlets',
@@ -44,6 +45,24 @@ def test_the_installed_override_is_the_one_from_the_definitions(installed):
 def test_only_the_allowed_hosts_reach_the_vnc_port(installed):
     lines = (installed[0] / 'allowed-hosts.conf').read_text().splitlines()
     assert lines[-3:] == ['[Service]', 'IPAddressDeny=any', 'IPAddressAllow=localhost ' + installed[1]['apps']]
+
+
+@pytest.mark.parametrize('changed, text', [
+    ((), 'nothing had to change'), (('conf', 'old'), 'sources and buttons, old scripts removed'), (('header',), 'scripts')])
+def test_the_alert_says_what_changed(tmp_path, changed, text):
+    results = {'_pikvm_' + n: {'changed': n in changed} for n in ('conf', 'select', 'outlet', 'header', 'vnc_access', 'old')}
+    code, out = Env(tmp_path).run([playbook_task(PLAYBOOK, 'Record what changed'), debug('<{{ _deploy_detail }}>')], results)
+    assert code == 0 and '<%s>' % text in out, out
+
+
+@pytest.mark.parametrize('buttons, found', [(['nas_button', 'ch0_button'], True), (['ch0_button'], False)])
+def test_a_missing_source_button_is_noticed(tmp_path, buttons, found):
+    """The answer of PiKVM's /gpio (kvmd 4.246): result.model.scheme.outputs has a key per button."""
+    answer = {'ok': True, 'result': {'model': {'scheme': {'outputs': {b: {} for b in buttons}}}, 'state': {}}}
+    until = playbook_task(PLAYBOOK, 'Check that every source button is there')['until']
+    code, out = Env(tmp_path).run([debug('found={{ %s }}' % until)], {
+        '_pikvm_gpio': {'rc': 0, 'stdout': json.dumps(answer)}, 'pikvm_definitions': {'sources': [{'key': 'nas'}]}})
+    assert code == 0 and 'found=%s' % found in out, out
 
 
 @pytest.fixture
