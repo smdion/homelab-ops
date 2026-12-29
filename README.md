@@ -85,6 +85,7 @@ for platforms you don't have are automatically skipped.
 | `ssl_cert` | All SSH hosts | Let's Encrypt certificate expiry |
 | `zfs_pool` | All SSH hosts | ZFS health per pool plus `zpool status -x` (skips if no ZFS) |
 | `btrfs_health` | All SSH hosts | BTRFS device error counters per mount (skips if no BTRFS) |
+| `ups` | All SSH hosts | The UPS service answers, the UPS is on mains power and its battery is good (unRAID only) |
 | `ntp_sync` | All SSH hosts | Time synchronization status |
 | `dns_resolution` | All SSH hosts | DNS resolver working |
 | `opt_orphan_entries` | `[docker_stacks]` only | Unexpected files/directories in `/opt` |
