@@ -8,7 +8,7 @@
 #   _db_archive_map   — dict: db_name → db archive path (set in Play 1)
 #   _app_restore_results — list to append {app, passed, detail} entries
 # Inherits from play scope:
-#   app_definitions, backup_base_dir, db_password (from the app's vars/configs/db_*.yaml),
+#   app_definitions, backup_base_dir, db_servers (the app's homelab.restore.db_config label names its server),
 #   health.yaml vars (controller_fqdn, etc.)
 # Optional:
 #   _wait_postgres_container  — postgres container name (default: 'postgres')
@@ -20,7 +20,9 @@
   ansible.builtin.set_fact:
     _cur_stack: "{{ app_definitions[_test_app].stack }}"
 
-- block:
+- vars:
+    _db_server: "{{ db_servers[_cur_db_config] }}"  # read only for an app with databases
+  block:
     - name: Create restore staging directory for {{ _test_app }}
       ansible.builtin.file:
         path: "/tmp/restore_{{ _test_app }}"
@@ -113,10 +115,12 @@
         _cur_health_url: "{{ (_app_label_raw.stdout_lines[0] | default('|||')).split('|')[2] }}"
         _cur_health_status: "{{ (_app_label_raw.stdout_lines[0] | default('|||')).split('|')[3] or '200' }}"
 
-    - name: Load DB engine config for {{ _test_app }}
-      ansible.builtin.include_vars:
-        file: "vars/configs/{{ _cur_db_config }}.yaml"
-      when: _cur_db_config | default('') | length > 0
+    - name: Assert the database server is a known one — {{ _test_app }}
+      ansible.builtin.assert:
+        that: _cur_db_config in db_servers
+        fail_msg: "The databases of {{ _test_app }} are on '{{ _cur_db_config }}', which is not in db_servers (vars/definitions/db_servers.yaml)."
+        quiet: true
+      when: _cur_db_names | length > 0
 
     - name: Stop stack before restore — {{ _cur_stack }}
       ansible.builtin.include_tasks: tasks/docker/docker_stop.yaml
@@ -159,26 +163,26 @@
     # Roles first (tasks/db/db_restore_pg_roles.yaml): idempotent, so the second app on the same server is a no-op
     - name: Copy the PostgreSQL roles file to test VM staging — {{ _test_app }}
       ansible.builtin.copy:
-        src: "{{ _db_pg_roles_map[db_container_name] }}"
-        dest: "/tmp/restore_{{ _test_app }}/{{ _db_pg_roles_map[db_container_name] | basename }}"
+        src: "{{ _db_pg_roles_map[_db_server.db_container_name] }}"
+        dest: "/tmp/restore_{{ _test_app }}/{{ _db_pg_roles_map[_db_server.db_container_name] | basename }}"
         mode: "0600"
       become: true
       when:
         - _cur_db_names | default([]) | length > 0
-        - is_postgres | default(false) | bool
-        - db_container_name | default('') in (_db_pg_roles_map | default({}))
+        - _db_server.is_postgres
+        - _db_server.db_container_name in (_db_pg_roles_map | default({}))
         - not ansible_check_mode
 
     - name: Restore PostgreSQL roles on test VM — {{ _test_app }}
       ansible.builtin.include_tasks: tasks/db/db_restore_pg_roles.yaml
       vars:
-        _db_container: "{{ db_container_name }}"
-        _db_username: "{{ db_username }}"
-        _db_source_file: "/tmp/restore_{{ _test_app }}/{{ _db_pg_roles_map[db_container_name] | basename }}"
+        _db_container: "{{ _db_server.db_container_name }}"
+        _db_username: "{{ _db_server.db_username }}"
+        _db_source_file: "/tmp/restore_{{ _test_app }}/{{ _db_pg_roles_map[_db_server.db_container_name] | basename }}"
       when:
         - _cur_db_names | default([]) | length > 0
-        - is_postgres | default(false) | bool
-        - db_container_name | default('') in (_db_pg_roles_map | default({}))
+        - _db_server.is_postgres
+        - _db_server.db_container_name in (_db_pg_roles_map | default({}))
         - not ansible_check_mode
 
     - name: Restore DB on test VM — {{ _db_name_item }}
@@ -188,12 +192,12 @@
         loop_var: _db_name_item
       vars:
         _db_name: "{{ _db_name_item }}"
-        _db_container: "{{ db_container_name }}"
-        _db_username: "{{ db_username }}"
-        _db_password: "{{ db_password | default('') }}"
+        _db_container: "{{ _db_server.db_container_name }}"
+        _db_username: "{{ _db_server.db_username }}"
+        _db_password: "{{ _db_server.db_password }}"
         _db_source_file: "/tmp/restore_{{ _test_app }}/{{ _db_archive_map[_db_name_item] | basename }}"
-        _db_is_postgres: "{{ is_postgres | default(false) }}"
-        _db_is_mariadb: "{{ is_mariadb | default(false) }}"
+        _db_is_postgres: "{{ _db_server.is_postgres }}"
+        _db_is_mariadb: "{{ _db_server.is_mariadb }}"
       when:
         - _cur_db_names | default([]) | length > 0
         - not ansible_check_mode

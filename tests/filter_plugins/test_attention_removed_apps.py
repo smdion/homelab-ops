@@ -84,9 +84,8 @@ def test_failures_have_no_time_limit(source):
 def _lists(host, **extra):
     fact = next(t for t in SYNC if t['name'].startswith('Work out'))['ansible.builtin.set_fact']['_estate_apps']
     v = {'inventory_hostname': host, 'host_stacks': {'core.lan': ['infra', 'auth']}.get(host, []),
-         'combined_db_configs': ['db_a', 'db_b', 'db_never_loaded'],
-         '_dbcov_cfg_db_a': {'db_host': 'core.lan', 'db_names': ['zipline', 'ledgr']},
-         '_dbcov_cfg_db_b': {'db_host': 'other.lan', 'db_names': ['immich']}, **extra}
+         'db_servers': {'db_a': {'db_host': 'core.lan', 'db_names': ['zipline', 'ledgr']},
+                        'db_b': {'db_host': 'other.lan', 'db_names': ['immich']}}, **extra}
     return {level: as_data(render(expr, v)) for level, expr in fact.items()}
 
 
@@ -98,7 +97,7 @@ def test_lists_use_the_names_the_backup_logs():
     gather = next(p for p in yaml.safe_load((ROOT / 'maintain_health.yaml').read_text()) if 'per-host' in p['name'])
     assert 'vars_files' not in gather
     assert _lists(AMP, **amp) == {'stack': [], 'db': [], 'instance': ['AMP — ADS01']}
-    # AMP skipped (a skipped task registers a result without files) and no config loaded: nothing is written
+    # AMP skipped (a skipped task registers a result without files) and no database server here: nothing is written
     assert not any(_lists('new.lan', _amp_dirs={'skipped': True}).values())
     for path, line in (
             ('tasks/backup/report_items.yaml',

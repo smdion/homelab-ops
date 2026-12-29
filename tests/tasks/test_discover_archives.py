@@ -40,7 +40,7 @@ def discover(env, base, **include_vars):
                    ' "stacks": _da_stack_map | dict2items | map(attribute="key") | list,'
                    ' "dbs": _da_db_map | dict2items | map(attribute="key") | list,'
                    ' "db_files": _da_db_map.values() | map("basename") | list,'
-                   ' "scope": _da_db_scope | map(attribute="container") | list,'
+                   ' "servers": _da_db_servers,'
                    ' "summary": _da_summary} | to_json }}'}},
     ]
     return env.run(tasks, play_vars={'backup_base_dir': str(base)},
@@ -164,8 +164,7 @@ def test_skip_dbs_leaves_a_name_out(env, tmp_path):
 
 
 CONTAINERS = {'postgres': {'stack': 'databases'}, 'mariadb': {'stack': 'databases'}}
-CONFIGS = ['vars/configs/db_primary_postgres.yaml', 'vars/configs/db_primary_mariadb.yaml',
-           'vars/configs/db_secondary_postgres.yaml']
+SERVER_FILES = ['vars/definitions/app_definitions.yaml', 'vars/definitions/db_servers.yaml']
 
 
 def test_db_scope_follows_container_definitions(env, tmp_path):
@@ -173,14 +172,13 @@ def test_db_scope_follows_container_definitions(env, tmp_path):
     # are generation stubs, so no database was ever in scope. Now: container_definitions[<db container>].stack.
     base = tmp_path / 'backup'
     touch(base / 'core' / 'appdata' / 'core_appdata_databases_2026-12-14_020000.tar.gz', 1)
-    tasks_vars = {'discover_stacks': [], 'discover_db_configs': CONFIGS, 'allow_missing': 'x'}
+    tasks_vars = {'discover_stacks': [], 'discover_db_of_stacks': True, 'allow_missing': 'x'}
     # databases is restored: postgres + mariadb in scope (postgres-immich is not a catalog container yet)
     rc, out = env.run(
         [{'name': 'discover', 'ansible.builtin.include_tasks': 'tasks/restore/discover_archives.yaml',
-          'vars': dict(tasks_vars, discover_stacks=['databases'])},
-         {'name': 'show', 'ansible.builtin.debug': {'msg': 'SCOPE {{ _da_db_scope | map(attribute="container") | list }}'}}],
+          'vars': dict(tasks_vars, discover_stacks=['databases'])}],
         play_vars={'backup_base_dir': str(base), 'container_definitions': CONTAINERS},
-        vars_files=['vars/definitions/app_definitions.yaml'])
+        vars_files=SERVER_FILES)
     # every in-scope DB has no dump here, so the run fails: proof that the databases were in scope at all
     assert rc != 0, out
     assert 'No backup archive for database ' in out, out
@@ -190,9 +188,9 @@ def test_db_scope_follows_container_definitions(env, tmp_path):
     rc, out = env.run(
         [{'name': 'discover', 'ansible.builtin.include_tasks': 'tasks/restore/discover_archives.yaml',
           'vars': dict(tasks_vars, discover_stacks=['infra', 'dev'], allow_missing='infra,dev')},
-         {'name': 'show', 'ansible.builtin.debug': {'msg': 'SCOPE {{ _da_db_scope | length }} {{ _da_summary }}'}}],
+         {'name': 'show', 'ansible.builtin.debug': {'msg': 'SCOPE {{ _da_db_servers | length }} {{ _da_summary }}'}}],
         play_vars={'backup_base_dir': str(base), 'container_definitions': CONTAINERS},
-        vars_files=['vars/definitions/app_definitions.yaml'])
+        vars_files=SERVER_FILES)
     assert rc == 0, out
     assert 'SCOPE 0 stacks 0/2 (allowed missing: infra, dev), DBs 0/0' in out, out
 
@@ -264,14 +262,14 @@ def test_no_roles_asked_keeps_the_summary(env, tmp_path):
 
 
 def test_db_scope_adds_the_postgres_roles_file(env, tmp_path):
-    # The restore test passes discover_db_configs: the in-scope PostgreSQL server needs its roles file, MariaDB none
+    # The restore test sets discover_db_of_stacks: the in-scope PostgreSQL server needs its roles file, MariaDB none
     base = tmp_path / 'backup'
     touch(base / 'core' / 'appdata' / 'core_appdata_databases_2026-12-14_020000.tar.gz', 1)
     rc, out = env.run(
         [{'name': 'discover', 'ansible.builtin.include_tasks': 'tasks/restore/discover_archives.yaml',
-          'vars': {'discover_stacks': ['databases'], 'discover_db_configs': CONFIGS}}],
+          'vars': {'discover_stacks': ['databases'], 'discover_db_of_stacks': True}}],
         play_vars={'backup_base_dir': str(base), 'container_definitions': CONTAINERS},
-        vars_files=['vars/definitions/app_definitions.yaml'])
+        vars_files=SERVER_FILES)
     assert rc != 0, out
     assert 'roles file pg_roles_postgres' in out and 'pg_roles_mariadb' not in out, out
     assert 'roles 0/1' in out, out

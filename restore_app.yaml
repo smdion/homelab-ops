@@ -76,18 +76,13 @@
         discover_stacks: "{{ [] if _app_db_only | bool else [_app_cfg.stack] }}"
         discover_host: "{{ restore_target }}"
         discover_db_names: "{{ _app_cfg.db_names | default([]) }}"
-        discover_db_server: >-
-          {{ (lookup('ansible.builtin.file', 'vars/configs/' ~ _app_cfg.db_config ~ '.yaml') | from_yaml).db_container_name
-             if _app_cfg.db_config | default('') else '' }}
+        discover_db_server: "{{ db_servers[_app_cfg.db_config].db_container_name if _app_cfg.db_config | default('') else '' }}"
         discover_db_exts: ["sql.gz"]
         allow_missing: ""
         # The PostgreSQL server roles file too (tasks/db/db_dump_pg_roles.yaml), applied before the databases
         discover_pg_roles_containers: >-
-          {%- set cfg = _app_cfg.db_config | default('') -%}
-          {%- if cfg and (_app_cfg.db_names | default([]) | length > 0) -%}
-          {%-   set c = lookup('ansible.builtin.file', 'vars/configs/' ~ cfg ~ '.yaml') | from_yaml -%}
-          {{ [c.db_container_name] if c.is_postgres | default(false) else [] }}
-          {%- else -%}[]{%- endif -%}
+          {{ [db_servers[_app_cfg.db_config].db_container_name]
+             if _app_cfg.db_names | default([]) and db_servers[_app_cfg.db_config].is_postgres else [] }}
 
     - name: Set backup path facts
       ansible.builtin.set_fact:
@@ -110,6 +105,10 @@
     _db_exec_host: "{{ hostvars['localhost']._app_cfg.db_host | default(inventory_hostname) }}"
     # DB-only apps stop and start just their own containers; every other app its whole stack, as before.
     _stop_containers: "{{ hostvars['localhost']._app_cfg.containers | default([]) }}"
+    # Its database server. The container label names it; an app with no container (dev_ledgr) falls back to
+    # app_definitions. Read only for an app with databases.
+    _db_server_name: "{{ _r_db_config | default('', true) or hostvars['localhost']._app_cfg.db_config | default('') }}"
+    _db_server: "{{ db_servers[_db_server_name] }}"
 
   tasks:
     - name: Resolve Semaphore task URL for notifications
@@ -142,11 +141,13 @@
             _r_health_url: "{{ (_app_label_raw.stdout | default('') ~ '||').split('|')[1] }}"
             _r_health_status: "{{ (_app_label_raw.stdout | default('') ~ '||').split('|')[2] | default('200', true) }}"
 
-        # The label names the DB config; an app with no container (dev_ledgr) falls back to app_definitions.
-        - name: Load DB engine config — {{ restore_app }}
-          ansible.builtin.include_vars:
-            file: "vars/configs/{{ _r_db_config | default('', true) or hostvars['localhost']._app_cfg.db_config }}.yaml"
-          when: (_r_db_config | default('', true) or hostvars['localhost']._app_cfg.db_config | default('')) | length > 0
+        # Before anything is stopped
+        - name: Assert the database server is a known one — {{ restore_app }}
+          ansible.builtin.assert:
+            that: _db_server_name in db_servers
+            fail_msg: "The databases of {{ restore_app }} are on '{{ _db_server_name }}', which is not in db_servers (vars/definitions/db_servers.yaml)."
+            quiet: true
+          when: hostvars['localhost']._app_cfg.db_names | default([]) | length > 0
 
         - name: Ensure staging dir exists
           ansible.builtin.file:
@@ -188,15 +189,15 @@
           ansible.builtin.include_tasks: tasks/restore/pre_restore_safety_dump.yaml
           vars:
             _safety_db_list: "{{ hostvars['localhost']._app_cfg.db_names | default([]) }}"
-            _safety_container: "{{ db_container_name }}"
-            _safety_username: "{{ db_username }}"
-            _safety_password: "{{ db_password | default('') }}"
-            # Persistent host backup dir (as restore_databases / rollback use), not the staging dir the always:
-            # block below deletes: the safety dump must outlive the restore it protects.
-            _safety_dest_dir: "{{ backup_tmp_dir }}"
+            _safety_container: "{{ _db_server.db_container_name }}"
+            _safety_username: "{{ _db_server.db_username }}"
+            _safety_password: "{{ _db_server.db_password }}"
+            # The database server's own persistent folder (as restore_databases / rollback use), not the staging dir the
+            # always: block below deletes: the safety dump must outlive the restore it protects.
+            _safety_dest_dir: "{{ _db_server.backup_tmp_dir }}"
             _safety_ext: "sql.gz"
-            _safety_is_postgres: "{{ is_postgres | default(false) }}"
-            _safety_is_mariadb: "{{ is_mariadb | default(false) }}"
+            _safety_is_postgres: "{{ _db_server.is_postgres }}"
+            _safety_is_mariadb: "{{ _db_server.is_mariadb }}"
             _safety_delegate_host: "{{ _db_exec_host }}"
           when:
             - hostvars['localhost']._app_cfg.db_names | default([]) | length > 0
@@ -207,26 +208,26 @@
         - name: Copy the PostgreSQL roles file to staging
           ansible.builtin.copy:
             mode: "0600"
-            src: "{{ hostvars['localhost']._db_pg_roles_map[db_container_name] }}"
+            src: "{{ hostvars['localhost']._db_pg_roles_map[_db_server.db_container_name] }}"
             dest: "{{ _app_restore_tmp }}/pg_roles.sql.gz"
           delegate_to: "{{ _db_exec_host }}"
           when:
             - hostvars['localhost']._app_cfg.db_names | default([]) | length > 0
-            - is_postgres | default(false) | bool
-            - db_container_name | default('') in (hostvars['localhost']._db_pg_roles_map | default({}))
+            - _db_server.is_postgres
+            - _db_server.db_container_name in (hostvars['localhost']._db_pg_roles_map | default({}))
             - not ansible_check_mode
 
         - name: Restore PostgreSQL roles
           ansible.builtin.include_tasks: tasks/db/db_restore_pg_roles.yaml
           vars:
-            _db_container: "{{ db_container_name }}"
-            _db_username: "{{ db_username }}"
+            _db_container: "{{ _db_server.db_container_name }}"
+            _db_username: "{{ _db_server.db_username }}"
             _db_source_file: "{{ _app_restore_tmp }}/pg_roles.sql.gz"
             _db_delegate_host: "{{ _db_exec_host }}"
           when:
             - hostvars['localhost']._app_cfg.db_names | default([]) | length > 0
-            - is_postgres | default(false) | bool
-            - db_container_name | default('') in (hostvars['localhost']._db_pg_roles_map | default({}))
+            - _db_server.is_postgres
+            - _db_server.db_container_name in (hostvars['localhost']._db_pg_roles_map | default({}))
             - not ansible_check_mode
 
         - name: Restore DB — {{ _restore_db_item }}
@@ -239,12 +240,12 @@
             loop_var: _restore_db_item
           vars:
             _db_name: "{{ _restore_db_item }}"
-            _db_container: "{{ db_container_name }}"
-            _db_username: "{{ db_username }}"
-            _db_password: "{{ db_password | default('') }}"
+            _db_container: "{{ _db_server.db_container_name }}"
+            _db_username: "{{ _db_server.db_username }}"
+            _db_password: "{{ _db_server.db_password }}"
             _db_source_file: "{{ _app_restore_tmp }}/{{ _restore_db_item }}.sql.gz"
-            _db_is_postgres: "{{ is_postgres | default(false) }}"
-            _db_is_mariadb: "{{ is_mariadb | default(false) }}"
+            _db_is_postgres: "{{ _db_server.is_postgres }}"
+            _db_is_mariadb: "{{ _db_server.is_mariadb }}"
           when:
             - hostvars['localhost']._app_cfg.db_names | default([]) | length > 0
             - not ansible_check_mode

@@ -3,16 +3,18 @@
 archive_pick is the newest-archive choice of tasks/restore/discover_archives.yaml (plan PR 2; it replaced
 db_archive_map and the discovery blocks copied in dr_rebuild, build_ubuntu, test_backup_restore and restore_app).
 backup_prune_candidates is new logic (offline retention, backup_offline.yaml). db_container_deps derives the
-restore stop list of each database server config (plan Phase 1 PR 6); stack_db_dependents is the same list for the
-backup of one stack. All have direct unit tests.
+restore stop list of each database server (plan Phase 1 PR 6); stack_db_dependents is the same list for the
+backup of one stack. db_server_names and db_servers_in_stacks read the list of database servers
+(vars/definitions/db_servers.yaml). All have direct unit tests.
 
 Pure Python with no Ansible imports.
 
 Usage (Ansible):
     {{ _da_stack_found.results | archive_pick(allow_missing) }}
     {{ _old_files.files | backup_prune_candidates(_all_files.files, 4) }}
-    {{ app_definitions | db_container_deps('db_primary_postgres', db_container_name, container_definitions,
+    {{ app_definitions | db_container_deps('db_primary_postgres', 'postgres', container_definitions,
                                             stack_roles, host_definitions) }}
+    {{ db_servers | db_servers_in_stacks(['databases'], container_definitions) }}
 """
 
 import os
@@ -140,6 +142,22 @@ def _hosts_of(stack, containers, stack_roles, host_definitions):
             if isinstance(d, dict) and set(d.get('unraid_containers') or []) & set(containers)}
 
 
+def db_server_names(app_definitions, db_config):
+    """The databases of one database server: the db_names of every app whose db_config is ``db_config``, sorted."""
+    return sorted({db for app in (app_definitions or {}).values()
+                   if isinstance(app, dict) and app.get('db_config') == db_config
+                   for db in app.get('db_names') or []})
+
+
+def db_servers_in_stacks(db_servers, stacks, container_definitions):
+    """The names of the database servers whose container belongs to one of ``stacks``, in db_servers order.
+
+    A server without a container definition (postgres-immich, a hand-made unRAID template) is in no stack.
+    """
+    return [name for name, server in (db_servers or {}).items()
+            if ((container_definitions or {}).get(server['db_container_name']) or {}).get('stack') in (stacks or [])]
+
+
 def db_container_deps(app_definitions, db_config, db_container_name, container_definitions, stack_roles,
                       host_definitions, db_on=None):
     """{db name: [containers to stop around its restore]} for one database server (restore_databases.yaml).
@@ -170,18 +188,17 @@ def db_container_deps(app_definitions, db_config, db_container_name, container_d
 def stack_db_dependents(stack, db_servers, app_definitions, container_definitions, stack_roles, host_definitions):
     """The containers to stop while ``stack`` is down for its archive, because their database server is in it.
 
-    db_servers -- {db config: database container name} (the combined_db_configs files)
+    db_servers -- vars/definitions/db_servers.yaml
 
     Same derivation as the restore stop lists (db_container_deps), so only apps on the database's own host. Containers
     of the stack itself are left out: they stop with it. Empty for a stack without a database server.
     """
     own = {c for c, d in (container_definitions or {}).items() if isinstance(d, dict) and d.get('stack') == stack}
     out = []
-    for config, container in (db_servers or {}).items():
-        if container in own:
-            deps = db_container_deps(app_definitions, config, container, container_definitions, stack_roles,
-                                     host_definitions)
-            out += [c for containers in deps.values() for c in containers if c not in own]
+    for name in db_servers_in_stacks(db_servers, [stack], container_definitions):
+        deps = db_container_deps(app_definitions, name, db_servers[name]['db_container_name'], container_definitions,
+                                 stack_roles, host_definitions)
+        out += [c for containers in deps.values() for c in containers if c not in own]
     return sorted(set(out))
 
 
@@ -191,6 +208,8 @@ class FilterModule(object):
             'archive_pick': archive_pick,
             'backup_prune_candidates': backup_prune_candidates,
             'share_floor_violations': share_floor_violations,
+            'db_server_names': db_server_names,
+            'db_servers_in_stacks': db_servers_in_stacks,
             'db_container_deps': db_container_deps,
             'stack_db_dependents': stack_db_dependents,
         }
