@@ -23,6 +23,28 @@ def assert_within_limits(embed):
     assert de.embed_total(embed) <= 6000
 
 
+@pytest.mark.parametrize('text, title', [
+    ('core Host Setup', 'Core Host Setup'), ('amp Host Setup', 'AMP Host Setup'), ('Amp DR Provision', 'AMP DR Provision'),
+    ('Unifi Update', 'UniFi Update'), ('unraid Backup', 'unRAID Backup'), ('Monitoring Weekly sync', 'Monitoring Weekly Sync'),
+    ('ledgr-test4 Host Setup', 'Ledgr-test4 Host Setup'), ('Docker Move to core', 'Docker Move to Core')])
+def test_every_title_is_capitalized_the_same_way(text, title):
+    assert de.alert_title(text) == title
+    assert de.alert_title(title) == title
+
+
+def test_field_names_start_with_a_capital():
+    names = ['✅ zipline', '❌ core', 'What changed (2)', '⚠️ Pull failed', '✅ ansible-core', '…', '']
+    got = de.alert_headings([{'name': n, 'value': 'v'} for n in names])
+    assert [f['name'] for f in got] == ['✅ Zipline', '❌ Core', 'What changed (2)', '⚠️ Pull failed', '✅ ansible-core', '…', '']
+
+
+def test_hosts_are_spelled_as_in_guacamole():
+    model = yaml.safe_load((ROOT / 'vars/definitions/hosts.yaml').read_text())['host_model']['hosts']
+    names = {key: h['guacamole']['name'] for key, h in model.items() if h.get('guacamole')}
+    assert len(names) > 10
+    assert {key: de.alert_title(key) for key in names} == names
+
+
 def test_small_embed_unchanged():
     embed = {'title': 'Docker Backup', 'description': 'Failed — x', 'color': 1,
              'fields': [{'name': 'a', 'value': 'b', 'inline': True}], 'footer': {'text': 'f'},
