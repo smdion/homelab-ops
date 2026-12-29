@@ -10,6 +10,7 @@ Plays the database containers the backup / restore tasks talk to and logs every 
   DOCKER_EXEC_FAIL  container name for which every `docker exec` fails
   PG_ROLES_JSON     the JSON the roles query (db_dump_pg_roles.yaml) prints (default [])
   ROLES_FAIL        1: the roles query fails
+  TABLE_COUNT       what the table count of a PostgreSQL database prints (default 1); 0 for the database EMPTY_DB
 """
 
 import json
@@ -112,6 +113,9 @@ def main(argv):
                 sys.stderr.write('psql: error: permission denied for table pg_authid\n')
                 return 1
             print(os.environ.get('PG_ROLES_JSON', '[]'))
+            return 0
+        if '-c' in cmd and 'information_schema.tables' in cmd[cmd.index('-c') + 1]:     # db_count.yaml
+            print(' %s' % ('0' if cmd[-1] == os.environ.get('EMPTY_DB') else os.environ.get('TABLE_COUNT', '1')))
             return 0
         if '-tAc' in cmd:
             print('1')

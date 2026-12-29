@@ -179,7 +179,8 @@ def test_no_restore_path_has_its_own_copy():
     for path in [*ROOT.glob('*.yaml'), *(ROOT / 'tasks').rglob('*.yaml')]:
         for target in included(yaml.safe_load(path.read_text())):
             users.setdefault(target, set()).add(str(path.relative_to(ROOT)))
-    assert users['tasks/db/db_restore.yaml'] == {'tasks/db/db_restore_set.yaml', 'verify_backups.yaml'}
+    assert users['tasks/db/db_restore.yaml'] == {'tasks/db/db_restore_set.yaml',
+                                                  'tasks/restore/verify_databases.yaml'}
     for single in ('tasks/db/db_restore_pg_roles.yaml', 'tasks/restore/pre_restore_safety_dump.yaml'):
         assert users[single] == {'tasks/db/db_restore_set.yaml'}
     assert users['tasks/db/db_restore_set.yaml'] == {
