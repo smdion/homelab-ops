@@ -1,5 +1,5 @@
 """filter_plugins/discord_embed.py (Discord embed limits) and the notify.yaml / report_db_log.yaml expressions
-around it: unit tests. The end-to-end post through the real notify.yaml is in tests/test_notify_discord_retry.py."""
+around it: unit tests. The end-to-end post through the real notify.yaml is in tests/tasks/test_notify_discord_retry.py."""
 
 import discord_embed as de
 import pytest

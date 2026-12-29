@@ -1,6 +1,6 @@
 """Authentik's live configuration fingerprints against vars/configs/authentik.yaml.
 
-Used by tasks/monitoring/authentik_check.yaml; unit-tested in tests/test_authentik_report.py.
+Used by tasks/monitoring/authentik_check.yaml; unit-tested in tests/unit/test_authentik_report.py.
 
 Usage (Ansible):
     {{ result.stdout | authentik_report(authentik_sections) }}

@@ -1,7 +1,7 @@
 """filter_plugins/inventory_model.py: the inventory built from the host model.
 
 The real model test builds from vars/definitions/hosts.yaml with placeholder domains, so it checks shape and the rules.
-tests/test_inventory_plugin.py loads it through the plugin.
+tests/tasks/test_inventory_plugin.py loads it through the plugin.
 """
 
 import inventory_model as im

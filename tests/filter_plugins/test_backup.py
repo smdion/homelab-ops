@@ -1,6 +1,6 @@
 """filter_plugins/backup.py: direct unit tests. (db_archive_map and its parity test against the old Jinja went with
 the copied discovery blocks it served: plan PR 2 replaced them with tasks/restore/discover_archives.yaml, whose
-choice is archive_pick, tested here and end to end in tests/test_discover_archives.py.)"""
+choice is archive_pick, tested here and end to end in tests/tasks/test_discover_archives.py.)"""
 
 import backup
 import pytest

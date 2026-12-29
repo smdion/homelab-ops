@@ -1,7 +1,7 @@
 """unRAID settings and User Scripts drift (plan PR 20c): what the hosts have against vars/configs/unraid_settings.yaml
 and each host's unraid_host.user_scripts (vars/definitions/hosts.yaml).
 
-Used by tasks/monitoring/unraid_settings_check.yaml; unit-tested in tests/test_unraid_settings.py.
+Used by tasks/monitoring/unraid_settings_check.yaml; unit-tested in tests/unit/test_unraid_settings.py.
 
     {{ unraid_settings | unraid_settings_for('redemption') }}   the host's wanted settings (all + its own)
     {{ wanted | unraid_settings_request }}                      the argument of files/unraid/unraid_settings.py

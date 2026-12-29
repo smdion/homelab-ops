@@ -1,5 +1,5 @@
 """filter_plugins/known_hosts.py: what a key scan yields (output format: files/ssh/ssh_keyscan.sh). The use of
-known_hosts_complete is covered in tests/test_attention_clear.py, on the playbook's own expression."""
+known_hosts_complete is covered in tests/static/test_attention_clear.py, on the playbook's own expression."""
 
 from conftest import as_data, render
 

@@ -506,7 +506,7 @@ def test_round_trip_play1_rows():
 
 # ── Play 2 rows as the real check files build them (PR 162 formats) ───────────
 # The set_fact tasks of a check's block run in order with Ansible's templar on a given probe output (the shell task
-# itself is covered by tests/test_health_probes.py), so the detail parsed here is the one the check writes.
+# itself is covered by tests/tasks/test_health_probes.py), so the detail parsed here is the one the check writes.
 
 def _check_row(path, raw_name, stdout, rc=0, extra=None):
     variables = {'host_health_issues': [], 'health_oom_kills_max': 1, 'health_journal_errors_max': 5}

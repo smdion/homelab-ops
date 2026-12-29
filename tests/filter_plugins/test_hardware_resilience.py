@@ -1,7 +1,7 @@
 """filter_plugins/hardware_resilience.py: parse, plan and health rows, on probe text shaped like the real probe's.
 
 New logic (no Jinja program to compare with). The probe itself and the task files are run against a scratch root in
-tests/test_hardware_resilience_tasks.py; this file covers the branches that need no filesystem.
+tests/tasks/test_hardware_resilience_tasks.py; this file covers the branches that need no filesystem.
 """
 
 import hardware_resilience as hwr

@@ -9,7 +9,7 @@ Jobs clear their own items in the DB (tasks/common/clear_attention.yaml), so Gra
 at once; this keeps Homepage within a minute of it instead of up to 12 h (the health run's own write).
 
 The JSON is EXACTLY what tasks/health/report_attention_feed.yaml builds (maintain_health Play 3 still writes it as a
-twice-daily fallback): same SELECT and ORDER BY, same item fields, same to_nice_json layout. tests/test_attention_feed.py
+twice-daily fallback): same SELECT and ORDER BY, same item fields, same to_nice_json layout. tests/unit/test_attention_feed.py
 renders that task's Jinja on the same rows and compares, so change both together.
 
 On a DB error the last good file is left untouched (logged to stderr): its `generated` time shows its age on Homepage,
