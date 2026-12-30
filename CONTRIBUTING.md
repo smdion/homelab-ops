@@ -32,7 +32,8 @@ Guidelines for modifying or extending this project.
 ### CI (every PR and push to main)
 
 `.github/workflows/checks.yml` runs, with the tool versions pinned in `.github/requirements-ci.txt` (ansible-core and
-Python match the production Semaphore image; bump them when Semaphore's change, not when Dependabot offers newer):
+Python match the production Semaphore image; bump them when Semaphore's change, not when Dependabot offers newer). The
+tests run in three parts next to the other checks, and the final job `checks` passes only when all of them did:
 
 1. **ruff** on the Python in `scripts/`, `files/`, `filter_plugins/`, `callback_plugins/`, `inventory_plugins/`,
    `roles/` and `tests/`
