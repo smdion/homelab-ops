@@ -169,7 +169,7 @@ ansible-playbook verify_backups.yaml -e hosts_variable=db_primary_postgres
 |---|---|---|
 | **Backup** | `backup_hosts`, `backup_databases`, `backup_offline`, `backup_offsite` | `hosts_variable` |
 | **Verify** | `verify_backups` | `hosts_variable` |
-| **Restore** | `restore_hosts`, `restore_databases`, `restore_app` | `confirm=<name>`, `restore_app=`, `stack=`, `amp_instance_filter=`, `restore_db=` |
+| **Restore** | `restore_hosts`, `restore_databases`, `restore_app`, `restore_vm` | `confirm=<name>`, `restore_app=`, `stack=`, `amp_instance_filter=`, `restore_db=`, `vm_name=`, `swap_to=` |
 | **Rollback** | `rollback_docker` | `confirm=<name>`, `stack=`, `with_backup=yes` |
 | **Update** | `update_systems` | `hosts_variable`, `config_file` |
 | **Health** | `maintain_health` | — |
