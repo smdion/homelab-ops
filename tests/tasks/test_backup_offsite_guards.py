@@ -274,7 +274,7 @@ def test_ha_500_in_backup_offline_always_still_reaches_the_next_steps(env):
         task.pop('delegate_to', None)
         tasks = [task, {'name': 'after HA', 'ansible.builtin.copy': {'dest': str(env.result), 'content': 'reached'}}]
         pvars = {'vault_ha_url': 'http://127.0.0.1:%d' % server.server_port, 'vault_ha_bearer_token': 't',
-                 'vault_ha_shutdown_button': 'button.x', '_no_log': False}
+                 'vault_ha_shutdown_button': 'button.x', '_no_log': False, '_synology_off': True}
         path = env.dir / 'ha.yaml'
         path.write_text(yaml.safe_dump([{'name': 'ha', 'hosts': 'localhost', 'gather_facts': False,
                                          'vars': pvars, 'tasks': tasks}], sort_keys=False))
