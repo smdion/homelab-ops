@@ -12,9 +12,15 @@ HOSTS = yaml.safe_load((ROOT / 'vars/definitions/hosts.yaml').read_text())['host
 def test_a_stack_group_used_by_a_play_is_one_host():
     used = {}
     for path in ROOT.glob('*.yaml'):
-        for group in re.findall(r'^  hosts: .*?\bstack_(\w+)', path.read_text(), re.M):
+        for group in re.findall(r"""(?:^  hosts: .*?\b|groups\[['"])stack_(\w+)""", path.read_text(), re.M):
             used.setdefault(group, set()).add(path.name)
     assert used
     for stack, playbooks in used.items():
         hosts = [k for k, h in HOSTS.items() if stack in (h.get('docker_stacks') or {}).get('stacks', [])]
         assert len(hosts) == 1, (stack, hosts, sorted(playbooks))
+
+
+def test_every_stack_name_can_be_a_group_name():
+    """Ansible takes no - in a group name (stack_<name>, inventory_plugins/homelab_definitions.py)."""
+    stacks = {s for h in HOSTS.values() for s in (h.get('docker_stacks') or {}).get('stacks', [])}
+    assert stacks and [s for s in sorted(stacks) if not re.fullmatch(r'[a-z][a-z0-9_]*', s)] == []
