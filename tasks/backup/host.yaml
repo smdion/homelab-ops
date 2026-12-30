@@ -5,7 +5,7 @@
 # report and the cleanup; the playbook records it and goes on with the next host.
 #
 # Required vars:  config_file, _is_one_archive, _backup_stops_docker (play vars of backup_hosts.yaml); gathered facts
-# Optional vars:  stack, app, role (scope selectors), run_tree_index
+# Optional vars:  stack, app, role (scope selectors)
 
 - name: Resolve scope (role injection + stack/role filtering)
   ansible.builtin.include_tasks: tasks/common/resolve_scope.yaml
@@ -128,12 +128,6 @@
       when:
         - backup_kind == 'unraid'
         - config_file == 'unraid_os'
-
-    - name: List every file on the unRAID array (monthly)
-      ansible.builtin.include_tasks: tasks/backup/unraid_file_index.yaml
-      when:
-        - backup_kind == 'unraid'
-        - run_tree_index | default(false) | bool
 
     - name: Export the PBS job and datastore settings
       ansible.builtin.include_tasks: tasks/backup/pbs_export.yaml
@@ -324,6 +318,13 @@
              + ([{'file': backup_file, 'failed': backup_failed, 'paths': _validated_backup_paths | default([])}]
                 if _is_one_archive | bool else []) }}
       when: not ansible_check_mode
+
+    - name: List every file on the unRAID shares, once a month
+      ansible.builtin.include_tasks: tasks/backup/unraid_file_index.yaml
+      when:
+        - backup_kind == 'unraid'
+        - config_file == 'unraid_os'
+        - not ansible_check_mode
 
     - name: Fail this host if its backup failed
       ansible.builtin.fail:
