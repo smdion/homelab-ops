@@ -1,7 +1,7 @@
 #!/bin/bash
 # Stub tar for tests/tasks/test_backup_restore_tasks.py: runs the real tar ($REAL_TAR), but an extraction into -C <dir>
 # lands in $FAKE_ROOT<dir> instead, and <dir> is logged to $TAR_LOG. Listing and creating are passed through.
-# TAR_PASSTHROUGH=1 disables the redirection.
+# TAR_PASSTHROUGH=1 disables the redirection. TAR_DISK_FULL=1 makes an extraction fail after it wrote its files.
 args=()
 extract=0
 for a in "$@"; do
@@ -18,4 +18,9 @@ while [ $# -gt 0 ]; do
   args+=("$1")
   shift
 done
+if [ -n "$TAR_DISK_FULL" ] && [ "$extract" = 1 ]; then
+  "$REAL_TAR" "${args[@]}"
+  echo "tar: Cannot write: No space left on device" >&2
+  exit 2
+fi
 exec "$REAL_TAR" "${args[@]}"
