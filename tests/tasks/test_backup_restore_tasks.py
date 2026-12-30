@@ -120,14 +120,15 @@ def make_tar(path, entries):
 
 
 def playbook_task(playbook, name):
-    """The task called `name` in `playbook` (searched through blocks), as a dict ready to drop into a test play."""
+    """The task called `name` in a playbook or task file (searched through blocks), as a dict ready for a test play."""
     def walk(tasks):
         for t in tasks or []:
             if t.get('name') == name:
                 yield t
             for key in ('block', 'rescue', 'always'):
                 yield from walk(t.get(key))
-    for play in yaml.safe_load((ROOT / playbook).read_text()):
+    content = yaml.safe_load((ROOT / playbook).read_text())
+    for play in content if 'hosts' in content[0] else [{'tasks': content}]:
         for section in ('pre_tasks', 'tasks', 'post_tasks'):
             found = list(walk(play.get(section)))
             if found:
@@ -460,7 +461,7 @@ def _database_play(env, tmp_path, extra_env=None, secondary='localhost', prepare
              playbook_task('backup_hosts.yaml', 'Dump every database'),
              debug('the hosts come next'),
              debug('RESULT={{ {"rows": _db_combined_results, "failed": _combined_db_failed} | to_json }}'),
-             playbook_task('backup_hosts.yaml', 'Say what went wrong with the database dumps')]
+             playbook_task('backup_hosts.yaml', 'Say what went wrong')]
     rc, out = env.run(tasks, gather=True, play_vars={'backup_base_dir': str(base), 'config_file': 'docker_stacks',
                                                      'with_databases': 'yes', 'skip_db': True},
                       extra={'app_definitions': APPS, 'vault_db_host_primary': 'localhost',
@@ -510,19 +511,53 @@ def test_database_play_keeps_a_later_failure_for_the_end(env, tmp_path):
 
 def test_databases_come_before_every_host_and_are_judged_after():
     plays = yaml.safe_load((ROOT / 'backup_hosts.yaml').read_text())
-    assert [p['hosts'] for p in plays] == ['localhost', '{{ hosts_variable }}', 'localhost']
+    assert [p['hosts'] for p in plays] == ['localhost', '{{ hosts_variable }}', '{{ hosts_variable }}']
     assert 'combined_db' in yaml.safe_dump(plays[0]) and 'combined_db.yaml' not in yaml.safe_dump(plays[1])
     assert 'ansible.builtin.fail' in plays[2]['tasks'][0]
 
 
+def test_a_failed_host_does_not_cost_the_later_ones_their_backup(env, tmp_path):
+    """The real plays, with a stand-in for the work: h1 fails, `gone` does not answer, h3 is still backed up. Until
+    2026-12-30 the run ended at the first of them (serial: 1)."""
+    plays = yaml.safe_load((ROOT / 'backup_hosts.yaml').read_text())[1:]
+    work = tmp_path / 'tasks/backup'
+    work.mkdir(parents=True)
+    (work / 'host.yaml').write_text(yaml.safe_dump([
+        {'ansible.builtin.fail': {'msg': 'backup failed, see notification'}, 'when': "inventory_hostname == 'h1'"},
+        {'ansible.builtin.debug': {'msg': 'DONE {{ inventory_hostname }}'}}]))
+    (tmp_path / 'inventory.yaml').write_text(yaml.safe_dump({'all': {
+        'vars': {'ansible_python_interpreter': sys.executable, 'backup_kind': 'host'},
+        'hosts': {'h1': {'ansible_connection': 'local'}, 'gone': {'ansible_host': '127.0.0.1', 'ansible_port': 1},
+                  'h3': {'ansible_connection': 'local'}}}}))
+    (tmp_path / 'play.yaml').write_text(yaml.safe_dump(plays, sort_keys=False))
+    clean = {k: v for k, v in os.environ.items() if not k.startswith('ANSIBLE_')}
+
+    def run(*args):
+        done = subprocess.run([shutil.which('ansible-playbook'), '-i', 'inventory.yaml', 'play.yaml',
+                               '-e', 'hosts_variable=all', *args], cwd=tmp_path, env=clean, text=True, capture_output=True)
+        return done.returncode, done.stdout + done.stderr
+    rc, out = run()
+    assert 'DONE h3' in out and 'DONE h1' not in out, out
+    assert rc != 0 and 'Backup failed on 2 host(s): gone: unreachable: ' in out, out
+    assert '| h1: backup failed, see notification' in out, out
+    rc, out = run('--limit', 'h3')
+    assert rc == 0 and 'DONE h3' in out, out
+
+
+def test_the_pikvm_disk_is_writable_only_inside_the_part_that_is_undone():
+    tasks = yaml.safe_load((ROOT / 'tasks/backup/host.yaml').read_text())
+    writable = [t for t in tasks if 'raw: rw' in yaml.safe_dump(t)]
+    assert len(writable) == 1 and 'always' in writable[0]
+
+
 def test_backup_hosts_cleans_up_before_it_needs_the_logging_database():
     """Roadmap G5: with the database down, a log step ended the play and left the archive (and a writable PiKVM)."""
-    tasks = yaml.safe_load((ROOT / 'backup_hosts.yaml').read_text())[1]['tasks']
+    tasks = yaml.safe_load((ROOT / 'tasks/backup/host.yaml').read_text())
     names = [t['name'] for t in next(t for t in tasks if 'always' in t)['always']]
     assert names.index('Clean up this host') < names.index('Wait for MariaDB logging database after Docker restart')
     assert names.index('Make sure the containers run again') < names.index('Clean up this host')
-    assert 'raw: ro' in yaml.safe_dump(playbook_task('backup_hosts.yaml', 'Clean up this host'))
-    assert names[-1] == 'Fail play if the cleanup failed'
+    assert 'raw: ro' in yaml.safe_dump(playbook_task('tasks/backup/host.yaml', 'Clean up this host'))
+    assert names[-1] == 'Fail this host if the cleanup failed'
 
 
 @pytest.mark.parametrize('ok', [True, False])
@@ -532,8 +567,8 @@ def test_backup_hosts_cleanup_failure_is_kept_for_the_end(env, tmp_path, ok):
     if not ok:
         folder.parent.chmod(0o500)
     try:
-        rc, out = env.run([playbook_task('backup_hosts.yaml', 'Clean up this host'), debug('reported'),
-                           playbook_task('backup_hosts.yaml', 'Fail play if the cleanup failed')],
+        rc, out = env.run([playbook_task('tasks/backup/host.yaml', 'Clean up this host'), debug('reported'),
+                           playbook_task('tasks/backup/host.yaml', 'Fail this host if the cleanup failed')],
                           extra={'backup_tmp_dir': str(folder), 'backup_kind': 'host'})
     finally:
         folder.parent.chmod(0o700)
@@ -554,7 +589,7 @@ def test_backup_databases_fails_when_a_dump_failed():
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# The manifest (tasks/backup/write_manifest.yaml): what one run stored, with the task as backup_hosts.yaml calls it
+# The manifest (tasks/backup/write_manifest.yaml): what one run stored, with the task as tasks/backup/host.yaml calls it
 # ---------------------------------------------------------------------------------------------------------------------
 
 def _manifest_run(env, tmp_path, prepare=None):
@@ -574,9 +609,9 @@ def _manifest_run(env, tmp_path, prepare=None):
         dict(include('tasks/backup/store_text.yaml', _store_text='y', _store_file=dump),
              when="inventory_hostname == 'core'"),
         *([prepare] if prepare else []),
-        playbook_task('backup_hosts.yaml', 'Write down what this run stored'),
+        playbook_task('tasks/backup/host.yaml', 'Write down what this run stored'),
         debug('reported'),
-        playbook_task('backup_hosts.yaml', 'Fail play if the cleanup failed'),
+        playbook_task('tasks/backup/host.yaml', 'Fail this host if the cleanup failed'),
         {'ansible.builtin.pause': {'seconds': 1}},                      # the next host starts at another second
     ]
     rc, out = env.run(tasks, gather=True, hosts='core,apps', play_vars={
