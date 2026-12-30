@@ -388,6 +388,21 @@ def schedule_coverage_split(uncovered, registry_templates):
     return {'missing': missing, 'paused': paused}
 
 
+def updates_paused(registry_templates, group_names):
+    """CHECK 35: True when every OS update job of a host is paused, so no scheduled run will reboot it.
+
+    The jobs are the registry's update_systems.yaml templates whose hosts_variable names one of the host's groups
+    (update_scope=software only updates an application and never reboots). Without any such job: False."""
+    jobs = []
+    for t in registry_templates or []:
+        args = str(t.get('arguments') or '')
+        hosts = re.search(r'hosts_variable=([\w:]+)', args)
+        if (t.get('playbook') == 'update_systems.yaml' and hosts and 'update_scope=software' not in args
+                and set(hosts.group(1).split(':')) & set(group_names or [])):
+            jobs.append(t)
+    return bool(jobs) and not schedule_coverage_split(jobs, jobs)['missing']
+
+
 def _short(hostname):
     return str(hostname or '').split('.')[0]
 
@@ -526,6 +541,7 @@ class FilterModule(object):
             'unsuperseded_failures': unsuperseded_failures,
             'failures_health_row': failures_health_row,
             'schedule_coverage_split': schedule_coverage_split,
+            'updates_paused': updates_paused,
             'health_owned_checks': health_owned_checks,
             'health_paged_issues': health_paged_issues,
         }
