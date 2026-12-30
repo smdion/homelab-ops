@@ -102,7 +102,7 @@ def test_lists_use_the_names_the_backup_logs():
     for path, line in (
             ('tasks/backup/report_items.yaml',
              '''log_application: "{{ _report_prefix | default('') }}{{ _report_item[_report_key] }}"'''),
-            ('backup_hosts.yaml', '_report_prefix: "{{ backup_name }} — "'),
+            ('tasks/backup/host.yaml', '_report_prefix: "{{ backup_name }} — "'),
             ('tasks/backup/report_combined_db.yaml', 'log_application: "{{ _db_result.db_name }}-db"')):
         assert line in (ROOT / path).read_text(), path
 
