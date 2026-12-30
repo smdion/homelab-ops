@@ -134,8 +134,8 @@ def plan(app):
 
 
 @pytest.mark.parametrize('app,stack,containers,paths', [
-    ('authentik', 'auth', ['authentik', 'authentik_worker'], ['/opt/authentik_worker']),
-    ('seerr', 'media', ['seerr'], ['/opt/jellyseerr']),                    # the folder kept its old name
+    ('authentik', 'authentik', ['authentik', 'authentik_worker'], ['/opt/authentik_worker']),
+    ('seerr', 'seerr', ['seerr'], ['/opt/jellyseerr']),                    # the folder kept its old name
     ('ledgr', '', ['ledgr'], []),                                          # never stops the dev stack
     ('dev_ledgr', '', [], []),
     ('sonarr', '', ['sonarr'], ['/mnt/user/appdata/sonarr']),

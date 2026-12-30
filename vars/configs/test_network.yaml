@@ -4,32 +4,34 @@
 # with production tokens). Two layers:
 #   1. homelab.test.skip_start labels (container_definitions): cloudflareddns and SWAG, the two that write PUBLIC
 #      state, are never started on a test VM (roles/docker_stacks/templates/compose.j2 puts them in an inactive compose profile).
-#   2. This allow-list: the test VLAN reaches only the image registries and the Ansible controller; everything else
+#   2. This allow-list: the test VLAN reaches only the image registries and Ubuntu's package servers; everything else
 #      outbound is blocked, which covers every container, present and future.
 #
-# REPORT-ONLY in code. UniFi Network in zone-based firewall mode has no write API for zone policies (see
-# setup_test_network.yaml), so the policies below are created BY HAND in the UniFi UI, in this order (top wins):
-#   1. Allow  Test -> External, destination = test_egress.allow_domains, TCP 443   ("Allow Test Egress Registries")
-#   2. Allow  Test -> Internal, destination = the controller (vault_semaphore_host_url host), any port
-#   3. Allow  Test -> Gateway, DNS (UDP/TCP 53) on the test VLAN gateway
-#   4. Block  Test -> External, everything else                                    ("Block Test Egress")
-# ("Block Test to Internal", which already exists, stays below these.)
+# The rules are in UniFi since 2026-12-30; setup_test_network.yaml prints them, reads them back and names every gap.
+# The test network has a firewall zone of its own ("Test"), because UniFi closes a new zone to all other zones. Top wins:
+#   1. Allow  Server -> Test                                                       ("Allow Server to Test")
+#   2. Allow  Test -> Gateway, port 53                                             ("Allow Test to DNS")
+#   3. Block  Test -> Gateway, everything else                                     ("Block Test to Gateway")
+#   4. Allow  Test -> External, test_egress.allow_domains, TCP 80 and 443          ("Allow Test to Downloads")
+#   5. Block  Test -> External, everything else                                    ("Block Test to External")
+# No rule towards the controller: it opens every connection itself, and it is also the NAS and the backup share.
 # verify_isolation.yaml (tasks/vm/test_egress_report.yaml) proves the effect from a test VM: every allow-listed
-# registry answers on 443, and test_egress.deny_probe does NOT. Until `enforced` is true the report only warns;
+# host answers on 443, and test_egress.deny_probe does NOT. Until `enforced` is true the report only warns;
 # once the owner has created the policies and flips it, a reachable deny probe FAILS the run (an isolation breach).
 test_egress:
   enforced: false
-  # Image registries a restore pulls from (compose image prefixes in container_definitions: Docker Hub, GHCR, LSCR,
-  # Quay). Domains, not IPs: their addresses rotate.
+  # Where a restore downloads from: the registries of the images in container_definitions, the hosts those send a
+  # download on to (measured 2026-12-30; Docker Hub changed its host since the first list), and Ubuntu's packages
+  # (port 80). Domains, not IPs: their addresses rotate.
   allow_domains:
     - registry-1.docker.io
     - auth.docker.io
-    - production.cloudflare.docker.com
+    - production.cloudfront.docker.com
     - ghcr.io
     - pkg-containers.githubusercontent.com
     - lscr.io
-    - quay.io
-    - cdn01.quay.io
+    - archive.ubuntu.com
+    - security.ubuntu.com
   # A host that must be UNREACHABLE once the allow-list is enforced (any site outside it would do).
   deny_probe: "example.com"
   probe_port: 443

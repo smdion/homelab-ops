@@ -133,7 +133,7 @@ ansible-playbook <playbook>.yaml \
 ```
 
 All boolean extra vars use `=yes` (not `=true`). Destructive operations require `confirm=yes`. Restores, rollbacks and DR rebuilds go further: they
-name what they overwrite and repeat that name in `confirm` (`stack=auth confirm=auth`); a bare `confirm=yes` is refused.
+name what they overwrite and repeat that name in `confirm` (`stack=proxy confirm=proxy`); a bare `confirm=yes` is refused.
 
 ### Common examples
 

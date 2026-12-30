@@ -104,7 +104,7 @@ container_definitions:
     # "Update Actual Budget"). 26.11.0 -> 26.12.0 on 2026-12-01.
     image: "actualbudget/actual-server"
     tag: "26.12.0"
-    stack: apps
+    stack: budget
     dashboard:
       group: Finance
       name: Actual Budget
@@ -200,7 +200,7 @@ container_definitions:
     # Wrapper tag 26.12.0 = commit ff5fac8ce5364b4ccda973ed2d9c8da8be5b088a.
     image: "jhonderson/actual-http-api"
     tag: "26.12.0"
-    stack: apps
+    stack: budget
     env:
       ACTUAL_HTTP_API_SERVER_URL: "http://actual-budget:5006/"
       ACTUAL_HTTP_API_SERVER_PASSWORD: "{{ vault_docker_actual_http_api_password }}"
@@ -257,7 +257,7 @@ container_definitions:
   authentik:
     image: "ghcr.io/goauthentik/server"
     tag: "2026.11.1"
-    stack: auth
+    stack: authentik
     dashboard:
       group: Security
       name: Authentik
@@ -373,7 +373,7 @@ container_definitions:
     # render ${AUTHENTIK_IMAGE}:${AUTHENTIK_TAG}, so it always tracks the authentik (server)
     # tag from a single IaC source. Re-adding a tag here would be dead config (env.j2 dedups
     # the shared prefix to the server's value) and risks version drift — don't.
-    stack: auth
+    stack: authentik
     compose:
       image_var: AUTHENTIK
       service_name: authentik_worker
@@ -518,7 +518,7 @@ container_definitions:
   airtrail:
     image: "johly/airtrail"
     tag: "latest"
-    stack: apps
+    stack: airtrail
     dashboard:
       group: Home
       name: AirTrail
@@ -556,7 +556,7 @@ container_definitions:
   birdnet_go:
     image: "ghcr.io/tphakala/birdnet-go"
     tag: "nightly"
-    stack: apps
+    stack: birdnet
     dashboard:
       group: Home
       name: BirdNET-Go
@@ -586,7 +586,7 @@ container_definitions:
   cleanuparr:
     image: "ghcr.io/cleanuparr/cleanuparr"
     tag: "latest"
-    stack: media
+    stack: media_tools
     dashboard:
       group: Content
       name: Cleanuparr
@@ -614,7 +614,7 @@ container_definitions:
   cloudflareddns:
     image: "ghcr.io/hotio/cloudflareddns"
     tag: "latest"
-    stack: apps
+    stack: tools
     env:
       DDNS_INTERVAL: "300"
       DDNS_DETECTION_MODE: "dig-whoami.cloudflare"
@@ -704,7 +704,7 @@ container_definitions:
   crowdsec:
     image: "docker.io/crowdsecurity/crowdsec"
     tag: "latest"
-    stack: auth
+    stack: proxy
     env:
       CROWDSEC_COLLECTIONS: "crowdsecurity/nginx crowdsecurity/http-cve crowdsecurity/whitelist-good-actors firix/authentik crowdsecurity/wordpress crowdsecurity/sshd"
       CROWDSEC_CUSTOM_HOSTNAME: "crowdsec"
@@ -745,7 +745,7 @@ container_definitions:
   crowdsec_web_ui:
     image: "ghcr.io/theduffman85/crowdsec-web-ui"
     tag: "latest"
-    stack: monitoring
+    stack: crowdsec_ui
     dashboard:
       group: Security
       name: Crowdsec
@@ -917,7 +917,7 @@ container_definitions:
   firefox:
     image: "jlesage/firefox"
     tag: "latest"
-    stack: apps
+    stack: firefox
     env:
       FF_DISPLAY_WIDTH: "{{ docker_firefox_display_width }}"
       FF_DISPLAY_HEIGHT: "{{ docker_firefox_display_height }}"
@@ -947,7 +947,7 @@ container_definitions:
   go2rtc:
     image: "ghcr.io/alexxit/go2rtc"
     tag: "latest"
-    stack: apps
+    stack: home
     compose:
       image_var: GO2RTC
       base: base
@@ -986,7 +986,7 @@ container_definitions:
   grafana:
     image: "grafana/grafana"
     tag: "latest"
-    stack: monitoring
+    stack: grafana
     dashboard:
       group: Visualization
       name: Grafana
@@ -1068,7 +1068,7 @@ container_definitions:
   guacamole:
     image: "abesnier/guacamole"
     tag: "latest"
-    stack: apps
+    stack: guacamole
     dashboard:
       group: Remote Access
       name: Guacamole
@@ -1112,7 +1112,7 @@ container_definitions:
   homeassistant:
     image: "lscr.io/linuxserver/homeassistant"
     tag: "latest"
-    stack: apps
+    stack: home
     dashboard:
       group: Automation
       name: Home Assistant
@@ -1148,7 +1148,7 @@ container_definitions:
       labels:
         homelab.backup.paths: "/opt/home_assistant"
         homelab.backup.exclude: ".cache,deps,__pycache__,*.pyc"
-        homelab.health_timeout: "150"
+        homelab.health_timeout: "600"
       volumes:
         - "${APPSDIR}/home_assistant/:/config"
       healthcheck:
@@ -1156,11 +1156,13 @@ container_definitions:
         interval: "30s"
         timeout: "10s"
         retries: 3
-        start_period: "120s"
+        # A new container first sets the permissions of its Python packages: under a minute, but over 3 on a busy host.
+        # A restart by autoheal in the middle of that breaks the container for good (2026-12-30).
+        start_period: "600s"
   homebox:
     image: "ghcr.io/sysadminsmedia/homebox"
     tag: "latest"
-    stack: apps
+    stack: homebox
     dashboard:
       group: Home
       name: Homebox
@@ -1224,7 +1226,7 @@ container_definitions:
   homepage:
     image: "ghcr.io/gethomepage/homepage"
     tag: "latest"
-    stack: apps
+    stack: homepage
     dashboard:
       hide: true   # the dashboard doesn't need a tile for itself
     env:
@@ -1326,7 +1328,7 @@ container_definitions:
   attention-feed:
     image: "nginx"
     tag: "alpine"
-    stack: apps
+    stack: homepage
     compose:
       base: base
       volumes:
@@ -1347,7 +1349,7 @@ container_definitions:
   attention-feed-writer:
     image: "python"
     tag: "alpine"          # rolling, same image as amp-feed: PyMySQL is pure Python, pinned by hash below
-    stack: apps
+    stack: homepage
     copy_files:
       - src: files/attention/attention_feed.py
         dest: "${APPSDIR}/attention-feed-writer/attention_feed.py"
@@ -1400,7 +1402,7 @@ container_definitions:
   amp-feed:
     image: "python"
     tag: "alpine"          # rolling: the script is stdlib-only, so any current Python 3 works
-    stack: apps
+    stack: homepage
     copy_files:
       - src: files/amp/amp_feed.py
         dest: "${APPSDIR}/amp-feed/amp_feed.py"
@@ -1432,7 +1434,7 @@ container_definitions:
   pikvm-relay:
     image: "python"
     tag: "alpine"          # rolling: the script is stdlib-only, so any current Python 3 works
-    stack: apps
+    stack: guacamole
     copy_files:
       - src: files/pikvm/pikvm_relay.py
         dest: "${APPSDIR}/pikvm-relay/pikvm_relay.py"
@@ -1462,7 +1464,7 @@ container_definitions:
   seerr:
     image: "ghcr.io/seerr-team/seerr"
     tag: "preview-new-oidc"
-    stack: media
+    stack: seerr
     dashboard:
       group: Content
       name: Seerr
@@ -1508,7 +1510,7 @@ container_definitions:
   kometa:
     image: "kometateam/kometa"
     tag: "latest"
-    stack: media
+    stack: media_tools
     copy_files:
       - src: files/kometa/          # config.yml, metadata/ and overlays/; files Kometa writes there itself stay
         dest: "${APPSDIR}/kometa/"
@@ -1638,7 +1640,7 @@ container_definitions:
   mealie:
     image: "ghcr.io/mealie-recipes/mealie"
     tag: "latest"
-    stack: apps
+    stack: mealie
     dashboard:
       group: Home
       name: Mealie
@@ -1714,7 +1716,7 @@ container_definitions:
   mosquitto:
     image: "eclipse-mosquitto"
     tag: "2"
-    stack: apps
+    stack: home
     env:
       MQTT_HEALTH_USER: "{{ vault_docker_mqtt_user }}"
       MQTT_HEALTH_PASS: "{{ vault_docker_mqtt_password }}"
@@ -1931,7 +1933,7 @@ container_definitions:
     # downloaded on demand and applied manually to the router's WireGuard client.
     image: "spaceinvaderone/pia-wg-config-generator"
     tag: "latest"
-    stack: apps
+    stack: tools
     dashboard:
       group: Network
       name: PIA WG
@@ -1980,7 +1982,7 @@ container_definitions:
   profilarr:
     image: "ghcr.io/dictionarry-hub/profilarr"
     tag: "latest"
-    stack: media
+    stack: media_tools
     dashboard:
       group: Content
       name: Profilarr
@@ -2024,14 +2026,14 @@ container_definitions:
   rickroll:
     image: "modem7/docker-rickroll"
     tag: "latest"
-    stack: apps
+    stack: tools
     compose:
       base: baseenv
       ports: ["7344:8080"]
   swag:
     image: "lscr.io/linuxserver/swag"
     tag: "latest"
-    stack: auth
+    stack: proxy
     # No homelab.proxy.* label — SWAG doesn't route to itself the normal way. Its own
     # dashboard (the swag-dashboard mod, port 81) is what the Homepage tile below reads;
     # keep swagdashboard.conf on the orphan-prune keep-list in deploy_swag_configs.yaml.
@@ -2055,7 +2057,7 @@ container_definitions:
       SWAG_EXTRA_DOMAINS: "*.{{ vault_domain_ext_secondary }}"
       SWAG_STAGING: "false"
       # Let's Encrypt account email (certbot registration, expiry notices). Until 2026-12-11 compose read ${EMAIL},
-      # which only the apps stack (cloudflareddns) defines, so SWAG ran with a blank EMAIL; scripts/check_stack_env_refs.py
+      # which only the stack of cloudflareddns defines, so SWAG ran with a blank EMAIL; scripts/check_stack_env_refs.py
       # now catches a ${VAR} its stack .env lacks.
       SWAG_EMAIL: "{{ vault_docker_email }}"
       SWAG_AUTORELOAD: "true"
@@ -2120,7 +2122,7 @@ container_definitions:
   tautulli:
     image: "lscr.io/linuxserver/tautulli"
     tag: "latest"
-    stack: media
+    stack: tautulli
     # The watched-cleanup script, at /config/scripts/ in the container (the volume below). Tautulli execs it per
     # watched event, so a changed copy needs no restart. Its trigger is set by hand in Tautulli's UI: the script
     # header lists the exact settings.
@@ -2307,7 +2309,7 @@ container_definitions:
   zigbee2mqtt:
     image: "koenkk/zigbee2mqtt"
     tag: "latest"
-    stack: apps
+    stack: home
     dashboard:
       group: Automation
       name: Zigbee2MQTT

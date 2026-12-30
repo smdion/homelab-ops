@@ -6,6 +6,24 @@
   ansible.builtin.include_tasks: tasks/docker/verify_docker_health.yaml
   when: docker_stacks_verify_health | bool
 
+# docker compose up returns when the containers started, not when they work: on 2026-12-30 a deploy reported success with
+# Home Assistant down. Only the containers this deploy created, replaced or (re)started; the others are not its concern.
+- name: Fail when a container this deploy started does not come up
+  ansible.builtin.include_tasks: tasks/docker/verify_app_containers.yaml
+  vars:
+    _app_check_containers: >-
+      {{ docker_stacks_deploy_report | default([]) | map(attribute='changes') | flatten
+         | select('match', '^\S+ (created|replaced|started|restarted)$') | map('split', ' ') | map('first') | unique | list }}
+    _app_check_timeout: >-
+      {%- set seconds = namespace(most=300) -%}
+      {%- for c in container_definitions.values() if c.stack | default('') in docker_stacks_list -%}
+      {%- set own = ((c.compose | default({})).labels | default({}))['homelab.health_timeout'] | default(0) | int -%}
+      {%- set seconds.most = [seconds.most, own] | max -%}
+      {%- endfor -%}
+      {{ seconds.most }}
+    _app_check_intro: Deployed, but not every container came up
+  when: not docker_stacks_test_mode | bool
+
 - name: Verify Docker network connectivity
   ansible.builtin.include_tasks: tasks/docker/verify_docker_network.yaml
   when:

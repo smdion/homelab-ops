@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """attention_feed — the Needs Attention feed (attention.json) for Homepage, regenerated every minute.
 
-Runs in the attention-feed-writer container (apps stack). Every INTERVAL seconds it reads the logging DB's v_attention
+Runs in the attention-feed-writer container (homepage stack). Every INTERVAL seconds it reads the logging DB's v_attention
 view and writes OUT atomically (temp file + os.replace); the attention-feed nginx container serves that directory, so
 Homepage's counts tile (header) and Open Items list read http://attention-feed/attention.json.
 
