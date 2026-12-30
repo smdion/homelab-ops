@@ -92,7 +92,7 @@ def test_a_share_that_cannot_be_listed_breaks_the_check(pair):
 
 @needs_ansible
 @pytest.mark.parametrize('case, ok, detail', [
-    ('equal', 'True', '10 files read back and equal, 0.0 GB'),
+    ('equal', 'True', '10 files read back and equal, 0.0 GiB'),
     ('bad', 'False', '1 of 10 files bad: Data/f2: differs'),
     ('broken', 'False', 'the check broke: '),
 ])

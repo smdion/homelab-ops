@@ -103,6 +103,27 @@ def test_a_failed_restore_stops_and_keeps_the_safety_dumps(env, tmp_path):
 
 
 @needs_ansible
+@pytest.mark.parametrize('server,environment,changed', [
+    (POSTGRES, {}, ['authentik', 'zipline']),
+    (POSTGRES, {'RESTORE_FAIL': '1'}, []),                    # rolled back
+    (MARIADB, {'RESTORE_FAIL': '1'}, ['authentik']),          # emptied, then the load failed
+    (MARIADB, {'DUMP_FAIL_DB': 'zipline'}, []),
+], ids=['restored', 'postgres-rolled-back', 'mariadb-emptied', 'no-safety-dump'])
+def test_which_databases_no_longer_hold_what_they_held(env, tmp_path, server, environment, changed):
+    (tmp_path / 'share').mkdir()
+    (tmp_path / 'run').mkdir()
+    dumps = {}
+    for name in ('authentik', 'zipline'):
+        dumps[name] = str(tmp_path / 'share' / name)
+        Path(dumps[name]).write_bytes(gzip.compress(('-- dump of %s\n-- dump complete\n' % name).encode()))
+    rc, out = env.run([{'block': [include('tasks/db/db_restore_set.yaml', _set_server=server, _set_dumps=dumps,
+                                          _set_dir=str(tmp_path / 'run'), _set_safety_dir=str(tmp_path))],
+                        'rescue': [debug('it failed')]},
+                       debug('CHANGED={{ _db_changed | join(",") }}.')], env=environment)
+    assert rc == 0 and 'CHANGED=%s.' % ','.join(changed) in out, out
+
+
+@needs_ansible
 def test_nothing_to_restore_does_nothing(env, tmp_path):
     rc, out, _, _ = restore(env, tmp_path, POSTGRES, [], roles=True)
     assert rc == 0 and env.docker_calls() == [], out
