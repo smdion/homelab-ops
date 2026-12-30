@@ -2,7 +2,7 @@
 
 The SHA-256 below are those of the live /opt/npm/nginx/custom files on 2026-12-25, before IaC took them over. A change
 to a template or to vars/configs/edge_proxy.yaml must update the hash here on purpose (and go out through
-Deploy — Edge Proxy [NPM], whose report shows the diff first).
+Deploy — Edge Proxy [NPM], whose dry run shows the diff first).
 """
 
 import hashlib

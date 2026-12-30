@@ -1,0 +1,120 @@
+---
+# Bring one app's config files to what the repo says: save, write, test, restart, and undo all of it on a failure.
+#
+# Every app takes the same path, so its settings only say what is different: which files, and per service how to test a
+# new config and make it live. Nothing restarts before every changed config passed its own test; a service that does not
+# come back counts as a failure. Check mode shows what would change and writes nothing.
+#
+# app_config (vars/configs/<app>.yaml, read by deploy_app_config.yaml):
+#   files      what to write: src (under templates/), dest, owner, group, mode, service (the one that reads it);
+#              secret: true keeps its content out of the output
+#   services   in the order they restart: name, and commands on the host: test, apply (make the new config live) and, after
+#              a restart, ready (succeeds once it is back)
+#
+# Sets for the caller: maintenance_failed, _config_detail (what happened, for the alert and the log).
+
+- name: Start with nothing done
+  ansible.builtin.set_fact:
+    maintenance_failed: false
+    _config_saved: false
+    _config_applied: []
+    _config_detail: ""
+
+- name: Deploy the config
+  become: true
+  block:
+    - name: Save the live files
+      ansible.builtin.include_tasks: tasks/docker/config_backup.yaml
+      vars:
+        _cfg_backup_action: save
+      when: not ansible_check_mode
+
+    - name: Note that a saved copy exists (a failure puts it back)
+      ansible.builtin.set_fact:
+        _config_saved: "{{ not ansible_check_mode }}"
+
+    - name: Write the files
+      ansible.builtin.template:
+        src: "templates/{{ item.src }}"
+        dest: "{{ item.dest }}"
+        owner: "{{ item.owner }}"
+        group: "{{ item.group }}"
+        mode: "{{ item.mode }}"
+      loop: "{{ app_config.files }}"
+      loop_control:
+        label: "{{ item.dest }}"
+      diff: "{{ not (item.secret | default(false)) }}"
+      register: _config_files
+
+    - name: List what changed
+      ansible.builtin.set_fact:
+        _config_changed: "{{ _config_files.results | selectattr('changed') | map(attribute='item.dest') | map('basename') | list }}"
+        _config_services: >-
+          {{ app_config.services | selectattr('name', 'in',
+             _config_files.results | selectattr('changed') | map(attribute='item.service') | list) | list }}
+
+    - name: Test the new config
+      ansible.builtin.include_tasks: tasks/config/test_services.yaml
+      when: not ansible_check_mode
+
+    - name: Stop when a service refuses it
+      ansible.builtin.fail:
+        msg: "{{ _config_refused | join('; ') }}"
+      when: _config_refused | default([]) | length > 0
+
+    - name: Make it live
+      ansible.builtin.include_tasks: tasks/config/apply_service.yaml
+      loop: "{{ _config_services }}"
+      loop_control:
+        loop_var: _config_service
+        label: "{{ _config_service.name }}"
+      when: not ansible_check_mode
+
+    - name: Say what was done
+      ansible.builtin.set_fact:
+        _config_detail: >-
+          {{ (_config_changed | join(', ') ~ (' would change' if ansible_check_mode else ' changed, '
+              ~ (_config_applied | join(', ')) ~ ' running on it'))
+             if _config_changed else 'nothing had to change' }}
+
+    - name: Report
+      ansible.builtin.debug:
+        msg: "{{ app_config.title }}: {{ _config_detail }}"
+
+  rescue:
+    - name: Note the failure
+      ansible.builtin.set_fact:
+        maintenance_failed: true
+        _config_detail: >-
+          {{ (ansible_failed_result.results | default([]) | selectattr('failed', 'defined') | selectattr('failed')
+              | map(attribute='msg') | first) | default(ansible_failed_result.msg, true)
+             | default('stopped at: ' ~ ansible_failed_task.name, true) | truncate(600) }}
+
+    - name: Undo
+      when: _config_saved | bool
+      block:
+        - name: Put the saved files back
+          ansible.builtin.include_tasks: tasks/docker/config_backup.yaml
+          vars:
+            _cfg_backup_action: restore
+
+        # Before the test: a container that died on the new config cannot be asked anything
+        - name: Restart what ran on the new files
+          ansible.builtin.include_tasks: tasks/config/apply_service.yaml
+          vars:
+            _config_undo: true
+          loop: "{{ app_config.services | selectattr('name', 'in', _config_applied) | list }}"
+          loop_control:
+            loop_var: _config_service
+            label: "{{ _config_service.name }}"
+
+        - name: Test the files that are back
+          ansible.builtin.include_tasks: tasks/config/test_services.yaml
+          when: _config_services is defined
+
+        - name: Say that it was undone
+          ansible.builtin.set_fact:
+            _config_detail: >-
+              {{ _config_detail }} | the previous files are back{{
+              ' | STILL BROKEN: ' ~ ((_config_down | default([])) + (_config_refused | default([]))) | join('; ')
+              if (_config_down | default([])) + (_config_refused | default([])) else '' }}

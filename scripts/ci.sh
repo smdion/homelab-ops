@@ -44,7 +44,7 @@ step_syntax() {
   for playbook in *.yaml; do
     case "$playbook" in inventory.yaml|*.example.yaml|galaxy-requirements.yaml) continue ;; esac   # not playbooks
     out=$(ansible-playbook --syntax-check -i inventory.yaml "$playbook" \
-          -e hosts_variable=ubuntu -e pve_host=sentinel -e restore_target=core 2>&1) \
+          -e hosts_variable=ubuntu -e pve_host=sentinel -e restore_target=core -e app=mariadb 2>&1) \
       || { echo "FAIL $playbook"; echo "$out"; rc=1; }
   done
   return $rc

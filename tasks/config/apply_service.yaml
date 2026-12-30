@@ -1,0 +1,42 @@
+---
+# Make the config files live for one service (_config_service, see tasks/config/deploy.yaml) and wait until it answers.
+# Fails when it does not; with _config_undo: true (the previous files are back) that is only noted in _config_down, so
+# the undo goes on with the next service.
+
+- name: "Note that it runs on the files from here — {{ _config_service.name }}"
+  ansible.builtin.set_fact:
+    _config_applied: "{{ _config_applied | union([_config_service.name]) }}"
+
+- name: "Make the config live — {{ _config_service.name }}"
+  ansible.builtin.shell: "{{ _config_service.apply }} >/dev/null"
+  register: _config_apply
+  changed_when: true
+  failed_when: false  # judged below, with the service's name
+
+- name: "Wait until it answers — {{ _config_service.name }}"
+  ansible.builtin.shell: "{{ _config_service.ready }} >/dev/null"
+  register: _config_ready
+  changed_when: false
+  until: _config_ready.rc == 0
+  retries: "{{ config_ready_retries | default(24) }}"
+  delay: "{{ config_ready_delay | default(5) }}"
+  failed_when: false  # judged below
+  when: _config_apply.rc == 0 and _config_service.ready is defined
+
+- name: "Judge — {{ _config_service.name }}"
+  vars:
+    _broken: "{{ _config_apply.rc != 0 or _config_ready.rc | default(0) != 0 }}"   # no rc: nothing to wait for
+    _why: >-
+      {{ _config_service.name }} {{ 'could not be restarted' if _config_apply.rc != 0 else 'did not come back' }}:
+      {{ ((_config_apply if _config_apply.rc != 0 else _config_ready).stderr | default('') | trim | truncate(400))
+         | default('no message', true) }}
+  block:
+    - name: "Fail when it is not back — {{ _config_service.name }}"
+      ansible.builtin.fail:
+        msg: "{{ _why }}"
+      when: _broken and not (_config_undo | default(false))
+
+    - name: "Note that it is still down — {{ _config_service.name }}"
+      ansible.builtin.set_fact:
+        _config_down: "{{ (_config_down | default([])) + [_why] }}"
+      when: _broken and (_config_undo | default(false))
