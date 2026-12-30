@@ -172,9 +172,9 @@ ansible-playbook verify_backups.yaml -e hosts_variable=db_primary_postgres
 | **Restore** | `restore_hosts`, `restore_databases`, `restore_app` | `confirm=<name>`, `restore_app=`, `stack=`, `amp_instance_filter=`, `restore_db=` |
 | **Rollback** | `rollback_docker` | `confirm=<name>`, `stack=`, `with_backup=yes` |
 | **Update** | `update_systems` | `hosts_variable`, `config_file` |
-| **Health** | `maintain_health`, `check_logging_db` | — |
+| **Health** | `maintain_health` | — |
 | **Maintenance** | `maintain_docker`, `maintain_semaphore`, `maintain_logging_db`, `maintain_pve`, `maintain_amp`, `maintain_unifi`, `maintain_guacamole` | `hosts_variable` |
-| **Deploy** | `deploy_stacks`, `deploy_grafana`, `deploy_docs` | `role=`, `stack=` |
+| **Deploy** | `deploy_stacks`, `deploy_grafana`, `deploy_docs` | `role=`, `stack=` (`deploy_stacks`) |
 | **Build** | `build_ubuntu`, `bootstrap_amp` | `confirm=yes`, `vm_state=` |
 | **DR/Test** | `dr_rebuild`, `test_backup_restore`, `build_ubuntu` (`role=` runs its restore test) | `role=`, `vm_name=`, `confirm=<vm_name>` |
 | **Setup** | `setup_ansible_user`, `setup_test_network` | One-time, platform-specific |

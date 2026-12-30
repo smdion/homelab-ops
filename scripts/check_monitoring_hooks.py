@@ -5,7 +5,7 @@ Every playbook that creates, changes, retires or restores a host must import the
 (_sync_monitoring.yaml, which runs tasks/monitoring/monitoring_hook.yaml), so monitoring is registered and cleaned up as
 part of the same run. See homelab-docs infrastructure/monitoring.md. A new build_*/deploy_* playbook is covered
 automatically by the glob below; anything else that touches hosts goes in EXTRA. One that only pushes settings goes in
-CONFIG_ONLY and must not import the play. Any other opt-out needs a reason in EXEMPT.
+CONFIG_ONLY and must not import the play.
 
 Usage: python3 scripts/check_monitoring_hooks.py     (exit 1 and a list when something is missing)
 """
@@ -22,10 +22,6 @@ POST_BUILD = "tasks/vm/post_build.yaml"
 GLOBS = ["build_*.yaml", "deploy_*.yaml"]
 EXTRA = ["bootstrap_amp", "apply_role", "dr_rebuild", "reip_vmid", "retire_vm", "cleanup_test_vms",
          "restore_hosts", "restore_app", "restore_databases"]
-EXEMPT = {
-    "deploy_beszel_monitoring": "it IS the Beszel sync (tasks/monitoring/beszel_sync.yaml); hooking it would run the sync twice",
-    "deploy_dozzle_hub": "it IS the Dozzle sync (tasks/monitoring/dozzle_sync.yaml); hooking it would run the sync twice",
-}
 # These push settings to something that already runs. They cannot add or remove a host or a container host, so the sync
 # had nothing to do there (owner decision 2026-12-29). The weekly maintain_monitoring.yaml and health CHECK 32 / 33 stay.
 CONFIG_ONLY = ["deploy_crowdsec_configs", "deploy_docs", "deploy_edge_proxy", "deploy_grafana", "deploy_homepage_config",
@@ -52,7 +48,7 @@ def problems(root=ROOT):
     out = [f"{path} does not include {HOOK}" for path in (PLAY, POST_BUILD) if not _uses(_read(root, path), HOOK)]
     names = {os.path.basename(p)[:-5] for g in GLOBS for p in glob.glob(os.path.join(root, g))}
     names |= {n for n in EXTRA if os.path.exists(os.path.join(root, f"{n}.yaml"))}
-    names -= set(EXEMPT) | set(CONFIG_ONLY)
+    names -= set(CONFIG_ONLY)
     out += [f"{name}.yaml is in CONFIG_ONLY but imports {PLAY}" for name in CONFIG_ONLY
             if _uses(_read(root, f"{name}.yaml"), PLAY)]
     for name in sorted(names):
@@ -73,7 +69,7 @@ def main():
         for line in found:
             print(f"  {line}")
         return 1
-    print(f"ok: {count} playbook(s) hooked, {len(CONFIG_ONLY)} settings only, {len(EXEMPT)} exempt")
+    print(f"ok: {count} playbook(s) hooked, {len(CONFIG_ONLY)} settings only")
     return 0
 
 
