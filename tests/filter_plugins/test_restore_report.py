@@ -59,5 +59,12 @@ def test_restore_hosts_sends_exactly_one_report(stacks, servers, failed, reports
 
 
 def test_a_run_that_stopped_afterwards_says_why():
-    alert = _alert([GOOD], restore_failed=True, _restore_detail='the disk is full')
+    alert = _alert([GOOD], restore_failed=True, _restore_stopped='the disk is full')
     assert alert['discord_detail'].strip() == '1 of 1 instance(s) restored on amp, then the run stopped: the disk is full'
+
+
+def test_a_good_run_does_not_say_that_it_stopped():
+    """restore_appdata.yaml leaves "auth restored" in _restore_detail."""
+    alert = _alert([GOOD], _restore_detail='auth restored', _report_note='no backup from 2026-12-20: Valheim01')
+    assert alert['discord_detail'].strip() == (
+        '1 of 1 instance(s) restored on amp. Also: no backup from 2026-12-20: Valheim01')

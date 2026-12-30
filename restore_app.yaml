@@ -18,9 +18,10 @@
 # Optional extra vars:
 #   restore_date=YYYY-MM-DD — a backup run of this day, or one run by its stamp (default: the newest run that holds
 #                             the folders and the databases)
-#   keep_previous=yes       — do not delete the previous folders when the app runs again
+#   keep_previous=yes       — do not delete the previous folders when the app runs again. They also stay when nothing can
+#                             tell whether the app works (no health check in its containers, no web address)
 #   skip_pre_backup=yes     — skip the safety dump of the databases, for a database that cannot be dumped any more. Then
-#                             nothing is put back when the restore fails after that point
+#                             nothing is put back when the restore fails after a database was replaced
 #
 # Semaphore templates:
 #   Restore — App [Production]  (Restore view) — pass restore_app, restore_target, confirm
@@ -87,15 +88,23 @@
 # Play 2 — Restore the app on its host
 # ═══════════════════════════════════════════════════════════════════
 - name: Restore the app on its host
-  hosts: "{{ restore_target }}"
+  hosts: "{{ restore_target }}:localhost"
   become: true
-  gather_facts: true
-  gather_subset: ['!all', 'date_time']
+  gather_facts: false
   vars:
     _app_cfg: "{{ app_definitions[restore_app] }}"
     _app_db_server: "{{ db_servers[_app_cfg.db_config] }}"    # read only for an app with databases
 
   tasks:
+    # A run ends when a play has no host left, so without localhost here Play 3 would never see a lost host
+    - name: Leave the controller out of the restore
+      ansible.builtin.meta: end_host
+      when: inventory_hostname == 'localhost'
+
+    - name: Read the time of the host
+      ansible.builtin.setup:
+        gather_subset: ['!all', 'date_time']
+
     - name: Resolve Semaphore task URL for notifications
       ansible.builtin.include_tasks: tasks/common/resolve_semaphore_task.yaml
 
@@ -123,6 +132,10 @@
         _app_dbs: "{{ (hostvars['localhost']._run.files.database | default({})).values() | map(attribute='file') | list }}"
         _app_files: "{{ (hostvars['localhost']._run.files.appdata | default({})).values() | map(attribute='file') | list }}"
       block:
+        - name: Note that this play reports itself
+          ansible.builtin.set_fact:
+            _app_reported: true
+
         - name: Send notification
           ansible.builtin.include_tasks: tasks/common/notify.yaml
           vars:
@@ -154,6 +167,94 @@
           ansible.builtin.fail:
             msg: "App restore failed for {{ restore_app }}: {{ _app_result.detail | trim }}"
           when: _app_result.failed
+
+# ═══════════════════════════════════════════════════════════════════
+# Play 3 — Report a restore that lost its host
+# ═══════════════════════════════════════════════════════════════════
+# A host that stops answering leaves the run at once: no way back, no alert, no log row from Play 2
+- name: Report a restore that lost its host
+  hosts: localhost
+  gather_facts: true
+  gather_subset: ['!all', 'date_time']
+  vars:
+    _lost: "{{ hostvars[restore_target] }}"
+    _lost_db_host: "{{ app_definitions[restore_app].db_host | default(restore_target) }}"
+    _lost_files: "{{ hostvars['localhost']._run.files }}"
+
+  tasks:
+    - name: Report the lost restore
+      when: _lost._app_reported is not defined
+      block:
+        - name: Resolve Semaphore task URL for notifications
+          ansible.builtin.include_tasks: tasks/common/resolve_semaphore_task.yaml
+
+        - name: Look which host answers now
+          ansible.builtin.wait_for:
+            host: "{{ hostvars[item].ansible_host | default(item) }}"
+            port: "{{ hostvars[item].ansible_port | default(22) | int }}"
+            timeout: 10
+          loop: "{{ [restore_target, _lost_db_host] | unique }}"
+          register: _lost_look
+          failed_when: false  # the answer is the result
+          check_mode: false
+
+        - name: Put together how far the restore came
+          vars:
+            _silent: "{{ _lost_look.results | rejectattr('state', 'defined') | map(attribute='item') | list }}"
+            _reason: "{{ _lost._app_result.detail | default('', true) | trim | regex_replace('[.]+$', '') }}"
+            _worked: "{{ _reason | length > 0 and not _lost._app_result.failed }}"
+            _back: "{{ _lost._app_back | default(false) | bool }}"
+            # The app was stopped, and it neither runs on the backup nor got its previous data back
+            _open: "{{ _lost._app_stopped | default(false) | bool and not _worked and not _back }}"
+          ansible.builtin.set_fact:
+            _lost_detail: >-
+              {{ (_silent | join(' and ') ~ ' stopped answering') if _silent
+                 else 'the connection to ' ~ (_lost_look.results | map(attribute='item') | join(' or ')) ~ ' broke (it answers now)' }}.
+              {{ 'The restore itself had worked: ' ~ _reason ~ '.' if _worked
+                 else 'Before that the restore had failed: ' ~ _reason ~ '.' if _reason else '' }}
+              {{ 'The app was stopped and THE PREVIOUS DATA WAS NOT PUT BACK.' if _open
+                 else 'The previous data was put back; look whether the app runs.' if _back
+                 else '' if _reason else 'The app was not stopped and nothing was changed.' }}
+              {{ 'The swap of the folders had begun: look for the previous ones in .restore-' ~ (_lost._tree_id | default(''))
+                 ~ ' beside the live ones.' if _open and _lost._app_swapped | default(false) | bool else '' }}
+              {{ 'The restore of the databases had begun.' if _open and _lost._app_db_begun | default(false) | bool else '' }}
+              {{ 'Safety dumps on ' ~ _lost_db_host ~ ': ' ~ (_lost._safety_dump_files | join(', ')) ~ '.'
+                 if _lost._safety_dump_files is defined else '' }}
+              {{ 'Once it answers, run the same restore again with restore_date=' ~ hostvars['localhost']._run.run
+                 ~ ': it starts from the backup, and what is named here stays.' if _open else '' }}
+              {{ 'Then delete the working folders ' ~ _lost._app_folder_name ~ '* in the backup folders of '
+                 ~ (_lost_look.results | map(attribute='item') | join(' and ')) ~ '.'
+                 if _lost._app_folder_name is defined else '' }}
+
+        - name: Send notification
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
+          vars:
+            discord_name: "Docker"
+            discord_operation: "App Restore"
+            discord_status: "failed"
+            discord_detail: "{{ restore_app }}: lost its host"
+            discord_color: "{{ discord_color_failure }}"
+            discord_author: "{{ restore_target }}"
+            discord_fields:
+              - name: "❌ {{ restore_app }}"
+                value: "{{ _lost_detail | trim }}"
+
+        - name: Log restore to MariaDB
+          ansible.builtin.include_tasks: tasks/restore/log_restore.yaml
+          vars:
+            log_hostname: "{{ restore_target }}"
+            restore_application: "{{ restore_app }}"
+            restore_source_file: "{{ (_lost_files.appdata | default(_lost_files.database, true)).values() | map(attribute='file') | join(', ') }}"
+            restore_type: "{{ _lost.backup_type | default('Servers') }}"
+            restore_subtype: "{{ 'Appdata' if _lost_files.appdata | default({}) else 'Database' }}"
+            restore_operation: "restore"
+            restore_status: "failed"
+            restore_detail: "{{ _lost_detail | trim }}"
+
+      always:
+        - name: Fail, the restore did not finish
+          ansible.builtin.fail:
+            msg: "App restore of {{ restore_app }} did not finish: {{ _lost_detail | default('its host was lost') | trim }}"
 
 # ═══════════════════════════════════════════════════════════════════
 # Monitoring — register / clean up in Beszel + Dozzle (best effort, see tasks/monitoring/monitoring_hook.yaml)

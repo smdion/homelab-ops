@@ -12,6 +12,7 @@ Plays the database containers the backup / restore tasks talk to and logs every 
   ROLES_FAIL        1: the roles query fails
   APP_STATE         "<status> <health>" of every container (default "running healthy")
   APP_RESTARTS      1: every look finds another start time
+  START_FAIL        1: `docker start` fails
   TABLE_COUNT       what the table count of a PostgreSQL database prints (default 1); 0 for the database EMPTY_DB
 """
 
@@ -73,6 +74,9 @@ def main(argv):
         if argv[0] == 'inspect' and '.State.StartedAt' in ' '.join(argv):     # verify_app_containers.yaml
             print(os.environ.get('APP_STATE', 'running healthy'),
                   time.time() if os.environ.get('APP_RESTARTS') else '2027-01-03T03:00:00Z')
+        if argv[0] == 'start' and os.environ.get('START_FAIL'):
+            sys.stderr.write('Error response from daemon: port is already allocated\n')
+            return 1
         return 0
     # docker exec [-e K=V] [-u U] [-i] <container> <cmd...>
     i = 1

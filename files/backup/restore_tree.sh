@@ -102,10 +102,11 @@ case "$action" in
       echo "restored: $p"
     done
     trap - ERR INT TERM HUP
+    # The data is in place: what follows only tidies and reports, and must not make the restore a failure
     for p in "${paths[@]}"; do
       b=$(beside "$p")
-      rm -rf -- "$b/new"
-      only_in "$b/old/$(basename "$p")" "$p" | sed "s|^|only in the previous data: $p/|"
+      rm -rf -- "$b/new" || true
+      only_in "$b/old/$(basename "$p")" "$p" | sed "s|^|only in the previous data: $p/|" || true
     done
     ;;
   undo) undo ;;

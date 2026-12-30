@@ -39,8 +39,13 @@ if os.path.basename(sys.argv[0]) == 'tmux':
         state = {k: False for k in state}
 elif cmd == 'list':
     for name, running in state.items():
-        print('Instance Name      | %s' % name)
-        print('Running            | %s' % ('Yes' if running else 'No'))
+        print('Instance Name      │ %s' % name)
+        print('Friendly Name      │ Minecraft01 and friends')          # a name inside another line is not that instance
+        print('URL                │ http://127.0.0.1:%s/' % (os.environ.get('AMP_PORT', '1') if name == 'ADS01' else '9'))
+        print('Running            │ %s' % ('Yes' if running else 'No'))
+        print('Runs in Container  │ No')
+elif cmd == 'upgradeall' and os.environ.get('AMP_FAIL_UPGRADE'):
+    sys.exit('upgrade failed')
 elif cmd == 'StopInstance':
     state[args[0]] = False
 elif cmd == 'StartInstance':
@@ -77,7 +82,7 @@ class AmpEnv(Env):
             return []
         return [json.loads(line) for line in self.amp_log.read_text().splitlines()]
 
-    def restore(self, archives, port, extra_env=None):
+    def restore(self, archives, port, extra_env=None, facts=None):
         tasks = [include('tasks/restore/amp_running_instances.yaml'),
                  {'name': 'restore', 'ansible.builtin.include_tasks': 'tasks/restore/restore_single_amp_instance.yaml',
                   'loop': sorted(archives), 'loop_control': {'loop_var': '_amp_instance'}},
@@ -86,7 +91,8 @@ class AmpEnv(Env):
         play_vars = {'amp_home': str(self.home), 'amp_user': getpass.getuser(), 'amp_web_port': port,
                      'rsync_timeout_amp': 30, '_restore_archive_map': {k: str(v) for k, v in archives.items()},
                      '_amp_restore_results': [], 'amp_restore_port_timeout': 3, 'amp_restore_stop_delay': 0,
-                     'amp_restore_start_retries': 2, 'amp_restore_start_delay': 0}
+                     'amp_restore_start_retries': 2, 'amp_restore_start_delay': 0, 'amp_restore_upgrade_poll': 1,
+                     **(facts or {})}
         rc, out = self.run(tasks, play_vars=play_vars, env=extra_env)
         results = None
         for line in out.splitlines():
@@ -200,7 +206,7 @@ def test_stopped_instance_stays_stopped_and_copy_is_removed(amp, tmp_path):
 # Which archives: restore_amp_instances.yaml, called by restore_hosts.yaml for one game server or for all of them
 # ---------------------------------------------------------------------------------------------------------------------
 
-def _instances(amp, tmp_path, port, **extra):
+def _instances(amp, tmp_path, port, env=None, **extra):
     share = tmp_path / 'share' / 'localhost' / 'game'
     share.mkdir(parents=True)
     now = time.time()
@@ -211,10 +217,11 @@ def _instances(amp, tmp_path, port, **extra):
         if not (amp.home / '.ampdata' / 'instances' / name).exists():
             amp.instance(name, running=False)
     rc, out = amp.run(
-        [include('tasks/restore/restore_amp_instances.yaml')], extra=extra,
+        [include('tasks/restore/restore_amp_instances.yaml'),
+         {'ansible.builtin.debug': {'msg': '{{ _amp_restore_results + _amp_restore_notes }}'}}], extra=extra, env=env,
         play_vars={'amp_home': str(amp.home), 'amp_user': getpass.getuser(), 'amp_web_port': port,
                    'rsync_timeout_amp': 30, '_amp_restore_results': [], 'amp_restore_port_timeout': 3,
-                   'amp_restore_start_retries': 2, 'amp_restore_start_delay': 0,
+                   'amp_restore_start_retries': 2, 'amp_restore_start_delay': 0, 'amp_restore_upgrade_poll': 1,
                    'backup_base_dir': str(tmp_path / 'share'), 'inventory_hostname_short': 'amp'})
     data = {n: (amp.home / '.ampdata' / 'instances' / n / 'data.txt').read_text() for n in ('Minecraft01', 'Valheim01')}
     return rc, out, data
