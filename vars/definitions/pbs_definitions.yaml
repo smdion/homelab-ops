@@ -25,6 +25,24 @@ pbs_definitions:
       path: /mnt/unraid          # a virtiofs mount of the unRAID share (report only)
       gc-schedule: daily
       comment: ""
+    # The second copy, on the Synology (second_copy below). No gc-schedule: the weekly offline run starts it.
+    synology:
+      path: /mnt/synology/pbs      # a folder in the mount, so PBS finds nothing when the Synology is not mounted
+      comment: "Second copy of the VM images, on the Synology"
+
+  # The weekly offline run (backup_offline.yaml, tasks/backup/pbs_second_copy.yaml) mounts the Synology's folder, runs
+  # the sync and the prune job below, reads the new versions back and unmounts again. Between runs the datastore is in
+  # offline maintenance and the Synology is off. It is not in the B2 backup (owner, 2026-12-29).
+  second_copy:
+    datastore: synology
+    source: "{{ host_ips.synology }}:/volume1/PBS"   # a shared folder of its own, open to the PBS address only
+    mount: /mnt/synology
+    # soft: a Synology that goes away ends the job with an error instead of hanging PBS. 4.0 is its newest NFS version.
+    options: rw,soft,timeo=600,retrans=5,vers=4.0
+    sync_job: synology-weekly
+    prune_job: synology-weekly
+    reverify_days: 90      # versions kept longer are read again after this many days
+    max_hours: 8           # the longest one step may take
 
   # Prune jobs by id. The ids are the ones PBS generated; a new job may use any id (proxmox-backup-manager prune-job
   # create <id>). Retention lives here, not on the PVE storage (pve_cluster.yaml: prune-backups keep-all=1).
@@ -36,6 +54,15 @@ pbs_definitions:
       keep-weekly: 2
       keep-monthly: 4
       keep-yearly: 1
+    # Goes further back than the main datastore (owner, 2026-12-29).
+    synology-weekly:
+      store: synology
+      schedule: weekly         # PBS wants one; disabled, so only the offline run starts it
+      disable: true
+      keep-weekly: 4
+      keep-monthly: 6
+      keep-yearly: 1
+      comment: Started by the weekly offline run
 
   # Verify jobs by id: re-verify a snapshot when its last verify is older than outdated-after days.
   verify_jobs:
@@ -45,8 +72,14 @@ pbs_definitions:
       ignore-verified: true
       outdated-after: 30
 
-  # Sync jobs by id (none: there is no second PBS; offsite is restic to B2, backup_offsite.yaml).
-  sync_jobs: {}
+  # Sync jobs by id. No schedule: the offline run starts it.
+  sync_jobs:
+    synology-weekly:
+      store: synology
+      remote-store: unraid     # no remote: both datastores are on this PBS
+      remove-vanished: false   # a version deleted on the main datastore stays in the second copy
+      resync-corrupt: true     # a copy that failed its read-back is fetched again
+      comment: Second copy of every VM image; started by the weekly offline run
 
   # REPORT ONLY (D7). Names only, never secrets: users, API tokens (enable flag) and ACL lines (path, user or token,
   # role, propagate). The ansible Linux user is not a PBS user.

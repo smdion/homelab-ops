@@ -1,0 +1,153 @@
+---
+# Bring the second copy of the VM images up to date: a datastore of the same Proxmox Backup Server (PBS) that lives on the
+# Synology (docs: restore design, "The second PBS repository"). backup_offline.yaml calls it while the Synology is on.
+#
+# PBS does the work, not rsync: its sync job copies only the pieces the Synology lacks and checks each one. Versions
+# deleted on the main datastore stay here; the prune job of this datastore has its own, longer retention. Outside this
+# file the datastore is in the offline maintenance mode and not mounted, so PBS never waits for a Synology that is off.
+#
+# Every task runs on the PBS host (delegated), and none of them fails the play: the caller reads the result, because it
+# still has to shut the Synology down.
+#
+# Expects: pbs_definitions.second_copy (datastore, source, mount, options, sync_job, prune_job, reverify_days, max_hours)
+# Sets:    _pbs_copy {ok, detail, mb}: whether everything worked, one sentence for the alert, and the megabytes copied
+
+- name: Copy the VM images to the second datastore
+  vars:
+    _second: "{{ pbs_definitions.second_copy }}"
+    _pbs_host: "{{ groups['pbs'] | first }}"
+  block:
+    # An unreachable host is not caught by rescue, so ask first.
+    - name: Ask the backup server whether it is there
+      ansible.builtin.ping:
+      delegate_to: "{{ _pbs_host }}"
+      ignore_unreachable: true
+      register: _pbs_reach
+
+    - name: Stop when the backup server does not answer
+      ansible.builtin.fail:
+        msg: "{{ _pbs_host }} does not answer"
+      when: _pbs_reach is unreachable
+
+    # The copy keeps the backup server waiting for disk and network, which would page every week.
+    - name: Open a Beszel quiet window for the backup server
+      ansible.builtin.include_tasks: tasks/monitoring/beszel_quiet.yaml
+      vars:
+        beszel_quiet_action: open
+        beszel_quiet_key: "{{ _pbs_host.split('.')[0] }}"
+        beszel_quiet_minutes: "{{ (_second.max_hours | int) * 60 }}"
+
+    - name: Mount the Synology folder
+      ansible.posix.mount:
+        src: "{{ _second.source }}"
+        path: "{{ _second.mount }}"
+        fstype: nfs
+        opts: "{{ _second.options }}"
+        state: ephemeral   # not in fstab: the backup server must also start while the Synology is off
+      delegate_to: "{{ _pbs_host }}"
+      become: true
+
+    - name: Take the datastore out of maintenance
+      ansible.builtin.command:
+        argv: [proxmox-backup-manager, datastore, update, "{{ _second.datastore }}", --delete, maintenance-mode]
+      delegate_to: "{{ _pbs_host }}"
+      become: true
+      changed_when: true
+
+    - name: Copy what is new
+      ansible.builtin.command:
+        argv: [proxmox-backup-manager, sync-job, run, "{{ _second.sync_job }}"]
+      delegate_to: "{{ _pbs_host }}"
+      become: true
+      async: "{{ (_second.max_hours | int) * 3600 }}"
+      poll: "{{ pbs_second_copy_poll | default(30) }}"
+      register: _pbs_sync
+      changed_when: "'found no new data' not in _pbs_sync.stdout | default('')"
+
+    - name: Remove the versions past their retention
+      ansible.builtin.command:
+        argv: [proxmox-backup-manager, prune-job, run, "{{ _second.prune_job }}"]
+      delegate_to: "{{ _pbs_host }}"
+      become: true
+      changed_when: true
+
+    # Every new version is read back, and with it nearly everything stored: a version shares most pieces with the last.
+    - name: Read the new versions back and check every piece
+      ansible.builtin.command:
+        argv: [proxmox-backup-manager, verify, "{{ _second.datastore }}", --ignore-verified, 'true',
+               --outdated-after, "{{ _second.reverify_days | string }}"]
+      delegate_to: "{{ _pbs_host }}"
+      become: true
+      async: "{{ (_second.max_hours | int) * 3600 }}"
+      poll: "{{ pbs_second_copy_poll | default(30) }}"
+      changed_when: false
+
+    - name: Free the space of the removed versions
+      ansible.builtin.command:
+        argv: [proxmox-backup-manager, garbage-collection, start, "{{ _second.datastore }}"]
+      delegate_to: "{{ _pbs_host }}"
+      become: true
+      async: "{{ (_second.max_hours | int) * 3600 }}"
+      poll: "{{ pbs_second_copy_poll | default(30) }}"
+      changed_when: true
+
+    - name: Record the copy
+      vars:
+        _pulled: "{{ _pbs_sync.stdout | regex_search('pulled ([\\d.]+) ([KMGT]?i?B)', '\\1', '\\2') | default(['0', 'B'], true) }}"
+      ansible.builtin.set_fact:
+        _pbs_copy:
+          ok: true
+          mb: "{{ ((_pulled[0] ~ _pulled[1] | replace('iB', '')) | human_to_bytes / 1048576) | round(2) if _pulled[1] != 'B' else 0 }}"
+          detail: "{{ _pulled | join(' ') ~ ' copied, every new version read back' if _pulled[1] != 'B' else 'nothing new to copy' }}"
+
+  rescue:
+    # PBS prints its reason on the last line that says error; the lines before it are the task log.
+    - name: Record what stopped the copy
+      vars:
+        _out: "{{ (ansible_failed_result.stdout | default('', true)) ~ '\n' ~ (ansible_failed_result.stderr | default('', true)) }}"
+        _why: "{{ _out.splitlines() | select('search', '(?i)error|failed') | list | last | default(ansible_failed_result.msg | default('no message'), true) }}"
+      ansible.builtin.set_fact:
+        _pbs_copy:
+          ok: false
+          mb: 0
+          detail: "{{ ansible_failed_task.name }}: {{ _why | truncate(300) }}"
+
+  always:
+    - name: Put the datastore away
+      when: _pbs_reach is defined and _pbs_reach is not unreachable
+      block:
+        - name: Put the datastore in maintenance, the Synology goes off
+          ansible.builtin.command:
+            argv: [proxmox-backup-manager, datastore, update, "{{ _second.datastore }}",
+                   --maintenance-mode, 'type=offline,message=Synology-is-off']
+          delegate_to: "{{ _pbs_host }}"
+          become: true
+          changed_when: true
+
+        - name: Unmount the Synology folder
+          ansible.posix.mount:
+            path: "{{ _second.mount }}"
+            state: unmounted
+          delegate_to: "{{ _pbs_host }}"
+          become: true
+          register: _pbs_umount
+          until: _pbs_umount is succeeded   # PBS lets go of the folder when its last task has ended
+          retries: 6
+          delay: "{{ pbs_second_copy_umount_delay | default(10) }}"
+
+      rescue:
+        - name: Record that the datastore was not put away
+          ansible.builtin.set_fact:
+            _pbs_copy:
+              ok: false
+              mb: "{{ _pbs_copy.mb }}"
+              detail: >-
+                {{ _pbs_copy.detail }}. {{ ansible_failed_task.name }}:
+                {{ ansible_failed_result.stderr | default(ansible_failed_result.msg | default('no message'), true) | trim | truncate(200) }}
+
+    - name: Close the Beszel quiet window
+      ansible.builtin.include_tasks: tasks/monitoring/beszel_quiet.yaml
+      when: _pbs_reach is defined and _pbs_reach is not unreachable
+      vars:
+        beszel_quiet_action: close
+        beszel_quiet_key: "{{ _pbs_host.split('.')[0] }}"
