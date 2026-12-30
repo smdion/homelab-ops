@@ -146,7 +146,11 @@ def pbs_backup_age_plan(endpoints, now_epoch, daily_max_hours=36, parked_names=N
                 items.append('%s — %s old, limit %s' % (label, _fmt_hours(age), _fmt_hours(entry['max'])))
     items.sort()
     if items:
-        value = '%d of %d stale' % (len([i for i in items if ' endpoint — ' not in i]), checked)
+        unread = [ep.get('endpoint', '?') for ep in endpoints or [] if ep.get('error')]
+        stale = len(items) - len(unread)
+        said = ['%d of %d stale: newest backup missing or older than its job allows' % (stale, checked)] if stale else []
+        said += ['could not check %s' % ', '.join(unread)] if unread else []
+        value = '; '.join(said)
         row = {'check_name': 'pbs_backup_age', 'status': 'warning', 'value': value, 'detail': ' | '.join(items)}
     else:
         row = {'check_name': 'pbs_backup_age', 'status': 'ok', 'value': '%d guests ok' % checked, 'detail': ''}
