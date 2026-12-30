@@ -120,6 +120,28 @@ for platforms you don't have are automatically skipped.
 | `host_reachable` | Aggregated | Detects hosts unreachable during SSH checks |
 <!-- END AUTO-GENERATED: readme-health-checks -->
 
+## How the repo is built
+
+The rules for new code. The full version, with the reasons, is on the docs site under *How the Repo Is Built*.
+
+| Code | Goes in |
+|---|---|
+| How a machine should always be: packages, config files, services | a **role** in `roles/<name>/` |
+| An action, a step that a second playbook needs too, or something large enough to test by itself | a **task file** in `tasks/<area>/` |
+| Which hosts, the order of the steps, the alert and the log at the end | the **playbook**. With more than ten steps of its own, they move, or its header says why they stay |
+| Reshaping data | a tested **Python filter** in `filter_plugins/` |
+| What exists, and settings | `vars/definitions/`, `vars/configs/`, `group_vars/`; secrets in the vault |
+
+- **Written once.** Copying a block to a second playbook means it moves to a shared file first.
+- **Jobs.** Started by hand: one Semaphore job that asks for its target. On a schedule: its own job, because a good run of one
+  target would hide a failed run of another. A check of a result runs at the end of the job that made it.
+- **Names.** `Verb — Target [Detail]`, saying what the job really does.
+- **Every run** checks its input first, can be tried in check mode, undoes a config change that fails its test, asks for the
+  name of what it overwrites, and says exactly what happened.
+- **A rule a script can check** gets a `scripts/check_*.py` in CI.
+
+Not all existing code follows these rules yet; it is being brought in line.
+
 ## Running playbooks
 
 Every playbook can be run directly with `ansible-playbook` or through Semaphore. Pass
@@ -132,7 +154,7 @@ ansible-playbook <playbook>.yaml \
   --vault-password-file ~/.vault_pass
 ```
 
-All boolean extra vars use `=yes` (not `=true`). Destructive operations require `confirm=yes`. Restores, rollbacks and DR rebuilds go further: they
+For yes/no extra vars `=yes` always works; some also take `=true`. Destructive operations require `confirm=yes`. Restores, rollbacks and DR rebuilds go further: they
 name what they overwrite and repeat that name in `confirm` (`stack=proxy confirm=proxy`); a bare `confirm=yes` is refused.
 
 ### Common examples

@@ -1,5 +1,5 @@
 #!/bin/bash
-# update_unraid.sh — pull, hold and update unRAID dockerman containers (Update — Docker Run [Containers]).
+# update_unraid.sh — pull, hold and update unRAID dockerman containers (Update — Docker [Containers]).
 # Run by tasks/update/docker_run.yaml (update_systems.yaml) as root.
 #
 # Usage: update_unraid.sh <update_delay_days> <container>...

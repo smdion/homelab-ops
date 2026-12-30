@@ -17,7 +17,8 @@
 #   hosts_variable                          — inventory group to target (pre-filled by Semaphore environment)
 #
 # Optional extra vars:
-#   config_file                             — the job: its settings and default scope (defaults to hosts_variable)
+#   config_file                             — the job: its settings and default scope (default: docker for the Docker
+#                                             groups, else hosts_variable)
 #   update_scope=os|docker|software|plugin  — override auto-detected scope (auto-derived from config_file)
 #   force_reboot=true                       — reboot even hosts with update_auto_reboot: false (standalone Proxmox, PDM);
 #                                             run for one host when you pick the moment (see below)
@@ -33,8 +34,8 @@
 # failed host is recorded and the run goes on to the next host; the run fails at the end, listing every failed host.
 # Hosts with update_wait_runner_idle: true (group_vars/ledgr_runners.yaml, the Ledgr test runners) are upgraded as Ubuntu
 # hosts but only after tasks/common/wait_runner_idle.yaml finds every test slot idle and claims them; no idle window within the
-# bounded wait = that host is skipped (no upgrade, no reboot) and reported. They are not in the `ubuntu` group, so
-# "Update — Ubuntu [OS]" never reaches them; "Update — Ledgr Runners [OS]" (hosts_variable=ledgr_runners) does.
+# bounded wait = that host is skipped (no upgrade, no reboot) and reported. Name their group last: the hosts are done
+# in the order of hosts_variable, and a busy runner then keeps nobody waiting.
 #
 # Hosts in the `on_demand` group (normally stopped VMs, group_vars/on_demand.yaml) are started through the Proxmox API
 # before their update and shut down again afterwards (tasks/pve/on_demand_power.yaml); one already running is left running.
@@ -49,7 +50,9 @@
 #   ansible-playbook update_systems.yaml -e hosts_variable=docker_stacks
 #   ansible-playbook update_systems.yaml -e hosts_variable=amp
 #   ansible-playbook update_systems.yaml -e hosts_variable=unraid -e config_file=unraid_plugins
-#   ansible-playbook update_systems.yaml -e hosts_variable=ubuntu:debian -e config_file=ubuntu_os   # what the Wednesday run does
+#   What the Tuesday and the Wednesday run do:
+#   ansible-playbook update_systems.yaml -e hosts_variable=docker_run:docker_stacks -e config_file=docker
+#   ansible-playbook update_systems.yaml -e hosts_variable=ubuntu:debian:ledgr_runners -e config_file=ubuntu_os
 #
 # Parked hosts (definition `parked: true`, or a stopped LXC guest; tasks/pve/parked_hosts.yaml) are skipped and reported
 # "parked: skipped", never attempted. Debian guests (`debian` group, e.g. the bgw-syslog CT) are upgraded like the
@@ -71,13 +74,13 @@
   vars_files:
     - vars/configs/{{ config_file }}.yaml
   vars:
-    config_file: "{{ hosts_variable }}"
+    config_file: "{{ 'docker' if hosts_variable in ['docker_stacks', 'docker_run'] else hosts_variable }}"
     log_db_continue: true   # serial: 1: a logging database that is down must not leave the later hosts without updates
     _version_scope: >-
       {{ update_scope | default(
            'plugin' if config_file == 'unraid_plugins'
            else 'software' if config_file == 'amp'
-           else 'docker' if config_file in ['docker_stacks', 'docker_run']
+           else 'docker' if config_file == 'docker'
            else 'os'
          ) }}
     # The file in tasks/update/ that updates this host; empty = none
@@ -149,6 +152,13 @@
           ansible.builtin.assert:
             that: _update_engine | length > 0
             fail_msg: "no update engine for {{ inventory_hostname }} (scope {{ _version_scope }}); see the header"
+            quiet: true
+
+        # A backup job's name (docker_stacks) would otherwise count as an OS update
+        - name: Stop when the job has no update settings
+          ansible.builtin.assert:
+            that: update_name is defined
+            fail_msg: "config_file '{{ config_file }}' is not an update job of {{ inventory_hostname }}; the Docker update is config_file=docker"
             quiet: true
 
         - name: Assert sufficient disk space for update
