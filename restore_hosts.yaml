@@ -11,7 +11,7 @@
 # Sends notification and logs result to restores table.
 #
 # Required extra vars:
-#   hosts_variable      — inventory group to target (pre-filled by Semaphore environment)
+#   hosts_variable      — inventory group to target; the settings (config_file) follow from it
 #   confirm=<name>      — safety gate: the stack, role, game server or host being restored (it is stopped meanwhile)
 #
 # Scope selectors:
@@ -36,7 +36,7 @@
 #   ansible-playbook restore_hosts.yaml -e hosts_variable=amp -e amp_instance_filter=Minecraft01 -e confirm=Minecraft01
 #
 #   # Unpack one Proxmox host's config archive to a folder on that host
-#   ansible-playbook restore_hosts.yaml -e hosts_variable=proxmox -e restore_host=sentinel -e confirm=sentinel
+#   ansible-playbook restore_hosts.yaml -e hosts_variable=pve:pve_standalone:pbs -e restore_host=sentinel -e confirm=sentinel
 
 - name: Restore config/appdata from backup
   hosts: "{{ hosts_variable }}"
@@ -44,9 +44,15 @@
   gather_subset: ['!all', 'date_time']
   serial: 1
   vars:
-    config_file: "{{ hosts_variable }}"
+    # Named after the group, except for these two (the form of "Restore — Files [Host]" only asks for the group)
+    config_file: "{{ {'pve:pve_standalone:pbs': 'proxmox', 'unraid': 'unraid_os'}[hosts_variable] | default(hosts_variable) }}"
 
   pre_tasks:
+    - name: Refuse a selector without a value
+      ansible.builtin.include_tasks: tasks/common/refuse_empty_vars.yaml
+      vars:
+        _not_empty: [stack, app, role, amp_instance_filter, restore_host]
+
     - name: Resolve restore_stack → stack alias
       ansible.builtin.set_fact:
         stack: "{{ restore_stack }}"

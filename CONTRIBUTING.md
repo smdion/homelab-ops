@@ -151,8 +151,10 @@ notification, and MariaDB logging patterns as backup playbooks. Additional conve
   "everything", and no Semaphore template pre-fills `confirm` (CI checks). Never remove this gate.
 - **Test slots only:** a playbook that restores as a test passes `_require_test_slot: true` to
   `tasks/vm/pre_test_assertions.yaml`, so it cannot run on a production VM.
-- **Shared environments:** Verify and restore templates share the same Semaphore environment as
-  backup templates for the same target — do not create separate environments.
+- **One job, one form:** a job started by hand has one Semaphore template that asks for its target (`survey` in the
+  registry), not one template per target. A scheduled job keeps a template per target: a schedule fills in no form.
+- **Shared environments:** Verify templates share the same Semaphore environment as backup templates for the same
+  target — do not create separate environments. An environment no template uses is deleted (CI checks).
 - **`gunzip -cf`:** Always use `-cf` (not `-c`) when piping backup files to restore commands. The
   `-f` flag handles both gzipped and plain SQL files transparently.
 - **Logging:** Verify operations log with `operation: verify`, restore operations log with

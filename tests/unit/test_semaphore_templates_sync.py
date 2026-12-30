@@ -39,7 +39,7 @@ REGISTRY = {
     'defaults': {'vault_key': 'ansible-vault'},
     'templates': [{'name': 'Maintain — Example', 'playbook': PLAYBOOK, 'view': 'Maintain', 'inventory': 'main',
                    'environment': 'default', 'arguments': '["--diff"]', 'suppress_success_alerts': True,
-                   'allow_debug': True, 'limit': 'core'}],
+                   'allow_debug': True, 'limit': 'core', 'survey': [{'name': 'target', 'title': 'Target'}]}],
 }
 
 
@@ -476,6 +476,43 @@ def test_mid_apply_error_prints_json_and_exits_1(run, monkeypatch):
     assert any(e.startswith('apply aborted: OSError: connection reset') for e in res['errors'])
     assert set(res['details']) >= {'missing', 'changed', 'extra', 'schedules_paused'}
     assert 'ERROR apply aborted' in err
+
+
+# ── the form of a template (survey) ─────────────────────────────────────────────────────────────────────────────
+
+FORM = [{'name': 'vm_name', 'title': 'VM', 'type': 'enum', 'required': True, 'values': ['core', 'apps']},
+        {'name': 'hosts_variable', 'title': 'What', 'type': 'enum', 'default': 'amp',
+         'values': [{'name': 'A game server', 'value': 'amp'}]},
+        {'name': 'confirm', 'title': 'Confirm', 'description': 'Type it again'}]
+
+
+def test_apply_writes_the_form_and_semaphores_answer_is_then_in_sync(run):
+    reg = copy.deepcopy(REGISTRY)
+    reg['templates'][0]['survey'] = FORM
+    rc, res, fake, _ = run([LIVE_TEMPLATE], reg, derived={PLAYBOOK: OLD_DESC})
+    assert (rc, res['details']['changed']) == (2, ['Maintain — Example (survey)']) and fake.writes() == []
+
+    rc, res, fake, _ = run([LIVE_TEMPLATE], reg, '--apply', derived={PLAYBOOK: OLD_DESC})
+    body = fake.writes()[0][2]
+    assert rc == 0 and body['survey_vars'] == [
+        {'name': 'vm_name', 'title': 'VM', 'type': 'enum', 'required': True,
+         'values': [{'name': 'core', 'value': 'core'}, {'name': 'apps', 'value': 'apps'}]},
+        {'name': 'hosts_variable', 'title': 'What', 'type': 'enum', 'required': False, 'default_value': 'amp',
+         'values': [{'name': 'A game server', 'value': 'amp'}]},
+        {'name': 'confirm', 'title': 'Confirm', 'required': False, 'description': 'Type it again'}]
+    # Semaphore gives the form back without the empty fields
+    live = dict(LIVE_TEMPLATE, survey_vars=[{k: v for k, v in f.items() if v} for f in body['survey_vars']])
+    assert run([live], reg, derived={PLAYBOOK: OLD_DESC})[1]['drift'] is False
+
+
+@pytest.mark.parametrize('live', [None, []])
+def test_no_form_on_either_side_is_not_drift(run, live):
+    reg = copy.deepcopy(REGISTRY)
+    del reg['templates'][0]['survey']
+    assert run([dict(LIVE_TEMPLATE, survey_vars=live)], reg, derived={PLAYBOOK: OLD_DESC})[1]['drift'] is False
+    # a form made by hand in Semaphore is taken out
+    fake = run([LIVE_TEMPLATE], reg, '--apply', derived={PLAYBOOK: OLD_DESC})[2]
+    assert fake.writes()[0][2]['survey_vars'] == []
 
 
 def test_early_error_prints_the_full_json_shape(tmp_path, monkeypatch, capsys):

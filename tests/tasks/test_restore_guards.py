@@ -105,6 +105,31 @@ def test_one_app_has_its_own_playbook(env, extra, ok):
     assert ok or 'by restore_app.yaml' in out, out
 
 
+@needs_ansible
+@pytest.mark.parametrize('extra,empty', [({}, ''), ({'stack': 'auth'}, ''), ({'stack': 'auth', 'role': ''}, 'role'),
+                                         ({'stack': None}, 'stack')])
+@pytest.mark.parametrize('playbook,task', [('restore_hosts.yaml', 'Refuse a selector without a value'),
+                                           ('build_ubuntu.yaml', 'Refuse a choice without a value')])
+def test_a_cleared_form_field_is_refused(env, playbook, task, extra, empty):
+    """Semaphore sends a field that was filled in and cleared again as an empty value, which "is defined"."""
+    extra = {'vm_name' if playbook == 'build_ubuntu.yaml' and k == 'stack' else k: v for k, v in extra.items()}
+    empty = 'vm_name' if playbook == 'build_ubuntu.yaml' and empty == 'stack' else empty
+    rc, out = env.run([playbook_task(playbook, task)], extra=extra)
+    assert (rc == 0) is not bool(empty), out
+    assert not empty or '%s was given without a value' % empty in ' '.join(out.split()), out
+
+
+@needs_ansible
+@pytest.mark.parametrize('group,config', [('pve:pve_standalone:pbs', 'proxmox'), ('unraid', 'unraid_os'),
+                                          ('docker_run', 'docker_run'), ('amp', 'amp')])
+def test_the_settings_follow_from_the_choice(env, group, config):
+    """The form of "Restore — Files [Host]" asks for the group only."""
+    expr = yaml.safe_load((ROOT / 'restore_hosts.yaml').read_text())[0]['vars']['config_file']
+    rc, out = env.run([{'name': 'x', 'ansible.builtin.assert': {'that': "config_file == '%s'" % config}}],
+                      play_vars={'config_file': expr}, extra={'hosts_variable': group})
+    assert rc == 0, out
+
+
 APP_CHECKS = {
     'app_definitions': {'authentik': {'stack': 'auth'}, 'sonarr': {'containers': ['sonarr']},
                         'semaphore': {'db_names': ['semaphore']}},
@@ -169,7 +194,7 @@ def test_nothing_changes_before_the_guard(playbook):
     reads = {'ansible.builtin.assert', 'ansible.builtin.set_fact', 'ansible.builtin.meta', 'ansible.builtin.slurp',
              'ansible.builtin.debug', 'ansible.builtin.include_tasks'}
     includes = {'tasks/common/resolve_scope.yaml', 'tasks/common/pre_task_assertions.yaml',
-                'tasks/restore/confirm_target.yaml'}
+                'tasks/restore/confirm_target.yaml', 'tasks/common/refuse_empty_vars.yaml'}
     for t in _pre_tasks(playbook):
         assert reads & set(t), '%s: %r runs before the guard' % (playbook, t.get('name'))
         assert t.get('ansible.builtin.include_tasks', 'tasks/restore/confirm_target.yaml') in includes, t.get('name')

@@ -155,10 +155,9 @@ def test_statement_shape():
 
 
 def test_header_kept():
-    """The Semaphore description (one-line summary), the schedule exemptions and the other modes are unchanged."""
+    """The Semaphore description (one-line summary) and the other modes are unchanged."""
     lines = PLAYBOOK.read_text().splitlines()
-    assert lines[3:6] == ['# Schedule-exempt: Purge All', '# Schedule-exempt: Retention',
-                          '# Purge failure and stale records from ansible_logging, or prune it to its retention window.']
+    assert lines[3] == '# Purge failure and stale records from ansible_logging, or prune it to its retention window.'
     text = PLAYBOOK.read_text()
     assert '- "TRUNCATE TABLE health_checks"' in text
     assert '- "DELETE FROM health_checks WHERE timestamp < UTC_TIMESTAMP() - INTERVAL %s DAY"' in text
