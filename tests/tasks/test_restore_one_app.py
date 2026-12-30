@@ -13,6 +13,8 @@ pytestmark = pytest.mark.skipif(not PLAYBOOK_BIN or not shutil.which('rsync'),
                                 reason='ansible-playbook or rsync not installed')
 POSTGRES = {'db_container_name': 'postgres', 'db_username': 'admin', 'db_password': 'pw', 'is_postgres': True,
             'is_mariadb': False}
+MARIADB = {'db_container_name': 'mariadb', 'db_username': 'root', 'db_password': 'pw', 'is_postgres': False,
+           'is_mariadb': True}
 
 
 class App:
@@ -37,7 +39,8 @@ class App:
         plan = {'stack': '', 'containers': ['Zipline'], 'paths': [str(self.folder)], 'health_url': '',
                 'health_status': '200', 'health_timeout': 0}
         run = {'run': '2027-01-03_030000', 'files': {'appdata': {'docker_run': dict(part, **changes.pop('part', {}))},
-                                                     'database': {'zipline': {'path': str(self.dump)}}}}
+                                                     'database': {'zipline': dict(
+                                                         {'path': str(self.dump)}, **changes.pop('dump', {}))}}}
         task_vars = dict({'_app_name': 'zipline', '_app_plan': dict(plan, **changes.pop('plan', {})), '_app_run': run,
                           '_app_dir': str(self.work / 'run'), '_app_db_server': POSTGRES, '_app_db_host': 'localhost',
                           '_app_db_dir': str(self.work / 'run_db'), '_app_safety_dir': str(self.keep)}, **changes)
@@ -61,7 +64,7 @@ class App:
                 out.append(argv[0])
             elif argv[0] == 'cp':
                 out.append('restore ' + ('backup' if 'the backup of' in call['content_head'] else 'safety dump'))
-            elif 'pg_dump' in argv:
+            elif 'pg_dump' in argv or 'mysqldump' in argv:
                 out.append('dump')
         return out
 
@@ -105,11 +108,52 @@ def test_no_safety_dump_no_database_touched(app):
     assert app.conf() == 'live'
 
 
+@pytest.mark.parametrize('safety', [True, False], ids=['safety-dump', 'no-safety-dump'])
+def test_a_load_that_left_the_database_as_it_was(app, safety):
+    """PostgreSQL undoes a failed load itself. The old folders fit that database, with or without a safety dump."""
+    result, out = app.restore(env={'RESTORE_FAIL': '1'}, **({} if safety else {'_app_safety_dir': ''}))
+    assert "Restore database 'zipline' failed" in result and 'The previous data was put back' in result, out
+    assert app.steps() == ['stop'] + ['dump'] * safety + ['restore backup', 'stop', 'start']
+    assert app.conf() == 'live' and app.previous() == []
+
+
 def test_the_way_back_fails_too(app):
-    result, out = app.restore(env={'RESTORE_FAIL': '1'})
+    """MariaDB is empty after a failed load, and here the safety dump does not load either."""
+    result, out = app.restore(env={'RESTORE_FAIL': '1'}, _app_db_server=MARIADB)
     assert 'PUTTING THE PREVIOUS DATA BACK FAILED TOO' in result, out
-    assert app.steps()[-1] == 'start'
+    assert app.steps() == ['stop', 'dump', 'restore backup', 'stop', 'restore safety dump', 'start']
     assert app.conf() == 'live'
+
+
+def test_an_emptied_database_without_a_safety_dump(app):
+    result, out = app.restore(env={'RESTORE_FAIL': '1'}, _app_db_server=MARIADB, _app_safety_dir='')
+    assert 'Restored without a safety dump: database zipline, so nothing was put back' in result, out
+    assert app.conf() == 'content' and app.previous()[0] in result
+
+
+def test_only_the_start_fails_after_the_way_back(app):
+    result, out = app.restore(env={'START_FAIL': '1'})
+    assert 'The previous data was put back, BUT THE APP DOES NOT START' in result, out
+    assert 'port is already allocated' in result and 'FAILED TOO' not in result
+    assert app.conf() == 'live' and app.previous() == []
+
+
+def test_without_a_health_check_the_previous_folders_stay(app):
+    result, out = app.restore(env={'APP_STATE': 'running no-check'})
+    assert 'ok: ' in result and 'nothing says whether the app works' in result and app.previous()[0] in result, out
+    assert app.conf() == 'content'
+
+
+@pytest.mark.parametrize('content,changes,reason', [
+    (b'-- the backup of zipline\n-- dump complete\n', {'dump': {'sha256': 'f' * 64}}, 'the checksum differs from the manifest'),
+    (b'-- the backup of zipline\n' * 20, {}, 'is cut off'),
+    (None, {}, 'is damaged'),
+], ids=['other-file', 'cut-off', 'damaged'])
+def test_a_bad_dump_does_not_stop_the_app(app, content, changes, reason):
+    app.dump.write_bytes(gzip.compress(content) if content else app.dump.read_bytes()[:-12])
+    result, out = app.restore(**changes)
+    assert 'failed: ' in result and reason in result and 'nothing was changed' in result, out
+    assert app.steps() == [] and app.conf() == 'live'
 
 
 def test_without_a_safety_dump_nothing_is_mixed(app):

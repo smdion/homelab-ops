@@ -19,6 +19,8 @@
 # Optional:
 #   _db_target_name — target DB name (default: _db_name)
 # Registers: _db_restore_result
+# Appends the database to _db_changed when it no longer holds what it held before: it was restored, or it is a MariaDB
+# one whose load failed after it was emptied. Not after a failure that left it as it was.
 
 - block:
     - name: "Restore database — {{ _db_target_name | default(_db_name) }}"
@@ -123,7 +125,19 @@
       register: _db_restore_result
       become: true
       no_log: "{{ _no_log | default(true) | bool }}"
+
+    - name: Note that the database was replaced
+      ansible.builtin.set_fact:
+        _db_changed: "{{ _db_changed | default([]) + [_db_target_name | default(_db_name)] }}"
+      when: not ansible_check_mode
   rescue:
+    - name: Note a database that was emptied before the load failed
+      ansible.builtin.set_fact:
+        _db_changed: "{{ _db_changed | default([]) + [_db_target_name | default(_db_name)] }}"
+      when:
+        - _db_is_mariadb | default(false) | bool
+        - "'[db_restore] Emptying' in _db_restore_result.stdout | default('')"
+
     # Our own [db_restore] lines hold no secret, so the reason can be said
     - ansible.builtin.fail:
         msg: >-
