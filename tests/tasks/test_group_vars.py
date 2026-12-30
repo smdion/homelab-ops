@@ -286,7 +286,7 @@ def test_docker_run_is_only_unraid(inventory):
 
 
 def test_backup_hosts_knows_exactly_these_kinds():
-    text = (ROOT / 'backup_hosts.yaml').read_text()
+    text = (ROOT / 'backup_hosts.yaml').read_text() + (ROOT / 'tasks/backup/host.yaml').read_text()
     used = set()
     for test in re.findall(r"backup_kind (?:==|!=|not in|in) (\[[^\]]*\]|'[a-z_]+')", text):
         used |= set(re.findall(r"'([a-z_]+)'", test))

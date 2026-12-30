@@ -1,0 +1,336 @@
+---
+# Back up one host: check it, make the backup its backup_kind asks for, report it, clean up and write the manifest.
+#
+# Called by backup_hosts.yaml, whose header lists the kinds. Any failure in here fails the host at the end, after the
+# report and the cleanup; the playbook records it and goes on with the next host.
+#
+# Required vars:  config_file, _is_one_archive, _backup_stops_docker (play vars of backup_hosts.yaml); gathered facts
+# Optional vars:  stack, app, role (scope selectors), run_tree_index
+
+- name: Resolve scope (role injection + stack/role filtering)
+  ansible.builtin.include_tasks: tasks/common/resolve_scope.yaml
+
+- name: Assert sufficient disk space on remote backup dir
+  ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml
+  vars:
+    assert_disk_path: "{{ backup_tmp_dir }}"
+    assert_disk_min_gb: "{{ backup_assert_disk_min_gb | default(2) }}"
+
+- name: Assert sufficient disk space on controller
+  ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml
+  vars:
+    assert_disk_path: "{{ backup_base_dir }}"
+    assert_disk_min_gb: "{{ controller_assert_disk_min_gb | default(2) }}"
+    assert_disk_delegate_to: localhost
+    assert_disk_become: false
+
+- name: Run standard pre-flight assertions for backup_hosts
+  ansible.builtin.include_tasks: tasks/common/pre_task_assertions.yaml
+  vars:
+    pre_assert_config_file: true
+    pre_playbook: "backup_hosts.yaml"
+
+- name: Assert DockerClient.php exists on unRAID
+  ansible.builtin.stat:
+    path: /usr/local/emhttp/plugins/dynamix.docker.manager/include/DockerClient.php
+  register: _unraid_docker_client
+  when:
+    - backup_kind == 'unraid'
+
+- name: Fail if DockerClient.php missing on unRAID
+  ansible.builtin.fail:
+    msg: "unRAID DockerClient.php not found — Dynamix Docker Manager plugin may not be installed"
+  when:
+    - backup_kind == 'unraid'
+    - not (_unraid_docker_client.stat.exists | default(false))
+
+- name: Set run-scoped temp directory (concurrency-safe)
+  ansible.builtin.set_fact:
+    backup_tmp_dir: "{{ backup_tmp_dir }}/run_{{ ansible_facts.date_time.iso8601_basic_short }}"
+
+- name: Initialize backup state
+  ansible.builtin.set_fact:
+    file_size: {stat: {size: 0}}
+    backup_failed: false
+    _stack_backup_results: []
+    _amp_backup_results: []
+    _target_stacks: >-
+      {{ [stack] if stack is defined
+         else host_stacks | reverse | list }}
+
+- name: Show the stacks to back up
+  ansible.builtin.debug:
+    msg: "{{ _target_stacks | join(', ') | default('none', true) }}"
+  when: backup_kind == 'docker_stacks'
+
+- name: Back up this host
+  block:
+    # Undone by the cleanup below
+    - name: Put PiKVM device in RW mode (for backup)
+      ansible.builtin.raw: rw
+      changed_when: false   # for the time of the backup
+      when:
+        - backup_kind == 'pikvm'
+        - not ansible_check_mode
+
+    - name: Create run-scoped temp directory
+      become: true
+      ansible.builtin.file:
+        mode: "0755"
+        state: directory
+        path: "{{ backup_tmp_dir }}"
+
+    # ===== DOCKER STACKS: one archive per stack =====
+    # The stacks stop one by one: pause the Beszel probes other systems run against this host (resumed in always).
+    - name: Pause the Beszel probes of this host
+      ansible.builtin.include_tasks: tasks/monitoring/beszel_quiet.yaml
+      vars:
+        beszel_quiet_action: open
+        beszel_quiet_window: false
+      when: backup_kind == 'docker_stacks'
+
+    - name: Back up per-stack archives
+      ansible.builtin.include_tasks: tasks/backup/backup_single_stack.yaml
+      loop: "{{ _target_stacks }}"
+      loop_control:
+        loop_var: _backup_stack
+      when:
+        - backup_kind == 'docker_stacks'
+        - not ansible_check_mode
+
+    - name: Set failed flag if per-stack backups failed
+      ansible.builtin.set_fact:
+        backup_failed: "{{ _stack_backup_results | selectattr('failed') | list | length > 0 }}"
+      when: backup_kind == 'docker_stacks'
+
+    # ===== AMP: one archive per game server =====
+    - name: Back up the AMP game servers
+      ansible.builtin.include_tasks: tasks/backup/amp.yaml
+      when:
+        - backup_kind == 'amp'
+        - not ansible_check_mode
+
+    # ===== EVERY OTHER HOST: one archive =====
+    - name: Back up UniFi Protect over its API
+      ansible.builtin.include_tasks: tasks/backup/unifi_protect.yaml
+      when:
+        - backup_kind == 'unifi_protect'
+        - not ansible_check_mode
+
+    - name: Prepare the UniFi gateway
+      ansible.builtin.include_tasks: tasks/backup/unifi_network.yaml
+      when: backup_kind == 'unifi_network'
+
+    # VM/libvirt state + hardware snapshot, added to the /boot archive as unraid-system/. Read-only on the host, and
+    # verified: a missing or invalid item fails the backup. Check mode previews only.
+    - name: Collect unRAID VM/libvirt + hardware snapshot
+      ansible.builtin.include_tasks: tasks/backup/collect_unraid_system.yaml
+      when:
+        - backup_kind == 'unraid'
+        - config_file == 'unraid_os'
+
+    - name: List every file on the unRAID array (monthly)
+      ansible.builtin.include_tasks: tasks/backup/unraid_file_index.yaml
+      when:
+        - backup_kind == 'unraid'
+        - run_tree_index | default(false) | bool
+
+    - name: Export the PBS job and datastore settings
+      ansible.builtin.include_tasks: tasks/backup/pbs_export.yaml
+      when:
+        - backup_kind == 'pbs'
+        - not ansible_check_mode
+
+    - name: Archive the folders of this host
+      ansible.builtin.include_tasks: tasks/backup/host_paths.yaml
+      when:
+        - _is_one_archive | bool
+        - backup_kind != 'unifi_protect'
+
+    - name: Check the archive and store it on the controller
+      when: _is_one_archive | bool
+      vars:
+        # The UNVR backup was downloaded to the controller already, so it is stored from there
+        _archive_host: "{{ 'localhost' if backup_kind == 'unifi_protect' else inventory_hostname }}"
+      block:
+        - name: Get backup archive file size
+          ansible.builtin.stat:
+            path: "{{ backup_tmp_file }}"
+          register: file_size
+          changed_when: false
+          delegate_to: "{{ _archive_host }}"
+
+        - name: Assert backup archive is non-empty
+          ansible.builtin.assert:
+            that: file_size.stat.size | default(0) | int > 1024
+            fail_msg: >-
+              Backup archive is only {{ (file_size.stat.size | default(0) | int / 1024) | round(1) }} KB
+              (expected much larger). The source paths may have been empty or inaccessible.
+          when: not ansible_check_mode  # the archive is not built in check mode
+
+        - name: Store the backup archive on the controller
+          ansible.builtin.include_tasks: tasks/backup/store_backup.yaml
+          vars:
+            _store_src: "{{ backup_tmp_file }}"
+            _store_file: "{{ backup_file }}"
+            _store_delegate_host: "{{ _archive_host }}"
+          when: not ansible_check_mode
+
+  rescue:
+    - name: Set backup failed flag
+      ansible.builtin.set_fact:
+        backup_failed: true
+
+  always:
+    # ===== SAFETY NET: ENSURE DOCKER IS RUNNING =====
+    - name: Make sure the containers run again
+      ansible.builtin.include_tasks: tasks/docker/docker_start.yaml
+      vars:
+        _docker_ignore_errors: true  # best-effort — safety net to restart Docker in always block
+      when: _backup_stops_docker | bool
+
+    - name: Resume the Beszel probes of this host
+      ansible.builtin.include_tasks: tasks/monitoring/beszel_quiet.yaml
+      vars:
+        beszel_quiet_action: close
+        beszel_quiet_window: false
+      when: _beszel_probes_paused | default(false) | bool
+
+    # ===== CLEANUP: before anything that needs the logging database, which may be down =====
+    - name: Clean up this host
+      block:
+        - name: Remove run-scoped temp directory
+          become: true
+          ansible.builtin.file:
+            state: absent
+            path: "{{ backup_tmp_dir }}"
+          when: "'/run_' in backup_tmp_dir"
+
+        - name: Remove run-scoped temp directory on the controller (the UNVR backup is downloaded there)
+          ansible.builtin.file:
+            state: absent
+            path: "{{ backup_tmp_dir }}"
+          delegate_to: localhost
+          when:
+            - backup_kind == 'unifi_protect'
+            - "'/run_' in backup_tmp_dir"
+
+        - name: Put PiKVM device back in RO mode (post-backup)
+          ansible.builtin.raw: ro
+          changed_when: false
+          when:
+            - backup_kind == 'pikvm'
+            - not ansible_check_mode
+      rescue:
+        - name: Remember the failed cleanup (reported and logged first, then the run fails)
+          ansible.builtin.set_fact:
+            _backup_cleanup_failed: "{{ ansible_failed_task.name }}"
+
+    # ===== WAIT FOR MARIADB AFTER DOCKER RESTART =====
+    - name: Wait for MariaDB logging database after Docker restart
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      become: false
+      connection: local
+      ansible.mariadb.mariadb_query:
+        login_host: "{{ vault_logging_db_host }}"
+        login_port: "{{ vault_logging_db_port }}"
+        login_user: "{{ vault_logging_db_user }}"
+        login_password: "{{ vault_logging_db_password }}"
+        login_db: "{{ vault_logging_db_name }}"
+        query: "SELECT 1"
+      register: _mariadb_post_restart
+      retries: 40
+      delay: 10
+      until: _mariadb_post_restart is succeeded
+      when: backup_kind in ['docker_stacks', 'unraid']
+      changed_when: false
+      no_log: "{{ _no_log }}"
+      check_mode: false
+      ignore_errors: true  # best-effort — logging DB may still be starting; backup result already captured
+
+    # ===== REPORTING: alert + MariaDB rows =====
+    - name: Report the stacks
+      ansible.builtin.include_tasks: tasks/backup/report_items.yaml
+      vars:
+        _report_items: "{{ _stack_backup_results }}"
+        _report_key: stack
+      when: backup_kind == 'docker_stacks'
+
+    - name: Report the AMP game servers
+      ansible.builtin.include_tasks: tasks/backup/report_items.yaml
+      vars:
+        _report_items: "{{ _amp_backup_results }}"
+        _report_key: instance
+        _report_prefix: "{{ backup_name }} — "
+      when: backup_kind == 'amp'
+
+    - name: Send monolithic backup notification
+      ansible.builtin.include_tasks: tasks/common/notify.yaml
+      vars:
+        discord_name: "{{ backup_name }}"
+        discord_operation: "Backup"
+        discord_status: "{{ 'failed' if backup_failed else 'successful' }}"
+        discord_color: "{{ discord_color_failure if backup_failed else discord_color_success }}"
+        discord_fields: >-
+          [{"name": "{{ '❌ ' if backup_failed else '✅ ' }}{{ backup_name }}",
+            "value": "{{ 'no backup made' if backup_failed else ((file_size.stat.size / 1024 / 1024) | round(2) | string + ' MB') }}",
+            "inline": true}]
+      when: _is_one_archive | bool
+
+    - name: Log monolithic backup to MariaDB
+      ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
+      vars:
+        log_table: backups
+        log_application: "{{ backup_name }}"
+        log_hostname: "{{ inventory_hostname }}"
+        log_file_name: "{{ ('FAILED_' if backup_failed else '') + backup_file }}"
+        log_file_size: "{{ (file_size.stat.size / 1024 / 1024) | round(2) }}"
+        log_backup_level: "host"
+      when: _is_one_archive | bool
+
+    - name: Send Docker recovery failure alert
+      ansible.builtin.include_tasks: tasks/common/notify.yaml
+      when:
+        - backup_failed | bool
+        - (_docker_start_stacks is defined and _docker_start_stacks is failed) or
+          (_docker_start_containers is defined and _docker_start_containers is failed)
+      vars:
+        discord_name: "{{ backup_name }}"
+        discord_operation: "Backup"
+        discord_status: "failed"
+        discord_detail: "containers stopped for the backup did not start again on {{ inventory_hostname_short }}"
+        discord_color: "{{ discord_color_failure }}"
+        discord_fields:
+          - name: "To do"
+            value: "Start them by hand; the error is below."
+          - name: "Error"
+            value: >-
+              {%- set out = [] -%}
+              {%- for start in [_docker_start_stacks | default({}), _docker_start_containers | default({})] -%}
+              {%- for one in start.results | default([start]) if one.failed | default(false) -%}
+              {%- set _ = out.append((one.item ~ ': ' if one.item is defined else '')
+                                     ~ (one.stderr | default('', true) | trim or one.msg | default('no message', true))) -%}
+              {%- endfor -%}
+              {%- endfor -%}
+              {{ out | join('; ') | truncate(900) }}
+
+    # ===== MANIFEST: which files of this run belong together =====
+    - name: Write down what this run stored
+      ansible.builtin.include_tasks: tasks/backup/write_manifest.yaml
+      vars:
+        _manifest_rows: >-
+          {{ _stack_backup_results + _amp_backup_results
+             + ([{'file': backup_file, 'failed': backup_failed, 'paths': _validated_backup_paths | default([])}]
+                if _is_one_archive | bool else []) }}
+      when: not ansible_check_mode
+
+    - name: Fail this host if its backup failed
+      ansible.builtin.fail:
+        msg: "backup failed, see notification"
+      when: backup_failed | bool
+
+    - name: Fail this host if the cleanup failed
+      ansible.builtin.fail:
+        msg: "the backup is done, but a step after it failed: {{ _backup_cleanup_failed }}"
+      when: _backup_cleanup_failed | default('') | length > 0
