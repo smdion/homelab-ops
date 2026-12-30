@@ -89,6 +89,12 @@ def vm_beside_id(vmid, guests):
     return next((n for n in range(base + 50, base + 100) if n not in taken), 0)
 
 
+def vm_free_slot(guests, base, count):
+    """The first test slot no guest holds (VM or container, running or not). 0: none free."""
+    taken = {int(g['vmid']) for g in guests}
+    return next((n for n in range(int(base), int(base) + int(count)) if n not in taken), 0)
+
+
 def vm_swap_plan(guests, name, swap_to):
     """What a swap to VM ``swap_to`` does: {old: guest or {}, new: guest or {}, refuse: why not, or ''}.
 
@@ -123,5 +129,6 @@ class FilterModule(object):
             'vm_nets': vm_nets,
             'vm_live_nets': vm_live_nets,
             'vm_beside_id': vm_beside_id,
+            'vm_free_slot': vm_free_slot,
             'vm_swap_plan': vm_swap_plan,
         }
