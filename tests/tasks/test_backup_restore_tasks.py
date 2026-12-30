@@ -80,7 +80,8 @@ class Env:
                         ANSIBLE_FILTER_PLUGINS=str(ROOT / 'filter_plugins'))
         self.env.pop('ANSIBLE_CONFIG', None)
 
-    def run(self, tasks, play_vars=None, extra=None, env=None, gather=False, vars_files=None, hosts='localhost'):
+    def run(self, tasks, play_vars=None, extra=None, env=None, gather=False, vars_files=None, hosts='localhost',
+            check=False):
         play = {'name': 'test', 'hosts': hosts, 'serial': 1, 'gather_facts': gather,
                 'vars': dict({'_gz_detect': GZ_DETECT, '_no_log': False, 'rsync_timeout': 30}, **(play_vars or {})),
                 'tasks': tasks}
@@ -91,7 +92,8 @@ class Env:
         path = self.dir / 'play.yaml'
         path.write_text(yaml.safe_dump([play], sort_keys=False))
         extra_vars = dict({'ansible_become': False}, **(extra or {}))
-        proc = subprocess.run([PLAYBOOK_BIN, '-i', str(self.inventory), str(path), '-e', json.dumps(extra_vars)],
+        proc = subprocess.run([PLAYBOOK_BIN, '-i', str(self.inventory), str(path), '-e', json.dumps(extra_vars),
+                               *(['--check'] if check else [])],
                               cwd=self.dir, env=dict(self.env, **(env or {})), capture_output=True, text=True,
                               timeout=300, check=False)
         return proc.returncode, proc.stdout + proc.stderr

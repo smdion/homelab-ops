@@ -1,0 +1,46 @@
+---
+# Category: Deploy
+# Schedule: none
+# Write one app's config files from the repo, test them, restart the app on them, and undo everything when that fails.
+# What an app needs is in vars/configs/<app>.yaml (app_config); the steps are the same for all (tasks/config/deploy.yaml).
+# The previous files stay in /var/backups/homelab-config/<app> on the app's machine until the next deploy.
+#
+# Required extra vars:
+#   app=<name>   mariadb or edge_proxy
+#
+# Usage:
+#   ansible-playbook deploy_app_config.yaml -e app=mariadb --check --diff   # what would change; nothing is written
+#   ansible-playbook deploy_app_config.yaml -e app=mariadb
+
+- name: Deploy an app's config
+  hosts: "{{ app_config.hosts }}"
+  gather_facts: true
+  gather_subset: ['!all', 'date_time']
+
+  vars_files:
+    - "vars/configs/{{ app }}.yaml"
+
+  vars:
+    maintenance_name: "{{ app_config.title }}"
+    maintenance_type: "{{ app_config.log_type }}"
+    maintenance_subtype: "Deploy"
+    # For tasks/docker/config_backup.yaml
+    _cfg_backup_root: "/var/backups/homelab-config/{{ app }}"
+    _cfg_backup_paths: "{{ app_config.files | map(attribute='dest') | list }}"
+
+  pre_tasks:
+    - name: Run standard pre-flight assertions
+      ansible.builtin.include_tasks: tasks/common/pre_task_assertions.yaml
+      vars:
+        pre_playbook: "deploy_app_config.yaml"
+
+  tasks:
+    - name: Save, write, test, restart
+      ansible.builtin.include_tasks: tasks/config/deploy.yaml
+
+    - name: Finish (alert, log, fail on failure)
+      ansible.builtin.include_tasks: tasks/common/maintenance_finish.yaml
+      vars:
+        finish_operation: "Deploy"
+        finish_summary: "{{ _config_detail }}"
+        finish_what: "{{ app_config.title }} config deploy"
