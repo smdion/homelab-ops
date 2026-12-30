@@ -108,9 +108,12 @@ def test_homepage_and_grafana_show_the_whole_needs_attention_list():
 
 
 def test_a_changed_uid_removes_the_old_file_before_its_dashboard():
-    text = (ROOT / 'deploy_grafana.yaml').read_text()
-    steps = ['Write the dashboard', 'Find dashboards of an earlier uid', 'Remove the files of an earlier uid',
-             'Reload the provisioning files', 'Delete the dashboards of an earlier uid', 'Make the dashboard the home page']
-    where = [text.index('- name: ' + s + '\n') for s in steps]
-    assert where == sorted(where)
-    assert 'excludes: "{{ _grafana_dashboard.uid }}.json"' in text   # never the current one
+    """The shared steps remove what is left in the folder and then reload; only after that can the dashboard go."""
+    config = yaml.safe_load((ROOT / 'vars/configs/grafana.yaml').read_text())['app_config']
+    assert config['owned'][0]['pattern'] == '*.json'
+    assert config['owned'][0]['path'] + '/{{ grafana_dashboard_json.uid }}.json' in [f['dest'] for f in config['files']]
+    assert config['services'][0]['steps'] == 'tasks/config/grafana_reload.yaml'
+    assert config['after'] == 'tasks/config/grafana_check.yaml'
+    check = yaml.safe_load((ROOT / config['after']).read_text())[0]['block']
+    delete = next(t for t in check if t['name'] == 'Delete the dashboards of an earlier uid')
+    assert '_config_leftovers' in delete['loop']

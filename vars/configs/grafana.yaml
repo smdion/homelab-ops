@@ -1,9 +1,13 @@
 ---
-# Grafana file provisioning (plan O6). Used by deploy_grafana.yaml (Deploy — Grafana [Dashboard]).
+# Grafana file provisioning (plan O6), written by deploy_app_config.yaml with app=grafana.
 #
-# The playbook writes these files on the grafana stack's host; the grafana container mounts the two directories
-# read-only (container_definitions grafana). Provisioned objects can't be changed in the Grafana UI: edit
-# grafana/grafana.json (export the JSON from a copy of the dashboard) and run the template.
+# The files go to the grafana stack's host; the grafana container mounts the two folders read-only
+# (container_definitions grafana). Provisioned objects can't be changed in the Grafana UI, so the repo is the only place to
+# change them: edit grafana/grafana.json (export the JSON from a copy of the dashboard) and run the job.
+#
+# The dashboard's uid is the link: /d/<uid> (Homepage uses it, vars/configs/homepage.yaml). Grafana adds the title after it
+# by itself. The run stops before writing anything when the container lacks the current datasource password. Then deploy
+# the grafana stack first (Deploy — Docker Stacks [Apply], stack=grafana), also after a password change.
 grafana_provisioning_dir: /opt/grafana/provisioning
 grafana_container: grafana
 
@@ -15,6 +19,43 @@ grafana_datasource:
 # password is never written to it; a changed password arrives with the next deploy of the grafana stack.
 grafana_datasource_password_env: GRAFANA_LOGGING_DB_PASSWORD
 
-# "Last Successful Backup per Host": yellow when health calls a backup stale, red at twice that (remediation #50).
+# "Last Successful Backup per Host": yellow when health calls a backup stale, red at twice that (remediation #50). The
+# Needs Attention row reads the v_attention view, whose thresholds maintain_health.yaml renders.
 grafana_backup_days_warn: "{{ health_backup_stale_days | int }}"
 grafana_backup_days_crit: "{{ health_backup_stale_days | int * 2 }}"
+
+grafana_dashboard_json: >-
+  {{ lookup('file', 'grafana/grafana.json') | from_json
+     | grafana_dashboard(grafana_backup_days_warn, grafana_backup_days_crit) }}
+
+app_config:
+  title: "Grafana"
+  log_type: "Local"
+  hosts: stack_grafana   # the host whose definition has the stack (one, tests/static/test_playbook_hosts.py)
+  before: tasks/config/grafana_before.yaml
+  folders:
+    - {path: "{{ grafana_provisioning_dir }}/datasources", mode: "0755"}
+    - {path: "{{ grafana_provisioning_dir }}/dashboards", mode: "0755"}
+  files:
+    - name: datasource
+      src: grafana/datasources.yaml.j2
+      dest: "{{ grafana_provisioning_dir }}/datasources/homelab-ops.yaml"
+      mode: "0644"
+      service: Grafana
+    - name: dashboard folder
+      src: grafana/dashboards.yaml.j2
+      dest: "{{ grafana_provisioning_dir }}/dashboards/homelab-ops.yaml"
+      mode: "0644"
+      service: Grafana
+    - name: dashboard
+      src: grafana/dashboard.json.j2
+      dest: "{{ grafana_provisioning_dir }}/dashboards/{{ grafana_dashboard_json.uid }}.json"
+      mode: "0644"
+      service: Grafana
+  # The dashboard's file is named after its uid: any other one is a dashboard written under an earlier uid
+  owned:
+    - {path: "{{ grafana_provisioning_dir }}/dashboards", pattern: "*.json", service: Grafana}
+  services:
+    - name: Grafana
+      steps: tasks/config/grafana_reload.yaml
+  after: tasks/config/grafana_check.yaml

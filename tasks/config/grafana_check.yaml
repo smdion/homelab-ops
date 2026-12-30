@@ -1,0 +1,95 @@
+---
+# Check the running Grafana against the files (its API, asked from the controller), and set the two things a file cannot:
+# the home page, and the end of a dashboard whose file is gone (_config_leftovers, tasks/config/deploy.yaml).
+#   - the datasource is read-only in the UI, connects, and is the only one;
+#   - the dashboard is provisioned and equal to the file;
+#   - every panel query runs through Grafana's own connection.
+
+- name: Check Grafana
+  delegate_to: localhost
+  become: false
+  module_defaults:
+    ansible.builtin.uri:
+      url_username: admin
+      url_password: "{{ vault_docker_grafana_admin_password }}"
+      force_basic_auth: true
+  block:
+    - name: Read the datasources
+      ansible.builtin.uri:
+        url: "{{ vault_grafana_url }}/api/datasources"
+      register: _grafana_ds
+
+    - name: Check that the provisioned datasource is the only one
+      ansible.builtin.assert:
+        that:
+          - _grafana_ds.json | map(attribute='uid') | list == [grafana_datasource.uid]
+          - _grafana_ds.json[0].readOnly
+        fail_msg: >-
+          want only {{ grafana_datasource.name }}, provisioned; Grafana has
+          {{ _grafana_ds.json | map(attribute='name') | join(', ') | default('none', true) }}
+        quiet: true
+
+    - name: Check that the datasource connects
+      ansible.builtin.uri:
+        url: "{{ vault_grafana_url }}/api/datasources/uid/{{ grafana_datasource.uid }}/health"
+
+    - name: Check that the dashboard is provisioned and equal to the file
+      ansible.builtin.uri:
+        url: "{{ vault_grafana_url }}/api/dashboards/uid/{{ grafana_dashboard_json.uid }}"
+      register: _grafana_live
+      until: _grafana_live.json | default({}) | grafana_provision_drift(grafana_dashboard_json) | length == 0
+      retries: 5
+      delay: 3
+
+    # The provider has disableDeletion, so a dashboard whose file is gone stays until it is deleted here. Grafana refuses
+    # (400) until the reload has released it.
+    - name: Delete the dashboards of an earlier uid
+      ansible.builtin.uri:
+        url: "{{ vault_grafana_url }}/api/dashboards/uid/{{ item }}"
+        method: DELETE
+        status_code: [200, 404]
+      loop: "{{ _config_leftovers | map('basename') | map('splitext') | map('first') | list }}"
+      register: _grafana_deleted
+      until: _grafana_deleted is succeeded
+      retries: 5
+      delay: 5
+      changed_when: _grafana_deleted.status == 200
+
+    # The plain Grafana address opens the dashboard (owner, 2026-12-27). A user's own home setting wins over it.
+    - name: Read the organization preferences
+      ansible.builtin.uri:
+        url: "{{ vault_grafana_url }}/api/org/preferences"
+      register: _grafana_prefs
+
+    - name: Make the dashboard the home page
+      ansible.builtin.uri:
+        url: "{{ vault_grafana_url }}/api/org/preferences"
+        method: PATCH
+        body_format: json
+        body: {homeDashboardUID: "{{ grafana_dashboard_json.uid }}"}
+      when: _grafana_prefs.json.homeDashboardUID | default('') != grafana_dashboard_json.uid
+      changed_when: true
+
+    # A failing query makes Grafana answer 400 or 500 for the whole request, with each error in its result.
+    - name: Run every panel query through Grafana
+      ansible.builtin.uri:
+        url: "{{ vault_grafana_url }}/api/ds/query"
+        method: POST
+        body_format: json
+        body: "{{ grafana_dashboard_json | grafana_query_body(grafana_datasource.uid) }}"
+        status_code: [200, 207, 400, 500]
+        timeout: 60
+      register: _grafana_query
+      changed_when: false
+
+    - name: Check the panel queries
+      ansible.builtin.assert:
+        that: _query_errors | length == 0
+        fail_msg: "Panel queries failing: {{ _query_errors | join(' | ') | truncate(800) }}"
+        quiet: true
+      vars:
+        _query_errors: "{{ _grafana_query.json | default({}) | grafana_query_errors(grafana_dashboard_json) }}"
+
+    - name: Say what was checked
+      ansible.builtin.set_fact:
+        _config_note: "datasource and dashboard as in the files, {{ _grafana_query.json.results | length }} panel queries ok"

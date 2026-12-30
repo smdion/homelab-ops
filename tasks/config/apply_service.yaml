@@ -12,6 +12,21 @@
   register: _config_apply
   changed_when: true
   failed_when: false  # judged below, with the service's name
+  when: _config_service.steps is not defined
+
+- name: "Make the config live, with its own steps — {{ _config_service.name }}"
+  when: _config_service.steps is defined
+  block:
+    - name: "Run them — {{ _config_service.name }}"
+      ansible.builtin.include_tasks: "{{ _config_service.steps }}"
+
+    - name: "Note that they worked — {{ _config_service.name }}"
+      ansible.builtin.set_fact:
+        _config_apply: {rc: 0}
+  rescue:
+    - name: "Note why they failed — {{ _config_service.name }}"
+      ansible.builtin.set_fact:
+        _config_apply: {rc: 1, stderr: "{{ ansible_failed_result.msg | default('no message') }}"}
 
 - name: "Wait until it answers — {{ _config_service.name }}"
   ansible.builtin.shell: "{{ _config_service.ready }} >/dev/null"
