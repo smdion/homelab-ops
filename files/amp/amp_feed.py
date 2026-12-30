@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """amp_feed — AMP game-server status for Homepage's Games tiles.
 
-Runs in the amp-feed container (apps stack). Every INTERVAL seconds it asks the AMP panel (ADSModule/GetInstances, one
+Runs in the amp-feed container (homepage stack). Every INTERVAL seconds it asks the AMP panel (ADSModule/GetInstances, one
 call for all instances), plus each running instance for who is online (Core/GetUserList, through the panel's proxy),
 and writes OUT atomically; attention-feed serves that directory, so Homepage reads
 http://attention-feed/amp.json. The Games tiles are generated from AMP's instance registry

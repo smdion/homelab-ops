@@ -1,0 +1,28 @@
+---
+# docker_stacks role: remove the containers that another stack of this host still holds, so that this stack can create
+# them under its own name. Included by deploy_one.yaml right before docker compose up.
+#
+# A container only holds settings: its data is in folders under docker_appsdir, which stay where they are. Images that
+# are not on the host yet are pulled first, so the apps are down for a stop and a start and not for a download. An image
+# that is there is not renewed: moving an app is no update.
+#
+# Expects _docker_stacks_moved (find_moved.yaml), _docker_stacks_dir (validated config in place)
+
+- name: "Pull the images that are not here yet — {{ _current_stack }}"
+  become: true
+  ansible.builtin.command:
+    cmd: docker compose pull --policy missing --ignore-buildable
+    chdir: "{{ _docker_stacks_dir }}"
+  register: _docker_stacks_missing
+  retries: 3
+  delay: 15
+  until: _docker_stacks_missing is not failed
+  changed_when: false   # only fills the image cache
+
+- name: "Take the containers over from their old stack — {{ _current_stack }}"
+  become: true
+  ansible.builtin.shell: |
+    docker stop {{ _names }} && docker rm {{ _names }}
+  vars:
+    _names: "{{ _docker_stacks_moved | map(attribute='name') | map('quote') | join(' ') }}"
+  changed_when: true
