@@ -114,17 +114,52 @@ def test_every_update_template_finds_an_engine_for_every_host(repo, inventory):
     assert seen.pop('no engine') <= {('', 'version'), ('amp', 'version')}
     assert seen == {
         'Update — AMP [Instances]': {('amp', 'version')},
-        'Update — Docker Run [Containers]': {('docker_run', 'docker')},
-        'Update — Docker Stacks [Containers]': {('docker_stacks', 'docker')},
+        'Update — Docker [Containers]': {('docker_run', 'docker'), ('docker_stacks', 'docker')},
         'Update — PiKVM [Appliance]': {('pikvm', 'version')},
         'Update — Proxmox [OS]': {('apt', 'version')},
         'Update — Ubuntu [OS]': {('apt', 'version')},
-        'Update — Ledgr Runners [OS]': {('apt', 'version')},
         'Update — unRAID [Plugins]': {('unraid_plugins', 'plugins')},
     }
     for engine, report in set().union(*seen.values()):
         assert (ROOT / f'tasks/update/{engine}.yaml').is_file()
         assert (ROOT / f'tasks/update/report_{report}.yaml').is_file()
+
+
+@pytest.mark.parametrize('name, first, last', [
+    ('Update — Docker [Containers]', 'docker_run', 'docker_stacks'),
+    ('Update — Ubuntu [OS]', 'ubuntu', 'ledgr_runners'),       # a runner can wait for hours
+])
+def test_the_weekly_updates_go_in_order_and_leave_dev_out(repo, inventory, name, first, last):
+    registry = yaml.safe_load((ROOT / 'vars/configs/semaphore_templates.yaml').read_text())
+    template = next(t for t in registry['semaphore_templates'] if t['name'] == name)
+    pattern = dict(_update_templates())[name]['hosts_variable']
+    # `ansible`, because the --list-hosts of ansible-playbook has no order
+    here, targets = (re.findall(r'^    (\S+)$', repo('ansible', hosts, '--list-hosts', *json.loads(template['arguments'])), re.M)
+                     for hosts in ('localhost', pattern))
+    assert here == ['localhost']      # the parked check and the on-demand VMs need it
+    dev = set(inventory['dev']['hosts'])
+    assert dev and not dev & set(targets)
+    wanted = {h for group in pattern.split(':') for h in _hosts(inventory, group)}
+    assert set(targets) == wanted - dev
+    assert targets[0] in inventory[first]['hosts'] and targets[-1] in inventory[last]['hosts']
+    kinds = [h in inventory[last]['hosts'] for h in targets]
+    assert kinds == sorted(kinds)     # the last group only after all others
+
+
+def test_only_an_update_job_updates(repo, inventory):
+    """config_file=docker_stacks is the backup job: its scope would be the OS, so update_systems.yaml refuses it."""
+    text = (ROOT / 'update_systems.yaml').read_text()
+    assert text.index('that: update_name is defined') < text.index('Run the update engine of this host')
+    play = next(p for p in yaml.safe_load(text) if 'vars' in p)
+    host = inventory['docker_stacks']['hosts'][0]
+    for hosts_variable, extra, expected in [('docker_stacks', {}, 'docker docker yes'),
+                                            ('docker_stacks', {'config_file': 'docker_stacks'}, 'docker_stacks os no')]:
+        (repo.tree / 'guard.yaml').write_text(yaml.safe_dump([{
+            'hosts': host, 'gather_facts': False, 'connection': 'local', 'vars_files': play['vars_files'],
+            'vars': {**play['vars'], 'hosts_variable': hosts_variable, **extra},
+            'tasks': [{'ansible.builtin.debug': {
+                'msg': "SEEN {{ config_file }} {{ _version_scope }} {{ 'yes' if update_name is defined else 'no' }}"}}]}]))
+        assert f'SEEN {expected}' in repo('ansible-playbook', 'guard.yaml')
 
 
 def _hosts(inventory, group):
@@ -202,14 +237,15 @@ JOB_KEYS = ('src_raw_files', 'backup_name', 'backup_subtype', 'update_name', 'up
 
 
 @pytest.mark.parametrize('group, play_vars, expected', [
-    ('unraid', {'config_file': 'docker_run'}, (['/mnt/user/appdata'], 'Docker', 'Appdata', 'Docker', 'Container', 3)),
+    ('unraid', {'config_file': 'docker_run'}, (['/mnt/user/appdata'], 'Docker', 'Appdata', None, None, None)),
     ('unraid', {'config_file': 'unraid_os'}, (['/boot'], 'unRAID', 'Config', None, None, None)),
     ('unraid', {'config_file': 'unraid_plugins'}, (None, None, None, 'Plugins', 'Plugin', 0)),
     ('unraid', {}, (None,) * 6),                                           # a play that runs no job
     # backup_offsite.yaml, which names itself
     ('unraid', {'backup_name': 'B2', 'backup_subtype': 'Offsite'}, (None, 'B2', 'Offsite', None, None, None)),
-    ('docker_stacks', {'config_file': 'docker_stacks'}, (['/opt'], 'Docker', 'Appdata', 'Docker', 'Container', 3)),
-    ('docker_stacks', {'config_file': 'ubuntu_os'}, (None,) * 6),          # no delay in the OS update; the file adds names
+    ('docker_stacks', {'config_file': 'docker_stacks'}, (['/opt'], 'Docker', 'Appdata', None, None, None)),
+    ('docker_stacks', {'config_file': 'docker'}, (None,) * 6),             # the updates: the file has the settings
+    ('docker_stacks', {'config_file': 'ubuntu_os'}, (None,) * 6),
     ('ledgr_runners', {'config_file': 'docker_stacks'}, (None,) * 6),      # a host without jobs
 ])
 def test_a_job_has_its_own_settings_and_no_others(repo, inventory, group, play_vars, expected):

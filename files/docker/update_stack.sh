@@ -1,5 +1,5 @@
 #!/bin/bash
-# update_stack.sh — pull, hold and recreate the services of ONE compose stack (Update — Docker Stacks).
+# update_stack.sh — pull, hold and recreate the services of ONE compose stack (Update — Docker [Containers]).
 # Run by tasks/update/docker_stacks.yaml (update_systems.yaml) as root, in the stack directory.
 #
 # Usage: update_stack.sh <update_delay_days> <service>...
