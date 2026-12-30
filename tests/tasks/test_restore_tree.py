@@ -118,6 +118,17 @@ def test_a_failure_in_the_swap_puts_every_path_back(apps, tmp_path, monkeypatch)
     assert content(base / 'web') == NEW and content(base / 'db') == {'conf': 'new db'} and leftovers(base) == [], out
 
 
+def test_a_failure_in_the_tidying_does_not_fail_the_restore(apps, tmp_path, monkeypatch):
+    """The data is in place by then. A failure would be reported as "put back", which it is not."""
+    base, archive = apps
+    stub = tmp_path / 'bin'
+    fill(stub, rm='#!/bin/bash\nexit 1\n')
+    (stub / 'rm').chmod(0o755)
+    monkeypatch.setenv('PATH', '%s:/usr/bin:/bin' % stub)
+    rc, out = script('restore', 'r1', archive, base / 'web')
+    assert rc == 0 and content(base / 'web') == OLD, out
+
+
 def test_a_path_inside_another_comes_with_it(apps):
     base, archive = apps
     rc, out = script('restore', 'r1', archive, base / 'web' / 'data', '%s/' % (base / 'web'))

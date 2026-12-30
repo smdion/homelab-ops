@@ -1,0 +1,54 @@
+---
+# Before anything is stopped: is every dump the file its backup run stored, is it whole, and is there room for it on the
+# database server's host? Reads each dump on the controller. Changes nothing, so it also runs in check mode.
+#
+# Expects:
+#   _check_dumps — [{path, sha256}] on the controller, sha256 from the manifest of the run ('' = no check)
+#   _check_dir   — the folder on the server's host the dumps are copied to
+#   _check_host  — that host
+
+- name: Read the dumps through
+  ansible.builtin.shell: |
+    set -o pipefail
+    {{ _gz_detect }}
+    dump={{ item.path | quote }} sha={{ item.sha256 | default('', true) | quote }}
+    fail() { echo "$(basename "$dump") $*" >&2; exit 1; }
+    [ -r "$dump" ] || fail "cannot be read"
+    if [ -n "$sha" ]; then
+      now=$(sha256sum "$dump") || fail "cannot be read"
+      [ "${now%% *}" = "$sha" ] || fail "is not the file its backup run stored: the checksum differs from the manifest"
+    fi
+    bytes=$($_gz -dcf "$dump" | wc -c) || fail "is damaged: it cannot be unpacked"
+    # pg_dump and mysqldump both close a finished dump with a line like this
+    $_gz -dcf "$dump" | tail -n 10 | grep -i "dump complete" > /dev/null || fail "is cut off: it has no closing line"
+    echo "$bytes"
+  args:
+    executable: /bin/bash
+  delegate_to: localhost
+  become: false
+  loop: "{{ _check_dumps }}"
+  loop_control:
+    label: "{{ item.path | basename }}"
+  register: _check_dump_read
+  changed_when: false
+  failed_when: false  # the next task fails with every reason
+  check_mode: false
+
+- name: Refuse a dump that cannot be used
+  ansible.builtin.assert:
+    that: _check_dump_read.results | rejectattr('rc', 'equalto', 0) | list | length == 0
+    fail_msg: "{{ _check_dump_read.results | rejectattr('rc', 'equalto', 0) | map(attribute='stderr') | map('trim') | join('; ') }}."
+    quiet: true
+
+# The unpacked dump is on the host four times at worst: beside the container, in it, loaded, and as the safety dump of
+# what is there now. Full disks half way through a load are how a way back fails too. 1 GB stays free.
+- name: Refuse a restore of databases that does not fit
+  ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml
+  loop: "{{ [_check_dir, '/tmp'] | unique }}"
+  loop_control:
+    loop_var: _check_folder
+  vars:
+    assert_disk_path: "{{ _check_folder }}"
+    assert_disk_min_gb: "{{ ((_check_dump_read.results | map(attribute='stdout') | map('int') | sum) * 4 / 1073741824) | round(0, 'ceil') | int + 1 }}"
+    assert_disk_delegate_to: "{{ _check_host }}"
+    assert_disk_become: true

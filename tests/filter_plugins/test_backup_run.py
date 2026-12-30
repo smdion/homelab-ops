@@ -122,6 +122,34 @@ def test_what_an_app_needs(app, parts):
 def test_an_unknown_app_is_refused():
     with pytest.raises(ValueError, match='not in app_definitions'):
         backup.app_backup_parts('nope', {}, SERVERS)
+    with pytest.raises(ValueError, match='not in app_definitions'):
+        backup.app_restore_plan('nope', {}, {}, '/opt', '/mnt/user/appdata')
+
+
+def plan(app):
+    """The plan of a real app, from the real definitions."""
+    apps, containers = (yaml.safe_load((ROOT / 'vars/definitions' / ('%s.yaml' % name)).read_text())[name]
+                        for name in ('app_definitions', 'container_definitions'))
+    return backup.app_restore_plan(app, apps, containers, '/opt', '/mnt/user/appdata')
+
+
+@pytest.mark.parametrize('app,stack,containers,paths', [
+    ('authentik', 'auth', ['authentik', 'authentik_worker'], ['/opt/authentik_worker']),
+    ('seerr', 'media', ['seerr'], ['/opt/jellyseerr']),                    # the folder kept its old name
+    ('ledgr', '', ['ledgr'], []),                                          # never stops the dev stack
+    ('dev_ledgr', '', [], []),
+    ('sonarr', '', ['sonarr'], ['/mnt/user/appdata/sonarr']),
+    ('filerun', '', ['FileRun'], ['/mnt/user/appdata/filerun']),
+])
+def test_what_a_restore_touches(app, stack, containers, paths):
+    found = plan(app)
+    assert (found['stack'], found['containers'], found['paths']) == (stack, containers, paths)
+
+
+def test_the_health_labels_of_an_app():
+    found = plan('authentik')
+    assert (found['health_status'], found['health_timeout']) == ('204', 420) and found['health_url'].startswith('http')
+    assert (plan('sonarr')['health_url'], plan('sonarr')['health_timeout']) == ('', 0)
 
 
 def test_both_scheduled_appdata_backups_take_the_databases_along():

@@ -41,7 +41,7 @@ def _dumps(tmp_path, names=('full', 'other')):
     (tmp_path / 'host').mkdir()
     for name in names:
         dump = folder / ('core_database_postgres.%s_2026-12-28_001500.sql.gz' % name)
-        dump.write_bytes(gzip.compress(b'CREATE TABLE t (id int);\n' * 10))
+        dump.write_bytes(gzip.compress(b'CREATE TABLE t (id int);\n' * 10 + b'-- dump complete\n'))
     return {'backup_base_dir': str(tmp_path / 'share'), 'backup_tmp_dir': str(tmp_path / 'host'), 'backup_ext': 'sql.gz',
             'db_names': ['full', 'other'], 'db_container_name': 'postgres', 'db_username': 'postgres',
             'db_password': 'pw', 'is_postgres': True, 'is_mariadb': False}

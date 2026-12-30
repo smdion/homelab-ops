@@ -300,7 +300,7 @@ def test_db_dump_grants_failure_fails_task(env, tmp_path, failure):
 
 def _restore(env, tmp_path, extra_env=None, engine='postgres'):
     src = tmp_path / 'restore_app.sql.gz'
-    src.write_bytes(gzip.compress(b'CREATE TABLE t (id int);\n' * 10))
+    src.write_bytes(gzip.compress(b'CREATE TABLE t (id int);\n' * 10 + b'-- dump complete\n'))
     rc, out = env.run([include('tasks/db/db_restore.yaml', _db_name='app', _db_container='postgres',
                                _db_username='postgres', _db_password='pw', _db_source_file=str(src),
                                _db_is_postgres=engine == 'postgres', _db_is_mariadb=engine == 'mariadb')],
@@ -324,6 +324,15 @@ def test_db_restore_good_cleans_up(env, tmp_path, engine):
     if engine == 'postgres':
         psql = [c for c in env.docker_calls() if '-f' in c['argv']]
         assert psql and 'ON_ERROR_STOP=1' in psql[0]['argv'] and '--single-transaction' in psql[0]['argv']
+
+
+def test_db_restore_empties_mariadb_before_the_import(env, tmp_path):
+    """PostgreSQL: test_db_restore_real_postgres.py."""
+    rc, out = _restore(env, tmp_path, {'MYSQL_IMPORT_COPY': str(tmp_path / 'imported')}, engine='mariadb')
+    assert rc == 0, out
+    lines = (tmp_path / 'imported').read_text().splitlines()
+    assert 'foreign_key_checks=0' in lines[0]
+    assert lines[1:3] == ['DROP TABLE IF EXISTS `left_over`;', 'CREATE TABLE t (id int);']
 
 
 @pytest.mark.parametrize('engine', ['postgres', 'mariadb'])
@@ -645,7 +654,7 @@ def test_rollback_dbs_pick_dump_before_snapshot(env, tmp_path):
     name_of = 'localhost_database_postgres.authentik_2026-12-0%d_020000.sql.gz'
     for name, age in ((name_of % 1, 8), (name_of % 7, 2), (name_of % 9, 0.1)):
         p = base / 'localhost' / 'database' / name
-        p.write_bytes(gzip.compress(('-- %s\n' % name).encode() * 20))
+        p.write_bytes(gzip.compress(('-- %s\n' % name).encode() * 20 + b'-- dump complete\n'))
         os.utime(p, (now - age * 86400, now - age * 86400))
     staging = tmp_path / 'staging'
     staging.mkdir()
@@ -673,7 +682,7 @@ def test_vm_restore_sends_each_dump_to_its_own_server(env, tmp_path):
     dumps = {}
     for name in ('semaphore', 'authentik', 'mealie'):
         dumps[name] = str(tmp_path / ('%s.sql.gz' % name))
-        Path(dumps[name]).write_bytes(gzip.compress(('-- %s\n' % name).encode() * 20))
+        Path(dumps[name]).write_bytes(gzip.compress(('-- %s\n' % name).encode() * 20 + b'-- dump complete\n'))
     roles = tmp_path / 'roles.sql.gz'
     roles.write_bytes(gzip.compress(b'CREATE ROLE zipline;\n' * 20))
     staging = str(tmp_path / 'staging')
@@ -940,8 +949,7 @@ def test_verify_marks_stale_archives(env, tmp_path):
     assert [r.get('stale', False) for r in result] == [False, True]
 
 
-@pytest.mark.parametrize('path', ['tasks/restore/restore_monolithic.yaml', 'tasks/restore/restore_selective_app.yaml'])
-def test_monolithic_restore_globs_by_subtype(path):
-    text = (ROOT / path).read_text()
+def test_monolithic_restore_globs_by_subtype():
+    text = (ROOT / 'tasks/restore/restore_monolithic.yaml').read_text()
     assert 'backup_latest(backup_subtype, config_file, host=inventory_hostname' in text and 'date=restore_date' in text
-    assert "_restore_extract_root: \"{{ '/' if _restore_in_place" in text or '_restore_extract_root: "/"' in text
+    assert "_restore_extract_root: \"{{ '/' if _restore_in_place" in text

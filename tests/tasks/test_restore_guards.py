@@ -59,11 +59,9 @@ CASES = [
     ('restore_hosts.yaml', 'docker_stacks', STACKS, {'stack': 'infra'}, 'infra'),
     ('restore_hosts.yaml', 'docker_stacks', STACKS, {'role': 'core'}, 'core'),
     ('restore_hosts.yaml', 'docker_stacks', STACKS, {'restore_host': 'localhost'}, 'localhost'),
-    ('restore_hosts.yaml', 'docker_stacks', STACKS, {'restore_app': 'sonarr'}, None),     # not a selector on this host
-    ('restore_hosts.yaml', 'docker_run', RUN, {'restore_app': 'sonarr'}, 'sonarr'),
+    ('restore_hosts.yaml', 'docker_run', RUN, {'restore_host': 'localhost'}, 'localhost'),
     ('restore_hosts.yaml', 'docker_run', RUN, {'stack': 'auth'}, None),                   # not a selector on this host
     ('restore_hosts.yaml', 'proxmox', CONFIG, {}, None),
-    ('restore_hosts.yaml', 'proxmox', CONFIG, {'restore_app': 'sonarr'}, None),
     ('restore_hosts.yaml', 'proxmox', CONFIG, {'restore_host': 'localhost'}, 'localhost'),
     ('restore_databases.yaml', 'docker_stacks', PG, {}, None),
     ('restore_databases.yaml', 'docker_stacks', PG, {'restore_db': 'authentik'}, 'authentik'),
@@ -95,6 +93,38 @@ def test_guard(env, playbook, group, play_vars, extra, target):
     env.inventory.write_text(env.inventory.read_text().replace('[%s]' % group, '[docker_stacks]'))
     rc, out = guard(env, playbook, dict(extra, confirm=target), group, **play_vars)
     assert rc == 0, out
+
+
+@needs_ansible
+@pytest.mark.parametrize('extra,ok', [({}, True), ({'restore_app': ''}, True), ({'restore_app': 'sonarr'}, False)])
+def test_one_app_has_its_own_playbook(env, extra, ok):
+    """Ignored, restore_app=sonarr next to restore_host=liberty would restore all of liberty."""
+    rc, out = env.run([playbook_task('restore_hosts.yaml', 'Refuse an app, which has its own playbook')], extra=extra)
+    assert (rc == 0) is ok, out
+    assert ok or 'by restore_app.yaml' in out, out
+
+
+APP_CHECKS = {
+    'app_definitions': {'authentik': {'stack': 'auth'}, 'sonarr': {'containers': ['sonarr']},
+                        'semaphore': {'db_names': ['semaphore']}},
+    'stack_assignments': {'localhost': ['auth']}}
+
+
+@needs_ansible
+@pytest.mark.parametrize('app,group,target,reason', [
+    ('authentik', 'docker_stacks', 'localhost', ''),
+    ('sonarr', 'unraid', 'localhost', ''),
+    ('semaphore', 'docker_stacks', 'localhost', 'Valid apps: authentik, sonarr'),    # a database, not an app
+    ('authentik', 'unraid', 'liberty', 'must be a host with the stack auth'),
+    ('sonarr', 'docker_stacks', 'localhost', 'must be an unRAID host'),
+])
+def test_restore_app_only_accepts_the_apps_own_host(env, app, group, target, reason):
+    env.inventory.write_text(env.inventory.read_text().replace('[docker_stacks]', '[%s]' % group)
+                             + '[unraid]\n[docker_stacks]\n')
+    rc, out = env.run([playbook_task('restore_app.yaml', name) for name in (
+        'Assert restore_app is an app that can be restored', 'Assert restore_target is a host the app can run on')],
+        play_vars=APP_CHECKS, extra={'restore_app': app, 'restore_target': target})
+    assert (rc == 0) is not bool(reason) and reason in out, out
 
 
 @needs_ansible
@@ -248,12 +278,11 @@ def test_run_folder_is_made_and_removed(env, tmp_path, playbook):
 
 @pytest.mark.parametrize('path,expected', [
     ('restore_databases.yaml', 'backup_tmp_dir'),
-    ('restore_app.yaml', '_db_server.backup_tmp_dir'),
-    ('tasks/restore/restore_selective_app.yaml', '_db_vars.backup_tmp_dir'),
+    ('restore_app.yaml', '_app_db_server.backup_tmp_dir'),
     ('tasks/restore/rollback_restore_dbs.yaml', '_restore_tmp_base'),
 ])
 def test_safety_dumps_outlive_the_run(path, expected):
-    line = next(ln for ln in (ROOT / path).read_text().splitlines() if '_set_safety_dir:' in ln)
+    line = next(ln for ln in (ROOT / path).read_text().splitlines() if '_safety_dir:' in ln)
     assert line.split(': ', 1)[1].strip('"') == "{{ '' if skip_pre_backup | default(false) | bool else %s }}" % expected
 
 
