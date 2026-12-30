@@ -24,10 +24,16 @@ elif argv[0] == 'ps':
         sys.exit(1)
     project = next(a for a in argv if a.startswith('label=')).split('=')[-1]
     print('\n'.join(n for n, c in containers.items() if c[0] == project))
+elif argv[:3] == ['compose', 'config', '--images']:
+    if os.environ.get('FAIL') == 'config':
+        sys.exit(1)
+    print('here:latest\nnew:latest\nhere:latest')
+elif argv[:2] == ['image', 'inspect']:
+    sys.exit(0 if argv[2] == 'here:latest' else 1)
 else:
     with open(os.environ['DOCKER_LOG'], 'a') as f:
         f.write(json.dumps({'argv': argv}) + '\n')
-    sys.exit(1 if argv[0] == os.environ.get('FAIL') or argv[:2] == ['compose', os.environ.get('FAIL')] else 0)
+    sys.exit(1 if argv[0] == os.environ.get('FAIL') else 0)
 '''
 
 
@@ -84,18 +90,19 @@ def test_a_stack_without_moves(host):
 MOVE = {'_current_stack': 'seerr', '_docker_stacks_moved': [{'name': 'a', 'from': 'media'}, {'name': 'b', 'from': 'media'}]}
 
 
-def test_the_images_are_there_before_anything_stops(host):
+def test_only_a_missing_image_is_pulled_and_before_anything_stops(host):
+    # An image that is there stays as it is, also with the tag "latest": a move is no update.
     rc, out = run(host, tasks('take_over.yaml'), {}, dict(MOVE, _docker_stacks_dir=str(host.dir)))
     assert rc == 0, out
     assert [c['argv'] for c in host.docker_calls()] == [
-        ['compose', 'pull', '--policy', 'missing', '--ignore-buildable'], ['stop', 'a', 'b'], ['rm', 'a', 'b']]
+        ['pull', '--quiet', 'new:latest'], ['stop', 'a', 'b'], ['rm', 'a', 'b']]
 
 
-@pytest.mark.parametrize('fail,last', [('pull', 'compose'), ('stop', 'stop')])
+@pytest.mark.parametrize('fail,last', [('config', []), ('pull', ['pull']), ('stop', ['stop'])])
 def test_a_failed_step_ends_it(host, fail, last):
     rc, out = run(host, tasks('take_over.yaml'), {}, dict(MOVE, _docker_stacks_dir=str(host.dir)), {'FAIL': fail})
     assert rc != 0, out
-    assert host.docker_calls()[-1]['argv'][0] == last         # nothing was removed
+    assert [c['argv'][0] for c in host.docker_calls()][-1:] == last         # nothing was removed
 
 
 def stack_dir(host, name, first='x-base: &base', extra=()):

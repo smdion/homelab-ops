@@ -4,14 +4,20 @@
 #
 # A container only holds settings: its data is in folders under docker_appsdir, which stay where they are. Images that
 # are not on the host yet are pulled first, so the apps are down for a stop and a start and not for a download. An image
-# that is there is not renewed: moving an app is no update.
+# that is there is not renewed: moving an app is no update. Not with "docker compose pull --policy missing": it still
+# renews every image with the tag "latest" (2026-12-30: the move of SWAG updated it).
 #
-# Expects _docker_stacks_moved (find_moved.yaml), _docker_stacks_dir (validated config in place)
+# Expects _docker_stacks_moved (find_moved.yaml), _docker_stacks_dir (validated config in place, local builds done)
 
 - name: "Pull the images that are not here yet — {{ _current_stack }}"
   become: true
-  ansible.builtin.command:
-    cmd: docker compose pull --policy missing --ignore-buildable
+  ansible.builtin.shell: |
+    set -o pipefail
+    docker compose config --images | sort -u | while read -r image; do
+      docker image inspect "$image" >/dev/null 2>&1 || docker pull --quiet "$image" </dev/null || exit 1
+    done
+  args:
+    executable: /bin/bash
     chdir: "{{ _docker_stacks_dir }}"
   register: _docker_stacks_missing
   retries: 3
