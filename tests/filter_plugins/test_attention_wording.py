@@ -68,6 +68,15 @@ def test_stale_schedule(cron, last_run, events, listed):
     assert [r[3] for r in db.execute(source)] == (['Job'] if listed else [])
 
 
+def test_the_view_reads_only_what_the_logging_user_may():
+    """Semaphore's database holds the key store, so the logging user has SELECT per table (2026-12-22). A new table
+    here needs its GRANT on the live server first: without it the view is refused and the health run fails."""
+    granted = {'task', 'project__template', 'project__schedule',
+               'event'}   # event: only object_type, object_id, description and created
+    sql = re.sub(r'(?m)^[ \t]*--[^\n]*$', '', (ROOT / 'templates/attention/attention.sql.j2').read_text())
+    assert set(re.findall(r'\{\{ semaphore_db_name \}\}\.(\w+)', sql)) == granted
+
+
 def _update(hosts, active=True, extra=''):
     return {'name': hosts, 'playbook': 'update_systems.yaml', 'arguments': '["-e hosts_variable=%s%s"]' % (hosts, extra),
             'schedule': [{'cron': '0 3 * * 3', 'active': active}]}
