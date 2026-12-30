@@ -1,0 +1,104 @@
+---
+# Start a restored VM that has no network, and look inside it through the Proxmox guest agent
+# (files/restore/look_inside.py). No SSH, no address: Proxmox talks to the agent inside the VM directly.
+#
+# Refuses to start a VM with a network cable plugged in: a restored copy has the address of the VM that runs.
+#
+# Expects:
+#   _pve          — tasks/pve/resolve_pve_api.yaml
+#   _li_node      — the Proxmox node the VM is on
+#   _li_vmid      — the VM; it is off
+#   _li_expect    — what to look for (filter rehearsal_expect)
+# Optional:
+#   look_boot_timeout — seconds until the agent must answer (default 600: without a network the boot waits for it first)
+#   look_wait         — seconds the databases get after that (default 600)
+# Sets: _li_look — what was found (files/restore/look_inside.py)
+
+- name: Read the settings of the VM
+  ansible.builtin.include_tasks: tasks/pve/pve_api_call.yaml
+  vars:
+    pve_api_path: "/api2/json/nodes/{{ _li_node }}/qemu/{{ _li_vmid }}/config"
+
+- name: Refuse to start a VM that can reach the network
+  ansible.builtin.assert:
+    that: _pve_api_result.json.data | vm_live_nets | length == 0
+    fail_msg: "VM {{ _li_vmid }} was not started: {{ _pve_api_result.json.data | vm_live_nets | join(', ') }} is plugged in."
+    quiet: true
+
+- name: Start the VM
+  ansible.builtin.include_tasks: tasks/pve/pve_api_call.yaml
+  vars:
+    pve_api_path: "/api2/json/nodes/{{ _li_node }}/qemu/{{ _li_vmid }}/status/start"
+    pve_api_method: POST
+
+- name: Wait for the start
+  ansible.builtin.include_tasks: tasks/pve/wait_task.yaml
+  vars:
+    _wt_upid: "{{ _pve_api_result.json.data }}"
+    _wt_label: "start of VM {{ _li_vmid }}"
+
+- name: Wait until the guest agent answers
+  ansible.builtin.uri:
+    url: "{{ _pve.base }}/nodes/{{ _li_node }}/qemu/{{ _li_vmid }}/agent/ping"
+    method: POST
+    headers:
+      Authorization: "{{ _pve.auth }}"
+    validate_certs: false
+  register: _li_ping
+  retries: "{{ ((look_boot_timeout | default(600) | int) / (vm_image_delay | default(10) | int)) | round(0, 'ceil') | int }}"
+  delay: "{{ vm_image_delay | default(10) | int }}"
+  until: _li_ping.status | default(0) == 200
+  changed_when: false  # a question, although Proxmox wants it as a POST
+  failed_when: false  # judged below, with its own message
+  no_log: "{{ _no_log }}"
+
+- name: Stop when the VM does not come up
+  ansible.builtin.assert:
+    that: _li_ping.status | default(0) == 200
+    fail_msg: "VM {{ _li_vmid }} started, but its guest agent did not answer within {{ look_boot_timeout | default(600) }} seconds: it does not boot."
+    quiet: true
+
+# JSON, because `command` is a list
+- name: Start looking
+  ansible.builtin.include_tasks: tasks/pve/pve_api_call.yaml
+  vars:
+    pve_api_path: "/api2/json/nodes/{{ _li_node }}/qemu/{{ _li_vmid }}/agent/exec"
+    pve_api_method: POST
+    pve_api_body_format: json
+    pve_api_body:
+      command: ["python3", "-", "{{ _li_expect | combine({'wait': look_wait | default(600) | int}) | to_json }}"]
+      input-data: "{{ lookup('ansible.builtin.file', 'files/restore/look_inside.py') }}"
+
+- name: Keep the number of the look
+  ansible.builtin.set_fact:
+    _li_pid: "{{ _pve_api_result.json.data.pid }}"
+
+- name: Wait until the look is done
+  ansible.builtin.uri:
+    url: "{{ _pve.base }}/nodes/{{ _li_node }}/qemu/{{ _li_vmid }}/agent/exec-status?pid={{ _li_pid }}"
+    headers:
+      Authorization: "{{ _pve.auth }}"
+    validate_certs: false
+  register: _li_exec
+  # The databases' time, and as much again for the last round of questions
+  retries: "{{ ((look_wait | default(600) | int) * 2 / (vm_image_delay | default(10) | int)) | round(0, 'ceil') | int + 6 }}"
+  delay: "{{ vm_image_delay | default(10) | int }}"
+  until: ((_li_exec.json | default({})).data | default({})).exited | default(0) | int == 1
+  failed_when: false  # judged below, with its own message
+  no_log: "{{ _no_log }}"
+
+- name: Stop when the look failed
+  ansible.builtin.assert:
+    that:
+      - _li_done.exited | default(0) | int == 1
+      - _li_done.exitcode | default(1) | int == 0
+    fail_msg: >-
+      VM {{ _li_vmid }} boots, but looking inside failed:
+      {{ _li_done['err-data'] | default('it did not end in time', true) | trim | truncate(300) }}
+    quiet: true
+  vars:
+    _li_done: "{{ (_li_exec.json | default({})).data | default({}) }}"
+
+- name: Keep what was found
+  ansible.builtin.set_fact:
+    _li_look: "{{ _li_exec.json.data['out-data'] | from_json }}"

@@ -40,6 +40,8 @@ class Pve:
                         'subtype': 'qemu'}]
         self.image_config = 'name: core\nnet0: %s\nonboot: 1\nprotection: 1\n#qmdump#map:scsi0\n' % NET
         self.avail = 200 * 2**30
+        self.used = 8 * 2**30        # memory of the node
+        self.agent = None            # what the guest agent answers: (action, form or query) -> (code, data)
         self.task_exit = {}          # task kind -> exit status
         self.stuck = False           # a shutdown ends OK, but the VM still runs
         self.slow_lists = 0          # so many image lists answer 596 first
@@ -65,7 +67,7 @@ class Pve:
             self.writes.append((method, path, form))
         if path == 'cluster/resources':
             if query.get('type') == 'node':
-                return 200, [{'node': 'n1', 'status': 'online', 'maxmem': 64, 'mem': 8, 'cpu': 0.1, 'maxcpu': 8}]
+                return 200, [{'node': 'n1', 'status': 'online', 'maxmem': 64 * 2**30, 'mem': self.used, 'cpu': 0.1, 'maxcpu': 8}]
             return 200, [dict({'vmid': v, 'type': 'qemu', 'name': d['config']['name'], 'status': d['status'], 'node': 'n1'},
                               **({'pool': d['pool']} if d.get('pool') else {})) for v, d in self.vms.items()]
         if path == 'nodes/n1/storage/pbs/content':
@@ -96,12 +98,18 @@ class Pve:
             if vmid in self.vms:
                 return 500, None
             cfg = {'name': 'core', 'net0': NET, 'onboot': 1, 'protection': 1}
-            cfg.update({k: v for k, v in form.items() if k in ('name', 'onboot', 'protection')
+            cfg.update({k: v for k, v in form.items() if k in ('name', 'onboot', 'protection', 'memory')
                         or (k.startswith('net') and not self.ignore_link)})
             if self.task_exit.get('qmrestore', 'OK') == 'OK':
                 self.vms[vmid] = {'status': 'stopped', 'node': 'n1', 'config': cfg}
             return 200, self._upid('qmrestore', vmid)
+        if method == 'DELETE' and len(parts) == 4:
+            self.vms.pop(int(parts[3]), None)
+            return 200, None
         vm = self.vms[int(parts[3])]
+        if parts[4] == 'agent':
+            assert vm['status'] == 'running'
+            return self.agent(parts[5], form or query)
         if parts[4:] == ['config']:
             if method == 'PUT':
                 vm['config'].update(form)
@@ -134,7 +142,9 @@ def pve():
         def _do(self):
             url = urlparse(self.path)
             length = int(self.headers.get('Content-Length', 0) or 0)
-            form = {k: v[0] for k, v in parse_qs(self.rfile.read(length).decode()).items()} if length else {}
+            sent = self.rfile.read(length).decode()
+            form = (json.loads(sent) if 'json' in self.headers.get('Content-Type', '')
+                    else {k: v[0] for k, v in parse_qs(sent).items()}) if length else {}
             query = {k: v[0] for k, v in parse_qs(url.query).items()}
             code, data = state.handle(self.command, unquote(url.path).split('/api2/json/')[1], query, form)
             body = json.dumps({'data': data}).encode()

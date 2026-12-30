@@ -15,6 +15,9 @@
 # Optional:
 #   restore_date             — an image of this day (YYYY-MM-DD) or this one (YYYY-MM-DD_HHMMSS); default: the newest
 #   restore_timeout_minutes  — how long the restore may take (default 180)
+#   _ri_as         — {vmid, name}: the restored VM gets these (a rehearsal: a test slot). Default: a number beside the
+#                    VM, and <name>-restored
+#   _ri_memory_mb  — give the restored VM this much memory, and refuse when the Proxmox node cannot spare it
 # Sets:
 #   _ri_image   {volid, stamp, size, ...} (filter_plugins/vm_image.py: vm_image)
 #   _ri_new     the VMID of the restored VM; _ri_node the Proxmox node it was restored on
@@ -36,6 +39,19 @@
 - name: Keep the node
   ansible.builtin.set_fact:
     _ri_node: "{{ _vm_resolved_node }}"
+
+# 4 GB stay free on the node, for what runs there
+- name: Refuse when the node cannot spare the memory
+  ansible.builtin.assert:
+    that: _ri_free_mb | int > _ri_memory_mb | int + 4096
+    fail_msg: >-
+      The copy needs {{ _ri_memory_mb }} MB of memory, and {{ _ri_node }}, the Proxmox node with the most room, has
+      {{ _ri_free_mb }} MB free. Nothing was changed.
+    quiet: true
+  vars:
+    _ri_node_now: "{{ _pve_nodes.json.data | selectattr('node', 'equalto', _ri_node) | first }}"
+    _ri_free_mb: "{{ ((_ri_node_now.maxmem - _ri_node_now.mem) / 1048576) | int }}"
+  when: _ri_memory_mb is defined
 
 # The list is slow while PBS is busy (Proxmox gives up after 30 seconds with HTTP 596), so it is asked more than once
 - name: Read the images on PBS
@@ -105,9 +121,10 @@
       {{ _pve_api_result.json.data.avail | int | human_readable }} is free. Nothing was changed.
     quiet: true
 
-- name: Pick the number of the restored VM
+- name: Pick the number and the name of the restored VM
   ansible.builtin.set_fact:
-    _ri_new: "{{ _ri_vmid | vm_beside_id(_ri_guests) }}"
+    _ri_new: "{{ _ri_as.vmid if _ri_as is defined else _ri_vmid | vm_beside_id(_ri_guests) }}"
+    _ri_new_name: "{{ _ri_as.name if _ri_as is defined else _ri_name ~ '-restored' }}"
 
 - name: Refuse when no number is free
   ansible.builtin.assert:
@@ -119,7 +136,7 @@
   ansible.builtin.debug:
     msg: >-
       {{ _ri_name }} from the image of {{ _ri_image.stamp }}{{ '' if _ri_image.verified else ' (not verified by PBS yet)' }}
-      to VM {{ _ri_new }} ({{ _ri_name }}-restored) on {{ _ri_node }}: off, network cables pulled.
+      to VM {{ _ri_new }} ({{ _ri_new_name }}) on {{ _ri_node }}: off, network cables pulled.
       {{ 'Skipped: ' ~ (_ri_image.unusable | join(', ')) ~ '.' if _ri_image.unusable else '' }}
 
 - name: Restore the image
@@ -134,7 +151,8 @@
         pve_api_method: POST
         pve_api_body: >-
           {{ {'vmid': _ri_new, 'archive': _ri_image.volid, 'storage': _pve.storage, 'start': 0,
-              'name': _ri_name ~ '-restored', 'onboot': 0, 'protection': 0}
+              'name': _ri_new_name, 'onboot': 0, 'protection': 0}
+             | combine({'memory': _ri_memory_mb | int, 'balloon': 0} if _ri_memory_mb is defined else {})
              | combine(_ri_config | vm_nets(false)) }}
 
     - name: Wait for the restore
@@ -155,7 +173,7 @@
         that:
           - _pve_api_result.json.data | vm_live_nets | length == 0
           - _pve_api_result.json.data.onboot | default(0) | int == 0
-          - _pve_api_result.json.data.name | default('') == _ri_name ~ '-restored'
+          - _pve_api_result.json.data.name | default('') == _ri_new_name
         fail_msg: >-
           VM {{ _ri_new }} was restored, but not as asked (plugged in:
           {{ _pve_api_result.json.data | vm_live_nets | join(', ') or 'nothing' }}, autostart
