@@ -82,15 +82,19 @@ def _update(hosts, active=True, extra=''):
             'schedule': [{'cron': '0 3 * * 3', 'active': active}]}
 
 
+BY_HAND = 'No scheduled update reaches it (paused, or left out of the job): reboot it by hand.'
+
+
 @pytest.mark.parametrize('templates, auto, text', [
     ([_update('ubuntu:debian')], True, 'The next update run reboots it.'),
-    ([_update('ubuntu:debian', False)], True, 'Its update schedule is paused, so nothing reboots it: reboot it by hand.'),
-    ([_update('ubuntu:debian', False), _update('proxmox')], True,
-     'Its update schedule is paused, so nothing reboots it: reboot it by hand.'),
+    ([_update('ubuntu:debian', False)], True, BY_HAND),
+    ([_update('ubuntu:debian', False), _update('proxmox')], True, BY_HAND),
     ([_update('ubuntu'), _update('proxmox', False)], True, 'The next update run reboots it.'),
     # the application update never reboots the host
-    ([_update('ubuntu', False), _update('amp', True, ' -e update_scope=software')], True,
-     'Its update schedule is paused, so nothing reboots it: reboot it by hand.'),
+    ([_update('ubuntu', False), _update('amp', True, ' -e update_scope=software')], True, BY_HAND),
+    # an active job that leaves this host out
+    ([_update('ubuntu', True, ' --limit ubuntu:localhost:!amp')], True, BY_HAND),
+    ([_update('ubuntu', True, ' --limit ubuntu:localhost:!other')], True, 'The next update run reboots it.'),
     ([_update('ubuntu', False)], False, 'Auto-reboot is off. Run: update_systems.yaml --limit dev -e force_reboot=true'),
 ])
 def test_reboot_row(templates, auto, text):
