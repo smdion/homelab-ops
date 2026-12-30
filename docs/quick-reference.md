@@ -27,15 +27,14 @@ All playbook templates at a glance — what they do and what extra variables the
 
 | Template | Description | Required | Optional |
 |---|---|---|---|
-| Restore — AMP [Instance] | Restore AMP game server instance(s) from backup. | <code>restore_target</code>, <code>amp_instance_filter</code>, <code>confirm=&lt;name&gt;</code> | — |
 | Restore — App [Production] | Restore one app on a production host: its folders and its databases, both from the same backup run. | <code>restore_app</code>, <code>restore_target</code>, <code>confirm=&lt;name&gt;</code> | <code>restore_date=YYYY-MM-DD</code>, <code>keep_previous=yes</code>, <code>skip_pre_backup=yes</code> |
 | Restore — Database [Primary MariaDB] | Restore database dumps from backup. | <code>hosts_variable</code>, <code>restore_db=&lt;name&gt;</code>, <code>confirm=&lt;name&gt;</code> | <code>restore_date=YYYY-MM-DD</code>, <code>skip_pre_backup=yes</code>, <code>allow_missing=&lt;csv&gt;</code> |
 | Restore — Database [Primary PostgreSQL] | Restore database dumps from backup. | <code>hosts_variable</code>, <code>restore_db=&lt;name&gt;</code>, <code>confirm=&lt;name&gt;</code> | <code>restore_date=YYYY-MM-DD</code>, <code>skip_pre_backup=yes</code>, <code>allow_missing=&lt;csv&gt;</code> |
 | Restore — Database [Secondary PostgreSQL] | Restore database dumps from backup. | <code>hosts_variable</code>, <code>restore_db=&lt;name&gt;</code>, <code>confirm=&lt;name&gt;</code> | <code>restore_date=YYYY-MM-DD</code>, <code>skip_pre_backup=yes</code>, <code>allow_missing=&lt;csv&gt;</code> |
-| Restore — Docker Run [Appdata] | Restore config/appdata archives from backup. | <code>hosts_variable</code>, <code>confirm=&lt;name&gt;</code> | <code>stack=&lt;name&gt;</code>, <code>app=&lt;name&gt;</code>, <code>role=&lt;name&gt;</code>, <code>restore_host=&lt;name&gt;</code>, <code>restore_date=YYYY-MM-DD</code> |
-| Restore — Docker Stacks [Appdata] | Restore config/appdata archives from backup. | <code>hosts_variable</code>, <code>confirm=&lt;name&gt;</code> | <code>stack=&lt;name&gt;</code>, <code>app=&lt;name&gt;</code>, <code>role=&lt;name&gt;</code>, <code>restore_host=&lt;name&gt;</code>, <code>restore_date=YYYY-MM-DD</code> |
-| Restore — Proxmox [Config] | Restore config/appdata archives from backup. | <code>hosts_variable</code>, <code>confirm=&lt;name&gt;</code> | <code>stack=&lt;name&gt;</code>, <code>app=&lt;name&gt;</code>, <code>role=&lt;name&gt;</code>, <code>restore_host=&lt;name&gt;</code>, <code>restore_date=YYYY-MM-DD</code> |
-| Restore — unRAID [Config] | Restore config/appdata archives from backup. | <code>hosts_variable</code>, <code>confirm=&lt;name&gt;</code> | <code>stack=&lt;name&gt;</code>, <code>app=&lt;name&gt;</code>, <code>role=&lt;name&gt;</code>, <code>restore_host=&lt;name&gt;</code>, <code>restore_date=YYYY-MM-DD</code> |
+| Restore — Docker Run [Appdata] | Restore config/appdata archives from backup. | <code>hosts_variable</code>, <code>confirm=&lt;name&gt;</code> | <code>stack=&lt;name&gt;</code>, <code>app=&lt;name&gt;</code>, <code>role=&lt;name&gt;</code>, <code>amp_instance_filter=&lt;name&gt;</code>, <code>restore_host=&lt;name&gt;</code>, <code>restore_date=YYYY-MM-DD</code> |
+| Restore — Docker Stacks [Appdata] | Restore config/appdata archives from backup. | <code>hosts_variable</code>, <code>confirm=&lt;name&gt;</code> | <code>stack=&lt;name&gt;</code>, <code>app=&lt;name&gt;</code>, <code>role=&lt;name&gt;</code>, <code>amp_instance_filter=&lt;name&gt;</code>, <code>restore_host=&lt;name&gt;</code>, <code>restore_date=YYYY-MM-DD</code> |
+| Restore — Proxmox [Config] | Restore config/appdata archives from backup. | <code>hosts_variable</code>, <code>confirm=&lt;name&gt;</code> | <code>stack=&lt;name&gt;</code>, <code>app=&lt;name&gt;</code>, <code>role=&lt;name&gt;</code>, <code>amp_instance_filter=&lt;name&gt;</code>, <code>restore_host=&lt;name&gt;</code>, <code>restore_date=YYYY-MM-DD</code> |
+| Restore — unRAID [Config] | Restore config/appdata archives from backup. | <code>hosts_variable</code>, <code>confirm=&lt;name&gt;</code> | <code>stack=&lt;name&gt;</code>, <code>app=&lt;name&gt;</code>, <code>role=&lt;name&gt;</code>, <code>amp_instance_filter=&lt;name&gt;</code>, <code>restore_host=&lt;name&gt;</code>, <code>restore_date=YYYY-MM-DD</code> |
 
 ## Deploy
 
@@ -153,4 +152,10 @@ All playbook templates at a glance — what they do and what extra variables the
 | Review — Proxmox [Cluster+PBS] | Read-only review of Proxmox VE cluster and PBS backup server state. | — | — |
 | Test — Cleanup [VMs] | Remove all test VMs from the Proxmox cluster. | <code>confirm=yes</code> | — |
 | Test — DR Rebuild [Core] | DR rebuild — build a VM and restore stack backups in one command. | <code>role</code>, <code>vm_name</code>, <code>confirm=&lt;name&gt;</code> | <code>deploy_ssh_key=yes</code>, <code>allow_missing</code>, <code>restore_app</code>, <code>vm_index=N</code>, <code>keep_test_vm=yes</code>, <code>debug_no_log=yes</code> |
+
+## Other
+
+| Template | Description | Required | Optional |
+|---|---|---|---|
+| Restore — AMP [Instance] |  | — | — |
 

@@ -1,0 +1,57 @@
+---
+# Report a restore of several archives (the stacks of a host, the game servers of AMP): one alert with a line per
+# archive, then one row per archive in the restores table. Called by restore_hosts.yaml; the backup side has the same,
+# tasks/backup/report_items.yaml.
+#
+# Expects:
+#   _report_items  — list of {<_report_key>: name, archive, failed, reason (when failed)}
+#   _report_key    — the key that holds an item's name: stack | instance
+#   restore_failed, backup_name, backup_type, backup_subtype
+# Optional:
+#   _report_prefix — put before the name in the log row
+#   _restore_stopped — why the run stopped after these archives. Set only by the caller's rescue: _restore_detail also
+#                      says what went well
+#   _report_note     — something else the alert has to say
+
+- name: "Send the restore notification — one line per {{ _report_key }}"
+  ansible.builtin.include_tasks: tasks/common/notify.yaml
+  vars:
+    _report_good: "{{ _report_items | rejectattr('failed') | list | length }}"
+    discord_name: "{{ backup_name }}"
+    discord_operation: "Restore"
+    discord_status: >-
+      {{ 'successful' if not (restore_failed | bool) else ('failed' if _report_good | int == 0 else 'partial') }}
+    discord_detail: >-
+      {{ _report_good }} of {{ _report_items | length }} {{ _report_key }}(s) restored on {{ inventory_hostname_short
+      }}{{ ', then the run stopped: ' ~ _restore_stopped if _restore_stopped | default('') else ''
+      }}{{ '. Also: ' ~ _report_note if _report_note | default('') else '' }}
+    discord_color: >-
+      {{ discord_color_success if not (restore_failed | bool)
+         else (discord_color_failure if _report_good | int == 0 else discord_color_warning) }}
+    discord_fields: >-
+      {%- set out = [] -%}
+      {%- for item in _report_items -%}
+        {%- set _ = out.append({
+              'name': ('❌ ' if item.failed else '✅ ') ~ item[_report_key],
+              'value': 'not restored: ' ~ (item.reason | default('no reason was recorded', true) | truncate(200))
+                       if item.failed else (item.archive | backup_when),
+              'inline': true}) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: "Log the restores to MariaDB — one row per {{ _report_key }}"
+  ansible.builtin.include_tasks: tasks/restore/log_restore.yaml
+  loop: "{{ _report_items }}"
+  loop_control:
+    loop_var: _report_item
+  vars:
+    log_hostname: "{{ inventory_hostname }}"
+    restore_application: "{{ _report_prefix | default('') }}{{ _report_item[_report_key] }}"
+    restore_source_file: "{{ _report_item.archive }}"
+    restore_type: "{{ backup_type }}"
+    restore_subtype: "{{ backup_subtype }}"
+    restore_operation: "restore"
+    restore_status: "{{ 'failed' if _report_item.failed else 'success' }}"
+    restore_detail: >-
+      {{ 'not restored: ' ~ (_report_item.reason | default('no reason was recorded', true)) if _report_item.failed
+         else 'restore of ' ~ _report_item[_report_key] }}

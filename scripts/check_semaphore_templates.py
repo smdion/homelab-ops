@@ -145,7 +145,7 @@ def production_dr_scheduled(templates):
     return problems
 
 
-CONFIRM_TARGET_PLAYBOOKS = {"restore_hosts.yaml", "restore_databases.yaml", "restore_app.yaml", "restore_amp.yaml",
+CONFIRM_TARGET_PLAYBOOKS = {"restore_hosts.yaml", "restore_databases.yaml", "restore_app.yaml",
                             "rollback_docker.yaml", "dr_rebuild.yaml"}
 
 
