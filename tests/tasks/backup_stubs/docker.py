@@ -127,6 +127,8 @@ def main(argv):
             print('1')
         return 0
     if prog == 'mysql':
+        if 'information_schema.tables' in cmd[-1] and 'DROP' in cmd[-1]:     # db_restore.yaml empties the database
+            print('DROP TABLE IF EXISTS `left_over`;')
         return 0
     if prog == 'sh' and cmd[1] == '-c':
         # The script runs here, on the test machine: container paths in its arguments map to $FAKE_CTR, `mysql` is

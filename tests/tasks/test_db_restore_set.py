@@ -34,7 +34,7 @@ def restore(env, tmp_path, server, names, *, roles=False, safety=True, extra=Non
     dumps = {}
     for name in names:
         path = share / ('core_database_%s.%s_2026-12-29_001500.sql.gz' % (server['db_container_name'], name))
-        path.write_bytes(gzip.compress(('-- dump of %s\n' % name).encode() * 20))
+        path.write_bytes(gzip.compress(('-- dump of %s\n' % name).encode() * 20 + b'-- dump complete\n'))
         dumps[name] = str(path)
     set_vars = {'_set_server': server, '_set_dumps': dumps, '_set_dir': str(run) + '/'}
     if safety:
@@ -61,7 +61,7 @@ def steps(env):
             out.append('dump ' + call['argv'][call['argv'].index('pg_dump') + 1])
         elif 'mysqldump' in call['argv']:
             out.append('dump ' + call['argv'][-1])
-        elif 'information_schema.tables' in argv:
+        elif 'information_schema.tables' in argv and 'DROP' not in argv:
             out.append('count')
     return out
 
@@ -139,7 +139,7 @@ def test_what_each_caller_hands_over(env, tmp_path, path, name, known):
     (tmp_path / 'run').mkdir()
     (tmp_path / 'keep').mkdir()
     dump, roles = tmp_path / 'dump.sql.gz', tmp_path / 'roles.sql.gz'
-    dump.write_bytes(gzip.compress(b'-- dump of zipline\n' * 20))
+    dump.write_bytes(gzip.compress(b'-- dump of zipline\n' * 20 + b'-- dump complete\n'))
     roles.write_bytes(gzip.compress(b'CREATE ROLE zipline;\n' * 20))
 
     def real(node):
