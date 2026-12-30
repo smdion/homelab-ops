@@ -128,7 +128,7 @@ The rules for new code. The full version, with the reasons, is on the docs site 
 |---|---|
 | How a machine should always be: packages, config files, services | a **role** in `roles/<name>/` |
 | An action, a step that a second playbook needs too, or something large enough to test by itself | a **task file** in `tasks/<area>/` |
-| Which hosts, the order of the steps, the alert and the log at the end | the **playbook**, with at most five steps of its own |
+| Which hosts, the order of the steps, the alert and the log at the end | the **playbook**. With more than ten steps of its own, they move, or its header says why they stay |
 | Reshaping data | a tested **Python filter** in `filter_plugins/` |
 | What exists, and settings | `vars/definitions/`, `vars/configs/`, `group_vars/`; secrets in the vault |
 
