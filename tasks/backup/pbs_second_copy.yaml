@@ -7,21 +7,22 @@
 # file the datastore is in the offline maintenance mode and not mounted, so PBS never waits for a Synology that is off.
 #
 # Every task runs on the PBS host (delegated), and none of them fails the play: the caller reads the result, because it
-# still has to shut the Synology down.
+# still has to shut the Synology down. ignore_unreachable is on the whole block for the same reason: rescue does not catch
+# a PBS that goes away halfway, and the play would end there, without a shutdown and without an alert.
 #
 # Expects: pbs_definitions.second_copy (datastore, source, mount, options, sync_job, prune_job, reverify_days, max_hours)
 # Sets:    _pbs_copy {ok, detail, mb}: whether everything worked, one sentence for the alert, and the megabytes copied
+#          _pbs_in_use: true when PBS may still use the folder; the caller then leaves the Synology on
 
 - name: Copy the VM images to the second datastore
+  ignore_unreachable: true
   vars:
     _second: "{{ pbs_definitions.second_copy }}"
     _pbs_host: "{{ groups['pbs'] | first }}"
   block:
-    # An unreachable host is not caught by rescue, so ask first.
     - name: Ask the backup server whether it is there
       ansible.builtin.ping:
       delegate_to: "{{ _pbs_host }}"
-      ignore_unreachable: true
       register: _pbs_reach
 
     - name: Stop when the backup server does not answer
@@ -69,6 +70,7 @@
         argv: [proxmox-backup-manager, prune-job, run, "{{ _second.prune_job }}"]
       delegate_to: "{{ _pbs_host }}"
       become: true
+      register: _pbs_prune
       changed_when: true
 
     # Every new version is read back, and with it nearly everything stored: a version shares most pieces with the last.
@@ -80,6 +82,7 @@
       become: true
       async: "{{ (_second.max_hours | int) * 3600 }}"
       poll: "{{ pbs_second_copy_poll | default(30) }}"
+      register: _pbs_verify
       changed_when: false
 
     - name: Free the space of the removed versions
@@ -89,7 +92,13 @@
       become: true
       async: "{{ (_second.max_hours | int) * 3600 }}"
       poll: "{{ pbs_second_copy_poll | default(30) }}"
+      register: _pbs_gc
       changed_when: true
+
+    - name: Stop when the backup server went away during a step
+      ansible.builtin.fail:
+        msg: "{{ _pbs_host }} stopped answering"
+      when: _pbs_sync is unreachable or _pbs_prune is unreachable or _pbs_verify is unreachable or _pbs_gc is unreachable
 
     - name: Record the copy
       vars:
@@ -124,6 +133,28 @@
           become: true
           changed_when: true
 
+        # A step over max_hours only loses its command line: the task itself goes on inside PBS, and maintenance does not
+        # end it either.
+        - name: List what PBS is still doing
+          ansible.builtin.command:
+            argv: [proxmox-backup-manager, task, list, --output-format, json]
+          delegate_to: "{{ _pbs_host }}"
+          become: true
+          register: _pbs_running
+          changed_when: false
+
+        - name: Stop what still works on this datastore
+          ansible.builtin.command:
+            argv: [proxmox-backup-manager, task, stop, "{{ item.upid }}"]
+          delegate_to: "{{ _pbs_host }}"
+          become: true
+          loop: >-
+            {{ _pbs_running.stdout | default('[]', true) | from_json | selectattr('worker_id', 'string')
+               | selectattr('worker_id', 'search', '(^|:)' ~ _second.datastore ~ '(:|$)') | list }}
+          loop_control:
+            label: "{{ item.worker_type }}"
+          changed_when: true
+
         - name: Unmount the Synology folder
           ansible.posix.mount:
             path: "{{ _second.mount }}"
@@ -132,12 +163,18 @@
           become: true
           register: _pbs_umount
           until: _pbs_umount is succeeded   # PBS lets go of the folder when its last task has ended
-          retries: 6
+          retries: 30
           delay: "{{ pbs_second_copy_umount_delay | default(10) }}"
+
+        - name: Fail when the backup server went away before the folder was unmounted
+          ansible.builtin.fail:
+            msg: "{{ _pbs_host }} stopped answering"
+          when: _pbs_umount is unreachable
 
       rescue:
         - name: Record that the datastore was not put away
           ansible.builtin.set_fact:
+            _pbs_in_use: true
             _pbs_copy:
               ok: false
               mb: "{{ _pbs_copy.mb }}"

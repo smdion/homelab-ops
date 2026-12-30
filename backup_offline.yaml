@@ -304,6 +304,11 @@
             - _nfs_up is defined
             - _nfs_up is succeeded
 
+        # Never switch it off under a backup server that may still write to it.
+        - name: Decide whether the Synology goes off
+          ansible.builtin.set_fact:
+            _synology_off: "{{ not (synology_skip_shutdown | default(false) | bool) and not (_pbs_in_use | default(false) | bool) }}"
+
         - name: Shutdown Synology via Home Assistant
           ansible.builtin.uri:
             url: "{{ vault_ha_url }}/api/services/button/press"
@@ -322,7 +327,7 @@
           failed_when: false
           when:
             - not ansible_check_mode
-            - not (synology_skip_shutdown | default(false) | bool)
+            - _synology_off | bool
           no_log: "{{ _no_log }}"
 
         - name: Verify Synology has shut down
@@ -338,14 +343,14 @@
           failed_when: false
           when:
             - not ansible_check_mode
-            - not (synology_skip_shutdown | default(false) | bool)
+            - _synology_off | bool
 
         - name: Record Synology shutdown result
           ansible.builtin.set_fact:
             _synology_still_up: "{{ _shutdown_ping.rc | default(1) == 0 }}"
           when:
             - not ansible_check_mode
-            - not (synology_skip_shutdown | default(false) | bool)
+            - _synology_off | bool
 
         - name: Log Synology shutdown verification
           ansible.builtin.debug:
@@ -354,12 +359,14 @@
                  else 'FAILED: Synology still responding after shutdown request — check HA entity ' ~ vault_ha_shutdown_button }}
           when:
             - not ansible_check_mode
-            - not (synology_skip_shutdown | default(false) | bool)
+            - _synology_off | bool
 
-        - name: Log skip-shutdown mode
+        - name: Say why the Synology stays on
           ansible.builtin.debug:
-            msg: "Synology left running (synology_skip_shutdown=true)"
-          when: synology_skip_shutdown | default(false) | bool
+            msg: >-
+              Synology left running ({{ 'the backup server may still use it' if _pbs_in_use | default(false) | bool
+              else 'synology_skip_shutdown=true' }})
+          when: not (_synology_off | bool)
 
         - name: Send notification for each sync result
           ansible.builtin.include_tasks: tasks/common/notify.yaml
@@ -437,7 +444,9 @@
             discord_name: "VM Images"
             discord_operation: "Second Copy"
             discord_status: "{{ 'successful' if _pbs_copy.ok | bool else 'failed' }}"
-            discord_detail: "{{ _pbs_copy.detail }}"
+            discord_detail: >-
+              {{ _pbs_copy.detail }}{{ '. The Synology was left on: the backup server may still use it. Switch it off by hand once that has ended'
+              if _pbs_in_use | default(false) | bool else '' }}
             discord_color: "{{ discord_color_success if _pbs_copy.ok | bool else discord_color_failure }}"
 
         - name: Log the VM images to MariaDB
