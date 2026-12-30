@@ -10,7 +10,7 @@
 # then moves them into place only on success. Originals are preserved on validation failure.
 #
 # Steps: mkdir -> template .env.new -> compose.new -> override.new -> unmanaged-override guard -> validate -> move
-#        -> up -d -> wait (databases)
+#        -> take over containers of another stack -> up -d -> wait (databases)
 #
 # remove_unmanaged_override=yes — move a live docker-compose.override.yaml that the repo does not render aside to
 #   docker-compose.override.yaml.unmanaged-<date> instead of failing (roles/docker_stacks/tasks/guard_unmanaged_override.yaml)
@@ -178,6 +178,10 @@
       changed_when: false
       when: not ansible_check_mode
 
+    - name: "Find the containers that move here from another stack — {{ _current_stack }}"
+      ansible.builtin.include_tasks: find_moved.yaml
+      when: not ansible_check_mode
+
     # Stage-only report: which services the staged config adds, removes or changes against the live one (a changed
     # service is one docker compose up would recreate). Both renders hold interpolated secrets: no_log.
     # Settings only: a deploy also pulls, and a newer image replaces a container too, with every container on its network
@@ -234,7 +238,10 @@
         msg: >-
           {{ _current_stack }}: {{ _docker_stacks_diff.changed | length }} service(s) would be recreated
           ({{ _docker_stacks_diff.changed | join(', ') or 'none' }}), added: {{ _docker_stacks_diff.added | join(', ') or 'none' }},
-          removed: {{ _docker_stacks_diff.removed | join(', ') or 'none' }}. Settings only: a newer image also replaces
+          removed: {{ _docker_stacks_diff.removed | join(', ') or 'none' }}.
+          {{ 'Moves here from another stack (stopped and created again): '
+             ~ (_docker_stacks_moved | map(attribute='name') | zip(_docker_stacks_moved | map(attribute='from'))
+                | map('join', ' from ') | join(', ')) ~ '.' if _docker_stacks_moved else '' }} Settings only: a newer image also replaces
           its container and every container that shares its network. Live files untouched.
       when:
         - docker_stacks_stage_only | bool
@@ -458,6 +465,13 @@
     - not ansible_check_mode
     - not (docker_stacks_stage_only | bool)
 
+- name: "Take over containers from their old stack — {{ _current_stack }}"
+  ansible.builtin.include_tasks: take_over.yaml
+  when:
+    - not ansible_check_mode
+    - not (docker_stacks_stage_only | bool)
+    - _docker_stacks_moved | length > 0
+
 - name: "Start stack — {{ _current_stack }}"
   become: true
   community.docker.docker_compose_v2:
@@ -490,7 +504,9 @@
          + [{'stack': _current_stack,
              'changes': _docker_stacks_up.actions | default([])
                         | container_changes(_docker_stacks_restarted.results | default([]) | selectattr('changed', 'defined')
-                                            | selectattr('changed') | map(attribute='item') | list)}] }}
+                                            | selectattr('changed') | map(attribute='item') | list)
+                        + (_docker_stacks_moved | map(attribute='name') | zip(_docker_stacks_moved | map(attribute='from'))
+                           | map('join', ' came from stack ') | list)}] }}
   when:
     - not ansible_check_mode
     - not (docker_stacks_stage_only | bool)

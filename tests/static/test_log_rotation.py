@@ -79,9 +79,9 @@ def test_services_without_own_logging_get_the_default():
 
 
 def test_explicit_logging_is_kept():
-    swag = _service(_compose_stack('auth'), 'swag')['logging']
+    swag = _service(_compose_stack('proxy'), 'swag')['logging']
     assert swag['driver'] == 'json-file' and swag['options']['max-size'] == '10m'
-    authentik = _service(_compose_stack('auth'), 'authentik')['logging']
+    authentik = _service(_compose_stack('authentik'), 'authentik')['logging']
     assert authentik['driver'] == 'syslog'   # CrowdSec's authentik acquisition depends on it
     assert authentik['options']['tag'] == 'authentik'
 

@@ -221,7 +221,7 @@ def _trust(value):
 
 def _template(name, containers):
     variables = dict(SECRETS, container_definitions=_trust(containers), stack_definitions=_trust(STACKS),
-                     _current_stack='apps',
+                     _current_stack='homepage',
                      inventory_hostname='apps', docker_mem_limit='1g', docker_restart='unless-stopped',
                      docker_tz='UTC', docker_puid=1000, docker_pgid=1000, docker_umask='022',
                      docker_appsdir='/opt')

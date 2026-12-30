@@ -7,10 +7,18 @@
 # a test-VM override (docker-compose.test.j2) or custom-* init files.
 #
 # To add a new stack:
-#   1. Add an entry below (alphabetically by key)
+#   1. Add an entry below (alphabetically by key; lower case, _ and not -: the name is also a host group, stack_<name>)
 #   2. Add its containers to container_definitions.yaml with `stack: <name>`
 #   3. Add the stack name to the host's `docker_stacks.stacks` list in hosts.yaml, then run
 #      python3 scripts/gen_definitions.py
+#
+# How big a stack is: one app and its helpers. Two apps share a stack only when one does not work without the other.
+# Everything that works on a stack (backup, restore, update, rollback) stops all of it.
+#
+# To move a container to another stack: change its `stack:` and deploy. The new stack takes the container over from the
+# old one (roles/docker_stacks/tasks/take_over.yaml), its data stays where it is, and the next deploy of the whole host
+# clears an old stack that is empty (retire_stacks.yaml). Then back up the new stack: a restore looks for the archive
+# of the app's stack, and the older archives carry the old stack's name.
 #
 # Optional fields:
 #   globals           — list of global env vars to emit (default: all 7)
@@ -23,12 +31,21 @@
 #                       addresses only inside ip_range, so every static_ip must sit outside it.
 
 stack_definitions:
-  apps:
-    description: "Application services — Home Assistant, Guacamole, Homepage, etc."
+  airtrail:
+    description: "Flight log — AirTrail"
     globals: [mem_limit, restart, tz, puid, pgid, umask, appsdir]
-  auth:
-    description: "Authentication and reverse proxy — Authentik, SWAG, CrowdSec"
+  authentik:
+    description: "Sign-in — Authentik and its worker"
     globals: [mem_limit, restart, tz, puid, pgid, umask, appsdir]
+  birdnet:
+    description: "Bird sound recognition — BirdNET-Go"
+    globals: [mem_limit, restart, tz, puid, pgid, umask, appsdir]
+  budget:
+    description: "Budget — Actual Budget and its HTTP API"
+    globals: [mem_limit, restart, tz, puid, pgid, umask, appsdir]
+  crowdsec_ui:
+    description: "Web page for CrowdSec's decisions and alerts"
+    globals: [mem_limit, restart, tz, appsdir]
   databases:
     description: "Database services — MariaDB, PostgreSQL, Adminer"
     globals: [mem_limit, restart, tz, puid, pgid, umask, appsdir]
@@ -44,6 +61,24 @@ stack_definitions:
       # inherits the image's ownership of that directory (non-root uid 1001).
       - ledgr_data
       - ledgrdemo_data
+  firefox:
+    description: "Firefox in the browser"
+    globals: [mem_limit, restart, tz, puid, pgid, umask, appsdir]
+  grafana:
+    description: "Dashboards — Grafana"
+    globals: [mem_limit, restart, tz, appsdir]
+  guacamole:
+    description: "Remote access — Guacamole and the PiKVM relay"
+    globals: [mem_limit, restart, tz, puid, pgid, umask, appsdir]
+  home:
+    description: "Home automation — Home Assistant, Mosquitto, Zigbee2MQTT, go2rtc"
+    globals: [mem_limit, restart, tz, puid, pgid, umask, appsdir]
+  homebox:
+    description: "Home inventory — Homebox"
+    globals: [mem_limit, restart, tz, puid, pgid, umask, appsdir]
+  homepage:
+    description: "Landing page — Homepage and the feeds it shows (Needs Attention, AMP)"
+    globals: [mem_limit, restart, tz, puid, pgid, umask, appsdir]
   infra:
     description: "Core infrastructure — Docker proxy, monitoring agents, log aggregation"
     globals: [mem_limit, restart, tz, appsdir]
@@ -82,12 +117,24 @@ stack_definitions:
       {% endif -%}
       {# Hub and agents show (and alert as) the inventory FQDN, like every other alert; dozzle.name overrides. #}
       DOZZLE_HOSTNAME={{ _dz.name | default(inventory_hostname) }}
-  media:
-    description: "Media services — Tautulli, Seerr"
+  mealie:
+    description: "Recipes — Mealie"
     globals: [mem_limit, restart, tz, puid, pgid, umask, appsdir]
-  monitoring:
-    description: "Monitoring — Grafana, CrowdSec Web UI"
-    globals: [mem_limit, restart, tz, appsdir]
+  media_tools:
+    description: "Upkeep of the media library — Kometa, Profilarr, Cleanuparr"
+    globals: [mem_limit, restart, tz, puid, pgid, umask, appsdir]
+  proxy:
+    description: "Web entry — SWAG and CrowdSec"
+    globals: [mem_limit, restart, tz, puid, pgid, umask, appsdir]
+  seerr:
+    description: "Media requests — Seerr"
+    globals: [mem_limit, restart, tz, puid, pgid, umask, appsdir]
+  tautulli:
+    description: "Plex statistics — Tautulli"
+    globals: [mem_limit, restart, tz, puid, pgid, umask, appsdir]
+  tools:
+    description: "Small tools without data — Cloudflare DDNS, PIA WireGuard config generator, Rickroll"
+    globals: [mem_limit, restart, tz, puid, pgid, umask, appsdir]
   vpn:
     description: "VPN and NPM — WireGuard, Nginx Proxy Manager"
     globals: [mem_limit, restart, tz, puid, pgid, umask, appsdir]

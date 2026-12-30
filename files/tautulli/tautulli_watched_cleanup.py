@@ -28,7 +28,7 @@
 # deletion" (Settings -> Library) for it.
 #
 # Deployed by IaC: the tautulli entry in vars/definitions/container_definitions.yaml lists this file under
-# copy_files, so Deploy — Docker [Stacks] (deploy_stacks.yaml, stack=media) copies it to the host directory
+# copy_files, so Deploy — Docker [Stacks] (deploy_stacks.yaml, stack=tautulli) copies it to the host directory
 # backing the container's /config, at /config/scripts/tautulli_watched_cleanup.py. That entry sets
 # restart: false: Tautulli execs the script fresh for every event, so a changed copy needs no container restart.
 #

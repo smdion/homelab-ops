@@ -3,7 +3,7 @@
 # Schedule: none
 # Deploy Grafana dashboard and Ansible-Logging datasource as provisioning files (plan O6).
 # Renders the datasource, the dashboard provider and grafana/grafana.json into /opt/grafana/provisioning on the
-# monitoring-stack host (mounted read-only in the grafana container), has Grafana reload them, then checks the result:
+# grafana stack's host (mounted read-only in the grafana container), has Grafana reload them, then checks the result:
 #   - the datasource is read-only in the UI, connects, and is the only one;
 #   - the dashboard is provisioned and equal to the file;
 #   - every panel query runs through Grafana's own connection.
@@ -12,8 +12,8 @@
 # Provisioned objects can't be changed in the UI, so the repo is the only place to change them.
 #
 # The datasource password is not in the files: they name an env var of the grafana container. The run stops before
-# writing anything when that variable is missing or old. Then deploy the monitoring stack first
-# (Deploy — Docker [Stacks], stack=monitoring), also after a password change.
+# writing anything when that variable is missing or old. Then deploy the grafana stack first
+# (Deploy — Docker [Stacks], stack=grafana), also after a password change.
 #
 # One threshold is set here: "Last Successful Backup per Host" colours from health_backup_stale_days. The Needs
 # Attention row reads the v_attention view, whose thresholds maintain_health.yaml renders from group_vars/all/40_health.yaml.
@@ -28,7 +28,7 @@
 #   ansible-playbook deploy_grafana.yaml --check --diff   # what would change; nothing is written or reloaded
 
 - name: Deploy Grafana dashboard and datasource
-  hosts: stack_monitoring    # the host whose definition has the stack (one, tests/static/test_playbook_hosts.py)
+  hosts: stack_grafana   # the host whose definition has the stack (one, tests/static/test_playbook_hosts.py)
   gather_facts: true
   gather_subset: ['!all', 'date_time']
   vars_files:
@@ -78,12 +78,12 @@
           check_mode: false
           become: true
 
-        - name: Fail when the container lacks the current password (deploy the monitoring stack first)
+        - name: Fail when the container lacks the current password (deploy the grafana stack first)
           ansible.builtin.assert:
             that: _grafana_env_hash.stdout.split() | first == vault_logging_db_password | string | hash('sha256')
             fail_msg: >-
               {{ grafana_datasource_password_env }} in the {{ grafana_container }} container is missing or old: deploy
-              the monitoring stack, then run this again. Nothing was changed.
+              the grafana stack, then run this again. Nothing was changed.
             quiet: true
 
         # ── Files ──────────────────────────────────────────────────────────

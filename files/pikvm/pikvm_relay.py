@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """pikvm_relay — one VNC port per PiKVM source, so a Guacamole entry can open a machine instead of "whatever is selected".
 
-Runs in the pikvm-relay container (apps stack). On a connection it presses the source's button on PiKVM, waits until that
+Runs in the pikvm-relay container (guacamole stack). On a connection it presses the source's button on PiKVM, waits until that
 is done, then passes the VNC stream through.
 PiKVM has one picture: switching for one viewer switches it for everyone who has it open.
 
