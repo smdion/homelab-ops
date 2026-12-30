@@ -29,7 +29,7 @@ class App:
         self.sibling.write_text('live')
         self.archive = make_tar(tmp_path / 'files.tar.gz', [str(p).lstrip('/') for p in (self.folder / 'conf', self.sibling)])
         self.dump = tmp_path / 'dump.sql.gz'
-        self.dump.write_bytes(gzip.compress(b'-- the backup of zipline\n' * 20))
+        self.dump.write_bytes(gzip.compress(b'-- the backup of zipline\n' * 20 + b'-- dump complete\n'))
 
     def restore(self, env=None, **changes):
         part = {'path': str(self.archive), 'file': self.archive.name, 'size': self.archive.stat().st_size,
