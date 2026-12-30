@@ -10,6 +10,8 @@
 #   UPDATE   live but a managed field differs (playbook, view, inventory, environment, arguments, survey (the form),
 #            description, alert/override flags, debug, limit, vault attached). The description is DERIVED from the playbook header
 #            (an explicit `description:` in the registry overrides it)
+#            A new name is an UPDATE too when the entry says `renamed_from: <old name>`: same template, same number, same
+#            run history. Without it a new name is a CREATE, and the old template an EXTRA.
 #   EXTRA    live but not in the registry — i.e. created outside IaC ("bypassed"). Reported; never deleted unless --prune
 #
 # Schedules are managed the same way: a template's `schedule: [{cron, name}]` in the registry is the ONLY set of
@@ -305,6 +307,7 @@ def managed_view(live, ids):
     """The comparable form of a live template (ids -> what the registry expresses)."""
     tp = live.get("task_params") or {}
     return {
+        "name": live.get("name"),
         "playbook": live.get("playbook"),
         "view_id": live.get("view_id") or None,
         "inventory_id": live.get("inventory_id") or None,
@@ -350,6 +353,7 @@ def wanted_view(d, defaults, ids, derived=None):
     """The registry entry resolved to the same shape (names -> ids). `derived` = playbook -> header-derived description;
     an explicit `description:` in the registry entry overrides it."""
     return {
+        "name": d["name"],
         "playbook": d["playbook"],
         "view_id": ids["views"].get(d["view"]),
         "inventory_id": ids["inventories"].get(d["inventory"]),
@@ -365,6 +369,20 @@ def wanted_view(d, defaults, ids, derived=None):
         "limit": d.get("limit") or None,
         "vault": True,
     }
+
+
+def follow_renames(desired, live_by_name):
+    """Pure function: the live templates by the name the registry gives them.
+
+    Templates are matched by name, so a new name alone would be a CREATE beside an EXTRA: a new number, and the run
+    history gone with the prune. An entry's `renamed_from` is its old name: while no live template has the new name,
+    the one with the old name takes its place here, and the plan updates it in place (the diff shows `name`)."""
+    out = dict(live_by_name)
+    for d in desired:
+        old = d.get("renamed_from")
+        if old in out and d["name"] not in out:
+            out[d["name"]] = out.pop(old)
+    return out
 
 
 def plan(desired, defaults, live_by_name, ids, derived=None):
@@ -459,7 +477,7 @@ def body_from(want, live=None):
     """Request body for create/update from the resolved wanted state (keeps every unmanaged field of `live`)."""
     b = dict(live or {"app": "ansible", "repository_id": 1, "type": ""})
     b.update({
-        "playbook": want["playbook"], "view_id": want["view_id"], "inventory_id": want["inventory_id"],
+        "name": want["name"], "playbook": want["playbook"], "view_id": want["view_id"], "inventory_id": want["inventory_id"],
         "environment_id": want["environment_id"], "environment_ids": want["environment_ids"],
         "arguments": want["arguments"], "description": want["description"] or "",
         "survey_vars": [{k: v for k, v in f.items() if v not in (None, "", [])} for f in want["survey"]],
@@ -605,7 +623,7 @@ def main():
 
     names = [t["name"] for t in live_full]
     dups = sorted({n for n in names if names.count(n) > 1})
-    live_by_name = {t["name"]: t for t in live_full}
+    live_by_name = follow_renames(desired, {t["name"]: t for t in live_full})
     try:
         derived = derive_descriptions(args.repo_root)
     except (RuntimeError, OSError, ValueError) as e:

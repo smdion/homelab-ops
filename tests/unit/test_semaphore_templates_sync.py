@@ -515,6 +515,40 @@ def test_no_form_on_either_side_is_not_drift(run, live):
     assert fake.writes()[0][2]['survey_vars'] == []
 
 
+def _renamed():
+    reg = copy.deepcopy(REGISTRY)
+    reg['templates'][0].update(name='Maintain — Better', renamed_from='Maintain — Example',
+                               schedule=[{'cron': '0 1 * * 0', 'name': 'Sun'}])
+    return reg
+
+
+def test_a_rename_keeps_the_template_and_its_schedule(run, monkeypatch):
+    monkeypatch.setattr(sync, 'MIN_TEMPLATES', 1)   # the test registry has one: a real prune, not a refused one
+    sched = [{'id': 21, 'template_id': 11, 'cron_format': '0 1 * * 0', 'name': 'Sun', 'active': True}]
+    same = {PLAYBOOK: OLD_DESC}
+    rc, res, fake, _ = run([LIVE_TEMPLATE], _renamed(), derived=same, schedules=sched)
+    assert (rc, res['details']['changed'], fake.writes()) == (2, ['Maintain — Better (name)'], [])
+    assert res['details']['missing'] == res['details']['extra'] == []
+    assert res['counts']['sched_creates'] == res['counts']['sched_extras'] == 0
+
+    # also with --prune: one write, to the same template, with only the name changed
+    rc, _, fake, _ = run([LIVE_TEMPLATE], _renamed(), '--apply', '--prune', derived=same, schedules=sched)
+    (method, path, body), = fake.writes()
+    assert (rc, method, path, body['name']) == (0, 'PUT', '/templates/11', 'Maintain — Better')
+    assert body['playbook'] == PLAYBOOK and body['task_params'] == LIVE_TEMPLATE['task_params']
+
+    # once it is live, the leftover renamed_from does nothing
+    live = dict(LIVE_TEMPLATE, name='Maintain — Better')
+    assert run([live], _renamed(), derived=same, schedules=sched)[1]['drift'] is False
+
+
+def test_a_rename_never_takes_over_a_second_template(run):
+    """Both names live: the new one is the template, the old one is an extra."""
+    both = [LIVE_TEMPLATE, dict(LIVE_TEMPLATE, id=12, name='Maintain — Better')]
+    res = run(both, _renamed(), derived={PLAYBOOK: OLD_DESC})[1]
+    assert res['details']['extra'] == ['Maintain — Example'] and res['details']['changed'] == []
+
+
 def test_early_error_prints_the_full_json_shape(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv('SEMAPHORE_TOKEN', 't')
     monkeypatch.setattr('sys.argv', ['semaphore_templates_sync.py', '--url', 'http://127.0.0.1:9',

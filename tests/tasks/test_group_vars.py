@@ -117,7 +117,7 @@ def test_every_update_template_finds_an_engine_for_every_host(repo, inventory):
         'Update — Docker Run [Containers]': {('docker_run', 'docker')},
         'Update — Docker Stacks [Containers]': {('docker_stacks', 'docker')},
         'Update — PiKVM [Appliance]': {('pikvm', 'version')},
-        'Update — Proxmox [All]': {('apt', 'version')},
+        'Update — Proxmox [OS]': {('apt', 'version')},
         'Update — Ubuntu [OS]': {('apt', 'version')},
         'Update — Ledgr Runners [OS]': {('apt', 'version')},
         'Update — unRAID [Plugins]': {('unraid_plugins', 'plugins')},

@@ -65,6 +65,13 @@ def test_a_scheduled_template_may_not_depend_on_its_form():
     assert _form(dict(need, default='x'), schedule=[{'cron': '0 1 * * 0'}]) == []
 
 
+def test_an_old_name_belongs_to_one_renamed_template():
+    new = {'name': 'New', 'renamed_from': 'Old'}
+    assert chk.rename_problems([new, {'name': 'Other'}]) == []
+    assert len(chk.rename_problems([new, {'name': 'Old'}])) == 1
+    assert len(chk.rename_problems([new, {'name': 'Newer', 'renamed_from': 'Old'}])) == 1
+
+
 def test_unused_environment_fails():
     reg = _reg()
     assert chk.unused_environments(reg) == []

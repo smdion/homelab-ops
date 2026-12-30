@@ -205,6 +205,23 @@ def survey_problems(templates):
     return problems
 
 
+def rename_problems(templates):
+    """`renamed_from` is the old name of a template. Two entries with the same one, or one that is still in use, would
+    leave it open which template keeps the number and the run history."""
+    names = {t["name"] for t in templates}
+    problems, seen = [], set()
+    for t in templates:
+        old = t.get("renamed_from")
+        if old is None:
+            continue
+        if old in names:
+            problems.append(f"{t['name']}: renamed_from {old!r} is the name of a template in the registry")
+        if old in seen:
+            problems.append(f"{t['name']}: renamed_from {old!r} is listed twice")
+        seen.add(old)
+    return problems
+
+
 def unused_environments(reg):
     """An environment no template uses is a leftover of a removed template."""
     used = {t.get("environment") for t in reg.get("semaphore_templates") or []}
@@ -262,6 +279,7 @@ def main():
     problems += production_dr_scheduled(templates)
     problems += prefilled_confirm(reg)
     problems += survey_problems(templates)
+    problems += rename_problems(templates)
     problems += object_problems(reg)
     problems += unused_environments(reg)
     if problems:
