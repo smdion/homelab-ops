@@ -3,7 +3,8 @@
 # Schedule: none
 # One-time setup for test VM VLAN isolation on Unifi UDM.
 # One-off: run by hand once per site to create the test VLAN, re-run only to confirm it (CONTRIBUTING.md, One-off playbooks).
-# Creates test-isolation VLAN network (idempotent). Prints zone policy settings for manual creation.
+# Creates test-isolation VLAN network (idempotent). Prints the firewall rules to make by hand, reads UniFi's rules back
+# and names every gap: what a test VM can reach that it should not, and the reverse.
 # Safe to re-run — skips the VLAN if it already exists.
 #
 # PREREQUISITE (manual, one-time — too risky to automate):
@@ -18,11 +19,10 @@
 #   ansible-playbook setup_test_network.yaml --check --vault-password-file ~/.vault_pass
 #     --check — runs all GETs and prereq checks, skips all writes, prints what would change
 #
-# Firewall zone policies (Step 2 — manual):
-#   Unifi Network in zone-based firewall mode does not support automated policy creation.
-#   The classic /rest/firewallrule POST endpoint is blocked in zone-based mode.
-#   This playbook prints the exact zone policy settings to enter in Unifi UI.
-#   Create both policies manually, then re-run — it will confirm the VLAN is present.
+# Firewall rules (Step 2 — manual; the list and the reasons: vars/configs/test_network.yaml):
+#   Made on 2026-12-30 through UniFi's official API (/proxy/network/integration/v1). This playbook does not write them:
+#   it compares UniFi's rules with the list. A gap is only reported until test_egress.enforced is true; then it fails
+#   the run.
 #
 # Required vault vars:
 #   vault_test_vlan_id           — VLAN ID (the live value is 1683)
@@ -31,19 +31,15 @@
 #   vault_pve_port_profile_name  — Unifi switch port profile used by Proxmox uplinks
 #   vault_unifi_network_api_key        — Unifi Network API key (already in vault)
 #
-# Derived (no additional vault vars needed):
-#   Semaphore IP   — extracted from vault_semaphore_host_url (already in vault)
-#   Prod LAN CIDR  — derived from vault_vm_gateway + vm_cidr (already in vault)
 
 - name: Set up test VM network isolation on Unifi
   hosts: unifi_network
   gather_facts: false
+  vars_files:
+    - vars/configs/test_network.yaml
   vars:
     _unifi_api: "https://{{ inventory_hostname }}/proxy/network/api/s/default"
-    _semaphore_ip: "{{ vault_semaphore_host_url | urlsplit('hostname') }}"
-    _prod_lan_subnet: "{{ vault_vm_gateway | regex_replace('(\\d+\\.\\d+\\.\\d+)\\.\\d+', '\\1.0') }}/{{ vm_cidr }}"
-    _ssh_policy_name: "Allow Server to Test"
-    _block_policy_name: "Block Test to Internal"
+    _unifi_firewall_api: "https://{{ inventory_hostname }}/proxy/network/v2/api/site/default"
 
   tasks:
     # ═══════════════════════════════════════════════════════════
@@ -143,56 +139,55 @@
         _vlan_status: "{{ 'created' if not _test_vlan_exists else 'already existed' }}"
 
     # ═══════════════════════════════════════════════════════════
-    # STEP 2 — Zone policies (manual — zone-based API not accessible)
-    # NOTE: The classic /rest/firewallrule POST endpoint rejects all rule_index
-    # values when Unifi Network is in zone-based firewall mode (GET returns empty,
-    # POST returns FirewallRuleIndexOutOfRange for any 2xxx/4xxx index).
-    # Policies must be created manually in the Unifi UI.
+    # STEP 2 — The firewall rules: made by hand, read back here
     # ═══════════════════════════════════════════════════════════
-    - name: Print zone policy manual creation instructions
+    - name: Print the firewall rules to make by hand
       ansible.builtin.debug:
         msg:
-          - "═══ MANUAL ACTION REQUIRED — Zone Policies ═══"
-          - "Unifi zone-based firewall mode requires manual policy creation."
-          - "Go to: Settings → Firewall & Security → Rules → Create Policy"
-          - ""
-          - "Policy 1 — '{{ _ssh_policy_name }}'"
-          - "  Source Zone: Server  |  Source IP: {{ _semaphore_ip }}/32"
-          - "  Action: Allow"
-          - "  Destination Zone: Guest  |  Destination Network: test-isolation  |  Port: 22  |  Protocol: TCP"
-          - "  (Allows Semaphore to SSH into test VMs on the isolated VLAN)"
-          - ""
-          - "Policy 2 — '{{ _block_policy_name }}'"
-          - "  Source Zone: Guest  |  Source IP: {{ vault_test_vlan_subnet }}"
-          - "  Action: Block"
-          - "  Destination Zone: Any (all internal zones)"
-          - "  (Blocks test VMs from reaching any other internal network)"
-          - ""
-          - "Policy order matters — evaluate top to bottom, first match wins:"
-          - "  1. {{ _ssh_policy_name }}"
-          - "  2. {{ _block_policy_name }}"
-          - ""
-          - "After creating all policies in order, re-run this playbook to verify the VLAN is present."
-      when: not ansible_check_mode
+          - "In UniFi: Settings → Firewall & Security (Zones and Policies)"
+          - "First: a zone 'Test' with only the test network (VLAN {{ vault_test_vlan_id }}) in it."
+          - "Then these rules, in this order for each pair of zones:"
+          - "  1. 'Allow Server to Test': Allow, Server → Test, any"
+          - "  2. 'Allow Test to DNS': Allow, Test → Gateway, port 53, TCP and UDP"
+          - "  3. 'Block Test to Gateway': Block, Test → Gateway, any"
+          - "  4. 'Allow Test to Downloads': Allow, Test → External, ports 80 and 443, TCP, domains {{ test_egress.allow_domains | join(', ') }}"
+          - "  5. 'Block Test to External': Block, Test → External, any"
+          - "UniFi closes a new zone to every other zone by itself."
 
-    # ═══════════════════════════════════════════════════════════
-    # CHECK MODE — Report
-    # ═══════════════════════════════════════════════════════════
-    - name: "[CHECK MODE] Report"
+    - name: Read the firewall zones and rules
+      ansible.builtin.uri:
+        url: "{{ _unifi_firewall_api }}/{{ item }}"
+        method: GET
+        headers:
+          x-api-key: "{{ vault_unifi_network_api_key }}"
+        validate_certs: false
+      loop: [firewall/zone, firewall-policies]
+      register: _firewall
+      check_mode: false
+      no_log: "{{ _no_log }}"
+
+    - name: Compare the rules with the list
+      ansible.builtin.set_fact:
+        _test_zone_findings: >-
+          {{ _firewall.results[1].json
+             | unifi_test_zone_findings(_firewall.results[0].json, _all_networks.json.data, vault_test_vlan_id,
+                                        test_egress.allow_domains) }}
+
+    - name: Show what the rules let a test VM reach
       ansible.builtin.debug:
-        msg:
-          - "=== CHECK MODE — No changes made ==="
-          - "VLAN {{ vault_test_vlan_id }} (test-isolation): {{ 'would be created' if not _test_vlan_exists else 'already exists — no action needed' }}"
-          - ""
-          - "Zone policies require manual creation in Unifi UI (Settings → Firewall & Security → Rules → Create Policy):"
-          - "  Policy 1 — '{{ _ssh_policy_name }}': Source=Server/{{ _semaphore_ip }}/32 → Allow → Dest=Guest/test-isolation:22/TCP"
-          - "  Policy 2 — '{{ _block_policy_name }}': Source=Guest/{{ vault_test_vlan_subnet }} → Block → Dest=Any"
-          - ""
-          - "Re-run without --check after creating policies to verify."
-      when: ansible_check_mode
+        msg: >-
+          {{ _test_zone_findings
+             or ['The rules are right: a test VM reaches name lookups and the listed download hosts, nothing else.'] }}
+
+    - name: Fail on a gap once the rules are in force
+      ansible.builtin.assert:
+        that: _test_zone_findings | length == 0
+        fail_msg: "The firewall rules of the test network have gaps: {{ _test_zone_findings | join('; ') }}"
+        quiet: true
+      when: test_egress.enforced | bool
 
     # ═══════════════════════════════════════════════════════════
-    # STEP 3 — Verify VLAN exists; check if rules were manually created
+    # STEP 3 — Verify the VLAN exists
     # ═══════════════════════════════════════════════════════════
     - name: Re-fetch networks for verification
       ansible.builtin.uri:
@@ -218,14 +213,6 @@
     - name: Print summary
       ansible.builtin.debug:
         msg:
-          - "=== Test VLAN Setup Complete — Zone Policies Pending ==="
-          - "VLAN {{ vault_test_vlan_id }} (test-isolation): {{ _vlan_status }}"
-          - ""
-          - "⚠ Zone policies must be created manually (see instructions above)."
-          - "  After creating both policies in Unifi UI, re-run to confirm the VLAN is present."
-          - ""
-          - "Next steps after manual policy creation:"
-          - "  1. Run build_ubuntu.yaml -e vm_name=test-vm to provision a test VM"
-          - "  2. Verify: VLAN tag on net0 in Proxmox UI, IP in {{ vault_test_vlan_subnet }}"
-          - "  3. From test VM: ping prod host → timeout; curl https://hub.docker.com → 200"
-      when: not ansible_check_mode
+          - "VLAN {{ vault_test_vlan_id }}: {{ _vlan_status }}"
+          - "Firewall rules: {{ (_test_zone_findings | length) ~ ' gaps, listed above' if _test_zone_findings else 'right' }}"
+          - "Next, once they are right: verify_isolation.yaml proves the effect from a test VM."

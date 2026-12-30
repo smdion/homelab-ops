@@ -1,0 +1,40 @@
+---
+# docker_stacks role: clear the folders of stacks this host no longer has. Included by main.yaml after all stacks of the
+# host were deployed, so every container that moved is with its new stack by then.
+#
+# Only a folder this role wrote (its docker-compose.yaml starts as compose.j2 does), and only the files this role and the
+# update jobs write into it. The folder goes when nothing else is in it. A stack that still has containers stays as it
+# is and is named in the report: nothing in the definitions says what should become of them.
+#
+# Expects host_stacks, stacks_base_path. Adds to docker_stacks_deploy_report.
+
+- name: Clear the folders of stacks this host no longer has
+  become: true
+  ansible.builtin.shell: |
+    for dir in "{{ stacks_base_path }}"/*/; do
+      stack=$(basename "$dir")
+      case " {{ host_stacks | join(' ') }} " in *" $stack "*) continue ;; esac
+      [ "$(head -n 1 "$dir/docker-compose.yaml" 2>/dev/null)" = "x-base: &base" ] || continue
+      left=$(docker ps -a --filter "label=com.docker.compose.project=$stack" --format '{% raw %}{{.Names}}{% endraw %}') || exit 1
+      if [ -n "$left" ]; then
+        echo "$stack kept: it still has $(echo $left)"
+        continue
+      fi
+      rm -f "$dir/.env" "$dir/docker-compose.yaml" "$dir/docker-compose.override.yaml" "$dir/.rollback_snapshot.json" || exit 1
+      if rmdir "$dir" 2>/dev/null; then
+        echo "$stack removed: no longer a stack of this host"
+      else
+        echo "$stack emptied: no longer a stack of this host, but its folder still holds $(echo $(ls -A "$dir"))"
+      fi
+    done
+  args:
+    executable: /bin/bash
+  register: _docker_stacks_retired
+  changed_when: "' removed: ' in _docker_stacks_retired.stdout or ' emptied: ' in _docker_stacks_retired.stdout"
+
+- name: Add the cleared stacks to the report
+  ansible.builtin.set_fact:
+    docker_stacks_deploy_report: >-
+      {{ docker_stacks_deploy_report | default([])
+         + [{'stack': (item | split(' '))[0], 'changes': [item | regex_replace('^[^ ]+ ', '')]}] }}
+  loop: "{{ _docker_stacks_retired.stdout_lines }}"

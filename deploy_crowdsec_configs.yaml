@@ -2,7 +2,7 @@
 # Category: Deploy
 # Schedule: none
 # Generate CrowdSec configuration from definitions-as-code and deploy it to the
-# CrowdSec container (auth stack host) and the SWAG nginx bouncer.
+# CrowdSec container (proxy stack host) and the SWAG nginx bouncer.
 #
 # Renders: acquis.yaml, profiles.yaml, notifications/discord.yaml,
 # parsers/s02-enrich/mywhitelists.yaml, parsers/s02-enrich/homelab-owner-apps.yaml (the
@@ -18,14 +18,14 @@
 # after crowdsec -t, nginx -t and the bouncer's -t pass, and any failure restores the saved files and fails the run.
 #
 # Env-driven CrowdSec/bouncer knobs (USE_WAL, MODE, UPDATE_FREQUENCY, keys) live in
-# container_definitions.yaml — apply those by redeploying the auth stack.
+# container_definitions.yaml — apply those by redeploying the proxy stack.
 #
-# IMPORTANT: redeploying the auth stack (deploy_stacks.yaml) does NOT run this playbook.
+# IMPORTANT: redeploying the proxy stack (deploy_stacks.yaml) does NOT run this playbook.
 # It only recreates containers from container_definitions.yaml (compose/env), which is
 # a disjoint set of knobs from the ones this playbook renders (FALLBACK_REMEDIATION,
 # REQUEST_TIMEOUT, CACHE_EXPIRATION, acquis/profiles/whitelists, etc. — see
 # crowdsec_definitions.yaml). File-templated changes here are only picked up by running
-# THIS playbook explicitly (confirmed 2026-07-27: an auth stack redeploy would restart
+# THIS playbook explicitly (confirmed 2026-07-27: a redeploy of the stack would restart
 # crowdsec/swag but silently leave a stale crowdsec-nginx-bouncer.conf in place).
 #
 # Optional extra vars:
@@ -39,7 +39,7 @@
 - name: Generate CrowdSec configs
   # The host whose definition has the stack CrowdSec and SWAG are in (one, tests/static/test_playbook_hosts.py). The VPS steps
   # are delegated instead of a play of their own: a failure on either host restores the files of both.
-  hosts: stack_auth
+  hosts: stack_proxy
   gather_facts: true
   gather_subset: ['!all', 'date_time']
 
@@ -67,7 +67,7 @@
     _swag_crowdsec_log: "/opt/swag/log/nginx/crowdsec.log"   # SWAG's /config/log/nginx/crowdsec.log
     # Previous config, saved before every deploy and restored when it fails (tasks/docker/config_backup.yaml)
     crowdsec_config_backup_root: /var/backups/homelab-config/crowdsec
-    # Every path on the auth-stack host this play writes or removes (the templates, scenarios, stale files below)
+    # Every path on the proxy stack host this play writes or removes (the templates, scenarios, stale files below)
     _cs_backup_paths: >-
       {{ (['acquis.yaml', 'profiles.yaml', 'notifications/discord.yaml', 'parsers/s02-enrich/mywhitelists.yaml',
            'parsers/s02-enrich/homelab-owner-apps.yaml',

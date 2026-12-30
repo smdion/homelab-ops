@@ -1,4 +1,4 @@
-"""Kometa's config folder: files/kometa/, copied by the media stack deploy (copy_files), with every placeholder of
+"""Kometa's config folder: files/kometa/, copied by the media_tools stack deploy (copy_files), with every placeholder of
 config.yml filled by an environment variable of the container."""
 import os
 import re
@@ -58,7 +58,7 @@ def test_folder_copy_keeps_what_kometa_wrote(tmp_path):
     play = tmp_path / 'play.yaml'
     play.write_text(yaml.safe_dump([{
         'name': 'copy', 'hosts': 'localhost', 'gather_facts': False, 'tasks': chosen,
-        'vars': {'docker_appsdir': str(tmp_path / 'apps'), '_current_stack': 'media', 'docker_stacks_stage_only': False,
+        'vars': {'docker_appsdir': str(tmp_path / 'apps'), '_current_stack': 'media_tools', 'docker_stacks_stage_only': False,
                  '_docker_stacks_copy_files': KOMETA['copy_files']}}], sort_keys=False))
 
     def run():
