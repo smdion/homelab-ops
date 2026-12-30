@@ -129,7 +129,7 @@ def test_the_copy_can_stay(tmp_path, pve):  # noqa: F811
 
 
 @pytest.mark.parametrize('case,why', [
-    ('not allowed', 'rehearsals are not allowed yet'),
+    ('not allowed', 'rehearsals are not allowed'),
     ('no images', "got 'sandbox'. Valid: core"),
     ('no slot', 'every test slot (VM 1300 to 1309) is taken'),
     ('no memory', 'The copy needs 8192 MB of memory'),
