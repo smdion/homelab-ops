@@ -41,7 +41,7 @@ KINDS = {
     'database': ('sql.gz', 'sql'),     # dump of one database
     'dbroles': ('sql.gz',),            # roles / grants of one database server
     'images': ('txt',),                # image versions running when the appdata was archived
-    'inventory': ('json', 'txt'),      # lists exported next to a backup (devices, cameras, AMP registry)
+    'inventory': ('json', 'txt.gz'),   # lists exported next to a backup (devices, cameras, AMP registry, unRAID's files)
     'crash': ('txt',),                 # text of a host's crash records (tasks/host/crash_text.yaml)
     'manifest': ('json',),             # what one run left behind: backup_manifest below
 }

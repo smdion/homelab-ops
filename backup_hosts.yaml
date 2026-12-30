@@ -16,7 +16,7 @@
 #   unifi_protect    tasks/backup/unifi_protect.yaml, over its API
 #   every other one  tasks/backup/host_paths.yaml, one archive of src_raw_files. First, by kind:
 #                    unifi_network  unifi_network.yaml
-#                    unraid         collect_unraid_system.yaml, unraid_file_index.yaml
+#                    unraid         collect_unraid_system.yaml; after its config backup, once a month: unraid_file_index.yaml
 #                    pbs            pbs_export.yaml
 #                    pikvm          its disk is made writable for the backup
 #                    host           nothing
@@ -32,9 +32,13 @@
 #   role=<name>         — back up all stacks in a role, auto-resolves host (docker_stacks only)
 #
 # Options:
+#   config_file=<name>  — the backup to make. Default: the host's platform_config, else hosts_variable
+#   backup_set=config   — for hosts of several platforms in one run: each host's own backup of that sort. A host with
+#                         several backups says which one in backup_sets (group_vars/unraid.yaml)
 #   with_databases=yes  — also dump every MariaDB + Postgres database, before the hosts are backed up
 #
 # Usage:
+#   ansible-playbook backup_hosts.yaml -e hosts_variable=pve:pve_standalone:pbs:unraid -e backup_set=config
 #   ansible-playbook backup_hosts.yaml -e hosts_variable=proxmox
 #   ansible-playbook backup_hosts.yaml -e hosts_variable=docker_stacks
 #   ansible-playbook backup_hosts.yaml -e hosts_variable=docker_stacks -e stack=proxy
@@ -61,7 +65,7 @@
   gather_facts: false   # in the tasks: a host that does not answer would end the run for every later one
   serial: 1
   vars:
-    config_file: "{{ hosts_variable }}"
+    config_file: "{{ (backup_sets | default({}))[backup_set | default('')] | default(platform_config | default(hosts_variable)) }}"
     log_db_continue: true   # a logging database that is down must not leave the later hosts without a backup
     # The backup is one file for the whole host, reported as one line
     _is_one_archive: "{{ backup_kind not in ['docker_stacks', 'amp'] }}"

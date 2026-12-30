@@ -280,6 +280,31 @@ def test_every_platform_job_is_only_in_group_vars(inventory):
                 assert main[key] == '{{ platform_job.%s }}' % key, (job, key)
 
 
+def test_the_config_backup_of_all_servers_makes_each_ones_own(repo, inventory):
+    """Backup — Servers [Config]: one run over two platforms, whose backups keep the names they always had."""
+    registry = yaml.safe_load((ROOT / 'vars/configs/semaphore_templates.yaml').read_text())
+    template = next(t for t in registry['semaphore_templates'] if t['name'] == 'Backup — Servers [Config]')
+    extra = next(e['json'] for e in registry['semaphore_environments'] if e['name'] == template['environment'])
+    play = yaml.safe_load((ROOT / 'backup_hosts.yaml').read_text())[1]
+    out = repo.tree / 'sets'
+    out.mkdir()
+    runs = {'all': extra, 'appdata': {'hosts_variable': 'docker_run', 'config_file': 'docker_run'},
+            'no set': {'hosts_variable': 'docker_run'}, 'pbs': {'hosts_variable': 'pbs'}}
+    (repo.tree / 'sets.yaml').write_text(yaml.safe_dump([
+        {'hosts': run['hosts_variable'], 'gather_facts': False, 'connection': 'local', 'vars': {**play['vars'], **run},
+         'tasks': [{'ansible.builtin.copy': {'dest': '%s/%s-{{ inventory_hostname }}' % (out, name),
+                                             'content': '{{ config_file }} {{ backup_name }} {{ _backup_stops_docker }}'}}]}
+        for name, run in runs.items()], sort_keys=False))
+    repo('ansible-playbook', 'sets.yaml')
+    for host in inventory['unraid']['hosts']:
+        assert (out / f'all-{host}').read_text() == 'unraid_os unRAID False'
+        assert (out / f'appdata-{host}').read_text() == (out / f'no set-{host}').read_text() == 'docker_run Docker True'
+    for group, label in (('pve', 'PVE'), ('pve_standalone', 'Proxmox'), ('pbs', 'PBS')):
+        for host in inventory[group]['hosts']:
+            assert (out / f'all-{host}').read_text() == f'proxmox {label} False'
+    assert (out / f"pbs-{inventory['pbs']['hosts'][0]}").read_text() == 'proxmox PBS False'
+
+
 def test_docker_run_is_only_unraid(inventory):
     """backup_hosts.yaml handles the docker_run hosts under the kind unraid."""
     assert set(inventory['docker_run']['hosts']) == set(inventory['unraid']['hosts'])
