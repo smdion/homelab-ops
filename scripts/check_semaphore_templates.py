@@ -4,9 +4,10 @@
 Semaphore templates are IaC: vars/configs/semaphore_templates.yaml is the single source (see the header of that file and
 deploy_semaphore_templates.yaml). Every playbook with a `# Category:` header must appear in it as some template's
 `playbook:`, unless it is listed in EXEMPT with a reason. Also checks the registry itself: unique names, `Verb — Target`
-naming, schedule entries (a paused one, `active: false`, must carry a `paused_reason`), and the project objects (plan
-PR 21: keys, repositories, views, inventories, environments): unique names, no field that could hold secret material,
-and every reference resolves, including each template's view, inventory and environment.
+naming, schedule entries (a paused one, `active: false`, must carry a `paused_reason`), form fields (`survey`), and the
+project objects (plan PR 21: keys, repositories, views, inventories, environments): unique names, no field that could
+hold secret material, every environment used, and every reference resolves, including each template's view, inventory
+and environment.
 
 Usage: python3 scripts/check_semaphore_templates.py     (exit 1 with a list when something is wrong)
 """
@@ -131,8 +132,8 @@ def unscheduled_not_exempt(templates):
 
 def production_dr_scheduled(templates):
     """A dr_rebuild.yaml template that does not pin vm_name=test-vm is a PRODUCTION DR entry point ("DR — Rebuild
-    [Core|Apps|Dev]", which reuses and restores over the production VM). It must never
-    carry a schedule, paused or not (plan §6 / B-DR). Rehearsals pin vm_name=test-vm (a test-pool slot)."""
+    [VM]", which reuses and restores over the production VM). It must never carry a schedule, paused or not (plan §6 /
+    B-DR). Rehearsals pin vm_name=test-vm (a test-pool slot)."""
     problems = []
     for t in templates:
         if t["playbook"] != "dr_rebuild.yaml":
@@ -161,9 +162,54 @@ def prefilled_confirm(reg):
         arguments = t.get("arguments") or ""
         if t["playbook"] == "dr_rebuild.yaml" and "vm_name=test-vm" in arguments:
             continue
-        if "confirm" in arguments or "confirm" in (envs.get(t.get("environment")) or {}).get("json", {}):
+        in_form = any(f.get("name") == "confirm" and f.get("default") for f in t.get("survey") or [])
+        if in_form or "confirm" in arguments or "confirm" in (envs.get(t.get("environment")) or {}).get("json", {}):
             problems.append(f"{t['name']}: confirm must not be pre-filled; whoever starts it types the target's name")
     return problems
+
+
+SURVEY_KEYS = {"name", "title", "description", "type", "required", "values", "default"}
+
+
+def survey_problems(templates):
+    """A template's `survey` is the form Semaphore shows before a run; each field becomes an extra var. Checked here
+    because Semaphore refuses a bad one only when the deploy template writes it: closed keys, unique names, a known
+    type, choices (text only, YAML turns a bare yes/no into a boolean) exactly on an enum, a default that is one of
+    them. A scheduled run fills in no form, so its template may not have a required field without a default."""
+    problems = []
+    for t in templates:
+        seen = set()
+        for f in t.get("survey") or []:
+            where = f"{t['name']}: form field {f.get('name')!r}"
+            unknown = set(f) - SURVEY_KEYS
+            if unknown:
+                problems.append(f"{where}: unknown key(s) {', '.join(sorted(unknown))}")
+            if not f.get("name") or not f.get("title"):
+                problems.append(f"{where}: needs a name and a title")
+            if f.get("name") in seen:
+                problems.append(f"{where}: listed twice")
+            seen.add(f.get("name"))
+            if f.get("type", "") not in ("", "int", "enum"):
+                problems.append(f"{where}: type {f['type']!r} is not int or enum (leave it out for text)")
+            choices = [v if isinstance(v, str) else v.get("value") if isinstance(v, dict) else None
+                       for v in f.get("values") or []]
+            if (f.get("type") == "enum") != bool(choices):
+                problems.append(f"{where}: values belong to type enum, and an enum needs them")
+            if any(not isinstance(c, str) or not c for c in choices):
+                problems.append(f"{where}: every choice must be text (quote yes, no and numbers)")
+            default = f.get("default")
+            if default is not None and (not isinstance(default, str) or (choices and default not in choices)):
+                problems.append(f"{where}: default {default!r} must be text, and one of the choices")
+            if t.get("schedule") and f.get("required") and not default:
+                problems.append(f"{where}: required without a default, but the template has a schedule")
+    return problems
+
+
+def unused_environments(reg):
+    """An environment no template uses is a leftover of a removed template."""
+    used = {t.get("environment") for t in reg.get("semaphore_templates") or []}
+    return [f"semaphore_environments {e.get('name')}: no template uses it (delete it, here and in Semaphore)"
+            for e in reg.get("semaphore_environments") or [] if isinstance(e, dict) and e.get("name") not in used]
 
 
 SCHEDULE_KEYS = {"cron", "name", "active", "paused_reason"}
@@ -215,7 +261,9 @@ def main():
     problems += schedule_problems(templates)
     problems += production_dr_scheduled(templates)
     problems += prefilled_confirm(reg)
+    problems += survey_problems(templates)
     problems += object_problems(reg)
+    problems += unused_environments(reg)
     if problems:
         print("Semaphore template registry problems:")
         for p in problems:

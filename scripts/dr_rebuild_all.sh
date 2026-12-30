@@ -4,9 +4,9 @@
 # the next role starts, respecting NFS dependencies (core/apps before dev).
 #
 # !! PRODUCTION WARNING: this REUSES AND RESTORES OVER THE PRODUCTION VMs. Use it for a real disaster only. Never
-# !! schedule it or run it as a test; rehearse with the "Test — DR Rebuild [Core]" template (vm_name=test-vm, a
+# !! schedule it or run it as a test; rehearse with the "DR — Rebuild [VM]" template and vm_name=test-vm (a
 # !! test-pool slot). DR restores appdata only (owner decision D3): restore the databases afterwards with the
-# !! Restore — Database templates.
+# !! Restore — Database [Server] template.
 #
 # Usage (confirm= repeats the roles; the script stops before touching anything when it does not):
 #   scripts/dr_rebuild_all.sh core,apps,dev confirm=core,apps,dev -e deploy_ssh_key=yes -e debug_no_log=yes
@@ -38,7 +38,7 @@ shift 2
 # Each run gets its own vm_name and confirm below; one given here would win over them for every role
 case " $* " in
   *vm_name*|*confirm*)
-    echo "vm_name and confirm are set per role by this script. Rehearse with the \"Test — DR Rebuild [Core]\" template."
+    echo "vm_name and confirm are set per role by this script. Rehearse with the \"DR — Rebuild [VM]\" template (vm_name=test-vm)."
     exit 1 ;;
 esac
 

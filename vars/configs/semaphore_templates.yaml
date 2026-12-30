@@ -15,6 +15,13 @@
 # Fields (names, not ids — the sync resolves them):
 #   name, playbook, view, inventory, environment   required
 #   arguments             optional JSON-array string of extra CLI args, e.g. '["-e","confirm=yes"]'
+#   survey                optional list of form fields: Semaphore asks for them when somebody starts the job, and passes each
+#                         answer as an extra var. One job with a drop-down instead of one template per choice, for jobs that
+#                         are started by hand. A SCHEDULED job keeps its own template per target: a schedule fills in no form,
+#                         and the overdue and failed-run checks look at the latest run of each template.
+#                         { name: <extra var>, title, description, type: enum|int (left out = text), required,
+#                           values: [a, b] or [{ name: <shown>, value: <passed> }], default }. Quote yes and no.
+#                         A run started from the CLI or API gets no form: pass the values with --extra-args.
 #   description           optional OVERRIDE — normally omitted: the description is derived from the playbook header
 #                         (summary + Required/Optional extra vars), the same text the docs pages show
 #   suppress_success_alerts / allow_debug          optional booleans (default false)
@@ -47,7 +54,7 @@ semaphore_template_defaults:
 #   semaphore_environments  name, json (extra vars, plain values only), env (environment variables, default {}),
 #                           secrets: [{name, type}] (NAMES only — the values are set by hand and never stored here).
 #                           A value that contains a domain must be a vault var reference ("{{ vault_domain_ext }}"),
-#                           never the literal. Today all 29 are routing only (hosts_variable + config_file), no secrets.
+#                           never the literal. Today all are routing only (hosts_variable + config_file), no secrets.
 # scripts/check_semaphore_templates.py checks names are unique, every reference resolves, and no entry carries a field
 # that could hold secret material.
 
@@ -113,16 +120,10 @@ semaphore_environments:
   - { name: unraid_os, json: { hosts_variable: unraid, config_file: unraid_os } }
   - { name: unraid_plugins, json: { hosts_variable: unraid, config_file: unraid_plugins } }
   - { name: verify_isolation, json: {} }
-  - { name: vm_definitions, json: { hosts_variable: local } }
 
 semaphore_templates:
 
   # ── Deploy ──────────────────────────────────────────────────────
-  - name: "Apply — Full [All]"
-    playbook: apply_full.yaml
-    view: Deploy
-    inventory: ansible-user-ssh
-    environment: blank
   - name: "Apply — Role [All]"
     playbook: apply_role.yaml
     view: Deploy
@@ -144,93 +145,43 @@ semaphore_templates:
     view: Deploy
     inventory: ansible-user-ssh
     environment: blank
-  - name: "Build — PVE [Cluster Join]"
+  - name: "Build — PVE [Node]"
     playbook: build_pve.yaml
     view: Deploy
     inventory: ansible-user-ssh
-    environment: vm_definitions
-    # Deliberately no pve_host: the node to join is chosen per run, never a default (Sentinel is standalone on purpose).
-    # Run with --extra-args '["-e","cluster_join=yes","-e","pve_host=<new node group>"]' (extra args REPLACE these).
-    # Run as-is, the playbook stops before touching any host (pve_host undefined).
-    arguments: "[\"-e\",\"cluster_join=yes\"]"
-  - name: "Build — PVE [Standalone]"
-    playbook: build_pve.yaml
-    view: Deploy
-    inventory: ansible-user-ssh
-    environment: vm_definitions
-    arguments: "[\"-e\",\"pve_host=sentinel\"]"   # the node's inventory group
-  - name: "Build — Ubuntu [Apps]"
-    playbook: build_ubuntu.yaml
-    view: Deploy
-    inventory: ansible-user-ssh
-    environment: vm_definitions
-    arguments: "[\"-e\", \"vm_name=apps\"]"
-  - name: "Build — Ubuntu [Core]"
-    playbook: build_ubuntu.yaml
-    view: Deploy
-    inventory: ansible-user-ssh
-    environment: vm_definitions
-    arguments: "[\"-e\", \"vm_name=core\"]"
-  - name: "Build — Ubuntu [Desktop]"
-    playbook: build_ubuntu.yaml
-    view: Deploy
-    inventory: ansible-user-ssh
-    environment: vm_definitions
-    arguments: "[\"-e\", \"vm_name=desktop\"]"
-  - name: "Build — Ubuntu [Dev]"
-    playbook: build_ubuntu.yaml
-    view: Deploy
-    inventory: ansible-user-ssh
-    environment: vm_definitions
-    arguments: "[\"-e\", \"vm_name=dev\"]"
-  - name: "Build — Ubuntu [iVentoy]"
+    environment: blank
+    survey:
+      - { name: pve_host, title: "Node to set up", required: true, description: "The name of its inventory group, e.g. sentinel" }
+      - name: cluster_join
+        title: "Join the cluster"
+        type: enum
+        required: true
+        values: ["no", "yes"]
+        default: "no"
+        description: "yes only for a new cluster node; a standalone node is refused"
+  - name: "Build — Ubuntu [VM]"
     playbook: build_ubuntu.yaml
     view: Deploy
     inventory: ansible-user-ssh
     environment: blank
-    arguments: "[\"-e\", \"vm_name=iventoy\"]"
+    suppress_success_alerts: true
+    survey:
+      - name: vm_name
+        title: "VM to build"
+        type: enum
+        required: true
+        values: [core, apps, dev, desktop, iventoy, sandbox, ledgr-test, ledgr-test2, ledgr-test3, ledgr-test4, test-vm]
+        description: "test-vm is a test slot, removed again after a good build"
+      - name: role
+        title: "Then test a restore of"
+        type: enum
+        values: [core, apps, dev]
+        description: "Only with test-vm: restores the backups of this machine on the slot"
   - name: "Build — VM [Retire]"
     playbook: retire_vm.yaml
     view: Deploy
     inventory: ansible-user-ssh
     environment: blank
-  - name: "Build — Ubuntu [Sandbox]"
-    playbook: build_ubuntu.yaml
-    view: Deploy                          # was unset in Semaphore (hand-made template)
-    inventory: ansible-user-ssh
-    environment: blank   # was unset in Semaphore (hand-made template)
-    arguments: "[\"-e\", \"vm_name=sandbox\", \"-e\", \"debug_no_log=yes\"]"
-  - name: "Build — Ubuntu [Ledgr test]"
-    playbook: build_ubuntu.yaml
-    view: Deploy
-    inventory: ansible-user-ssh
-    environment: blank
-    arguments: "[\"-e\", \"vm_name=ledgr-test\"]"
-  - name: "Build — Ubuntu [Ledgr test 2]"
-    playbook: build_ubuntu.yaml
-    view: Deploy
-    inventory: ansible-user-ssh
-    environment: blank
-    arguments: "[\"-e\", \"vm_name=ledgr-test2\"]"
-  - name: "Build — Ubuntu [Ledgr test 3]"
-    playbook: build_ubuntu.yaml
-    view: Deploy
-    inventory: ansible-user-ssh
-    environment: blank
-    arguments: "[\"-e\", \"vm_name=ledgr-test3\"]"
-  - name: "Build — Ubuntu [Ledgr test 4]"
-    playbook: build_ubuntu.yaml
-    view: Deploy
-    inventory: ansible-user-ssh
-    environment: blank
-    arguments: "[\"-e\", \"vm_name=ledgr-test4\"]"
-  - name: "Build — Ubuntu [VM]"
-    playbook: build_ubuntu.yaml
-    view: Deploy
-    inventory: ansible-user-ssh
-    environment: vm_definitions
-    arguments: "[\"-e\", \"vm_name=test-vm\"]"
-    suppress_success_alerts: true
   - name: "Deploy — CrowdSec [Configs]"
     playbook: deploy_crowdsec_configs.yaml
     view: Deploy
@@ -309,30 +260,25 @@ semaphore_templates:
     inventory: ansible-user-ssh
     environment: docker_stacks
     arguments: "[\"-e\",\"hosts_variable=unraid\"]"
-  # ── DR — Rebuild [Apps|Core|Dev]: the REAL disaster-recovery entry points ──
-  # NEVER give these a schedule: they reuse and restore over the PRODUCTION VMs.
-  # scripts/check_semaphore_templates.py fails CI if any of them gains one. Rehearsals use "Test — DR Rebuild [Core]"
-  # (vm_name=test-vm, a test-pool slot) below, plan §6 / B-DR.
-  # No vm_name and no confirm here, on purpose: started as they are they refuse and print the full arguments to type.
-  - name: "DR — Rebuild [Apps]"
+  # ── DR — Rebuild [VM]: the REAL disaster-recovery entry point ──
+  # NEVER give it a schedule: it reuses and restores over the PRODUCTION VMs.
+  # scripts/check_semaphore_templates.py fails CI if it gains one. A rehearsal is the same job with test-vm typed as the
+  # VM (a test-pool slot), plan §6 / B-DR.
+  # vm_name and confirm are typed by hand, on purpose: without them the run refuses and changes nothing.
+  - name: "DR — Rebuild [VM]"
     playbook: dr_rebuild.yaml
     view: Deploy
     inventory: ansible-user-ssh
     environment: blank
-    arguments: "[\"-e\", \"role=apps\", \"-e\", \"deploy_ssh_key=yes\"]"
-  - name: "DR — Rebuild [Core]"
-    playbook: dr_rebuild.yaml
-    view: Deploy
-    inventory: ansible-user-ssh
-    environment: blank
-    arguments: "[\"-e\", \"role=core\", \"-e\", \"deploy_ssh_key=yes\"]"
+    arguments: "[\"-e\", \"deploy_ssh_key=yes\"]"
     suppress_success_alerts: true
-  - name: "DR — Rebuild [Dev]"
-    playbook: dr_rebuild.yaml
-    view: Deploy
-    inventory: ansible-user-ssh
-    environment: blank
-    arguments: "[\"-e\", \"role=dev\", \"-e\", \"deploy_ssh_key=yes\"]"
+    survey:
+      - { name: role, title: "Restore the backups of", type: enum, required: true, values: [core, apps, dev] }
+      - name: vm_name
+        title: "VM to overwrite"
+        required: true
+        description: "PRODUCTION: type the same name again. Rehearsal: type test-vm"
+      - { name: confirm, title: "Confirm", required: true, description: "Type the VM to overwrite once more" }
 
   # ── Setup ───────────────────────────────────────────────────────
   - name: "Setup — Ansible User [SSH]"
@@ -397,13 +343,6 @@ semaphore_templates:
     arguments: "[\"-e hosts_variable=docker_run -e with_databases=yes\"]"
     suppress_success_alerts: true
     schedule: [{ cron: "0 3 * * 0", name: "Weekly Sunday 3AM" }]
-  - name: "Backup — Docker Stacks [Appdata]"
-    playbook: backup_hosts.yaml
-    view: Backups
-    inventory: ansible-user-ssh
-    environment: docker_stacks
-    arguments: "[\"-e hosts_variable=docker_stacks\"]"
-    suppress_success_alerts: true
   - name: "Backup — Docker Stacks [Combined]"
     playbook: backup_hosts.yaml
     view: Backups
@@ -460,59 +399,57 @@ semaphore_templates:
   # ── Restore ─────────────────────────────────────────────────────
   # Restore and rollback templates never pre-fill confirm: whoever starts one types the target and repeats its name
   # (tasks/restore/confirm_target.yaml). scripts/check_semaphore_templates.py fails CI if one does.
-  - name: "Restore — AMP [Instance]"
-    playbook: restore_hosts.yaml
-    view: Restore
-    inventory: ansible-user-ssh
-    environment: amp
   - name: "Restore — App [Production]"
     playbook: restore_app.yaml
     view: Restore
     inventory: ansible-user-ssh
     environment: restore_app_production
     suppress_success_alerts: true
-  - name: "Restore — Database [Primary MariaDB]"
+  - name: "Restore — Database [Server]"
     playbook: restore_databases.yaml
     view: Restore
     inventory: ansible-user-ssh
-    environment: db_primary_mariadb
+    environment: blank
     suppress_success_alerts: true
-  - name: "Restore — Database [Primary PostgreSQL]"
-    playbook: restore_databases.yaml
-    view: Restore
-    inventory: ansible-user-ssh
-    environment: db_primary_postgres
-    suppress_success_alerts: true
-  - name: "Restore — Database [Secondary PostgreSQL]"
-    playbook: restore_databases.yaml
-    view: Restore
-    inventory: ansible-user-ssh
-    environment: db_secondary_postgres
-    suppress_success_alerts: true
-  - name: "Restore — Docker Run [Appdata]"
+    survey:
+      - name: hosts_variable
+        title: "Database server"
+        type: enum
+        required: true
+        values:
+          - { name: "Primary MariaDB", value: db_primary_mariadb }
+          - { name: "Primary PostgreSQL", value: db_primary_postgres }
+          - { name: "Secondary PostgreSQL (Immich)", value: db_secondary_postgres }
+      - { name: restore_db, title: "Database", required: true, description: "Its name, or all for every database of the server" }
+      - name: confirm
+        title: "Confirm"
+        required: true
+        description: "Type the database name again (for all: db_primary_mariadb, db_primary_postgres or db_secondary_postgres)"
+      - { name: restore_date, title: "Backup of", description: "YYYY-MM-DD; empty = the newest" }
+  # One job for every kind of host. restore_hosts.yaml picks the settings that go with the choice.
+  - name: "Restore — Files [Host]"
     playbook: restore_hosts.yaml
     view: Restore
     inventory: ansible-user-ssh
-    environment: docker_run
+    environment: blank
     suppress_success_alerts: true
-  - name: "Restore — Docker Stacks [Appdata]"
-    playbook: restore_hosts.yaml
-    view: Restore
-    inventory: ansible-user-ssh
-    environment: docker_stacks
-    suppress_success_alerts: true
-  - name: "Restore — Proxmox [Config]"
-    playbook: restore_hosts.yaml
-    view: Restore
-    inventory: ansible-user-ssh
-    environment: proxmox
-    suppress_success_alerts: true
-  - name: "Restore — unRAID [Config]"
-    playbook: restore_hosts.yaml
-    view: Restore
-    inventory: ansible-user-ssh
-    environment: unraid_os
-    suppress_success_alerts: true
+    survey:
+      - name: hosts_variable
+        title: "What to restore"
+        type: enum
+        required: true
+        values:
+          - { name: "Docker stacks: a stack, or all stacks of a machine", value: docker_stacks }
+          - { name: "unRAID containers: their appdata", value: docker_run }
+          - { name: "AMP: a game server", value: amp }
+          - { name: "Proxmox: a settings archive", value: "pve:pve_standalone:pbs" }
+          - { name: "unRAID: a settings archive", value: unraid }
+      - { name: stack, title: "Stack", description: "Docker stacks only" }
+      - { name: role, title: "All stacks of", type: enum, values: [core, apps, dev], description: "Docker stacks only" }
+      - { name: amp_instance_filter, title: "Game server", description: "AMP only: the instance name, e.g. Minecraft01" }
+      - { name: restore_host, title: "Host", description: "Everything of one host, by its short name, e.g. sentinel" }
+      - { name: confirm, title: "Confirm", required: true, description: "Type the stack, machine, game server or host again" }
+      - { name: restore_date, title: "Backup of", description: "YYYY-MM-DD; empty = the newest" }
   - name: "Restore — VM [Image]"
     playbook: restore_vm.yaml
     view: Restore
@@ -542,19 +479,6 @@ semaphore_templates:
         name: "DR rehearsal (quarterly, 14th): per-app restores"
         active: false
         paused_reason: "D31 (owner 2026-12-22): schedule only after the first hand-run rehearsals pass; resume = remove active + paused_reason"
-  - name: "Test — DR Rebuild [Core]"
-    playbook: dr_rebuild.yaml
-    view: Restore
-    inventory: ansible-user-ssh
-    environment: blank
-    # The real DR entry point on a TEST-POOL slot (vm_name=test-vm), appdata only (D3); the slot is destroyed on success.
-    arguments: "[\"-e\", \"vm_name=test-vm\", \"-e\", \"role=core\", \"-e\", \"confirm=test-vm\", \"-e\", \"deploy_ssh_key=yes\"]"
-    suppress_success_alerts: true
-    schedule:
-      - cron: "0 10 11 1,4,7,10 *"
-        name: "DR rehearsal (quarterly, 11th): Core DR rebuild on a test slot"
-        active: false
-        paused_reason: "D31 (owner 2026-12-22): schedule only after the first hand-run rehearsals pass; resume = remove active + paused_reason"
   # One-off playbook (header line "# One-off:", CONTRIBUTING.md): manual, no schedule, stays in the repo root.
   - name: "Test — Cleanup [VMs]"
     playbook: cleanup_test_vms.yaml
@@ -562,35 +486,6 @@ semaphore_templates:
     inventory: ansible-user-ssh
     environment: blank
     arguments: "[\"-e\", \"confirm=yes\"]"
-  - name: "Test — Restore [Apps]"
-    playbook: build_ubuntu.yaml
-    view: Restore
-    inventory: ansible-user-ssh
-    environment: vm_definitions
-    arguments: "[\"-e\", \"vm_name=test-vm\", \"-e\", \"role=apps\", \"-e\", \"deploy_ssh_key=yes\"]"
-    schedule:
-      - cron: "0 10 12 1,4,7,10 *"
-        name: "DR rehearsal (quarterly, 12th): Apps restore"
-        active: false
-        paused_reason: "D31 (owner 2026-12-22): schedule only after the first hand-run rehearsals pass; resume = remove active + paused_reason"
-  - name: "Test — Restore [Core]"
-    playbook: build_ubuntu.yaml
-    view: Restore
-    inventory: ansible-user-ssh
-    environment: vm_definitions
-    arguments: "[\"-e\", \"vm_name=test-vm\", \"-e\", \"role=core\", \"-e\", \"deploy_ssh_key=yes\"]"
-    suppress_success_alerts: true
-  - name: "Test — Restore [Dev]"
-    playbook: build_ubuntu.yaml
-    view: Restore
-    inventory: ansible-user-ssh
-    environment: vm_definitions
-    arguments: "[\"-e\", \"vm_name=test-vm\", \"-e\", \"role=dev\", \"-e\", \"deploy_ssh_key=yes\"]"
-    schedule:
-      - cron: "0 10 13 1,4,7,10 *"
-        name: "DR rehearsal (quarterly, 13th): Dev restore"
-        active: false
-        paused_reason: "D31 (owner 2026-12-22): schedule only after the first hand-run rehearsals pass; resume = remove active + paused_reason"
   # Refuses until rehearsals_allowed is true (vars/configs/test_network.yaml)
   - name: "Test — Restore [VM Image]"
     playbook: rehearse_restore.yaml
@@ -826,22 +721,15 @@ semaphore_templates:
     environment: blank
     suppress_success_alerts: true
     schedule: [{ cron: "0 5 1 * *", name: "Monthly 1st 5AM" }]
-  - name: "Maintain — Logging DB [Purge All]"
-    playbook: maintain_logging_db.yaml
-    view: Maintenance
-    inventory: ansible-user-ssh
-    environment: blank
-    arguments: "[\"-e\", \"purge_all=yes\", \"-e\", \"confirm=yes\"]"
-    suppress_success_alerts: true
-  # The ansible_logging retention prune that "Maintain — Semaphore [Cleanup]" used to run as a side job (phase 7).
-  # Manual only, like that template: no schedule.
-  - name: "Maintain — Logging DB [Retention]"
-    playbook: maintain_logging_db.yaml
-    view: Maintenance
-    inventory: ansible-user-ssh
-    environment: blank
-    arguments: "[\"-e\", \"retention=yes\"]"
-    suppress_success_alerts: true
+    survey:
+      - name: retention
+        title: "What to delete"
+        type: enum
+        required: true
+        values:
+          - { name: "Failures that a newer good run replaced (the monthly run)", value: "no" }
+          - { name: "Everything older than the retention time", value: "yes" }
+        default: "no"
   - name: "Maintain — Monitoring [Sync]"
     playbook: maintain_monitoring.yaml
     view: Maintenance

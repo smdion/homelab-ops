@@ -38,6 +38,58 @@ def test_the_registry_passes():
     assert chk.object_problems(reg) == []
 
 
+# ── the form of a template (survey) ─────────────────────────────────────────────────────────────────────────────
+
+def _form(*fields, **template):
+    return chk.survey_problems([dict(template, name='Build — X', survey=list(fields))])
+
+
+def test_good_form_passes():
+    assert _form({'name': 'a', 'title': 'A', 'type': 'enum', 'values': ['no', 'yes'], 'default': 'no', 'required': True},
+                 {'name': 'b', 'title': 'B', 'type': 'enum', 'values': [{'name': 'Bee', 'value': 'b'}]},
+                 {'name': 'c', 'title': 'C', 'required': True, 'description': 'typed'}) == []
+
+
+def test_bad_form_fields_fail():
+    enum = {'name': 'a', 'title': 'A', 'type': 'enum'}
+    for bad in (dict(enum), dict(enum, values=[True, False]), dict(enum, values=['x'], default='y'),
+                {'name': 'a', 'title': 'A', 'values': ['x']}, {'name': 'a', 'title': 'A', 'type': 'secret'},
+                {'name': 'a'}, {'name': 'a', 'title': 'A', 'default_value': 'x'}):
+        assert _form(bad), bad
+    assert _form({'name': 'a', 'title': 'A'}, {'name': 'a', 'title': 'A'}) == ["Build — X: form field 'a': listed twice"]
+
+
+def test_a_scheduled_template_may_not_depend_on_its_form():
+    need = {'name': 'a', 'title': 'A', 'required': True}
+    assert _form(need, schedule=[{'cron': '0 1 * * 0'}])
+    assert _form(dict(need, default='x'), schedule=[{'cron': '0 1 * * 0'}]) == []
+
+
+def test_unused_environment_fails():
+    reg = _reg()
+    assert chk.unused_environments(reg) == []
+    reg['semaphore_environments'].append({'name': 'old', 'json': {}})
+    assert len(chk.unused_environments(reg)) == 1
+
+
+def test_the_forms_only_offer_what_exists():
+    """The drop-downs name VMs, machines and database servers a second time: they may not fall behind."""
+    import yaml
+    load = lambda p: yaml.safe_load((ROOT / p).read_text())  # noqa: E731
+    reg = load('vars/configs/semaphore_templates.yaml')
+    forms = {t['playbook']: {f['name']: [v if isinstance(v, str) else v['value'] for v in f.get('values') or []]
+                             for f in t['survey']} for t in reg['semaphore_templates'] if t.get('survey')}
+    assert chk.survey_problems(reg['semaphore_templates']) == []
+    vms = load('vars/definitions/vm_definitions.yaml')['vm_definitions']
+    with_stacks = {n for n, v in vms.items() if v.get('stacks')}
+    # amp has its own build job; freshjams is not built here
+    assert set(forms['build_ubuntu.yaml']['vm_name']) == set(vms) - {'amp', 'freshjams'}
+    for playbook in ('build_ubuntu.yaml', 'restore_hosts.yaml', 'dr_rebuild.yaml'):
+        assert set(forms[playbook]['role']) == with_stacks, playbook
+    assert set(forms['restore_databases.yaml']['hosts_variable']) == set(
+        load('vars/definitions/db_servers.yaml')['db_servers'])
+
+
 # ── project objects (plan PR 21) ─────────────────────────────────────────────────────────────────────────────────
 
 def _reg(**over):

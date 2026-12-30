@@ -7,8 +7,8 @@
 # git and lost on a rebuild. The registry is the source of truth; this compares it with the live project:
 #
 #   CREATE   in the registry, not live
-#   UPDATE   live but a managed field differs (playbook, view, inventory, environment, arguments, description,
-#            alert/override flags, debug, limit, vault attached). The description is DERIVED from the playbook header
+#   UPDATE   live but a managed field differs (playbook, view, inventory, environment, arguments, survey (the form),
+#            description, alert/override flags, debug, limit, vault attached). The description is DERIVED from the playbook header
 #            (an explicit `description:` in the registry overrides it)
 #   EXTRA    live but not in the registry — i.e. created outside IaC ("bypassed"). Reported; never deleted unless --prune
 #
@@ -281,6 +281,26 @@ def norm_text(v):
     return None if v in (None, "") else v
 
 
+def survey_view(fields):
+    """The form of a template (Semaphore's `survey_vars`) in one shape, for a live template and a registry entry alike.
+
+    Semaphore leaves out what is empty (a text field has no type, an optional one no `required`), so every key gets its
+    empty value here. A choice in the registry may be a plain string, meaning the same name and value; `default` there
+    is `default_value` in Semaphore."""
+    out = []
+    for f in fields or []:
+        default = f.get("default_value", f.get("default"))
+        out.append({
+            "name": f["name"], "title": f.get("title") or f["name"], "type": f.get("type") or "",
+            "required": bool(f.get("required")), "target": f.get("target") or "",
+            "description": f.get("description") or "",
+            "values": [{"name": v, "value": v} if isinstance(v, str) else {"name": v["name"], "value": v["value"]}
+                       for v in f.get("values") or []],
+            "default_value": default or None,
+        })
+    return out
+
+
 def managed_view(live, ids):
     """The comparable form of a live template (ids -> what the registry expresses)."""
     tp = live.get("task_params") or {}
@@ -291,6 +311,7 @@ def managed_view(live, ids):
         "environment_id": live.get("environment_id") or None,
         "environment_ids": list(live.get("environment_ids") or []),  # Semaphore keeps the environment in BOTH fields
         "arguments": norm_args(live.get("arguments")),
+        "survey": survey_view(live.get("survey_vars")),
         "description": norm_text(live.get("description")),
         "suppress_success_alerts": bool(live.get("suppress_success_alerts")),
         "allow_override_args_in_task": bool(live.get("allow_override_args_in_task")),
@@ -335,6 +356,7 @@ def wanted_view(d, defaults, ids, derived=None):
         "environment_id": ids["environments"].get(d["environment"]),
         "environment_ids": [ids["environments"][d["environment"]]] if d["environment"] in ids["environments"] else [],
         "arguments": norm_args(d.get("arguments")),
+        "survey": survey_view(d.get("survey")),
         "description": norm_text(d.get("description") or (derived or {}).get(d["playbook"])),
         "suppress_success_alerts": bool(d.get("suppress_success_alerts")),
         "allow_override_args_in_task": bool(defaults.get("allow_override_args_in_task", True)),
@@ -440,6 +462,7 @@ def body_from(want, live=None):
         "playbook": want["playbook"], "view_id": want["view_id"], "inventory_id": want["inventory_id"],
         "environment_id": want["environment_id"], "environment_ids": want["environment_ids"],
         "arguments": want["arguments"], "description": want["description"] or "",
+        "survey_vars": [{k: v for k, v in f.items() if v not in (None, "", [])} for f in want["survey"]],
         "suppress_success_alerts": want["suppress_success_alerts"],
         "allow_override_args_in_task": want["allow_override_args_in_task"],
         "allow_override_branch_in_task": want["allow_override_branch_in_task"],

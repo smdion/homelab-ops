@@ -1,6 +1,6 @@
 """DR rehearsal (plan §6 / B-DR; owner decisions D3, D30, D31).
 
-- The registry: the six quarterly rehearsal schedules exist, are registry-PAUSED (D31: only after the first hand runs
+- The registry: the three quarterly rehearsal schedules exist, are registry-PAUSED (D31: only after the first hand runs
   pass), run on distinct days at 10:00, and the production DR templates never carry a schedule (CI guard).
 - stale_proof: the Needs Attention rule (filter_plugins/dr_rehearsal.py stale_proofs, the twin of the SQL source in
   templates/attention/attention.sql.j2) and the rendered SQL itself.
@@ -39,9 +39,6 @@ HEALTH = yaml.safe_load((ROOT / 'group_vars' / 'all' / '40_health.yaml').read_te
 # §6: one template a day, the 10th-15th of the first month of each quarter, 10:00.
 REHEARSAL = {
     'Verify — VLAN [Isolation]': 10,
-    'Test — DR Rebuild [Core]': 11,
-    'Test — Restore [Apps]': 12,
-    'Test — Restore [Dev]': 13,
     'Test — Backup Restore [VM]': 14,
     'Verify — B2 [Offsite]': 15,
 }
@@ -60,28 +57,30 @@ def test_rehearsal_schedules_are_quarterly_paused_and_on_distinct_days():
 
 
 def test_rehearsals_run_on_test_slots_only():
-    assert 'vm_name=test-vm' in BY_NAME['Test — DR Rebuild [Core]']['arguments']
-    assert 'confirm=test-vm' in BY_NAME['Test — DR Rebuild [Core]']['arguments']
-    for name in ('Test — Restore [Apps]', 'Test — Restore [Dev]', 'Verify — VLAN [Isolation]'):
-        assert 'vm_name=test-vm' in BY_NAME[name]['arguments'], name
+    assert 'vm_name=test-vm' in BY_NAME['Verify — VLAN [Isolation]']['arguments']
     # A short name: no FQDN in the public registry (the playbook resolves it)
     assert BY_NAME['Test — Backup Restore [VM]']['arguments'] == '["-e", "source_host=core"]'
 
 
 def test_production_dr_templates_never_scheduled():
     prod = [t for t in REGISTRY if t['playbook'] == 'dr_rebuild.yaml' and 'vm_name=test-vm' not in t.get('arguments', '')]
-    assert {t['name'] for t in prod} == {'DR — Rebuild [Apps]', 'DR — Rebuild [Core]', 'DR — Rebuild [Dev]'}
+    assert {t['name'] for t in prod} == {'DR — Rebuild [VM]'}
     assert all(not t.get('schedule') for t in prod)
+    form = {f['name']: f for f in prod[0]['survey']}
+    # The VM to overwrite and its confirmation are typed by hand: no drop-down, no default
+    for name in ('vm_name', 'confirm'):
+        assert form[name]['required'] and 'default' not in form[name] and 'type' not in form[name], name
+        assert name + '=' not in prod[0]['arguments']
     assert chk.production_dr_scheduled(REGISTRY) == []
 
 
 def test_ci_guard_refuses_a_scheduled_production_dr_even_paused():
     for sched in ({'cron': '0 1 * * 0', 'name': 'x'},
                   {'cron': '0 1 * * 0', 'name': 'x', 'active': False, 'paused_reason': 'r'}):
-        bad = [dict(BY_NAME['DR — Rebuild [Core]'], schedule=[sched])]
+        bad = [dict(BY_NAME['DR — Rebuild [VM]'], schedule=[sched])]
         assert chk.production_dr_scheduled(bad), sched
-    ok = [dict(BY_NAME['Test — DR Rebuild [Core]'])]
-    assert chk.production_dr_scheduled(ok) == []
+        ok = [dict(bad[0], arguments='["-e", "vm_name=test-vm", "-e", "role=core"]')]
+        assert chk.production_dr_scheduled(ok) == [], sched
 
 
 def test_registry_still_valid():

@@ -6,15 +6,14 @@
 # Used for production migration (one-time) and ongoing DR recovery.
 #
 # DR is TWO steps (owner decision D3, 2026-12-22). This playbook restores appdata only. Restore the databases
-# afterwards, each one individually controlled: Restore — Database [Primary MariaDB | Primary PostgreSQL |
-# Secondary PostgreSQL] (templates 55, 54, 56), or Restore — App [Production] (74) for one app.
+# afterwards, each one individually controlled: Restore — Database [Server], or Restore — App [Production] for one app.
 # Every stack of the role must have an archive (tasks/restore/discover_archives.yaml); -e allow_missing=<csv>
 # goes on without the named ones.
 #
-# !! PRODUCTION WARNING: NEVER schedule "DR — Rebuild [Core|Apps|Dev]" (templates 89/107/108). They reuse
-# !! and restore over the PRODUCTION VMs: right for a real disaster, wrong for a test. That takes vm_name AND confirm,
-# !! both typed by hand: the templates pre-fill neither, so starting one as it is does nothing. CI refuses a schedule on
-# !! them (scripts/check_semaphore_templates.py). Rehearse with "Test — DR Rebuild [Core]" (vm_name=test-vm).
+# !! PRODUCTION WARNING: NEVER schedule "DR — Rebuild [VM]". It reuses and restores over the PRODUCTION VMs: right for
+# !! a real disaster, wrong for a test. That takes vm_name AND confirm, both typed by hand: the template pre-fills
+# !! neither, so starting it as it is does nothing. CI refuses a schedule on it (scripts/check_semaphore_templates.py).
+# !! Rehearse with vm_name=test-vm.
 #
 # DR rehearsal (plan §6 / B-DR): with vm_name=test-vm the rebuild runs on a test-pool slot, logs its restores row as
 # operation "dr_rehearsal" (a production rebuild logs "dr_rebuild"; Needs Attention stale_proof watches the
@@ -121,9 +120,8 @@
 
     # ===== DATABASES: NOT PART OF DR (owner decision D3, 2026-12-22) =====
     # DR rebuilds the VM and restores appdata only. Databases are a separate, individually controlled step afterwards:
-    # Restore — Database [Primary MariaDB | Primary PostgreSQL | Secondary PostgreSQL] (templates 55, 54, 56), or
-    # Restore — App [Production] (74) for one app. The shared pipeline (tasks/restore/restore_and_deploy.yaml)
-    # restores no database when these lists are empty. (The old DB step here could never run anyway: remediation #1.)
+    # Restore — Database [Server], or Restore — App [Production] for one app. The shared pipeline
+    # (tasks/restore/restore_and_deploy.yaml) restores no database when these lists are empty.
     - name: Keep DR appdata-only (no database restore in this run)
       ansible.builtin.set_fact:
         _db_archive_map: {}
@@ -429,8 +427,8 @@
                 value: "{{ _restore_test_detail }}"
               - name: "Next step: databases"
                 value: >-
-                  DR restores appdata only (D3). Restore the databases separately: Restore — Database
-                  [Primary MariaDB | Primary PostgreSQL | Secondary PostgreSQL], or Restore — App [Production].
+                  DR restores appdata only (D3). Restore the databases separately: Restore — Database [Server],
+                  or Restore — App [Production].
 
         - name: Log restore to maintenance table
           ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
@@ -487,9 +485,8 @@
           ansible.builtin.debug:
             msg: >-
               Appdata restored ({{ hostvars['localhost']._da_summary | default('') }}). DR does not restore databases
-              (owner decision D3). Now run, as needed: Restore — Database [Primary MariaDB] (55),
-              Restore — Database [Primary PostgreSQL] (54), Restore — Database [Secondary PostgreSQL] (56), or
-              Restore — App [Production] (74) for a single app.
+              (owner decision D3). Now run, as needed: Restore — Database [Server] once for each database server, or
+              Restore — App [Production] for a single app.
 
 # ═══════════════════════════════════════════════════════════════════
 # Play 4 — Rehearsal cleanup: destroy the test-pool slot after a SUCCESSFUL rebuild (plan B-DR). A production VM is
