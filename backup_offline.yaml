@@ -17,10 +17,15 @@
 # the source (synology_check_parts: a different part every week, everything once a quarter). A difference fails the run
 # and writes a failed restores row (operation "offline_verify", also watched by Needs Attention stale_proof).
 #
+# VM images: they are not files to rsync but a datastore of the backup server (PBS). While the Synology is on, PBS copies
+# what is new to its second datastore there (tasks/backup/pbs_second_copy.yaml; settings: pbs_definitions.second_copy).
+# A failure of one copy does not stop the other.
+#
 # Required extra vars:
 #   hosts_variable  — inventory group to target (pre-filled by Semaphore environment)
 #
 # Optional extra vars:
+#   skip_vm_images=true          — leave out the copy of the VM images
 #   synology_skip_shutdown=true  — leave Synology running after sync (for testing)
 #   synology_share_name=<name>   — override Synology NFS share name (default: Offline)
 #
@@ -141,6 +146,7 @@
             port: "{{ nfs_port }}"
             timeout: "{{ synology_nfs_timeout }}"
           delegate_to: localhost
+          register: _nfs_up
           when: not ansible_check_mode
 
         # === Mount single NFS share ===
@@ -289,6 +295,15 @@
           when: _mount_result is defined and _mount_result is not failed
 
       always:
+        # Here and not in the block above, so a failed share does not cost the VM images their copy. Never fails itself.
+        - name: Copy the VM images to the Synology
+          ansible.builtin.include_tasks: tasks/backup/pbs_second_copy.yaml
+          when:
+            - not ansible_check_mode
+            - not (skip_vm_images | default(false) | bool)
+            - _nfs_up is defined
+            - _nfs_up is succeeded
+
         - name: Shutdown Synology via Home Assistant
           ansible.builtin.uri:
             url: "{{ vault_ha_url }}/api/services/button/press"
@@ -415,6 +430,27 @@
             log_file_size: "0"
             log_backup_level: "offline"
 
+        - name: Send notification for the VM images
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
+          when: _pbs_copy is defined
+          vars:
+            discord_name: "VM Images"
+            discord_operation: "Second Copy"
+            discord_status: "{{ 'successful' if _pbs_copy.ok | bool else 'failed' }}"
+            discord_detail: "{{ _pbs_copy.detail }}"
+            discord_color: "{{ discord_color_success if _pbs_copy.ok | bool else discord_color_failure }}"
+
+        - name: Log the VM images to MariaDB
+          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
+          when: _pbs_copy is defined
+          vars:
+            log_table: backups
+            log_application: "VM Images"   # not Synology: the table keeps one row a day per application
+            log_hostname: "{{ inventory_hostname }}"
+            log_file_name: "{{ '' if _pbs_copy.ok | bool else 'FAILED_' }}sync_VM-Images_{{ ansible_facts.date_time.date }}"
+            log_file_size: "{{ _pbs_copy.mb }}"
+            log_backup_level: "offline"
+
         - name: Judge the copy check
           ansible.builtin.set_fact:
             _copy_check_ok: "{{ _copy_check.rc | default(1) == 0 and (_copy_check.stdout | from_json).problem_count == 0 }}"
@@ -466,6 +502,11 @@
           ansible.builtin.fail:
             msg: "Offline sync failed — see notification for details"
           when: sync_failed
+
+        - name: Fail play if the VM images were not copied
+          ansible.builtin.fail:
+            msg: "VM images not copied to the Synology. {{ _pbs_copy.detail }}"
+          when: not (_pbs_copy.ok | default(true) | bool)
 
         - name: Fail play if the offline copy is not the same as the source
           ansible.builtin.fail:

@@ -15,12 +15,17 @@ DESIRED = yaml.safe_load((ROOT / 'vars' / 'definitions' / 'pbs_definitions.yaml'
 
 LIVE = {
     'datastore': [{'comment': '', 'gc-schedule': 'daily', 'name': 'unraid', 'notification-mode': 'notification-system',
-                   'path': '/mnt/unraid'}],
+                   'path': '/mnt/unraid'},
+                  {'comment': 'Second copy of the VM images, on the Synology', 'name': 'synology',
+                   'maintenance-mode': 'offline,message=Synology-is-off', 'path': '/mnt/synology/pbs'}],
     'prune-job': [{'id': 'default-unraid-164d7bba-0083-43b', 'keep-daily': 5, 'keep-monthly': 4, 'keep-weekly': 2,
-                   'keep-yearly': 1, 'schedule': 'daily', 'store': 'unraid'}],
+                   'keep-yearly': 1, 'schedule': 'daily', 'store': 'unraid'},
+                  {'comment': 'Started by the weekly offline run', 'disable': True, 'id': 'synology-weekly',
+                   'keep-monthly': 6, 'keep-weekly': 4, 'keep-yearly': 1, 'schedule': 'weekly', 'store': 'synology'}],
     'verify-job': [{'id': 'v-c04f038b-cde1', 'ignore-verified': True, 'ns': '', 'outdated-after': 30,
                     'schedule': '2,22:30', 'store': 'unraid'}],
-    'sync-job': [],
+    'sync-job': [{'comment': 'Second copy of every VM image; started by the weekly offline run', 'id': 'synology-weekly',
+                  'remote-store': 'unraid', 'remove-vanished': False, 'resync-corrupt': True, 'store': 'synology'}],
     'users': [{'userid': 'root@pam'}],
     'tokens': [{'tokenid': 'root@pam!pdm'}, {'tokenid': 'root@pam!homepage', 'enable': True},
                {'tokenid': 'root@pam!pdm-admin-pdm', 'enable': True}],
@@ -74,7 +79,7 @@ def test_missing_job_is_created_with_every_key():
 
 def test_job_not_defined_is_reported_never_deleted():
     state = live()
-    state['sync-job'] = [{'id': 's-1', 'store': 'unraid', 'remote': 'x', 'remote-store': 'y'}]
+    state['sync-job'].append({'id': 's-1', 'store': 'unraid', 'remote': 'x', 'remote-store': 'y'})
     plan = pbs_definitions_plan(DESIRED, state)
     assert plan['actions'] == []
     assert plan['report_only'] == ['sync job s-1: on PBS but not in pbs_definitions (never deleted by Ansible)']
@@ -99,7 +104,8 @@ def test_notification_mode_is_not_compared_here():
 def test_missing_datastore_is_report_only():
     plan = pbs_definitions_plan(DESIRED, live(datastore=[]))
     assert plan['actions'] == []
-    assert plan['report_only'] == ['datastore unraid: missing on PBS (never created by Ansible)']
+    assert plan['report_only'] == ['datastore %s: missing on PBS (never created by Ansible)' % n
+                                   for n in ('unraid', 'synology')]
 
 
 def test_access_drift_is_report_only():
