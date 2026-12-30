@@ -1,6 +1,7 @@
 ---
-# Static checks on every PR and push to main. Needs no vault and touches nothing live:
-# vars/secrets.yaml is vault-encrypted, so the job swaps in the committed example (vars/secrets.yaml.example) inside the
+# Static checks on every PR and push to main. The tests run in three parts next to the other checks, and `checks` passes
+# only when all of them did. Needs no vault and touches nothing live:
+# vars/secrets.yaml is vault-encrypted, so the static job swaps in the committed example (vars/secrets.yaml.example) inside the
 # runner before parsing anything. The inventory is the real one (built from vars/definitions/hosts.yaml).
 #
 # Tools are pinned in .github/requirements-ci.txt; ansible-core matches the version production runs
@@ -46,54 +47,39 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  checks:
+  # The commands are in scripts/ci.sh, which `make check` runs too: change or add a check there.
+  tests:
+    name: tests ${{ matrix.part }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false   # one run shows every failing test
+      matrix:
+        part: [1/3, 2/3, 3/3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: "3.14"   # = the Semaphore v2.20.26 image (Alpine 3.24); keep in step with production
-          cache: pip
-          cache-dependency-path: |
-            .github/requirements-ci.txt
-            requirements.txt
-
-      - name: Install tools
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r .github/requirements-ci.txt -r requirements.txt
-          ansible --version
-
-      # The pinned collections are cached by the pin file's hash, so Galaxy is contacted only when a pin changes. A
-      # Galaxy outage or bad response failed CI on unchanged pins (2026-12-23, KeyError 'results' on community.proxmox).
-      - name: Cache Ansible collections
-        id: galaxy-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: ~/.ansible/collections
-          key: galaxy-${{ hashFiles('galaxy-requirements.yaml') }}
-
-      - name: Install Ansible collections (cache miss only, with retries)
-        if: steps.galaxy-cache.outputs.cache-hit != 'true'
-        run: |
-          # -p: without it ansible-galaxy installs into the first ansible.cfg collections_path, the runner-only /etc/semaphore
-          for attempt in 1 2 3; do
-            ansible-galaxy collection install -r galaxy-requirements.yaml -p ~/.ansible/collections && exit 0
-            echo "Galaxy install attempt $attempt failed; retrying in 30 s"
-            sleep 30
-          done
-          exit 1
-
-      # The commands are in scripts/ci.sh, which `make check` runs too: change or add a check there.
-      - name: ruff (Python helpers)
-        run: scripts/ci.sh ruff
+      - uses: ./.github/actions/setup
 
       - name: pytest (filter plugins, task files, Python helpers)
+        env:
+          TESTS_PART: ${{ matrix.part }}
         run: scripts/ci.sh tests
+
+  static:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup
+
+      - name: ruff (Python helpers)
+        run: scripts/ci.sh ruff
 
       - name: shellcheck (shell scripts)
         run: scripts/ci.sh shell
@@ -112,3 +98,17 @@ jobs:
 
       - name: ansible-lint
         run: scripts/ci.sh lint
+
+  # The one name main's branch protection asks for. always(): a skipped required check counts as passed.
+  checks:
+    needs: [tests, static]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every job above passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "tests, static: $RESULTS"
+          [ "$RESULTS" = "success success" ]

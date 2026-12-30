@@ -2,12 +2,15 @@
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / 'scripts/ci.sh'
+WORKFLOW = ROOT / '.github/workflows/checks.yml'
 
 
 def steps():
@@ -15,9 +18,51 @@ def steps():
 
 
 def test_ci_and_make_run_every_step():
-    workflow = (ROOT / '.github/workflows/checks.yml').read_text()
-    assert re.findall(r'run: scripts/ci\.sh (\w+)$', workflow, re.M) == steps()
+    workflow = WORKFLOW.read_text()
+    assert sorted(re.findall(r'run: scripts/ci\.sh (\w+)$', workflow, re.M)) == sorted(steps())
     assert re.search(r'^STEPS := (.*)$', (ROOT / 'Makefile').read_text(), re.M).group(1).split() == steps()
+
+
+def test_the_required_check_waits_for_every_job():
+    jobs = yaml.safe_load(WORKFLOW.read_text())['jobs']
+    final = jobs.pop('checks')
+    assert sorted(final['needs']) == sorted(jobs)
+    assert final['if'] == 'always()'   # a skipped required check would count as passed
+    assert f'''[ "$RESULTS" = "{' '.join(['success'] * len(jobs))}" ]''' in final['steps'][0]['run']
+
+
+def test_ci_runs_every_part_of_the_tests():
+    parts = yaml.safe_load(WORKFLOW.read_text())['jobs']['tests']['strategy']['matrix']['part']
+    assert parts == [f'{n}/{len(parts)}' for n in range(1, len(parts) + 1)]
+
+
+def collect(folder, part, *args):
+    env = {**os.environ, 'PYTHONPATH': str(ROOT / 'tests'), 'TESTS_PART': part}
+    return subprocess.run([sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', '-p', 'ci_parts', *args,
+                           str(folder)], cwd=folder, env=env, capture_output=True, text=True)
+
+
+def test_the_parts_together_are_every_test_once(tmp_path):
+    (tmp_path / 'test_a.py').write_text(
+        'import pytest\n@pytest.mark.parametrize("n", range(5))\ndef test_a(n): pass\ndef test_b(): pass\n')
+    (tmp_path / 'test_c.py').write_text('def test_c(): pass\n')
+
+    def names(part):
+        return re.findall(r'^test_\S+::\S+$', collect(tmp_path, part, '--collect-only').stdout, re.M)
+
+    everything = names('')
+    assert len(everything) == 7
+    split = [names(f'{n}/3') for n in (1, 2, 3)]
+    assert [len(part) for part in split] == [3, 2, 2]
+    assert sorted(sum(split, [])) == sorted(everything)
+    assert '2 passed' in collect(tmp_path, '3/3', '-n', '2').stdout   # and with several workers
+
+
+@pytest.mark.parametrize('part', ['4/3', '0/3', '2', 'x'])
+def test_a_wrong_part_stops_the_run(tmp_path, part):
+    (tmp_path / 'test_a.py').write_text('def test_a(): pass\n')
+    done = collect(tmp_path, part)
+    assert done.returncode != 0 and 'TESTS_PART must be' in done.stdout + done.stderr
 
 
 @pytest.fixture

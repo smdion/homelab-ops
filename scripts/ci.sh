@@ -7,15 +7,19 @@
 # The steps need vars/secrets.yaml readable, so CI copies the committed example over the encrypted file. `local` does
 # that in the copy only: the working tree and its vault file are never touched. The copy holds what git knows or would
 # add, so uncommitted work is checked too.
-# Environment: JOBS (test workers; CI uses every core, `local` 4), KEEP=1 (keep the logs of a run that passed).
+# Environment: JOBS (test workers; CI uses every core, `local` 4), KEEP=1 (keep the logs of a run that passed),
+# TESTS_PART=2/3 (only the second of three parts of the tests; CI runs the parts side by side).
 set -uo pipefail
 
 STEPS=(ruff tests shell inventory repo syntax lint)
 
 step_ruff() { ruff check ${GITHUB_ACTIONS:+--output-format=github}; }
 
-# worksteal evens out the few slow playbook tests
-step_tests() { python3 -m pytest tests/ -q -p no:cacheprovider -n "${JOBS:-auto}" --dist worksteal --durations=15; }
+# worksteal evens out the few slow playbook tests; tests/ci_parts.py keeps the part TESTS_PART names
+step_tests() {
+  PYTHONPATH="tests${PYTHONPATH:+:$PYTHONPATH}" python3 -m pytest tests/ -q -p no:cacheprovider -p ci_parts \
+    -n "${JOBS:-auto}" --dist worksteal --durations=15
+}
 
 step_shell() {
   local rc=0
