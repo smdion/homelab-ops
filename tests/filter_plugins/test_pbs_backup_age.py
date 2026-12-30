@@ -39,7 +39,7 @@ def test_guest_without_snapshot_is_an_item():
                   {'pbs': [snap(400, 10)]})
     row = pba.pbs_backup_age_plan([ep], NOW, 36)['row']
     assert row['status'] == 'warning'
-    assert row['value'] == '1 of 2 stale'
+    assert row['value'] == '1 of 2 stale: newest backup missing or older than its job allows'
     assert row['detail'] == 'dev (402) — no snapshot'
 
 
@@ -94,8 +94,11 @@ def test_unreadable_endpoint_is_one_item_and_others_still_count():
     bad = {'endpoint': 'sentinel', 'error': 'API read failed (HTTP 401)'}
     row = pba.pbs_backup_age_plan([good, bad], NOW, 36)['row']
     assert row['status'] == 'warning'
-    assert row['value'] == '0 of 1 stale'
+    assert row['value'] == 'could not check sentinel'      # nothing is known to be stale
     assert row['detail'] == 'sentinel endpoint — API read failed (HTTP 401)'
+    old = endpoint([POOL_JOB], [guest(400, 'core', pool='production')], {'pbs': [snap(400, 40)]})
+    value = pba.pbs_backup_age_plan([old, bad], NOW, 36)['row']['value']
+    assert value.startswith('1 of 1 stale') and value.endswith('; could not check sentinel')
 
 
 @pytest.mark.parametrize('schedule, hours', [
