@@ -39,7 +39,7 @@ DEFAULT_SEMAPHORE_DB = "semaphore"
 VIEW_MAP = {
     "Backup": 2, "Update": 3, "Maintain": 4, "Download": 5,
     "Verify": 6, "Restore": 7, "Rollback": 7, "Test": 7,
-    "Deploy": 8, "Build": 8, "Apply": 8, "DR": 8,
+    "Deploy": 8, "Build": 8, "Apply": 8, "Retire": 8, "DR": 8,
     "Setup": 9, "Manage": 9,
 }
 

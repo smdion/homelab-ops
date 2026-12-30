@@ -39,7 +39,7 @@ HEALTH = yaml.safe_load((ROOT / 'group_vars' / 'all' / '40_health.yaml').read_te
 # §6: one template a day, the 10th-15th of the first month of each quarter, 10:00.
 REHEARSAL = {
     'Verify — VLAN [Isolation]': 10,
-    'Test — Backup Restore [VM]': 14,
+    'Test — Restore [Apps]': 14,
     'Verify — B2 [Offsite]': 15,
 }
 
@@ -59,7 +59,7 @@ def test_rehearsal_schedules_are_quarterly_paused_and_on_distinct_days():
 def test_rehearsals_run_on_test_slots_only():
     assert 'vm_name=test-vm' in BY_NAME['Verify — VLAN [Isolation]']['arguments']
     # A short name: no FQDN in the public registry (the playbook resolves it)
-    assert BY_NAME['Test — Backup Restore [VM]']['arguments'] == '["-e", "source_host=core"]'
+    assert BY_NAME['Test — Restore [Apps]']['arguments'] == '["-e", "source_host=core"]'
 
 
 def test_production_dr_templates_never_scheduled():
