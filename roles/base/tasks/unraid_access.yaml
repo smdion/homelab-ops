@@ -1,0 +1,182 @@
+---
+# base role, entry point unraid_access: how Ansible gets into an unRAID server. The same result as access.yaml has on
+# Debian and Ubuntu, but unRAID builds /etc and /home again at every boot: so each file is kept on the boot drive as well,
+# and the boot script (/boot/config/go) puts them back.
+# Caller: setup_ansible_user.yaml.
+# Reads: vault_ansible_user_ssh_pubkey
+
+- name: Add ansible user
+  become: true
+  ansible.builtin.user:
+    name: ansible
+    comment: ansible
+    home: /home/ansible
+    shell: /bin/bash
+    create_home: true
+
+- name: Set home directory permissions
+  become: true
+  ansible.builtin.file:
+    path: /home/ansible
+    state: directory
+    owner: ansible
+    group: users
+    mode: "0755"
+
+- name: Ensure /boot/config/ssh directory exists
+  become: true
+  ansible.builtin.file:
+    path: /boot/config/ssh
+    state: directory
+    mode: "0755"
+
+- name: Store authorized_keys in boot config
+  become: true
+  ansible.builtin.copy:
+    content: "{{ vault_ansible_user_ssh_pubkey }}\n"
+    dest: /boot/config/ssh/ansible_authorized_keys
+    mode: "0600"
+  register: _base_boot_keys
+
+- name: Store sudoers in boot config
+  become: true
+  ansible.builtin.copy:
+    content: |
+      # Passwordless sudo for Ansible automation — required for playbooks to
+      # execute privileged tasks (apt, docker, systemctl, etc.) without prompts.
+      ansible ALL=(ALL) NOPASSWD: ALL
+    dest: /boot/config/ssh/ansible_sudoers
+    mode: "0440"
+  register: _base_boot_sudoers
+
+- name: Create the directories for the SSH key and for Ansible's temporary files
+  become: true
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: ansible
+    group: users
+    mode: "0700"
+  loop:
+    - /home/ansible/.ssh
+    - /home/ansible/.ansible/tmp
+
+# A dry run did not write the boot copy these two start from, so with a new boot copy there is nothing to compare
+- name: Deploy authorized_keys to live home
+  become: true
+  ansible.builtin.copy:
+    src: /boot/config/ssh/ansible_authorized_keys
+    dest: /home/ansible/.ssh/authorized_keys
+    owner: ansible
+    group: users
+    mode: "0600"
+    remote_src: true
+  when: not (ansible_check_mode and _base_boot_keys is changed)
+
+- name: Deploy sudoers to live etc
+  become: true
+  ansible.builtin.copy:
+    src: /boot/config/ssh/ansible_sudoers
+    dest: /etc/sudoers.d/ansible
+    mode: "0440"
+    remote_src: true
+  when: not (ansible_check_mode and _base_boot_sudoers is changed)
+
+- name: Persist ansible user setup in go script
+  become: true
+  ansible.builtin.blockinfile:
+    path: /boot/config/go
+    insertbefore: "/usr/local/sbin/emhttp"
+    marker: "# {mark} ANSIBLE USER SETUP"
+    block: |
+      usermod -d /home/ansible ansible
+      usermod -s /bin/bash ansible
+      chmod 755 /home/ansible
+      chown ansible:users /home/ansible
+      mkdir -p /home/ansible/.ssh
+      mkdir -p /home/ansible/.ansible/tmp
+      cp /boot/config/ssh/ansible_authorized_keys /home/ansible/.ssh/authorized_keys
+      chmod 700 /home/ansible/.ssh
+      chmod 700 /home/ansible/.ansible/tmp
+      chmod 600 /home/ansible/.ssh/authorized_keys
+      chown -R ansible:users /home/ansible
+      cp /boot/config/ssh/ansible_sudoers /etc/sudoers.d/ansible
+      chmod 440 /etc/sudoers.d/ansible
+
+# The boot copy first: _base_ssh_config then holds the result for the live file, which decides the reload.
+- name: Harden SSH in the boot sshd_config
+  ansible.builtin.include_tasks: sshd_config.yaml
+  vars:
+    base_sshd_config_path: "{{ base_unraid_boot_sshd_config_path }}"
+    base_sshd_config_create: true
+    base_sshd_extra_settings: "{{ base_unraid_sshd_settings }}"
+
+- name: Harden SSH in the live sshd_config
+  ansible.builtin.include_tasks: sshd_config.yaml
+  vars:
+    base_sshd_extra_settings: "{{ base_unraid_sshd_settings }}"
+
+- name: Reload sshd (one host at a time)
+  become: true
+  ansible.builtin.shell: kill -HUP $(cat /var/run/sshd.pid)
+  throttle: 1
+  changed_when: true
+  when: _base_ssh_config is changed  # noqa: no-handler must run right away, before the checks below
+
+- name: Wait for SSH after the sshd reload
+  become: true
+  ansible.builtin.wait_for_connection:
+    delay: 2
+    timeout: 60
+  when: _base_ssh_config is changed  # noqa: no-handler must run right after the reload
+
+- name: Look at what is there now
+  become: true
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /home/ansible
+    - /home/ansible/.ssh
+    - /home/ansible/.ssh/authorized_keys
+    - /home/ansible/.ansible/tmp
+    - /etc/sudoers.d/ansible
+    - /boot/config/ssh/ansible_authorized_keys
+    - /boot/config/ssh/ansible_sudoers
+    - /boot/config/ssh/sshd_config
+  register: _base_unraid_paths
+
+- name: Check that every file and directory is there
+  become: true
+  ansible.builtin.assert:
+    that: item.stat.exists
+    fail_msg: "Missing: {{ item.item }}"
+    quiet: true
+  when: not ansible_check_mode
+  loop: "{{ _base_unraid_paths.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Check that the user owns its own files
+  become: true
+  ansible.builtin.assert:
+    that:
+      - item.stat.pw_name == 'ansible'
+      - item.stat.gr_name == 'users'
+    fail_msg: "Bad ownership on {{ item.item }}: {{ item.stat.pw_name }}:{{ item.stat.gr_name }}"
+    quiet: true
+  when: not ansible_check_mode
+  loop: "{{ _base_unraid_paths.results | selectattr('item', 'match', '/home/') | list }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Check that the boot script puts the login back
+  become: true
+  ansible.builtin.command: grep -q 'ANSIBLE USER SETUP' /boot/config/go
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Check that sshd lets the user in
+  become: true
+  ansible.builtin.command: grep -q 'AllowUsers.*ansible' {{ base_sshd_config_path }}
+  changed_when: false
+  when: not ansible_check_mode
