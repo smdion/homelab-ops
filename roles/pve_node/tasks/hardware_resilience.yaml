@@ -1,13 +1,12 @@
 ---
-# Hardware resilience on one host: probe, plan, report, and (only with hw_resilience_apply=true and the host named in
-# hw_resilience_hosts) write the files. Included by maintain_hardware_resilience.yaml, which runs one host at a time.
-# Settings and the per-platform design: group_vars/all/70_hardware_resilience.yaml.
+# Hardware watchdog and crash capture, so a frozen kernel resets the machine by itself and leaves a record: probe, plan,
+# write what is missing, probe again. Settings and the per-platform design: group_vars/all/70_hardware_resilience.yaml.
+# maintain_health CHECK 38 runs the same probe every day, on every machine.
 #
-# Reads:  hw_resilience_* (group_vars/all), hw_resilience_apply (default false), hw_resilience_hosts (list or comma
-#         string of inventory short names; required for an apply)
-# Sets:   _hwr_plan (before any change), _hwr_final (after), _hwr_applied (true when this host was in apply mode)
+# Reads:  hw_resilience_* (group_vars/all)
+# Sets:   _hwr_plan (before any change), _hwr_final (after)
 #
-# What an apply does (bare metal on a pve or systemd platform only; VMs, LXC, unRAID and others are never changed):
+# What it does (bare metal on a pve or systemd platform only; VMs, LXC, unRAID and others are never changed):
 #   watchdog  loads the chosen driver once (modprobe: registers a device nobody opens, so nothing is armed) and checks
 #             in sysfs that a non-software watchdog appeared. If none did (hardware disabled in firmware), it leaves
 #             <state dir>/watchdog-unusable-<module> and writes no watchdog config. Otherwise:
@@ -25,57 +24,17 @@
   ansible.builtin.include_tasks: tasks/host/hardware_resilience_probe.yaml
 
 - name: Plan
-  vars:
-    _hwr_hosts_raw: "{{ hw_resilience_hosts | default([]) }}"
-    _hwr_hosts: >-
-      {{ (_hwr_hosts_raw.split(',') if _hwr_hosts_raw is string else _hwr_hosts_raw) | map('trim') | select | list }}
   ansible.builtin.set_fact:
     _hwr_plan: "{{ _hwr_probe | hw_resilience_plan(hw_resilience_plan_settings) }}"
-    _hwr_applied: >-
-      {{ (hw_resilience_apply | default(false) | bool)
-         and inventory_hostname.split('.')[0] in _hwr_hosts }}
 
 - name: Fail when the probe failed
   ansible.builtin.fail:
     msg: "Hardware resilience probe failed: {{ _hwr_plan.error }}"
   when: _hwr_plan.state != 'ok'
 
-- name: Report
-  ansible.builtin.debug:
-    msg: "{{ _hwr_report.split('\n') | map('trim') | select | list }}"
-  vars:
-    _hwr_report: |
-      === HARDWARE RESILIENCE — {{ inventory_hostname.split('.')[0] }} ({{ 'APPLY' if _hwr_applied | bool else 'report only' }}) ===
-      virtualization: {{ _hwr_plan.virt }} | platform: {{ _hwr_plan.platform }} | mode: {{ _hwr_plan.mode }}
-      {% if _hwr_plan.applicable %}
-      watchdog: {{ _hwr_plan.watchdog.status }} {{ _hwr_plan.watchdog.module }} {{ _hwr_plan.watchdog.identity }}
-      pstore backend: {{ _hwr_plan.pstore.backend or 'none' }}
-      sysctls wanted: {{ _hwr_plan.sysctl.want }}
-      {% for a in _hwr_plan.actions %}
-      TO DO: {{ a }}
-      {% endfor %}
-      {% for p in _hwr_plan.pending %}
-      PENDING: {{ p }}
-      {% endfor %}
-      {% for n in _hwr_plan.notes %}
-      note: {{ n }}
-      {% endfor %}
-      {% for r in _hwr_plan.records %}
-      CRASH RECORD: {{ r }}
-      {% endfor %}
-      {% if _hwr_plan.mode != 'apply' %}
-      Report only on this platform: nothing is ever written here.
-      {% elif not _hwr_applied | bool and _hwr_plan.actions %}
-      Nothing written. Apply: -e hw_resilience_apply=true -e hw_resilience_hosts={{ inventory_hostname.split('.')[0] }}
-      {% endif %}
-      {% else %}
-      not bare metal: skipped
-      {% endif %}
-
-- name: Apply
+- name: Write what is missing
   become: true
   when:
-    - _hwr_applied | bool
     - _hwr_plan.applicable
     - _hwr_plan.mode == 'apply'
   block:
@@ -142,7 +101,7 @@
       ansible.builtin.copy:
         dest: "{{ hw_resilience_root }}/etc/systemd/system/{{ hw_resilience_unit }}"
         content: |
-          # Managed by homelab-ops (tasks/host/hardware_resilience.yaml). Loads the hardware watchdog driver by name:
+          # Managed by homelab-ops (roles/pve_node). Loads the hardware watchdog driver by name:
           # kernel packages blacklist watchdog drivers, which stops autoloading and systemd-modules-load, not modprobe.
           [Unit]
           Description=Load the hardware watchdog driver ({{ _hwr_plan.watchdog.module }})
@@ -172,7 +131,7 @@
       ansible.builtin.copy:
         dest: "{{ hw_resilience_root }}{{ hw_resilience_dropin }}"
         content: |
-          # Managed by homelab-ops (tasks/host/hardware_resilience.yaml): PID 1 pings the hardware watchdog.
+          # Managed by homelab-ops (roles/pve_node): PID 1 pings the hardware watchdog.
           [Manager]
           RuntimeWatchdogSec={{ hw_resilience_runtime_watchdog_sec }}
           RebootWatchdogSec={{ hw_resilience_reboot_watchdog_sec }}
@@ -184,7 +143,7 @@
       ansible.builtin.copy:
         dest: "{{ hw_resilience_root }}{{ hw_resilience_modules_load_file }}"
         content: |
-          # Managed by homelab-ops (tasks/host/hardware_resilience.yaml): pstore backend (panic logs survive a reboot)
+          # Managed by homelab-ops (roles/pve_node): pstore backend (panic logs survive a reboot)
           {{ hw_resilience_pstore_module }}
         mode: "0644"
       when: _hwr_plan.pstore.load_module
@@ -203,13 +162,11 @@
       changed_when: true
       when: _hwr_plan.pstore.enable_unit
 
-    # The path in the first line is the old one (now group_vars/all/70_hardware_resilience.yaml). Correct it with the next
-    # real change: a new comment alone would show as a difference on every host.
     - name: Sysctl — write the lockup and panic settings
       ansible.builtin.copy:
         dest: "{{ hw_resilience_root }}{{ hw_resilience_sysctl_file }}"
         content: |
-          # Managed by homelab-ops (vars/configs/hardware_resilience.yaml): a detected lockup panics, pstore records
+          # Managed by homelab-ops (group_vars/all/70_hardware_resilience.yaml): a detected lockup panics, pstore records
           # the panic, the kernel reboots. kernel.hung_task_panic is left off on purpose (see that file).
           {% for k, v in _hwr_plan.sysctl.want | dictsort %}
           {{ k }} = {{ v }}
@@ -228,18 +185,19 @@
 
 - name: Probe again for the final state
   ansible.builtin.include_tasks: tasks/host/hardware_resilience_probe.yaml
-  when: _hwr_applied | bool and _hwr_plan.mode == 'apply'
+  when: _hwr_plan.mode == 'apply'
 
-- name: Final state
+- name: Keep the final state
   ansible.builtin.set_fact:
     _hwr_final: "{{ _hwr_probe | hw_resilience_plan(hw_resilience_plan_settings) }}"
 
-- name: Report the result of the apply
+- name: Show the state of the watchdog and crash capture
   ansible.builtin.debug:
     msg: >-
-      {{ ['RESULT: ' ~ _hwr_final.summary]
-         + (_hwr_final.actions | map('regex_replace', '^', 'STILL TO DO: ') | list)
-         + (_hwr_final.pending | map('regex_replace', '^', 'PENDING: ') | list)
-         + (['REBOOT this host (drain it first) to activate the hardware watchdog. Never restart watchdog-mux or '
+      {{ [_hwr_final.summary]
+         + (_hwr_final.actions | map('regex_replace', '^', 'To do: ') | list)
+         + (_hwr_final.pending | map('regex_replace', '^', 'Pending: ') | list)
+         + (_hwr_final.notes | map('regex_replace', '^', 'Note: ') | list)
+         + (_hwr_final.records | map('regex_replace', '^', 'Crash record: ') | list)
+         + (['Reboot this host (drain it first) to activate the hardware watchdog. Never restart watchdog-mux or '
              ~ 'pve-ha-lrm to pick it up live: that can fence the node.'] if _hwr_final.pending else []) }}
-  when: _hwr_applied | bool and _hwr_plan.mode == 'apply'

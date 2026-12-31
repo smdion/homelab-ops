@@ -341,11 +341,11 @@ class Runner:
         self.dir = tmp_path / 'play'
         if not self.dir.exists():
             self.dir.mkdir()
-            for d in ('tasks', 'vars', 'filter_plugins'):
+            for d in ('tasks', 'roles', 'filter_plugins'):
                 (self.dir / d).symlink_to(ROOT / d)
         self.log = Path(self.env['STUB_LOG'])
 
-    def run(self, tasks, extra=None, check=False):
+    def run(self, tasks, check=False):
         out_file = self.tmp / ('out_%s.json' % self.name)
         play = {'name': self.name, 'hosts': 'localhost', 'connection': 'local', 'gather_facts': False,
                 'vars_files': [str(ROOT / 'group_vars' / 'all' / '70_hardware_resilience.yaml')],
@@ -355,9 +355,8 @@ class Runner:
                     'check_mode': False, 'changed_when': False}]}
         path = self.dir / 'play.yaml'
         path.write_text(yaml.safe_dump([play], sort_keys=False))
-        extra_vars = dict({'ansible_become': False, 'ansible_python_interpreter': sys.executable,
-                           'hw_resilience_root': str(self.root), 'backup_base_dir': str(self.tmp / 'backup')},
-                          **(extra or {}))
+        extra_vars = {'ansible_become': False, 'ansible_python_interpreter': sys.executable,
+                      'hw_resilience_root': str(self.root), 'backup_base_dir': str(self.tmp / 'backup')}
         env = dict(os.environ, ANSIBLE_LOCALHOST_WARNING='false', ANSIBLE_INVENTORY_UNPARSED_WARNING='false',
                    ANSIBLE_NOCOLOR='1', ANSIBLE_RETRY_FILES_ENABLED='false',
                    ANSIBLE_FILTER_PLUGINS=str(ROOT / 'filter_plugins'))
@@ -371,13 +370,12 @@ class Runner:
         changed = int(re.search(r'changed=(\d+)', out).group(1))
         return json.loads(out_file.read_text()), changed, out
 
-    def resilience(self, apply=False, check=False):
-        tasks = [{'name': 'Hardware resilience', 'ansible.builtin.include_tasks': 'tasks/host/hardware_resilience.yaml'},
+    def resilience(self, check=False):
+        tasks = [{'name': 'Hardware resilience', 'ansible.builtin.include_role': {
+                     'name': 'pve_node', 'tasks_from': 'hardware_resilience'}},
                  {'name': 'Collect', 'ansible.builtin.set_fact': {
-                     '_out': {'plan': '{{ _hwr_plan }}', 'final': '{{ _hwr_final }}',
-                              'applied': '{{ _hwr_applied }}'}}}]
-        extra = {'hw_resilience_apply': True, 'hw_resilience_hosts': 'localhost'} if apply else {}
-        return self.run(tasks, extra=extra, check=check)
+                     '_out': {'plan': '{{ _hwr_plan }}', 'final': '{{ _hwr_final }}'}}}]
+        return self.run(tasks, check=check)
 
     def health(self):
         tasks = [{'name': 'Reset', 'ansible.builtin.set_fact': {'host_health_issues': []}},
@@ -412,24 +410,19 @@ def test_amd_proxmox_node_gets_sp5100_tco(tmp_path):
     assert 'watchdog: set WATCHDOG_MODULE=sp5100_tco' in before['hardware_resilience']['detail']
     assert before['crash_records']['status'] == 'ok'
 
-    report, changed, _ = r.resilience()
-    assert changed == 0 and not report['applied']
+    # a dry run: nothing written, nothing loaded
+    report, _, _ = r.resilience(check=True)
     plan = report['plan']
     assert (plan['mode'], plan['watchdog']['status'], plan['watchdog']['module']) == ('apply', 'needs_config',
                                                                                       'sp5100_tco')
     assert plan['watchdog']['blacklisted'] and plan['watchdog']['load_now'] and plan['pstore']['load_module']
     assert sorted(plan['sysctl']['drift']) == ['kernel.hardlockup_panic', 'kernel.panic', 'kernel.softlockup_panic']
-    assert r.mutations() == []                              # report only: no load, no write
-    assert (r.root / 'etc/default/pve-ha-manager').read_text() == PVE_DEFAULT
-
-    # check mode: nothing written, nothing loaded
-    _, _, _ = r.resilience(apply=True, check=True)
     assert (r.root / 'etc/default/pve-ha-manager').read_text() == PVE_DEFAULT
     assert not (r.root / 'etc/sysctl.d').exists()
     assert r.mutations() == []
 
-    result, changed, out = r.resilience(apply=True)
-    assert result['applied'] and changed > 0
+    result, changed, out = r.resilience()
+    assert changed > 0
     assert 'WATCHDOG_MODULE=sp5100_tco\n' in (r.root / 'etc/default/pve-ha-manager').read_text()
     assert '#WATCHDOG_MODULE=ipmi_watchdog' in (r.root / 'etc/default/pve-ha-manager').read_text()
     sysctl = (r.root / 'etc/sysctl.d/90-hardware-resilience.conf').read_text()
@@ -452,8 +445,8 @@ def test_amd_proxmox_node_gets_sp5100_tco(tmp_path):
     assert after['hardware_resilience']['status'] == 'warning'
     assert after['hardware_resilience']['detail'].startswith('reboot pending: hardware watchdog sp5100_tco')
 
-    # idempotent: a second apply changes nothing
-    again, changed, _ = r.resilience(apply=True)
+    # a second run changes nothing
+    again, changed, _ = r.resilience()
     assert changed == 0 and again['plan']['actions'] == []
 
     # after the reboot: watchdog-mux loaded sp5100_tco as watchdog0 and holds it open
@@ -471,12 +464,10 @@ def test_amd_proxmox_node_gets_sp5100_tco(tmp_path):
 @needs_ansible
 def test_intel_debian_gets_itco_and_systemd_watchdog(tmp_path):
     r = Runner(tmp_path, 'intel_debian')
-    report, _, _ = r.resilience()
-    plan = report['plan']
+    result, _, _ = r.resilience()
+    plan = result['plan']
     assert (plan['platform'], plan['watchdog']['module']) == ('systemd', 'iTCO_wdt')
     assert plan['watchdog']['write_unit'] and plan['watchdog']['write_dropin'] and plan['pstore']['enable_unit']
-
-    result, _, _ = r.resilience(apply=True)
     unit = (r.root / 'etc/systemd/system/hardware-watchdog-load.service').read_text()
     assert 'ExecStart=/sbin/modprobe iTCO_wdt' in unit and 'ConditionVirtualization=no' in unit
     dropin = (r.root / 'etc/systemd/system.conf.d/60-hardware-watchdog.conf').read_text()
@@ -488,7 +479,7 @@ def test_intel_debian_gets_itco_and_systemd_watchdog(tmp_path):
     assert 'systemctl --no-reload enable hardware-watchdog-load.service' in calls
     assert not any('daemon-re' in c or 'restart' in c for c in calls), calls
     assert result['final']['actions'] == [] and result['final']['watchdog']['status'] == 'pending_reboot'
-    _, changed, _ = r.resilience(apply=True)
+    _, changed, _ = r.resilience()
     assert changed == 0
 
 
@@ -496,7 +487,7 @@ def test_intel_debian_gets_itco_and_systemd_watchdog(tmp_path):
 @needs_ansible
 def test_vm_and_unraid_are_never_changed(tmp_path, name):
     r = Runner(tmp_path, name)
-    result, changed, _ = r.resilience(apply=True)
+    result, changed, _ = r.resilience()
     assert changed == 0 and r.written() == ([] if name == 'vm' else ['etc/unraid-version'])
     assert r.mutations() == []
     rows = r.health()
@@ -514,7 +505,7 @@ def test_vm_and_unraid_are_never_changed(tmp_path, name):
 @needs_ansible
 def test_no_hardware_watchdog_is_reported_not_failed(tmp_path):
     r = Runner(tmp_path, 'no_hw_watchdog')
-    result, _, _ = r.resilience(apply=True)
+    result, _, _ = r.resilience()
     assert result['plan']['watchdog']['status'] == 'unavailable'
     assert any('no usable hardware watchdog' in n for n in result['plan']['notes'])
     assert not (r.root / 'etc/systemd/system/hardware-watchdog-load.service').exists()
@@ -527,14 +518,14 @@ def test_no_hardware_watchdog_is_reported_not_failed(tmp_path):
 @needs_ansible
 def test_tco_disabled_in_firmware_leaves_a_marker_and_no_config(tmp_path):
     r = Runner(tmp_path, 'tco_disabled_in_firmware')
-    result, _, _ = r.resilience(apply=True)
+    result, _, _ = r.resilience()
     assert 'modprobe sp5100_tco' in r.calls()
     marker = r.root / 'var/lib/hardware-resilience/watchdog-unusable-sp5100_tco'
     assert marker.exists() and 'No such device' in marker.read_text()
     assert 'WATCHDOG_MODULE=' not in (r.root / 'etc/default/pve-ha-manager').read_text().replace('#WATCHDOG', '')
     assert result['final']['watchdog']['status'] == 'unavailable'
     assert r.health()['hardware_resilience']['status'] == 'ok'      # nothing an apply can fix: no warning
-    _, changed, _ = r.resilience(apply=True)
+    _, changed, _ = r.resilience()
     assert changed == 0
 
 
