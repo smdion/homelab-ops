@@ -14,7 +14,8 @@ CODE = sorted([*ROOT.glob('*.yaml'), *ROOT.glob('tasks/**/*.yaml'), *ROOT.glob('
 REAL_RUNS_ONLY = {
     'tasks/backup/unifi_protect.yaml': 'tasks/backup/host.yaml',
     'tasks/config/grafana_check.yaml': 'tasks/config/deploy.yaml',   # as app_config.after
-    'tasks/pve/look_inside_vm.yaml': 'rehearse_restore.yaml',
+    'tasks/host/amp_first_start.yaml': 'bootstrap_amp.yaml',
+    'tasks/pve/look_inside_vm.yaml':'rehearse_restore.yaml',
 }
 SYNCS = {
     'tasks/common/semaphore_templates_sync.yaml': {

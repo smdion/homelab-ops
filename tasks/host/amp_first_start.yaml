@@ -1,0 +1,59 @@
+---
+# First start of the restored game servers on a new machine: bring them to the installed AMP version, give each its
+# licence, start them all, and wait until the web panel answers. Included by bootstrap_amp.yaml (become).
+#
+# Expects: _amp_restored  names of the game servers that were restored
+#          vault_amp_licence_key (optional): without it the licence stays a step by hand
+
+- name: Upgrade all AMP instances to current version
+  ansible.builtin.shell: sudo su -l {{ amp_user }} -c 'ampinstmgr upgradeall'
+  args:
+    executable: /bin/bash
+  async: 300
+  poll: 10
+  changed_when: true
+
+- name: Skip license reactivation (no key provided)
+  ansible.builtin.debug:
+    msg: "No vault_amp_licence_key provided — skipping license reactivation. Run manually with: ampinstmgr reactivateall"
+  when: vault_amp_licence_key is not defined
+
+# runuser, not sudo su: sudo writes its whole command line, the licence key included, to the system log
+- name: Reactivate license for each instance
+  ansible.builtin.command:
+    argv: [runuser, -l, "{{ amp_user }}", -c, "ampinstmgr reactivate {{ item }} {{ vault_amp_licence_key }}"]
+  loop: "{{ _amp_restored }}"
+  changed_when: true
+  no_log: "{{ _no_log }}"
+  when: vault_amp_licence_key is defined
+
+- name: Kill stale AMP tmux sessions before start
+  ansible.builtin.shell: sudo su -l {{ amp_user }} -c 'tmux kill-server' || true
+  args:
+    executable: /bin/bash
+  changed_when: false
+  failed_when: false  # best-effort — stale tmux sessions may not exist
+
+- name: Start all AMP instances
+  ansible.builtin.shell: sudo su -l {{ amp_user }} -c 'ampinstmgr startall'
+  async: 300
+  poll: 10
+  changed_when: true
+
+- name: Wait for AMP web panel
+  ansible.builtin.wait_for:
+    port: "{{ amp_web_port }}"
+    host: 0.0.0.0
+    timeout: 120
+    state: started
+
+- name: Verify AMP web panel responds
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ amp_web_port }}/"
+    method: GET
+    status_code: [200, 302]
+    timeout: 10
+  register: _amp_web_check
+  retries: 3
+  delay: 5
+  until: _amp_web_check is not failed
