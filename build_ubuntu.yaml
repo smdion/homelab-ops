@@ -636,80 +636,8 @@
               check the containers and set the VM back.
           when: ansible_check_mode
 
-        - name: Get existing Proxmox snapshots for test VM
-          ansible.builtin.uri:
-            url: "{{ _pve.base }}/nodes/{{ _vm_actual_node }}/qemu/{{ _vm.vm_id }}/snapshot"
-            method: GET
-            headers:
-              Authorization: "{{ _pve.auth }}"
-            validate_certs: false
-          no_log: "{{ _no_log }}"
-          register: _vm_snapshots
-          when: not ansible_check_mode
-
-        - name: Delete existing pre-test snapshot if present
-          ansible.builtin.uri:
-            url: "{{ _pve.base }}/nodes/{{ _vm_actual_node }}/qemu/{{ _vm.vm_id }}/snapshot/pre-test-restore"
-            method: DELETE
-            headers:
-              Authorization: "{{ _pve.auth }}"
-            validate_certs: false
-          register: _old_snapshot_delete
-          changed_when: true
-          no_log: "{{ _no_log }}"
-          when:
-            - not ansible_check_mode
-            - _vm_snapshots.json.data | selectattr('name', 'equalto', 'pre-test-restore') | list | length > 0
-
-        - name: Wait for the snapshot delete task
-          ansible.builtin.include_tasks: tasks/pve/wait_task.yaml
-          vars:
-            _wt_upid: "{{ _old_snapshot_delete.json.data }}"
-            _wt_node: "{{ _vm_actual_node }}"
-            _wt_label: "delete of the old pre-test-restore snapshot of {{ _vm.vm_name }}"
-          when:
-            - not ansible_check_mode
-            - _vm_snapshots.json.data | selectattr('name', 'equalto', 'pre-test-restore') | list | length > 0
-
-        - name: Wait for VM lock to clear after snapshot delete
-          ansible.builtin.uri:
-            url: "{{ _pve.base }}/nodes/{{ _vm_actual_node }}/qemu/{{ _vm.vm_id }}/status/current"
-            method: GET
-            headers:
-              Authorization: "{{ _pve.auth }}"
-            validate_certs: false
-          register: _vm_lock_status
-          until: _vm_lock_status.json.data.lock is not defined
-          retries: 20
-          delay: 3
-          no_log: "{{ _no_log }}"
-          when:
-            - not ansible_check_mode
-            - _vm_snapshots.json.data | selectattr('name', 'equalto', 'pre-test-restore') | list | length > 0
-
-        - name: Create pre-test snapshot (post-bootstrap clean state)
-          ansible.builtin.uri:
-            url: "{{ _pve.base }}/nodes/{{ _vm_actual_node }}/qemu/{{ _vm.vm_id }}/snapshot"
-            method: POST
-            headers:
-              Authorization: "{{ _pve.auth }}"
-            body_format: form-urlencoded
-            body:
-              snapname: pre-test-restore
-              vmstate: 0
-            validate_certs: false
-          register: _pretest_snapshot
-          changed_when: true
-          no_log: "{{ _no_log }}"
-          when: not ansible_check_mode
-
-        # Play 5 rolls back to this snapshot: a restore test must not start without it
-        - name: Wait for the pre-test snapshot task
-          ansible.builtin.include_tasks: tasks/pve/wait_task.yaml
-          vars:
-            _wt_upid: "{{ _pretest_snapshot.json.data }}"
-            _wt_node: "{{ _vm_actual_node }}"
-            _wt_label: "pre-test-restore snapshot of {{ _vm.vm_name }}"
+        - name: Take the snapshot that play 5 goes back to
+          ansible.builtin.include_tasks: tasks/vm/test_snapshot_take.yaml
           when: not ansible_check_mode
 
       rescue:
@@ -867,60 +795,8 @@
       when: role is not defined or (vm_state | default('present')) != 'present'
 
     - name: Revert test VM to pre-test snapshot
+      ansible.builtin.include_tasks: tasks/vm/test_snapshot_revert.yaml
       when: role is defined and (vm_state | default('present')) == 'present'
-      block:
-        - name: Stop test VM for snapshot revert
-          community.proxmox.proxmox_kvm:
-            api_host: "{{ _pve.api_host }}"
-            api_user: "{{ _pve.api_user }}"
-            api_token_id: "{{ _pve.api_token_id }}"
-            api_token_secret: "{{ _pve.api_token_secret }}"
-            validate_certs: false
-            node: "{{ _vm_actual_node }}"
-            vmid: "{{ _vm.vm_id }}"
-            state: stopped
-            force: true
-          no_log: "{{ _no_log }}"
-          failed_when: false  # best-effort — VM may already be stopped before snapshot revert
-
-        - name: Revert to pre-test snapshot
-          ansible.builtin.uri:
-            url: "{{ _pve.base }}/nodes/{{ _vm_actual_node }}/qemu/{{ _vm.vm_id }}/snapshot/pre-test-restore/rollback"
-            method: POST
-            headers:
-              Authorization: "{{ _pve.auth }}"
-            validate_certs: false
-          register: _pretest_rollback
-          changed_when: true
-          no_log: "{{ _no_log }}"
-
-        # Was a fixed 20 s pause: a failed or slow rollback then went on to delete the snapshot it needed
-        - name: Wait for the snapshot rollback task
-          ansible.builtin.include_tasks: tasks/pve/wait_task.yaml
-          vars:
-            _wt_upid: "{{ _pretest_rollback.json.data }}"
-            _wt_node: "{{ _vm_actual_node }}"
-            _wt_label: "rollback of {{ _vm.vm_name }} to pre-test-restore"
-          when: not ansible_check_mode
-
-        - name: Delete pre-test snapshot
-          ansible.builtin.uri:
-            url: "{{ _pve.base }}/nodes/{{ _vm_actual_node }}/qemu/{{ _vm.vm_id }}/snapshot/pre-test-restore"
-            method: DELETE
-            headers:
-              Authorization: "{{ _pve.auth }}"
-            validate_certs: false
-          register: _pretest_snapshot_delete
-          changed_when: true
-          no_log: "{{ _no_log }}"
-
-        - name: Wait for the pre-test snapshot delete task
-          ansible.builtin.include_tasks: tasks/pve/wait_task.yaml
-          vars:
-            _wt_upid: "{{ _pretest_snapshot_delete.json.data }}"
-            _wt_node: "{{ _vm_actual_node }}"
-            _wt_label: "delete of the pre-test-restore snapshot of {{ _vm.vm_name }}"
-          when: not ansible_check_mode
 
     - name: Fail if restore test failed
       ansible.builtin.fail:

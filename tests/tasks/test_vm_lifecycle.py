@@ -69,9 +69,12 @@ class PveStub:
     shutdown_error  the shutdown POST answers HTTP 500 with this message (e.g. a VM locked by a backup)
     task_exit       {upid: exitstatus} for tasks this stub did not start itself (wait_task tests); None = never stops
     backups         {storage: [volid]}, each volid naming its VMID as PBS does (backup/vm/900/...)
+    snapshots       the names of the snapshots a VM has; snapshot_exit {qmsnapshot|qmrollback|qmdelsnapshot: exitstatus}
     """
 
-    def __init__(self, tls, guests=(), delete_keeps=False, shutdown_error=None, task_exit=None, backups=None):
+    def __init__(self, tls, guests=(), delete_keeps=False, shutdown_error=None, task_exit=None, backups=None,
+                 snapshots=('current',), snapshot_exit=None):
+        self.snapshots, self.snapshot_exit = snapshots, snapshot_exit or {}
         self.backups = {s: list(v) for s, v in (backups or {}).items()}
         self.guests = {g['vmid']: dict(g) for g in guests}
         self.delete_keeps = delete_keeps
@@ -140,6 +143,12 @@ class PveStub:
                             del stub.guests[vmid]
                         stub.tasks[_upid('qmdestroy', vmid)] = 'OK'
                         return self._send(200, _upid('qmdestroy', vmid))
+                    if parts[4:5] == ['snapshot']:
+                        if method == 'GET':
+                            return self._send(200, [{'name': s} for s in stub.snapshots])
+                        kind = 'qmdelsnapshot' if method == 'DELETE' else 'qmrollback' if parts[-1] == 'rollback' else 'qmsnapshot'
+                        stub.tasks[_upid(kind, vmid)] = stub.snapshot_exit.get(kind, 'OK')
+                        return self._send(200, _upid(kind, vmid))
                 if len(parts) >= 5 and parts[2] == 'storage' and parts[4] == 'content':
                     held = stub.backups[parts[3]]
                     if method == 'GET':
@@ -420,6 +429,45 @@ def test_assert_guest_identity_reads_the_cluster_when_not_given(tmp_path, stub_f
     assert rc != 0, out
     assert "'not-core'" in out, out
     assert stub.requests == [('GET', '/api2/json/cluster/resources')], stub.requests
+
+
+# ── The snapshot of a restore test (test_snapshot_take, test_snapshot_revert) ─────────────────────────────────
+
+SNAPSHOT = '/api2/json/nodes/pve1/qemu/1301/snapshot'
+
+
+def snapshot(tmp_path, stub, half):
+    return run_tasks(tmp_path, [
+        {'name': 'Half', 'ansible.builtin.include_tasks': 'tasks/vm/test_snapshot_%s.yaml' % half},
+        {'name': 'Marker', 'ansible.builtin.debug': {'msg': 'HALF_DONE'}},
+    ], port=stub.port, extra_vars={'_vm': {'vm_id': 1301, 'vm_name': 'test-vm1'}, '_vm_actual_node': NODE})
+
+
+@pytest.mark.parametrize('there, writes', [
+    (['current'], [('POST', SNAPSHOT)]),
+    (['current', 'pre-test-restore'], [('DELETE', SNAPSHOT + '/pre-test-restore'), ('POST', SNAPSHOT)]),
+])
+def test_the_snapshot_is_taken_after_an_old_one_is_gone(tmp_path, stub_factory, there, writes):
+    stub = stub_factory(guests=[_guest(1301, 'test-vm1')], snapshots=there)
+    rc, out = snapshot(tmp_path, stub, 'take')
+    assert rc == 0 and 'HALF_DONE' in out, out
+    assert stub.writes() == writes, stub.requests
+
+
+def test_a_snapshot_that_fails_stops_the_restore_test(tmp_path, stub_factory):
+    stub = stub_factory(guests=[_guest(1301, 'test-vm1')], snapshot_exit={'qmsnapshot': 'no space left'})
+    rc, out = snapshot(tmp_path, stub, 'take')
+    assert rc != 0 and 'ended with exitstatus no space left' in out and 'HALF_DONE' not in out, out
+
+
+@needs_proxmox
+@pytest.mark.parametrize('exitstatus', ['OK', 'rollback failed'])
+def test_the_snapshot_is_only_deleted_after_a_good_rollback(tmp_path, stub_factory, exitstatus):
+    stub = stub_factory(guests=[_guest(1301, 'test-vm1')], snapshot_exit={'qmrollback': exitstatus})
+    rc, out = snapshot(tmp_path, stub, 'revert')
+    assert (rc == 0) == (exitstatus == 'OK') == ('HALF_DONE' in out), out
+    deleted = ('DELETE', SNAPSHOT + '/pre-test-restore') in stub.writes()
+    assert deleted == (exitstatus == 'OK'), stub.requests
 
 
 # ── wait_task ────────────────────────────────────────────────────────────────

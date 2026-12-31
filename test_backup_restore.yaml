@@ -159,54 +159,8 @@
       ansible.builtin.meta: end_play
       when: ansible_check_mode
 
-    - name: Get existing Proxmox snapshots for test VM
-      ansible.builtin.uri:
-        url: "{{ _pve.base }}/nodes/{{ hostvars['localhost']._vm_actual_node }}/qemu/{{ hostvars['localhost']._vm.vm_id }}/snapshot"
-        method: GET
-        headers:
-          Authorization: "{{ _pve.auth }}"
-        validate_certs: false
-      no_log: "{{ _no_log }}"
-      register: _vm_snapshots
-
-    - name: Delete existing pre-test snapshot if present
-      ansible.builtin.uri:
-        url: "{{ _pve.base }}/nodes/{{ hostvars['localhost']._vm_actual_node }}/qemu/{{ hostvars['localhost']._vm.vm_id }}/snapshot/pre-test-restore"
-        method: DELETE
-        headers:
-          Authorization: "{{ _pve.auth }}"
-        validate_certs: false
-      changed_when: true
-      no_log: "{{ _no_log }}"
-      when: _vm_snapshots.json.data | selectattr('name', 'equalto', 'pre-test-restore') | list | length > 0
-
-    - name: Wait for VM lock to clear after snapshot delete
-      ansible.builtin.uri:
-        url: "{{ _pve.base }}/nodes/{{ hostvars['localhost']._vm_actual_node }}/qemu/{{ hostvars['localhost']._vm.vm_id }}/status/current"
-        method: GET
-        headers:
-          Authorization: "{{ _pve.auth }}"
-        validate_certs: false
-      register: _vm_lock_status
-      until: _vm_lock_status.json.data.lock is not defined
-      retries: 20
-      delay: 3
-      no_log: "{{ _no_log }}"
-      when: _vm_snapshots.json.data | selectattr('name', 'equalto', 'pre-test-restore') | list | length > 0
-
-    - name: Create pre-test snapshot (post-bootstrap clean state)
-      ansible.builtin.uri:
-        url: "{{ _pve.base }}/nodes/{{ hostvars['localhost']._vm_actual_node }}/qemu/{{ hostvars['localhost']._vm.vm_id }}/snapshot"
-        method: POST
-        headers:
-          Authorization: "{{ _pve.auth }}"
-        body_format: form-urlencoded
-        body:
-          snapname: pre-test-restore
-          vmstate: 0
-        validate_certs: false
-      changed_when: true
-      no_log: "{{ _no_log }}"
+    - name: Take the snapshot that play 5 goes back to
+      ansible.builtin.include_tasks: tasks/vm/test_snapshot_take.yaml
 
 # ═══════════════════════════════════════════════════════════════════
 # Play 4 — Restore and verify each app
@@ -353,44 +307,7 @@
         label: "{{ item.app }}"
 
     - name: Revert test VM to pre-test snapshot
-      block:
-        - name: Stop test VM
-          community.proxmox.proxmox_kvm:
-            api_host: "{{ _pve.api_host }}"
-            api_user: "{{ _pve.api_user }}"
-            api_token_id: "{{ _pve.api_token_id }}"
-            api_token_secret: "{{ _pve.api_token_secret }}"
-            validate_certs: false
-            node: "{{ hostvars['localhost']._vm_actual_node }}"
-            vmid: "{{ hostvars['localhost']._vm.vm_id }}"
-            state: stopped
-            force: true
-          no_log: "{{ _no_log }}"
-          failed_when: false  # best-effort — VM may already be stopped before snapshot revert
-
-        - name: Revert to pre-test snapshot
-          ansible.builtin.uri:
-            url: "{{ _pve.base }}/nodes/{{ hostvars['localhost']._vm_actual_node }}/qemu/{{ hostvars['localhost']._vm.vm_id }}/snapshot/pre-test-restore/rollback"
-            method: POST
-            headers:
-              Authorization: "{{ _pve.auth }}"
-            validate_certs: false
-          changed_when: true
-          no_log: "{{ _no_log }}"
-
-        - name: Wait for test VM snapshot rollback to complete
-          ansible.builtin.pause:
-            seconds: 20
-
-        - name: Delete pre-test snapshot
-          ansible.builtin.uri:
-            url: "{{ _pve.base }}/nodes/{{ hostvars['localhost']._vm_actual_node }}/qemu/{{ hostvars['localhost']._vm.vm_id }}/snapshot/pre-test-restore"
-            method: DELETE
-            headers:
-              Authorization: "{{ _pve.auth }}"
-            validate_certs: false
-          changed_when: true
-          no_log: "{{ _no_log }}"
+      ansible.builtin.include_tasks: tasks/vm/test_snapshot_revert.yaml
 
     - name: Destroy the test-pool slot after a fully successful run
       ansible.builtin.include_tasks: tasks/vm/destroy_vm.yaml
