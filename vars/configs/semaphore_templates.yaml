@@ -152,16 +152,51 @@ semaphore_templates:
         values: ["yes", "no"]
         default: "yes"
         description: "no also deploys every stack of the machine, which can restart its containers"
-  - name: "Build — AMP [Game Server]"
+      - name: stack
+        title: "Only this stack"
+        type: enum
+        values: "{{ form_lists.stacks }}"
+        description: "Only when the stacks are not left alone"
+      - name: skip_bootstrap
+        title: "Leave the system itself alone"
+        type: enum
+        values: ["no", "yes"]
+        default: "no"
+        description: "yes skips packages, settings, network and firewall: only Docker is left"
+      - name: skip_verify
+        title: "Skip the check at the end"
+        type: enum
+        values: ["no", "yes"]
+        default: "no"
+        description: "yes does not look whether the containers are healthy afterwards"
+      - name: second_run
+        title: "Set it up twice"
+        type: enum
+        values: ["no", "yes"]
+        default: "no"
+        description: "yes fails when the second round still changes something: a test of the setup itself"
+  # No field to destroy it: that is Retire — VM [Delete]
+  - name: "Build — AMP [Game Server] ▾"
+    renamed_from: "Build — AMP [Game Server]"
     playbook: bootstrap_amp.yaml
     view: Deploy
     inventory: ansible-user-ssh
     environment: amp
-  - name: "Build — BGW Syslog [LXC]"
+    survey:
+      - { name: confirm, title: "Confirm", required: true, description: "Type yes. Builds the game server VM and restores its newest backups" }
+  - name: "Build — BGW Syslog [LXC] ▾"
+    renamed_from: "Build — BGW Syslog [LXC]"
     playbook: build_bgw_syslog.yaml
     view: Deploy
     inventory: ansible-user-ssh
     environment: blank
+    survey:
+      - name: bootstrap_upgrade
+        title: "Also upgrade its packages"
+        type: enum
+        values: ["no", "yes"]
+        default: "no"
+        description: "yes restarts it when an upgrade needs that. A new one is always upgraded"
   - name: "Build — Proxmox [Node] ▾"
     renamed_from: "Build — Proxmox [Node]"
     playbook: build_pve.yaml
@@ -217,12 +252,35 @@ semaphore_templates:
           - { name: "no, keep it until Test — Cleanup [VMs] is run", value: "no" }
         default: "yes"
         description: "Only with test-vm; any other machine is always kept"
-  - name: "Retire — VM [Delete]"
-    renamed_from: "Build — VM [Retire]"
+  - name: "Retire — VM [Delete] ▾"
+    renamed_from: "Retire — VM [Delete]"
     playbook: retire_vm.yaml
     view: Deploy
     inventory: ansible-user-ssh
     environment: blank
+    survey:
+      - { name: vm_name, title: "VM or container", type: enum, required: true, values: "{{ form_lists.guests }}" }
+      - name: retire_apply
+        title: "Delete it"
+        type: enum
+        required: true
+        values:
+          - { name: "no, only show what would be removed", value: "no" }
+          - { name: "yes, DELETE it", value: "yes" }
+        default: "no"
+      - { name: confirm, title: "Confirm", description: "To delete: type its name again" }
+      - name: retire_backups
+        title: "Its backup images"
+        type: enum
+        values: [keep, delete]
+        default: keep
+        description: "delete also removes its nightly images, so it can never come back"
+      - name: retire_force
+        title: "Even if it runs Docker stacks"
+        type: enum
+        values: ["no", "yes"]
+        default: "no"
+      - { name: expect_live_name, title: "Its name in Proxmox", description: "Only when it was renamed there on purpose; another name is refused" }
   # A run writes; Dry Run shows what it would change. One entry per vars/configs/<app>.yaml with an app_config that has no
   # job of its own (tests/tasks/test_app_config.py).
   - name: "Deploy — App [Config] ▾"
@@ -332,6 +390,13 @@ semaphore_templates:
         required: true
         description: "PRODUCTION: type the same name again. Rehearsal: type test-vm"
       - { name: confirm, title: "Confirm", required: true, description: "Type the VM to overwrite once more" }
+      - { name: allow_missing, title: "May have no backup", description: "Stacks to leave out when they have none, e.g. homebox,tools" }
+      - name: keep_test_vm
+        title: "Keep the test VM"
+        type: enum
+        values: ["no", "yes"]
+        default: "no"
+        description: "Rehearsal only: no removes it after a good run"
 
   # ── Setup ───────────────────────────────────────────────────────
   - name: "Setup — Ansible User [SSH]"
@@ -947,19 +1012,50 @@ semaphore_templates:
         description: "Its prune, verify and sync jobs. no only reports"
   # Weekly report only: VM hardware drift is printed; LXC config drift (the bgw-syslog CT) also logs a maintenance
   # warning (Needs Attention). Applying stays a manual run with hw_vm_names + hw_apply.
-  - name: "Maintain — VM [Hardware]"
+  - name: "Maintain — VM [Hardware] ▾"
+    renamed_from: "Maintain — VM [Hardware]"
     playbook: maintain_vm_hardware.yaml
     view: Maintenance
     inventory: ansible-user-ssh
     environment: maintain_pve
+    survey:
+      - name: hw_vm_names
+        title: "Only this machine"
+        type: enum
+        values: "{{ form_lists.hardware_guests }}"
+        description: "Needed to change something; empty = look at all of them, as every week"
+      - name: hw_apply
+        title: "Change what differs"
+        type: enum
+        values: ["no", "yes"]
+        default: "no"
+        description: "no only shows it. A VM gets the change at its next restart"
+      - name: hw_restart
+        title: "RESTART it right away"
+        type: enum
+        values: ["no", "yes"]
+        default: "no"
+        description: "Only with a change: everything on the VM is down for a moment"
+      - name: vm_hw_alert
+        title: "Alerts"
+        type: enum
+        values:
+          - { name: "only what is new", value: change }
+          - { name: "everything that differs, again", value: always }
+        default: change
     schedule: [{ cron: "30 5 * * 0", name: "Weekly Sunday 5:30AM (report only)" }]
   # One-off playbook (header line "# One-off:", CONTRIBUTING.md): manual, no schedule, stays in the repo root.
-  - name: "Maintain — Proxmox [Change VM ID]"
-    renamed_from: "Maintain — PVE [Re-IP VMID]"
+  - name: "Maintain — Proxmox [Change VM ID] ▾"
+    renamed_from: "Maintain — Proxmox [Change VM ID]"
     playbook: reip_vmid.yaml
     view: Maintenance
     inventory: ansible-user-ssh
     environment: maintain_pve
+    survey:
+      - { name: old_vmid, title: "Current number", type: int, required: true, description: "The VM must be off" }
+      - { name: new_vmid, title: "New number", type: int, required: true, description: "One that no VM or container has" }
+      - { name: expect_name, title: "Name of the VM", required: true, description: "As Proxmox shows it; another VM on that number is refused" }
+      - { name: confirm, title: "Confirm", required: true, description: "Type yes. Renames its disks and its settings file" }
   - name: "Maintain — Seerr [Tags]"
     playbook: maintain_seerr_tags.yaml
     view: Maintenance

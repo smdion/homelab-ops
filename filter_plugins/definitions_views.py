@@ -204,6 +204,8 @@ def form_lists(hosts):
       stack_hosts every machine with Docker stacks, the VPS too
       pve_nodes   Build — Proxmox [Node]
       image_vms   the VMs with a nightly image on the backup server (Restore — VM [Image])
+      guests      every VM and container on Proxmox (Retire — VM), without what IaC leaves alone (unmanaged)
+      hardware_guests  the same, with the hosts whose VM size is checked too (Maintain — VM [Hardware])
     The lists for "Only this machine" (only_host) hold host names, not keys, and follow the inventory groups of the job:
       docker_hosts, ubuntu_hosts   the weekly updates, which leave dev out
       proxmox_hosts, unraid_hosts  every Proxmox machine; both unRAID servers
@@ -233,6 +235,9 @@ def form_lists(hosts):
         'pve_nodes': pick('pve_node'),
         'image_vms': [k for k, e in hosts.items() if 'pve_guest' in e.get('roles', []) and _vm_view(e).get('vm_name')
                       and 'pbs' in (e.get('backup') or {})],
+        'guests': [k for k, e in hosts.items() if not e.get('unmanaged') and {'pve_guest', 'pve_lxc'} & set(e)],
+        'hardware_guests': [k for k, e in hosts.items()
+                            if not e.get('unmanaged') and {'pve_guest', 'pve_lxc', 'pve_hardware'} & set(e)],
     }
 
 
