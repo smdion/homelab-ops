@@ -11,15 +11,14 @@
 #   # Test a subset of apps
 #   ansible-playbook test_backup_restore.yaml -e source_host=<fqdn> -e test_apps=authentik,seerr
 #
-# Required extra vars:
-#   source_host  — inventory_hostname of source host whose stacks to test (a short name like core works too)
-#
 # DR rehearsal (plan §6 / B-DR): every app writes a restores row (operation "backup_restore_test"; Needs Attention
 # stale_proof watches it), and a test-pool slot is destroyed after a fully successful run (-e keep_test_vm=yes keeps
 # it). A failed run reverts the slot to its pre-test snapshot and keeps it, as before.
 #
 # Optional extra vars:
-#   vm_name          — key in vm_definitions (default: test-vm); anything but a test-pool slot is refused
+#   source_host      — the host whose apps to test, by its short or its full name (default: core, as the schedule does)
+#   keep_test_vm=yes — do not remove the test VM after a good run
+#   vm_name         — key in vm_definitions (default: test-vm); anything but a test-pool slot is refused
 #   vm_index         — test-vm slot 0..9; auto-detected (lowest non-running slot) if omitted
 #   test_apps        — comma-separated subset of app_definitions keys (default: all)
 #   deploy_ssh_key   — =yes to install ansible SSH key on VM (for cross-host delegate_to)
@@ -37,9 +36,10 @@
     maintenance_subtype: "Test Backup Restore"
 
   pre_tasks:
-    - name: Default vm_name to test-vm
+    - name: Default to the apps of core, on test-vm
       ansible.builtin.set_fact:
         vm_name: "{{ vm_name | default('test-vm') }}"
+        source_host: "{{ source_host | default('core') }}"
 
     - name: Run shared test pre-flight assertions
       ansible.builtin.include_tasks: tasks/vm/pre_test_assertions.yaml

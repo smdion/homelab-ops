@@ -49,7 +49,7 @@ STACKS = {'backup_subtype': 'Appdata', 'stack_assignments': {'localhost': ['auth
 RUN = {'backup_subtype': 'Appdata', 'stack_assignments': {}}
 CONFIG = {'backup_subtype': 'Config', 'stack_assignments': {}}
 PG = {'hosts_variable': 'db_primary_postgres'}
-APP = {'restore_target': 'apps.example.test'}
+APP = {'_restore_on': 'apps.example.test'}
 
 # playbook, inventory group, play vars, extra vars, the target it expects (None = nothing named)
 CASES = [
@@ -151,7 +151,7 @@ def test_the_settings_follow_from_the_choice(env, group, config):
 
 
 APP_CHECKS = {
-    'app_definitions': {'authentik': {'stack': 'auth'}, 'sonarr': {'containers': ['sonarr']},
+    'app_definitions': {'authentik': {'stack': 'auth'}, 'sonarr': {'containers': ['sonarr']}, 'radarr': {'containers': ['radarr']},
                         'semaphore': {'db_names': ['semaphore']}},
     'stack_assignments': {'localhost': ['auth']}}
 
@@ -163,13 +163,19 @@ APP_CHECKS = {
     ('semaphore', 'docker_stacks', 'localhost', 'Valid apps: authentik, sonarr'),    # a database, not an app
     ('authentik', 'unraid', 'liberty', 'must be a host with the stack auth'),
     ('sonarr', 'docker_stacks', 'localhost', 'must be an unRAID host'),
+    ('authentik', 'docker_stacks', None, ''),                                         # found in the definitions
+    ('sonarr', 'unraid', None, ''),
+    ('radarr', 'unraid', None, 'do not name one host for radarr'),
+    ('authentik', 'docker_stacks', 'localh', 'does not run on localh'),               # no part of a name
 ])
 def test_restore_app_only_accepts_the_apps_own_host(env, app, group, target, reason):
     env.inventory.write_text(env.inventory.read_text().replace('[docker_stacks]', '[%s]' % group)
-                             + '[unraid]\n[docker_stacks]\n')
+                             + '[unraid]\n[docker_stacks]\n[all:vars]\nhost_definition={"unraid_containers": ["sonarr", "plex"]}\n')
     rc, out = env.run([playbook_task('restore_app.yaml', name) for name in (
-        'Assert restore_app is an app that can be restored', 'Assert restore_target is a host the app can run on')],
-        play_vars=APP_CHECKS, extra={'restore_app': app, 'restore_target': target})
+        'Find the host the app runs on', 'Assert restore_app is an app that can be restored',
+        'Assert the target is a host the app can run on')] + [{'ansible.builtin.debug': {'msg': 'ON={{ _restore_on }}.'}}],
+        play_vars=APP_CHECKS, extra=dict({'restore_app': app}, **({'restore_target': target} if target else {})))
+    assert reason or 'ON=localhost.' in out, out
     assert (rc == 0) is not bool(reason) and reason in out, out
 
 

@@ -39,10 +39,11 @@ def lost(tmp_path, facts, lose=True):
         file = env.dir / 'tasks' / (path + '.yaml')
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(yaml.safe_dump(tasks))
-    first = {'hosts': 'localhost', 'gather_facts': False, 'tasks': [{'ansible.builtin.set_fact': {'_run': RUN}}]}
+    first = {'hosts': 'localhost', 'gather_facts': False, 'tasks': [
+        {'ansible.builtin.set_fact': {'_run': RUN, '_restore_on': 'apps1'}}]}
     playbook = env.dir / 'restore_app.yaml'
     playbook.write_text(yaml.safe_dump([first, *plays], sort_keys=False))
-    known = {'ansible_become': False, 'restore_app': 'web', 'restore_target': 'apps1', 'backup_type': 'Servers',
+    known = {'ansible_become': False, 'restore_app': 'web', 'backup_type': 'Servers',
              'app_definitions': {'web': {'stack': 'web'}}, 'db_servers': {}, 'discord_color_failure': 'red',
              'discord_color_success': 'green'}
     done = subprocess.run([PLAYBOOK_BIN, '-i', str(env.inventory), str(playbook), '-e', json.dumps(known)], cwd=env.dir,

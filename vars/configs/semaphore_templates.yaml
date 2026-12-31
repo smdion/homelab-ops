@@ -473,12 +473,29 @@ semaphore_templates:
   # ── Restore ─────────────────────────────────────────────────────
   # Restore and rollback templates never pre-fill confirm: whoever starts one types the target and repeats its name
   # (tasks/restore/confirm_target.yaml). scripts/check_semaphore_templates.py fails CI if one does.
-  - name: "Restore — App [Production]"
+  - name: "Restore — App [Production] ▾"
+    renamed_from: "Restore — App [Production]"
     playbook: restore_app.yaml
     view: Restore
     inventory: ansible-user-ssh
     environment: restore_app_production
     suppress_success_alerts: true
+    survey:
+      - { name: restore_app, title: "App", type: enum, required: true, values: "{{ form_lists.apps }}" }
+      - { name: confirm, title: "Confirm", required: true, description: "Type the app again, without its machine" }
+      - { name: restore_date, title: "Backup of", description: "YYYY-MM-DD; empty = the newest complete one" }
+      - name: keep_previous
+        title: "Keep the previous folders"
+        type: enum
+        values: ["no", "yes"]
+        default: "no"
+        description: "no deletes them once the app runs on the backup"
+      - name: skip_pre_backup
+        title: "Skip the safety dump of its databases"
+        type: enum
+        values: ["no", "yes"]
+        default: "no"
+        description: "yes only for a database that cannot be dumped any more: nothing can be put back if the restore fails"
   - name: "Restore — Database [Server] ▾"
     renamed_from: "Restore — Database [Server]"
     playbook: restore_databases.yaml
@@ -501,6 +518,13 @@ semaphore_templates:
         required: true
         description: "Type the database name again (for all: db_primary_mariadb, db_primary_postgres or db_secondary_postgres)"
       - { name: restore_date, title: "Backup of", description: "YYYY-MM-DD; empty = the newest" }
+      - name: skip_pre_backup
+        title: "Skip the safety dump"
+        type: enum
+        values: ["no", "yes"]
+        default: "no"
+        description: "yes only for a database that cannot be dumped any more: nothing can be put back if the restore fails"
+      - { name: allow_missing, title: "May have no dump", description: "With all: databases to leave out when they have none, e.g. mealie,seerr" }
   # One job for every kind of host. restore_hosts.yaml picks the settings that go with the choice.
   - name: "Restore — Files [Host] ▾"
     renamed_from: "Restore — Files [Host]"
@@ -520,18 +544,31 @@ semaphore_templates:
           - { name: "AMP: a game server", value: amp }
           - { name: "Proxmox: a settings archive", value: "pve:pve_standalone:pbs" }
           - { name: "unRAID: a settings archive", value: unraid }
-      - { name: stack, title: "Stack", description: "Docker stacks only" }
+      - { name: stack, title: "Stack", type: enum, values: "{{ form_lists.stacks }}", description: "Docker stacks only" }
       - { name: role, title: "All stacks of", type: enum, values: "{{ form_lists.stack_vms }}", description: "Docker stacks only" }
       - { name: amp_instance_filter, title: "Game server", description: "AMP only: the instance name, e.g. Minecraft01" }
-      - { name: restore_host, title: "Host", description: "Everything of one host, by its short name, e.g. sentinel" }
+      - { name: restore_host, title: "Host", type: enum, values: "{{ form_lists.restore_hosts }}", description: "Everything of one host" }
       - { name: confirm, title: "Confirm", required: true, description: "Type the stack, machine, game server or host again" }
       - { name: restore_date, title: "Backup of", description: "YYYY-MM-DD; empty = the newest" }
-  - name: "Restore — VM [Image]"
+  - name: "Restore — VM [Image] ▾"
+    renamed_from: "Restore — VM [Image]"
     playbook: restore_vm.yaml
     view: Restore
     inventory: ansible-user-ssh
     environment: blank
     suppress_success_alerts: true
+    survey:
+      - name: vm_name
+        title: "VM"
+        type: enum
+        required: true
+        values: "{{ form_lists.image_vms }}"
+        description: "The first run restores its image to a new VM beside it, switched off"
+      - { name: confirm, title: "Confirm", required: true, description: "Type the VM again" }
+      - { name: restore_date, title: "Image of", description: "YYYY-MM-DD; empty = the newest" }
+      - name: swap_to
+        title: "Second run: take its place"
+        description: "The number of the restored VM, which the first run shows. SHUTS THE CURRENT VM DOWN. Empty = first run"
   - name: "Rollback — Docker [Containers] ▾"
     renamed_from: "Rollback — Docker [Containers]"
     playbook: rollback_docker.yaml
@@ -559,15 +596,26 @@ semaphore_templates:
   # Every rehearsal schedule is registry-PAUSED until the first runs pass by hand (D31); resume = delete the active +
   # paused_reason lines of each, then run Deploy — Semaphore [Templates] with semaphore_apply=true. The rehearsals run
   # on test-pool slots only (vm_name=test-vm), never on production VMs.
-  - name: "Test — Restore [Apps]"
-    renamed_from: "Test — Backup Restore [VM]"
+  - name: "Test — Restore [Apps] ▾"
+    renamed_from: "Test — Restore [Apps]"
     playbook: test_backup_restore.yaml
     view: Restore
     inventory: ansible-user-ssh
     environment: test_app_restore
-    # Short name: test_backup_restore.yaml appends the local domain (no FQDN in this public file).
-    arguments: "[\"-e\", \"source_host=core\"]"
     suppress_success_alerts: true
+    survey:
+      - name: source_host
+        title: "Test the apps of"
+        type: enum
+        values: "{{ form_lists.stack_vms }}"
+        default: "core"
+      - { name: test_apps, title: "Only these apps", description: "Names with commas, e.g. authentik,seerr; empty = all of the machine" }
+      - name: keep_test_vm
+        title: "Keep the test VM"
+        type: enum
+        values: ["no", "yes"]
+        default: "no"
+        description: "no removes it after a good run"
     schedule:
       - cron: "0 10 14 1,4,7,10 *"
         name: "DR rehearsal (quarterly, 14th): per-app restores"
@@ -581,13 +629,22 @@ semaphore_templates:
     environment: blank
     arguments: "[\"-e\", \"confirm=yes\"]"
   # Refuses until rehearsals_allowed is true (vars/configs/test_network.yaml)
-  - name: "Test — Restore [VM Image]"
+  - name: "Test — Restore [VM Image] ▾"
+    renamed_from: "Test — Restore [VM Image]"
     playbook: rehearse_restore.yaml
     view: Restore
     inventory: ansible-user-ssh
     environment: blank
-    arguments: "[\"-e\", \"vm_name=core\"]"
     suppress_success_alerts: true
+    survey:
+      - { name: vm_name, title: "VM", type: enum, required: true, values: "{{ form_lists.image_vms }}" }
+      - { name: restore_date, title: "Image of", description: "YYYY-MM-DD; empty = the newest" }
+      - name: keep
+        title: "Keep the copy running"
+        type: enum
+        values: ["no", "yes"]
+        default: "no"
+        description: "yes to look at it in Proxmox; it has no network. Test — Cleanup [VMs] deletes it"
 
   # ── Verify ──────────────────────────────────────────────────────
   # The other backups check themselves at the end of their run (backup_hosts.yaml, owner 2026-12-30). To check an older one by

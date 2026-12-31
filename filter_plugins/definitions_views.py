@@ -203,12 +203,15 @@ def form_lists(hosts):
       stack_vms   the VMs with Docker stacks (a restore test, a rebuild, all stacks of a machine)
       stack_hosts every machine with Docker stacks, the VPS too
       pve_nodes   Build — Proxmox [Node]
+      image_vms   the VMs with a nightly image on the backup server (Restore — VM [Image])
     The lists for "Only this machine" (only_host) hold host names, not keys, and follow the inventory groups of the job:
       docker_hosts, ubuntu_hosts   the weekly updates, which leave dev out
       proxmox_hosts, unraid_hosts  every Proxmox machine; both unRAID servers
       config_hosts                 Backup — Servers [Config]
+      restore_hosts                Restore — Files [Host] (restore_host): every kind it offers
     tests/unit/test_check_semaphore_templates.py compares them with the hosts the jobs really cover.
-    The lists of stacks and unRAID containers need the container catalogs: container_choices below.
+    The lists of stacks and unRAID containers need the container catalogs, the list of apps app_definitions.yaml:
+    container_choices and app_choices below.
     """
     def pick(role, *more, also=lambda k, e: True):
         return [k for k, e in hosts.items() if {role, *more} <= set(e.get('roles', [])) and also(k, e)]
@@ -222,12 +225,27 @@ def form_lists(hosts):
         'proxmox_hosts': in_groups('pve', 'pve_standalone', 'pbs', 'pdm'),
         'unraid_hosts': in_groups('unraid'),
         'config_hosts': in_groups('pve', 'pve_standalone', 'pbs', 'unraid'),
+        'restore_hosts': in_groups('docker_stacks', 'docker_run', 'amp', 'pve', 'pve_standalone', 'pbs', 'unraid'),
         'setup': pick('base', also=lambda k, e: not e.get('unmanaged')),
         'build': pick('base', 'pve_guest', also=lambda k, e: k not in OWN_BUILD_JOB),
         'stack_vms': pick('docker_stacks', 'pve_guest'),
         'stack_hosts': pick('docker_stacks'),
         'pve_nodes': pick('pve_node'),
+        'image_vms': [k for k, e in hosts.items() if 'pve_guest' in e.get('roles', []) and _vm_view(e).get('vm_name')
+                      and 'pbs' in (e.get('backup') or {})],
     }
+
+
+def app_choices(apps, hosts, unraid_containers):
+    """The choices of Restore — App, {name: <app> (<its machine>), value: <app>}: every app with a stack or containers. An
+    entry without either is only a database (Restore — Database). unraid_containers: {host: [names]}."""
+    out = []
+    for app, a in sorted(apps.items()):
+        if a.get('stack') or a.get('containers'):
+            on = [k for k, e in hosts.items() if (a['stack'] in (e.get('docker_stacks') or {}).get('stacks', []) if a.get('stack')
+                                                  else set(a['containers']) & set(unraid_containers.get(k) or []))]
+            out.append({'name': '%s (%s)' % (app, ', '.join(on)), 'value': app})
+    return out
 
 
 def container_choices(hosts, containers, unraid_containers):

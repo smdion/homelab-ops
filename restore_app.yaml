@@ -12,10 +12,10 @@
 #
 # Required extra vars:
 #   restore_app    — key in app_definitions dict (e.g., 'authentik', 'sonarr')
-#   restore_target — inventory_hostname of the production host the app runs on
 #   confirm=<name> — safety gate: the restore_app name again (tasks/restore/confirm_target.yaml)
 #
 # Optional extra vars:
+#   restore_target=<host>   — the production host, by its short or its full name (default: the one host that runs the app)
 #   restore_date=YYYY-MM-DD — a backup run of this day, or one run by its stamp (default: the newest run that holds
 #                             the folders and the databases)
 #   keep_previous=yes       — do not delete the previous folders when the app runs again. They also stay when nothing can
@@ -24,7 +24,7 @@
 #                             nothing is put back when the restore fails after a database was replaced
 #
 # Semaphore templates:
-#   Restore — App [Production]  (Restore view) — pass restore_app, restore_target, confirm
+#   Restore — App [Production]  (Restore view) — its form asks for the app, the day and the confirmation
 
 # ═══════════════════════════════════════════════════════════════════
 # Play 1 — Refuse what cannot be restored, find the backup run
@@ -34,19 +34,30 @@
   gather_facts: false
 
   pre_tasks:
-    - name: Assert restore_target is given
-      ansible.builtin.assert:
-        that: restore_target | default('', true) | length > 0
-        fail_msg: >-
-          restore_target is required.
-          Usage: -e restore_app=<app> -e restore_target=<host> -e confirm=<app>
+    # Empty for an app that does not exist, or that runs on no host or on several: refused below
+    - name: Find the host the app runs on
+      ansible.builtin.set_fact:
+        _restore_on: "{{ (_named | first | default(_given)) if _given else (_runs_on[0] if _runs_on | length == 1 else '') }}"
+      vars:
+        _given: "{{ restore_target | default('', true) }}"
+        _named: "{{ groups['all'] | select('match', '^' ~ (_given | regex_escape) ~ '([.]|$)') | list }}"
+        _app: "{{ app_definitions[restore_app | default('', true)] | default({}) }}"
+        _runs_on: >-
+          {%- set out = [] -%}
+          {%- for h in groups['all'] if (_app.stack in (stack_assignments[h] | default([])) if _app.stack is defined
+                 else h in groups['unraid'] | default([])
+                      and (hostvars[h].host_definition | default({})).unraid_containers | default([])
+                          | intersect(_app.containers | default([])) | length > 0) -%}
+            {%- set _ = out.append(h) -%}
+          {%- endfor -%}
+          {{ out }}
 
     - name: Refuse a restore that does not name and confirm its target
       ansible.builtin.include_tasks: tasks/restore/confirm_target.yaml
       vars:
         _confirm_target: "{{ restore_app | default('', true) }}"
         _confirm_scopes: "restore_app=<app>"
-        _confirm_what: "overwrites, on {{ restore_target }}, the live data and databases of"
+        _confirm_what: "overwrites, on {{ _restore_on | default('its host', true) }}, the live data and databases of"
 
     - name: Assert restore_app is an app that can be restored
       ansible.builtin.assert:
@@ -59,14 +70,15 @@
              + (app_definitions | dict2items | rejectattr('value.stack', 'defined')
                 | selectattr('value.containers', 'defined') | map(attribute='key') | list) }}
 
-    - name: Assert restore_target is a host the app can run on
+    - name: Assert the target is a host the app can run on
       ansible.builtin.assert:
         that: >-
-          restore_target in groups['all']
-          and (_stack in (stack_assignments[restore_target] | default([])) if _stack
-               else restore_target in groups['unraid'])
+          _restore_on in groups['all']
+          and (_stack in (stack_assignments[_restore_on] | default([])) if _stack
+               else _restore_on in groups['unraid'])
         fail_msg: >-
-          {{ restore_app }} does not run on {{ restore_target }}: restore_target must be
+          {{ restore_app ~ ' does not run on ' ~ _restore_on if _restore_on else 'The definitions do not name one host for ' ~ restore_app }}:
+          restore_target must be
           {{ 'a host with the stack ' ~ _stack if _stack else 'an unRAID host' }}. Nothing was changed.
       vars:
         _stack: "{{ app_definitions[restore_app].stack | default('') }}"
@@ -81,14 +93,14 @@
     - name: Find the backup run of the app
       ansible.builtin.include_tasks: tasks/restore/find_run.yaml
       vars:
-        _run_parts: "{{ restore_app | app_backup_parts(app_definitions, db_servers, restore_target) }}"
+        _run_parts: "{{ restore_app | app_backup_parts(app_definitions, db_servers, _restore_on) }}"
         _run_for: "{{ restore_app }}"
 
 # ═══════════════════════════════════════════════════════════════════
 # Play 2 — Restore the app on its host
 # ═══════════════════════════════════════════════════════════════════
 - name: Restore the app on its host
-  hosts: "{{ restore_target }}:localhost"
+  hosts: "{{ hostvars['localhost']['_restore_on'] | default('localhost') }}:localhost"
   become: true
   gather_facts: false
   vars:
@@ -177,8 +189,8 @@
   gather_facts: true
   gather_subset: ['!all', 'date_time']
   vars:
-    _lost: "{{ hostvars[restore_target] }}"
-    _lost_db_host: "{{ app_definitions[restore_app].db_host | default(restore_target) }}"
+    _lost: "{{ hostvars[_restore_on] }}"
+    _lost_db_host: "{{ app_definitions[restore_app].db_host | default(_restore_on) }}"
     _lost_files: "{{ hostvars['localhost']._run.files }}"
 
   tasks:
@@ -193,7 +205,7 @@
             host: "{{ hostvars[item].ansible_host | default(item) }}"
             port: "{{ hostvars[item].ansible_port | default(22) | int }}"
             timeout: 10
-          loop: "{{ [restore_target, _lost_db_host] | unique }}"
+          loop: "{{ [_restore_on, _lost_db_host] | unique }}"
           register: _lost_look
           failed_when: false  # the answer is the result
           check_mode: false
@@ -234,7 +246,7 @@
             discord_status: "failed"
             discord_detail: "{{ restore_app }}: lost its host"
             discord_color: "{{ discord_color_failure }}"
-            discord_author: "{{ restore_target }}"
+            discord_author: "{{ _restore_on }}"
             discord_fields:
               - name: "❌ {{ restore_app }}"
                 value: "{{ _lost_detail | trim }}"
@@ -242,7 +254,7 @@
         - name: Log restore to MariaDB
           ansible.builtin.include_tasks: tasks/restore/log_restore.yaml
           vars:
-            log_hostname: "{{ restore_target }}"
+            log_hostname: "{{ _restore_on }}"
             restore_application: "{{ restore_app }}"
             restore_source_file: "{{ (_lost_files.appdata | default(_lost_files.database, true)).values() | map(attribute='file') | join(', ') }}"
             restore_type: "{{ _lost.backup_type | default('Servers') }}"
