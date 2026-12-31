@@ -100,7 +100,7 @@ def _wait_task():
 def test_the_apt_engine_includes_the_reboot_file():
     """The wait only runs if the engine of the cluster nodes still includes the file."""
     found = [t for t in _tasks('apt') if t.get('ansible.builtin.include_tasks') == 'tasks/update/reboot.yaml']
-    assert len(found) == 1 and found[0]['when'] == '_reboot_needed | bool'
+    assert len(found) == 1 and found[0]['when'] == '_reboot_needed | bool or _reboot_asked | bool'
 
 
 def test_playbook_wait_uses_the_api_and_the_filter():
