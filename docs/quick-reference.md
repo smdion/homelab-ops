@@ -120,9 +120,4 @@ All playbook templates at a glance — what they do and what extra variables the
 | Review — Proxmox [Cluster+PBS] | Read-only review of Proxmox VE cluster and PBS backup server state. | — | — |
 | Test — Cleanup [VMs] | Remove all test VMs from the Proxmox cluster. | <code>confirm=yes</code> | — |
 
-## Other
-
-| Template | Description | Required | Optional |
-|---|---|---|---|
-| Build — iVentoy [ISO Boot] |  | — | — |
 
