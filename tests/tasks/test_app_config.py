@@ -240,8 +240,12 @@ def configs():
 
 
 def test_every_app_is_complete_and_named_in_the_header():
-    header = re.search(r'^#   app=<name>\s+(.*)$', (ROOT / 'deploy_app_config.yaml').read_text(), re.M)[1]
-    assert sorted(set(re.findall(r'\w+', header)) - {'or'}) == [app for app, _ in configs()]
+    header = re.search(r'^#   app=<name> — (.*)$', (ROOT / 'deploy_app_config.yaml').read_text(), re.M)[1]
+    apps = [app for app, _ in configs()]
+    assert sorted(set(re.findall(r'\w+', header)) - {'or'}) == apps
+    jobs = yaml.safe_load((ROOT / 'vars/configs/semaphore_templates.yaml').read_text())['semaphore_templates']
+    job, = [job for job in jobs if job['playbook'] == 'deploy_app_config.yaml']
+    assert sorted(choice['value'] for choice in job['survey'][0]['values']) == apps
     for app, config in configs():
         names = [service['name'] for service in config['services']]
         assert {f['service'] for f in config['files']} == set(names), app

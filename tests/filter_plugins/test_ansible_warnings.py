@@ -84,7 +84,7 @@ def test_known_benign_live_warnings_are_listed_with_reason_not_counted():
                 'cause issues when running as another user.'),
             row('Maintain — AMP [Cleanup]', 4,
                 "Skipped '/tmp/backup' path due to this access issue: '/tmp/backup' is not a directory"),
-            row('Deploy — SWAG [Configs]', 5,
+            row('Deploy — App [Config]', 5,
                 'failed to look up user with uid 911. Create user up to this point in real play')]
     r = report(rows)
     assert r['actionable'] == [] and r['other'] == []
