@@ -7,15 +7,16 @@
 #
 # The Semaphore template runs this by itself after a merge to main (it looks for a new commit every five minutes) and
 # creates and fixes; its dry run only reports. It never deletes: a job that left the registry stays, and CHECK 34 names it,
-# until somebody runs the template with semaphore_prune=true.
+# until somebody starts it by hand and answers its form: delete what left the registry, and "delete" typed to confirm.
 #
 # The playbook by itself is REPORT ONLY unless told otherwise.
 #
 # Usage:
 #   ansible-playbook deploy_semaphore_templates.yaml                                   # report drift, change nothing
 #   ansible-playbook deploy_semaphore_templates.yaml -e semaphore_apply=true           # create / fix templates
-#   ansible-playbook deploy_semaphore_templates.yaml -e semaphore_apply=true -e semaphore_prune=true
+#   ansible-playbook deploy_semaphore_templates.yaml -e semaphore_apply=true -e semaphore_prune=true -e confirm=delete
 #                                                                                      # also delete templates not in the registry
+#                                                                                      # (a dry run names them, without confirm)
 #   ansible-playbook deploy_semaphore_templates.yaml -e semaphore_apply_objects=true   # create / fix views, inventories,
 #                                                                                      # environments (never deletes)
 #
@@ -32,5 +33,18 @@
   vars_files:
     - vars/configs/semaphore_templates.yaml
   tasks:
+    # A deleted job takes its run history with it
+    - name: Refuse to delete jobs without a confirmation
+      ansible.builtin.assert:
+        that: confirm | default('') | string | trim == 'delete'
+        fail_msg: >-
+          Nothing was changed. semaphore_prune deletes every job that is not in the registry, with its run history. Look at a
+          dry run first (its EXTRA lines), then add confirm=delete.
+        quiet: true
+      when:
+        - semaphore_prune | default(false) | bool
+        - semaphore_apply | default(false) | bool
+        - not ansible_check_mode
+
     - name: Reconcile templates
       ansible.builtin.include_tasks: tasks/common/semaphore_templates_sync.yaml

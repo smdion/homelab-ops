@@ -5,7 +5,7 @@
 # invisible to git and lost on a rebuild. This file is the source of truth instead:
 #   * deploy_semaphore_templates.yaml (template "Deploy — Semaphore [Templates]") makes Semaphore match it. The template
 #     runs by itself within minutes after a merge to main, and creates and updates; a dry run only reports. Deleting what
-#     is not here any more is a run by hand with `-e semaphore_prune=true`.
+#     is not here any more is a run by hand: its form asks for it.
 #   * maintain_health CHECK 34 (`semaphore_templates`) alerts when a live template is missing here, absent live, or differs
 #     — i.e. whenever something bypassed this file.
 #   * scripts/check_semaphore_templates.py fails when a playbook (with a `# Category:` header) has no entry.
@@ -174,7 +174,7 @@ semaphore_templates:
         values: ["no", "yes"]
         default: "no"
         description: "yes fails when the second round still changes something: a test of the setup itself"
-  # No field to destroy it: that is Retire — VM [Delete]
+  # Deleting here takes only the VM away; Retire — VM [Delete] also cleans up what points to it
   - name: "Build — AMP [Game Server] ▾"
     renamed_from: "Build — AMP [Game Server]"
     playbook: bootstrap_amp.yaml
@@ -182,7 +182,18 @@ semaphore_templates:
     inventory: ansible-user-ssh
     environment: amp
     survey:
-      - { name: confirm, title: "Confirm", required: true, description: "Type yes. Builds the game server VM and restores its newest backups" }
+      - { name: confirm, title: "Confirm", required: true, description: "To build it and restore its newest backups: type yes. To delete it: type amp" }
+      - name: restore_host
+        title: "Backups of another game server"
+        description: "Its name, when the old server was called something else; empty = amp"
+      - name: vm_state
+        title: "What to do"
+        type: enum
+        values:
+          - { name: "build it", value: present }
+          - { name: "DELETE it", value: absent }
+        default: present
+        description: "Deleting removes only the VM. Retire — VM [Delete] also cleans up what points to it"
   - name: "Build — BGW Syslog [LXC] ▾"
     renamed_from: "Build — BGW Syslog [LXC]"
     playbook: build_bgw_syslog.yaml
@@ -216,6 +227,18 @@ semaphore_templates:
         values: ["no", "yes"]
         default: "no"
         description: "yes only for a new cluster node; a standalone node is refused"
+      - name: cluster_master
+        title: "Join it through"
+        type: enum
+        values: "{{ form_lists.pve_nodes }}"
+        description: "A node of the cluster that is up. Left alone: homeone"
+      - name: pve_debian_release
+        title: "Debian release"
+        type: enum
+        values:
+          - { name: "bookworm (Proxmox 8)", value: bookworm }
+          - { name: "trixie (Proxmox 9)", value: trixie }
+        description: "For its package sources. Left alone: the release that is installed"
   - name: "Build — Ubuntu [VM] ▾"
     renamed_from: "Build — Ubuntu [VM]"
     playbook: build_ubuntu.yaml
@@ -225,16 +248,40 @@ semaphore_templates:
     suppress_success_alerts: true
     survey:
       - name: vm_name
-        title: "VM to build"
+        title: "VM"
         type: enum
         required: true
         values: "{{ form_lists.build }}"
         description: "test-vm is a test slot, removed again after a good build"
+      - name: vm_state
+        title: "What to do"
+        type: enum
+        values:
+          - { name: "build it, or bring it in line", value: present }
+          - { name: "take a snapshot", value: snapshot }
+          - { name: "set it back to a snapshot", value: revert }
+          - { name: "DELETE it", value: absent }
+        default: present
+        description: "Deleting removes only the VM. Retire — VM [Delete] also cleans up what points to it"
+      - { name: snapshot_name, title: "Name of the snapshot", description: "Only to take a snapshot or set the VM back to one" }
+      - { name: confirm, title: "Confirm", description: "Only to delete it or set it back: type the name of the VM again" }
       - name: role
         title: "Then test a restore of"
         type: enum
         values: "{{ form_lists.stack_vms }}"
         description: "Only with test-vm: restores the backups of this machine on the slot"
+      - name: stack
+        title: "Restore only this stack"
+        type: enum
+        values: "{{ form_lists.stacks }}"
+        description: "Only with a restore test. Left alone: every stack of that machine"
+      - name: restore_app
+        title: "Restore only this app"
+        type: enum
+        values: "{{ form_lists.apps }}"
+        description: "Only with a restore test: an app of that machine, with its stack"
+      - { name: skip_dbs, title: "Leave out these databases", description: "Only with a restore test. Names with commas" }
+      - { name: allow_missing, title: "May have no backup", description: "Only with a restore test: stacks and databases, with commas" }
       # No text field for a size: a real server gets its size in hosts.yaml, where rebuilds and checks read it
       - name: vm_size
         title: "Size of the test VM"
@@ -251,6 +298,17 @@ semaphore_templates:
           - { name: "no, keep it until Test — Cleanup [VMs] is run", value: "no" }
         default: "yes"
         description: "Only with test-vm; any other machine is always kept"
+      - name: bootstrap_upgrade
+        title: "Also upgrade its packages"
+        type: enum
+        values: ["no", "yes"]
+        default: "no"
+        description: "For a VM that already exists; a new one is always upgraded"
+      - name: deploy_ssh_key
+        title: "Give it the Ansible SSH key"
+        type: enum
+        values: ["yes", "no"]
+        description: "To reach other machines. Left alone: as in its definition, and yes for a restore test"
   - name: "Retire — VM [Delete] ▾"
     renamed_from: "Retire — VM [Delete]"
     playbook: retire_vm.yaml
@@ -348,14 +406,23 @@ semaphore_templates:
     inventory: pikvm
     environment: blank
     arguments: "[\"-e\",\"app=pikvm\"]"
-  - name: "Deploy — Semaphore [Templates]"
+  - name: "Deploy — Semaphore [Templates] ▾"
+    renamed_from: "Deploy — Semaphore [Templates]"
     playbook: deploy_semaphore_templates.yaml
     view: Deploy
     inventory: ansible-user-ssh
     environment: blank
     suppress_success_alerts: true
-    # A run writes; Dry Run only reports. Deleting a job stays a run by hand (semaphore_prune=true).
+    # A run writes; Dry Run only reports. Deleting a job stays a run by hand: the schedule fills in no form.
     arguments: "[\"-e\",\"semaphore_apply=true\",\"-e\",\"semaphore_apply_objects=true\"]"
+    survey:
+      - name: semaphore_prune
+        title: "Delete jobs that are not in git any more"
+        type: enum
+        values: ["no", "yes"]
+        default: "no"
+        description: "yes also deletes their run history. A dry run shows them first, as EXTRA"
+      - { name: confirm, title: "Confirm", description: "Only to delete jobs: type delete" }
     schedule: [{ cron: "*/5 * * * *", name: "After a merge to main", on_commit: true }]
   - name: "Deploy — unRAID [User Scripts] ▾"
     renamed_from: "Deploy — unRAID [User Scripts]"
@@ -399,6 +466,11 @@ semaphore_templates:
         values: ["no", "yes"]
         default: "no"
         description: "Rehearsal only: no removes it after a good run"
+      - name: vm_index
+        title: "Test slot"
+        type: enum
+        values: ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+        description: "Rehearsal only, and overwrites that slot. Left alone: the first free one"
 
   # ── Setup ───────────────────────────────────────────────────────
   - name: "Setup — Ansible User [SSH]"
@@ -710,6 +782,16 @@ semaphore_templates:
         values: ["no", "yes"]
         default: "no"
         description: "no removes it after a good run"
+      - name: vm_index
+        title: "Test slot"
+        type: enum
+        values: ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+        description: "Overwrites that slot. Left alone: the first free one"
+      - name: deploy_ssh_key
+        title: "Give it the Ansible SSH key"
+        type: enum
+        values: ["no", "yes"]
+        description: "Only for a restore that copies from other machines"
     schedule:
       - cron: "0 10 14 1,4,7,10 *"
         name: "DR rehearsal (quarterly, 14th): per-app restores"
@@ -1011,8 +1093,8 @@ semaphore_templates:
     environment: maintain_pve
     suppress_success_alerts: true
     schedule: [{ cron: "0 2 * * 0", name: "Weekly Sunday 2AM" }]
-    # The nodes are always brought in line. These four are only reported unless answered with yes; the weekly run
-    # fills in no form, so it reports.
+    # The nodes are always brought in line. The rest is only reported unless answered with yes; the weekly run fills in no
+    # form, so it reports.
     survey:
       - name: ha_apply
         title: "Correct the HA settings"
@@ -1021,6 +1103,12 @@ semaphore_templates:
         values: ["no", "yes"]
         default: "no"
         description: "Which guests move to another node, and how the cluster balances them. no only reports"
+      - name: ha_prune
+        title: "Also take unknown guests out of HA"
+        type: enum
+        values: ["no", "yes"]
+        default: "no"
+        description: "Only together with the field above: those without an ha block in hosts.yaml. The guest itself stays"
       - name: pve_notify_apply
         title: "Correct the Proxmox alerts"
         type: enum
@@ -1035,6 +1123,12 @@ semaphore_templates:
         values: ["no", "yes"]
         default: "no"
         description: "The Discord targets and rules of the Proxmox Backup Server. no only reports"
+      - name: proxmox_notify_rotate_secret
+        title: "Write the Discord address again"
+        type: enum
+        values: ["no", "yes"]
+        default: "no"
+        description: "After it changed in the vault; only together with one or both of the alert fields above"
       - name: pbs_apply
         title: "Correct the backup server jobs"
         type: enum
