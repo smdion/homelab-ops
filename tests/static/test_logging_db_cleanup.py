@@ -1,4 +1,4 @@
-"""maintain_logging_db.yaml default (Cleanup) run: only SUPERSEDED failures are deleted (owner decision 2026-12-09).
+"""maintain_run_history.yaml default (Cleanup) run: only SUPERSEDED failures are deleted (owner decision 2026-12-09).
 
 The DELETE statements are read from the playbook and run, as written, on SQLite with sample rows (no MariaDB can
 run in CI). They use only SQL both engines accept: EXISTS with a correlated subquery on the same table (MariaDB
@@ -13,7 +13,7 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-PLAYBOOK = ROOT / 'maintain_logging_db.yaml'
+PLAYBOOK = ROOT / 'maintain_run_history.yaml'
 
 SCHEMA = """
 CREATE TABLE updates (id INTEGER PRIMARY KEY, application TEXT, hostname TEXT, version TEXT, timestamp TEXT,
@@ -157,7 +157,7 @@ def test_statement_shape():
 def test_header_kept():
     """The Semaphore description (one-line summary) and the other modes are unchanged."""
     lines = PLAYBOOK.read_text().splitlines()
-    assert lines[3] == '# Purge failure and stale records from ansible_logging, or prune it to its retention window.'
+    assert lines[3] == "# Delete old records of past runs from ansible_logging and, only when asked, from Semaphore's own history."
     text = PLAYBOOK.read_text()
     assert '- "TRUNCATE TABLE health_checks"' in text
     assert '- "DELETE FROM health_checks WHERE timestamp < UTC_TIMESTAMP() - INTERVAL %s DAY"' in text

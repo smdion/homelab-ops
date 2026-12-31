@@ -1,0 +1,87 @@
+---
+# Delete runs from Semaphore's own history: stopped and failed runs that a newer run of their template replaced, and old
+# successful download runs. Never a template's newest real run (dry runs do not count).
+# Needs Attention reads that run: without it a failure nobody fixed disappears (failed_run), and a schedule that did
+# fire looks stuck (stale_schedule).
+# In check mode it only counts, with the same statements.
+#
+# Requires: vault_logging_db_* (Semaphore's database is on the same server), semaphore_db_name, semaphore_project_id and
+# download_task_retention_days.
+
+- name: Delete stopped/error tasks that a newer run of their template supersedes
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  become: false
+  connection: local
+  when: not ansible_check_mode
+  ansible.mariadb.mariadb_query:
+    login_host: "{{ vault_logging_db_host }}"
+    login_port: "{{ vault_logging_db_port }}"
+    login_user: "{{ vault_logging_db_user }}"
+    login_password: "{{ vault_logging_db_password }}"
+    login_db: "{{ semaphore_db_name }}"
+    # The inner SELECT is wrapped once more because MariaDB can't read the table it deletes from (error 1093).
+    query: &superseded_runs >-
+      DELETE FROM task
+      WHERE status IN ('stopped', 'error')
+      AND id NOT IN (SELECT id FROM (SELECT MAX(id) AS id FROM task
+      WHERE INSTR(COALESCE(params, ''), '"dry_run":true') = 0 GROUP BY template_id) AS newest)
+  no_log: "{{ _no_log }}"
+
+- name: Delete old successful download and container-watch tasks from Semaphore DB
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  become: false
+  connection: local
+  when: not ansible_check_mode
+  ansible.mariadb.mariadb_query:
+    login_host: "{{ vault_logging_db_host }}"
+    login_port: "{{ vault_logging_db_port }}"
+    login_user: "{{ vault_logging_db_user }}"
+    login_password: "{{ vault_logging_db_password }}"
+    login_db: "{{ semaphore_db_name }}"
+    query: &old_downloads >-
+      DELETE t FROM task t
+      INNER JOIN project__template pt ON t.template_id = pt.id AND pt.project_id = %s
+      WHERE pt.name LIKE 'Download %%'
+      AND t.status = 'success'
+      AND t.created < UTC_TIMESTAMP() - INTERVAL %s DAY
+      AND t.id NOT IN (SELECT id FROM (SELECT MAX(id) AS id FROM task
+      WHERE INSTR(COALESCE(params, ''), '"dry_run":true') = 0 GROUP BY template_id) AS newest)
+    positional_args: &old_downloads_args
+      - "{{ semaphore_project_id }}"
+      - "{{ download_task_retention_days }}"
+  no_log: "{{ _no_log }}"
+
+# Dry run: the same statements, counting instead of deleting
+- name: Count what a real run would delete
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  become: false
+  connection: local
+  when: ansible_check_mode
+  check_mode: false
+  ansible.mariadb.mariadb_query:
+    login_host: "{{ vault_logging_db_host }}"
+    login_port: "{{ vault_logging_db_port }}"
+    login_user: "{{ vault_logging_db_user }}"
+    login_password: "{{ vault_logging_db_password }}"
+    login_db: "{{ semaphore_db_name }}"
+    query: "{{ item.query | regex_replace('^DELETE (t )?FROM ', 'SELECT COUNT(*) AS n FROM ') }}"
+    positional_args: "{{ item.args }}"
+  loop:
+    - { what: stopped or failed run(s) that a newer run replaced, query: *superseded_runs, args: [] }
+    - { what: old download run(s), query: *old_downloads, args: *old_downloads_args }
+  loop_control:
+    label: "{{ item.what }}"
+  register: _would_delete_runs
+  changed_when: false
+  no_log: "{{ _no_log }}"
+
+- name: Say what a real run would delete
+  ansible.builtin.debug:
+    msg: "Dry run: a real run would delete {{ item.query_result[0][0].n }} {{ item.item.what }} from Semaphore's history."
+  loop: "{{ _would_delete_runs.results }}"
+  loop_control:
+    label: "{{ item.item.what }}"
+  when: ansible_check_mode

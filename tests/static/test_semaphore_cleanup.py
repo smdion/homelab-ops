@@ -1,7 +1,7 @@
-"""maintain_semaphore.yaml never deletes a template's newest real run: Needs Attention (failed_run, stale_schedule) reads
-it. A dry run is not a real one.
+"""The clean-up of Semaphore's history never deletes a template's newest real run: Needs Attention (failed_run,
+stale_schedule) reads it. A dry run is not a real one. And it only runs when asked.
 
-The failed-run DELETE is read from the playbook and run, as written, on SQLite. The download one uses MariaDB-only
+The failed-run DELETE is read from the task file and run, as written, on SQLite. The download one uses MariaDB-only
 syntax (a multi-table DELETE), so only its guard is checked.
 """
 
@@ -10,7 +10,8 @@ from pathlib import Path
 
 import yaml
 
-PLAYBOOK = Path(__file__).resolve().parents[2] / 'maintain_semaphore.yaml'
+ROOT = Path(__file__).resolve().parents[2]
+TASK_FILE = 'tasks/db/clean_semaphore_history.yaml'
 NEWEST = ("NOT IN (SELECT id FROM (SELECT MAX(id) AS id FROM task WHERE INSTR(COALESCE(params, ''), '\"dry_run\":true') = 0 "
           "GROUP BY template_id) AS newest)")
 DRY = '{"diff":true,"dry_run":true}'
@@ -33,9 +34,15 @@ TASKS = [
 
 
 def _queries():
-    tasks = yaml.safe_load(PLAYBOOK.read_text())[0]['tasks']
+    tasks = yaml.safe_load((ROOT / TASK_FILE).read_text())
+    return [t['ansible.mariadb.mariadb_query']['query'] for t in tasks if t['name'].startswith('Delete ')]
+
+
+def test_the_scheduled_run_leaves_semaphore_alone():
+    tasks = yaml.safe_load((ROOT / 'maintain_run_history.yaml').read_text())[0]['tasks']
     block = next(t['block'] for t in tasks if 'block' in t)
-    return [t['ansible.mariadb.mariadb_query']['query'] for t in block if t['name'].startswith('Delete ')]
+    include, = [t for t in block if t.get('ansible.builtin.include_tasks') == TASK_FILE]
+    assert include['when'] == "semaphore_history | default('') == 'yes'"
 
 
 def test_failed_runs_go_only_when_a_newer_run_exists():

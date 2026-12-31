@@ -78,11 +78,11 @@ def test_both_ways_to_deploy_stage_in_a_dry_run():
 
 
 # ── Clean-ups count with the statements they delete with ──
-@pytest.mark.parametrize('name', ['maintain_logging_db.yaml', 'maintain_semaphore.yaml'])
+@pytest.mark.parametrize('name', ['maintain_run_history.yaml', 'tasks/db/clean_semaphore_history.yaml'])
 def test_a_dry_run_of_a_cleanup_only_counts(name):
     tasks = [t for t in _tasks(yaml.safe_load((ROOT / name).read_text())) if 'ansible.mariadb.mariadb_query' in t]
     count, = [t for t in tasks if t['name'] == 'Count what a real run would delete']
-    if name == 'maintain_logging_db.yaml':
+    if name == 'maintain_run_history.yaml':
         statements = [s for key in ('_every_table', '_superseded', '_past_retention') for s in count['vars'][key]]
     else:
         statements = count['loop']
