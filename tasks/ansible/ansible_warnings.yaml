@@ -1,0 +1,65 @@
+---
+# CHECK 1 of maintain_ansible.yaml (localhost): do the jobs give warnings that nobody has dealt with?
+# Reads:  the output of every run on record (Semaphore DB); ansible_health_warning_* (group_vars/all/42_semaphore.yaml)
+# Sets:   _warn_report; maintenance_failed on a check error
+#
+# Every [WARNING] and [DEPRECATION WARNING] line of every run on record (about 15 s), classified by
+# filter_plugins/ansible_warnings.py, which drops what later runs show to be fixed (no time limit):
+# actionable (deprecations and [WARNING]s announcing future breakage), other (listed for review), known
+# benign and upstream-unfixable (listed, never counted). Until 2026-12 this matched [DEPRECATION WARNING]
+# only, so collection notices printed as a plain [WARNING] (ansible.mysql dropping MariaDB in 6.0.0, in 67
+# templates) and ordinary warnings (an unset compose variable) went unseen.
+# ANSI colour codes are stripped in Python: MariaDB drops the unknown \x escape in a string literal, so the
+# old REGEXP_REPLACE never matched them.
+
+- name: Check for warnings in recent runs
+  block:
+    - name: Query warning lines from all runs, with the latest successful run of each template
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      become: false
+      connection: local
+      ansible.mariadb.mariadb_query:
+        login_host: "{{ vault_logging_db_host }}"
+        login_port: "{{ vault_logging_db_port }}"
+        login_user: "{{ vault_logging_db_user }}"
+        login_password: "{{ vault_logging_db_password }}"
+        login_db: "{{ semaphore_db_name }}"
+        query: >-
+          SELECT pt.name AS template_name, t.id AS task_id, lo.id AS latest_ok_id, o.output AS line
+          FROM task__output o
+          JOIN task t ON o.task_id = t.id
+          JOIN project__template pt ON pt.id = t.template_id
+          LEFT JOIN (SELECT template_id, MAX(id) AS id FROM task WHERE status = 'success'
+                     GROUP BY template_id) lo ON lo.template_id = t.template_id
+          WHERE t.status IN ('success', 'error')
+          AND (o.output LIKE '%[WARNING]%' OR o.output LIKE '%[DEPRECATION WARNING]%')
+          GROUP BY pt.name, t.id, lo.id, o.output
+      register: _warn_raw
+      no_log: "{{ _no_log }}"
+      changed_when: false
+      check_mode: false
+
+    - name: Classify the warnings
+      ansible.builtin.set_fact:
+        _warn_report: >-
+          {{ _warn_raw.query_result[0] | default([])
+             | ansible_warnings_report(ansible_health_warning_future_patterns,
+                                       ansible_health_warning_benign,
+                                       ansible_health_warning_notes,
+                                       ansible_health_warning_unfixable) }}
+
+    - name: Show the classified warnings
+      ansible.builtin.debug:
+        msg: >-
+          CHECK 1: {{ _warn_report.actionable | length }} actionable, {{ _warn_report.other | length }} other,
+          {{ _warn_report.benign | length }} benign, {{ _warn_report.unfixable | length }} upstream-unfixable,
+          {{ _warn_report.fixed | length }} fixed
+
+  rescue:
+    - name: Set maintenance failed (warning check error)
+      ansible.builtin.set_fact:
+        maintenance_failed: true
+    - name: Log warning check failure
+      ansible.builtin.debug:
+        msg: "CHECK 1 FAILED: warning query error"

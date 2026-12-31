@@ -1,0 +1,49 @@
+---
+# CHECK 4 of maintain_ansible.yaml (localhost): has a Semaphore job been running for too long?
+# Reads:  the Semaphore DB; ansible_health_stuck_task_hours
+# Sets:   _stuck_tasks, _stuck_status (ok or red); maintenance_failed on a check error
+
+- name: Check for stuck Semaphore tasks
+  block:
+    - name: Query stuck running tasks
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      become: false
+      connection: local
+      ansible.mariadb.mariadb_query:
+        login_host: "{{ vault_logging_db_host }}"
+        login_port: "{{ vault_logging_db_port }}"
+        login_user: "{{ vault_logging_db_user }}"
+        login_password: "{{ vault_logging_db_password }}"
+        login_db: "{{ semaphore_db_name }}"
+        query: >-
+          SELECT t.id,
+                 pt.name AS template_name,
+                 TIMESTAMPDIFF(MINUTE, t.start, UTC_TIMESTAMP()) AS runtime_minutes
+          FROM task t
+          JOIN project__template pt ON t.template_id = pt.id
+          WHERE t.status = 'running'
+          AND t.start < UTC_TIMESTAMP() - INTERVAL %s HOUR
+          ORDER BY t.start ASC
+        positional_args:
+          - "{{ ansible_health_stuck_task_hours }}"
+      register: _stuck_raw
+      no_log: "{{ _no_log }}"
+      changed_when: false
+      check_mode: false
+
+    - name: Parse stuck tasks
+      ansible.builtin.set_fact:
+        _stuck_tasks: "{{ _stuck_raw.query_result[0] | default([]) }}"
+
+    - name: Evaluate stuck tasks status
+      ansible.builtin.set_fact:
+        _stuck_status: "{{ 'red' if _stuck_tasks | length > 0 else 'ok' }}"
+
+  rescue:
+    - name: Set maintenance failed (stuck task check error)
+      ansible.builtin.set_fact:
+        maintenance_failed: true
+    - name: Log stuck task check failure
+      ansible.builtin.debug:
+        msg: "CHECK 4 FAILED: Stuck task query error"

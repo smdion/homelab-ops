@@ -1,0 +1,127 @@
+---
+# The report of maintain_ansible.yaml (localhost): one Discord message for all checks, always sent, one maintenance row,
+# and a failed run when a check could not be done. Included in always:, after the checks.
+#
+# Reads:  what the checks set: _warn_report, _runner_deps, _runner_deps_installed, _runner_deps_status, _core_*,
+#         _collections_*, _stuck_*, _semaphore_*, maintenance_failed (the playbook gives each a start value)
+
+# Actionable warnings: 4+ red, 1+ yellow. Any other (unclassified) warning is at least yellow, so a new kind
+# of warning is always reviewed once; mark it benign in group_vars/all/42_semaphore.yaml if it is.
+- name: Compute warning status and field values
+  ansible.builtin.set_fact:
+    _dep_status: >-
+      {{ 'red' if _warn_report.actionable | length >= 4
+         else 'yellow' if _warn_report.actionable or _warn_report.other
+         else 'ok' }}
+    _dep_field_value: >-
+      {{ _warn_report.actionable | ansible_warnings_lines
+         if _warn_report.actionable | length > 0 else 'None' }}
+    _warn_other_value: "{{ _warn_report.other | ansible_warnings_lines }}"
+    _dep_known_value: >-
+      {{ ((_warn_report.benign + _warn_report.unfixable) | ansible_warnings_lines(1, 120)) }}
+
+- name: Determine overall embed color
+  vars:
+    # ansible-core is locked to the Semaphore container image — no independent
+    # action possible, so it never affects embed color (purely informational).
+    # Collection pins behind Galaxy and Semaphore staleness are yellow (a bump to plan); runner
+    # dependencies that still differ from the pins after the converge are red.
+    _any_red: >-
+      {{ _dep_status == 'red' or _stuck_status == 'red' or _runner_deps_status == 'red' }}
+    _any_yellow: >-
+      {{ _dep_status == 'yellow' or
+         _core_status == 'unchecked' or
+         _collections_status != 'ok' or
+         _semaphore_status != 'ok' }}
+  ansible.builtin.set_fact:
+    _embed_color: >-
+      {{ discord_color_failure if (_any_red or maintenance_failed)
+         else (discord_color_warning if _any_yellow
+         else discord_color_success) }}
+
+- name: Build embed fields
+  ansible.builtin.set_fact:
+    _embed_fields:
+      - name: >-
+          {{ '❌' if _warn_report.actionable | length >= 4 else ('⚠️' if _warn_report.actionable | length >= 1 else '✅') }}
+          Deprecations and future breakage ({{ _warn_report.actionable | length }})
+        value: "{{ _dep_field_value | truncate(900, False) }}"
+      - name: "{{ '⚠️' if _core_status == 'unchecked' else '✅' }} ansible-core"
+        value: "{{ _core_current }} installed / {{ _core_latest }} latest"
+        inline: true
+      - name: "{{ '❌' if _runner_deps_status == 'red' else '✅' }} Runner dependencies"
+        value: >-
+          {{ ('Differ from the pins: ' ~ _runner_deps.drift | join('; '))
+             if _runner_deps.drift | length > 0
+             else ('Installed: ' ~ _runner_deps_installed | join(', ') ~ '; now as pinned')
+             if _runner_deps_installed | length > 0
+             else ('As pinned' if _runner_deps.applicable | default(false) else 'Not on the Semaphore runner') }}
+      - name: "{{ '⚠️' if _collections_status != 'ok' else '✅' }} Collection pins vs Galaxy"
+        value: >-
+          {{ 'Not checked: no usable answer from Galaxy' if _collections_status == 'unchecked'
+             else ('Bump in galaxy-requirements.yaml: ' ~ _collections_outdated | join(', '))
+             if _collections_outdated | length > 0 else 'All current' }}
+      - name: "{{ '⚠️' if _semaphore_status != 'ok' else '✅' }} Semaphore"
+        value: "{{ _semaphore_current }} installed / {{ _semaphore_latest }} latest{{ ' — image update available' if _semaphore_image_stale | bool else '' }}"
+        inline: true
+      - name: "{{ '❌' if _stuck_status == 'red' else '✅' }} Stuck tasks (>{{ ansible_health_stuck_task_hours }}h)"
+        value: >-
+          {{ _stuck_tasks
+             | map(attribute='template_name')
+             | zip(_stuck_tasks | map(attribute='runtime_minutes') | map('string') | map('regex_replace', '$', 'm'))
+             | map('join', ' — ')
+             | join('\n')
+             if _stuck_tasks | length > 0 else 'None' }}
+
+- name: Append the other-warnings field if any present
+  ansible.builtin.set_fact:
+    _embed_fields: >-
+      {{ _embed_fields[:1] + [{
+        'name': '⚠️ Other warnings (' ~ (_warn_report.other | length | string) ~ ', review)',
+        'value': _warn_other_value | truncate(900, False)
+      }] + _embed_fields[1:] }}
+  when: _warn_report.other | length > 0
+
+- name: Append the known benign and upstream field if any present
+  ansible.builtin.set_fact:
+    _embed_fields: >-
+      {{ _embed_fields + [{
+        'name': '🔕 Known benign / upstream (not counted)',
+        'value': _dep_known_value | truncate(900, False)
+      }] }}
+  when: _dep_known_value | length > 0
+
+- name: Send Discord summary
+  ansible.builtin.include_tasks: tasks/common/notify.yaml
+  vars:
+    discord_name: "{{ maintenance_name }}"
+    discord_operation: "Health Check"
+    discord_status: "{{ 'failed' if (maintenance_failed or _embed_color == discord_color_failure) else ('warning' if _embed_color == discord_color_warning else 'ok') }}"
+    discord_color: "{{ _embed_color }}"
+    discord_author: "{{ controller_fqdn }}"
+    discord_fields: "{{ _embed_fields }}"
+    discord_footer:
+      text: "Ansible Health — warnings stay listed until later runs show them fixed"
+    discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+
+- name: Log maintenance to MariaDB
+  ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
+  vars:
+    log_table: maintenance
+    log_application: "{{ maintenance_name }}"
+    log_hostname: "{{ controller_fqdn }}"
+    log_type: "{{ maintenance_type }}"
+    log_subtype: "{{ maintenance_subtype }}"
+    # warning (→ Needs Attention) only for what you can act on: warnings (actionable or unreviewed), stuck tasks and runner
+    # dependencies still off the pins. Collection pins behind Galaxy and the Semaphore version are bumped on
+    # purpose, so those stay Discord-only. A converge that cannot reach Galaxy or PyPI is failed; the next
+    # successful run clears it.
+    log_status: >-
+      {{ 'failed' if maintenance_failed
+         else ('warning' if _dep_status in ['red', 'yellow'] or _stuck_status == 'red' or _runner_deps_status == 'red'
+         else 'success') }}
+
+- name: Fail play if maintenance failed
+  ansible.builtin.fail:
+    msg: "Ansible health check failed — see Discord notification for details"
+  when: maintenance_failed

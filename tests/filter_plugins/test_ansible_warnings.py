@@ -156,7 +156,7 @@ def test_call_site_renders_in_ansible():
 
 
 def test_playbook_uses_the_filters():
-    text = (ROOT / 'maintain_ansible.yaml').read_text()
+    text = (ROOT / 'tasks/ansible/ansible_warnings.yaml').read_text()
     assert 'ansible_warnings_report(ansible_health_warning_future_patterns' in text
     query = text.split('SELECT pt.name AS template_name')[1].split('register: _warn_raw')[0]
     # No positional_args, so a % is a plain % (doubled it would match nothing); no time limit

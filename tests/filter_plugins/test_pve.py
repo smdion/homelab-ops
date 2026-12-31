@@ -757,7 +757,7 @@ POOL_MEMBER_CASES = {
 def test_pve_pool_vmids_and_new(case, members, frozen):
     variables = dict(POOL_VARS, _vm_configs={'results': copy.deepcopy(POOL_CASES[case])},
                      **copy.deepcopy(POOL_MEMBER_CASES[members]))
-    site = render(call_site('maintain_pve.yaml', '_pool_vmids', 'pve_pool_vmids'), variables)
+    site = render(call_site('tasks/pve/pve_pool_sync.yaml', '_pool_vmids', 'pve_pool_vmids'), variables)
     direct = pve.pve_pool_vmids(variables['_vm_configs']['results'], POOL_VARS['pve_pool_exclude_vmids'], 800, 899,
                                 1682, 1683)
     assert site == direct and set(site) == set(pve.POOLS)
@@ -765,7 +765,7 @@ def test_pve_pool_vmids_and_new(case, members, frozen):
     variables['_pool_vmids'] = site
     variables['_pool_members'] = {'results': [dict(variables['_%s_pool' % p], item={'key': p, 'poolid': p})
                                               for p in pve.POOLS]}
-    new_site = render(call_site('maintain_pve.yaml', '_pool_new_vmids', 'pve_pool_new_vmids'), variables)
+    new_site = render(call_site('tasks/pve/pve_pool_sync.yaml', '_pool_new_vmids', 'pve_pool_new_vmids'), variables)
     new = pve.pve_pool_new_vmids(site, {p: variables['_%s_pool' % p] for p in pve.POOLS})
     assert new_site == new
     frozen(new, 'new')
@@ -776,7 +776,7 @@ def test_pve_pool_vmids_real_config(repo_vars):
     variables = {k: v for k, v in repo_vars.items() if k.startswith('pve_pool_')}
     variables.update(vault_test_vlan_id=1683, _vm_configs={'results': copy.deepcopy(VM_CONFIGS)},
                      **copy.deepcopy(POOL_MEMBER_CASES['typical']))
-    site = render(call_site('maintain_pve.yaml', '_pool_vmids', 'pve_pool_vmids'), variables)
+    site = render(call_site('tasks/pve/pve_pool_sync.yaml', '_pool_vmids', 'pve_pool_vmids'), variables)
     assert site['production'] and site['test'] == [910, 911]
     assert not set(site['production']) & set(variables['pve_pool_exclude_vmids'])
 

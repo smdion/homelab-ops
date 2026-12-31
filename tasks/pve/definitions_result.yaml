@@ -1,0 +1,48 @@
+---
+# Tell the result of comparing live Proxmox settings with their definitions: one alert for what was applied, one warning
+# for what still differs, and one maintenance row (a warning is in Needs Attention until the next run that finds no
+# difference). Shared by the reconcile and report plays of maintain_pve.yaml.
+#
+# Expects: _dr_plan          {in_sync, findings: [...]}, after any apply: the state read back
+#          _dr_source        the definitions it was compared with, for the text
+#          _dr_host          the machine it is about
+#          maintenance_name, maintenance_type, maintenance_subtype (play vars; the subtype is also the alert's action)
+# Optional: _dr_applied      list of what this run changed (default: none)
+#           _dr_applied_text what the alert says about it (default: set to <source>)
+#           _dr_note         added to the warning, such as how to apply it
+
+- name: Say what was applied
+  ansible.builtin.include_tasks: tasks/common/notify.yaml
+  when: _dr_applied | default([]) | length > 0
+  vars:
+    discord_name: "{{ maintenance_name }}"
+    discord_operation: "{{ maintenance_subtype }}"
+    discord_status: "successful"
+    discord_detail: "{{ _dr_applied_text | default('set to ' ~ _dr_source) }}"
+    discord_color: "{{ discord_color_success }}"
+    discord_author: "{{ _dr_host }}"
+    discord_changes: true
+
+- name: Send alert for what differs
+  ansible.builtin.include_tasks: tasks/common/notify.yaml
+  when: not _dr_plan.in_sync
+  vars:
+    discord_name: "{{ maintenance_name }}"
+    discord_operation: "{{ maintenance_subtype }}"
+    discord_status: "warning"
+    discord_detail: "{{ _dr_plan.findings | length }} difference(s) from {{ _dr_source }}{{ ' (' ~ _dr_note ~ ')' if _dr_note | default('') else '' }}"
+    discord_color: "{{ discord_color_warning }}"
+    discord_author: "{{ _dr_host }}"
+    discord_fields:
+      - name: "Findings"
+        value: "{{ _dr_plan.findings | join('\n') | truncate(1000) }}"
+
+- name: Log the comparison to MariaDB
+  ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
+  vars:
+    log_table: maintenance
+    log_application: "{{ maintenance_name }}"
+    log_hostname: "{{ _dr_host }}"
+    log_type: "{{ maintenance_type }}"
+    log_subtype: "{{ maintenance_subtype }}"
+    log_status: "{{ 'success' if _dr_plan.in_sync else 'warning' }}"

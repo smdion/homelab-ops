@@ -1,0 +1,48 @@
+---
+# CHECK 2 of maintain_ansible.yaml (localhost): is the installed ansible-core the newest one?
+# Sets:   _core_current, _core_latest, _core_status (ok, yellow, red or unchecked)
+#
+# In checks 2, 3 and 5 an outage of the outside service (web_outage filter) is "not checked", a yellow embed, not a
+# failed run: nothing here can fix it. Any other error still fails the run (maintenance_failed).
+
+- name: Check ansible-core version currency
+  block:
+    - name: Get installed ansible-core version
+      ansible.builtin.command: ansible --version
+      register: _ansible_ver_raw
+      changed_when: false
+      check_mode: false
+
+    - name: Parse installed version
+      ansible.builtin.set_fact:
+        _core_current: "{{ _ansible_ver_raw.stdout | regex_search('core\\s+([0-9]+\\.[0-9]+\\.[0-9]+)', '\\1') | first }}"
+
+    - name: Query PyPI for latest ansible-core stable
+      ansible.builtin.uri:
+        url: "https://pypi.org/pypi/ansible-core/json"
+        method: GET
+        return_content: true
+        status_code: 200
+        timeout: 15
+      register: _pypi_raw
+      check_mode: false
+      retries: 3
+      delay: 5
+      until: _pypi_raw is succeeded
+
+    - name: Parse latest stable version from PyPI
+      ansible.builtin.set_fact:
+        _core_latest: "{{ (_pypi_raw.content | from_json).info.version }}"
+
+    - name: Evaluate version currency
+      ansible.builtin.set_fact:
+        _core_status: "{{ _core_current | version_lag(_core_latest) }}"
+
+  rescue:
+    - name: Set the ansible-core check result (not checked on a PyPI outage, else failed)
+      ansible.builtin.set_fact:
+        _core_status: "unchecked"
+        maintenance_failed: "{{ maintenance_failed or not (ansible_failed_result | web_outage) }}"
+    - name: Log version check failure
+      ansible.builtin.debug:
+        msg: "CHECK 2 NOT DONE: ansible-core version check error (PyPI down: {{ ansible_failed_result | web_outage }})"
