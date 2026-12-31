@@ -34,11 +34,15 @@
       {{ unraid_host_user_scripts[inventory_hostname_short] | dict2items
          | selectattr('key', 'in', [user_script] if user_script is defined else unraid_host_user_scripts[inventory_hostname_short])
          | list }}
+    # A script is often on one server only; the other one then has nothing to do
+    _known_scripts: "{{ ansible_play_hosts_all | map('split', '.') | map('first') | map('extract', unraid_host_user_scripts) | map('list') | flatten }}"
   tasks:
     - name: Check that the entry exists
       ansible.builtin.assert:
-        that: _user_scripts | length > 0
-        fail_msg: "{{ inventory_hostname_short }} has no User Scripts entry named {{ user_script | default('') }} in vars/definitions/hosts.yaml"
+        that: user_script is not defined or user_script in _known_scripts
+        fail_msg: >-
+          Nothing was changed: {{ ansible_play_hosts_all | map('split', '.') | map('first') | join(' and ') }} has no User Scripts
+          entry named "{{ user_script | default('') }}" in vars/definitions/hosts.yaml.
         quiet: true
 
     - name: Deploy each entry that is one file

@@ -138,6 +138,12 @@
           - offsite_method in ['rclone', 'restic']
         fail_msg: "offsite_method must be 'rclone' or 'restic' — got '{{ offsite_method }}'"
 
+    - name: Refuse a speed limit that rclone does not understand
+      ansible.builtin.assert:
+        that: bwlimit | default('', true) | string is regex('^([0-9]+(\.[0-9]+)?[KMG]?)?$')
+        fail_msg: "Nothing was sent: bwlimit must be a number with K, M or G, e.g. 10M. Got '{{ bwlimit | default('') }}'."
+        quiet: true
+
     - name: Assert backup source directories exist
       ansible.builtin.stat:
         path: "{{ backup_definitions.src_base_path }}{{ item }}"
@@ -327,7 +333,7 @@
                 --stats-one-line
                 --stats 0
                 --log-level NOTICE
-                {{ '--bwlimit ' ~ bwlimit if bwlimit is defined else '' }}
+                {{ '--bwlimit ' ~ bwlimit if bwlimit | default('', true) else '' }}
                 {{ '--dry-run' if dry_run | default(false) | bool else '' }}
               become: false  # sudo would log the environment below
               environment: "{{ _rclone_env }}"

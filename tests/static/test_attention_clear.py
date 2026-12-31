@@ -423,6 +423,8 @@ def test_unifi_scoped_run_rechecks_every_record():
     expr = desired['ansible.builtin.set_fact']['_unifi_desired']
     keys = [r['key'] for r in yaml.safe_load(render(expr, dict(defs, unifi_vm_names='apps')))]
     assert keys == ['apps']                                          # the scoped apply
+    keys = [r['key'] for r in yaml.safe_load(render(expr, dict(defs, unifi_vm_names='')))]
+    assert keys == ['apps', 'core']                                  # a form field left empty is no choice
     keys = [r['key'] for r in yaml.safe_load(render(expr, dict(defs, unifi_vm_names='apps'), recheck['vars']))]
     assert keys == ['apps', 'core']                                  # the re-check: every record, despite -e
 
