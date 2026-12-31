@@ -1,0 +1,129 @@
+---
+# Send every share to Backblaze B2 as one Restic snapshot, then delete the snapshots that are too old (backup_offsite.yaml).
+# Restic runs in a container of its own (docker run --rm). When a step here fails, the caller marks the run as failed.
+#
+# Dry run: Restic compares everything with its own --dry-run. It leaves no lock file in the bucket and deletes nothing.
+#
+# Expects: backup_definitions; restic_keep_weekly, restic_keep_monthly; from the play: _restic_run, _restic_stdin,
+#          _restic_paths, _restic_excludes, _restic_backup_timeout, _cache_dir
+# Sets:    _restic_summary: Restic's own summary of the backup, for the alert and the log row
+
+- name: Assert Docker is available
+  become: true
+  ansible.builtin.command: docker version --format '{{ '{{' }}.Server.Version{{ '}}' }}'
+  changed_when: false
+  check_mode: false
+
+- name: Assert Restic credentials are configured in vault
+  ansible.builtin.assert:
+    that:
+      - vault_restic_repository is defined and vault_restic_repository | length > 0
+      - vault_restic_password is defined and vault_restic_password | length > 0
+      - vault_b2_account_id is defined and vault_b2_account_id | length > 0
+      - vault_b2_application_key is defined and vault_b2_application_key | length > 0
+      - vault_b2_bucket_name is defined and vault_b2_bucket_name | length > 0
+    fail_msg: "Restic credentials missing from vault — set vault_restic_repository, vault_restic_password, vault_b2_account_id, vault_b2_application_key, vault_b2_bucket_name"
+
+- name: Create Restic cache directory
+  become: true
+  ansible.builtin.file:
+    path: "{{ _cache_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Check if Restic repository is initialized
+  become: true
+  ansible.builtin.command: >-
+    {{ _restic_run }}
+    snapshots --latest 1
+    {{ '--no-lock' if ansible_check_mode else '' }}
+  args:
+    stdin: "{{ _restic_stdin }}"
+  register: _restic_check
+  failed_when: false  # pre-flight probe — repo may not be initialized yet
+  changed_when: false
+  check_mode: false   # a read; a dry run leaves no lock file in the bucket either
+  no_log: "{{ _no_log }}"
+
+# restic exits 10 when the repository does not exist (restic 0.17+); only then is init run.
+# Any other failure (credentials, network, a lock) used to fall through to init as well.
+- name: Fail on a Restic repository error other than a missing repository
+  ansible.builtin.fail:
+    msg: >-
+      Restic could not open the repository (exit {{ _restic_check.rc }}), and it is not a
+      missing repository (exit 10): not initializing. Check credentials, network and locks.
+  when: _restic_check.rc not in [0, 10]
+
+- name: Stop a dry run without a repository
+  ansible.builtin.fail:
+    msg: "Dry run: the repository does not exist yet. A real run would create it and send everything."
+  when:
+    - ansible_check_mode
+    - _restic_check.rc == 10
+
+- name: Initialize Restic repository
+  become: true
+  ansible.builtin.command: >-
+    {{ _restic_run }}
+    init
+  args:
+    stdin: "{{ _restic_stdin }}"
+  when: _restic_check.rc == 10
+  changed_when: true
+  no_log: "{{ _no_log }}"
+
+# The offsite canary (backup_definitions.offsite_canary): rewritten before every real backup, so the
+# latest snapshot always holds the current copy. verify_offsite.yaml compares the two (plan B-DR).
+- name: Write the offsite canary
+  become: true
+  ansible.builtin.copy:
+    content: "offsite canary {{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}\n"
+    dest: "{{ backup_definitions.src_base_path }}{{ backup_definitions.offsite_canary }}"
+    mode: "0644"
+  when: backup_definitions.offsite_canary is defined
+
+# The time limit is enforced by coreutils timeout, not by Ansible: Ansible's
+# task timeout only kills the SSH-side docker client, leaving the restic
+# container running (still holding the container name and uploading) with
+# nothing watching it. timeout sends TERM to the docker client, which proxies
+# it into the container so restic aborts cleanly and --rm removes it.
+# Ansible's own timeout below is just a backstop above the inner limit.
+- name: Run Restic backup
+  become: true
+  ansible.builtin.command: >-
+    timeout --kill-after=120 {{ _restic_backup_timeout }}
+    {{ _restic_run }}
+    backup {{ _restic_paths }}
+    {{ _restic_excludes }}
+    --json
+    {{ '--dry-run' if ansible_check_mode else '' }}
+  args:
+    stdin: "{{ _restic_stdin }}"
+  register: _restic_result
+  changed_when: not ansible_check_mode
+  check_mode: false   # runs in a dry run too, then with --dry-run
+  timeout: "{{ (_restic_backup_timeout | int) + 300 }}"
+  no_log: "{{ _no_log }}"
+
+- name: Apply Restic retention policy
+  become: true
+  ansible.builtin.command: >-
+    {{ _restic_run }}
+    forget
+    --keep-weekly {{ restic_keep_weekly }}
+    --keep-monthly {{ restic_keep_monthly }}
+    --prune
+  args:
+    stdin: "{{ _restic_stdin }}"
+  when: not ansible_check_mode
+  changed_when: true
+  no_log: "{{ _no_log }}"
+
+- name: Parse Restic backup summary from JSON output
+  ansible.builtin.set_fact:
+    _restic_summary: >-
+      {{ _restic_result.stdout_lines
+         | select('search', '"message_type"\s*:\s*"summary"')
+         | first
+         | from_json }}
+  when: _restic_result.stdout_lines | default([]) | select('search', 'summary') | list | length > 0

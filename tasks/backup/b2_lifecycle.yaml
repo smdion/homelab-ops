@@ -1,0 +1,46 @@
+---
+# Make sure the Backblaze bucket has exactly one lifecycle rule: delete hidden file versions after
+# b2_days_from_hiding_to_deleting days (backup_offsite.yaml, after the sync, for both methods).
+#
+# B2 keeps a hidden version of every deleted or overwritten file until such a rule removes it. Restic prune and rclone sync
+# both delete files, so without the rule the bucket only grows. It runs after the sync, so a failure here alerts without
+# blocking the backup. A dry run reads the rule and does not set it.
+#
+# Expects: vault_b2_bucket_name, b2_days_from_hiding_to_deleting; from the play: _rclone_image, _rclone_stdin
+
+- name: Read B2 bucket lifecycle rules
+  become: true
+  ansible.builtin.command: >-
+    docker run --rm
+    --env-file /dev/stdin
+    {{ _rclone_image }}
+    backend lifecycle :b2:{{ vault_b2_bucket_name }}
+  args:
+    stdin: "{{ _rclone_stdin }}"
+  register: _b2_lifecycle
+  changed_when: false
+  check_mode: false
+  no_log: "{{ _no_log }}"
+
+- name: Set B2 bucket lifecycle rule — days to keep hidden versions {{ b2_days_from_hiding_to_deleting }}
+  become: true
+  ansible.builtin.command: >-
+    docker run --rm
+    --env-file /dev/stdin
+    {{ _rclone_image }}
+    backend lifecycle :b2:{{ vault_b2_bucket_name }}
+    -o daysFromHidingToDeleting={{ b2_days_from_hiding_to_deleting }}
+  args:
+    stdin: "{{ _rclone_stdin }}"
+  when:
+    - not ansible_check_mode
+    - not (_b2_lifecycle_ok | bool)
+  changed_when: true
+  no_log: "{{ _no_log }}"
+  vars:
+    _b2_rules: "{{ _b2_lifecycle.stdout | from_json }}"
+    _b2_lifecycle_ok: >-
+      {{ _b2_rules | length == 1
+         and (_b2_rules[0].daysFromHidingToDeleting | default(0) | int) == (b2_days_from_hiding_to_deleting | int)
+         and (_b2_rules[0].daysFromUploadingToHiding | default(none)) is none
+         and (_b2_rules[0].fileNamePrefix | default('')) == '' }}

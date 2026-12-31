@@ -277,11 +277,12 @@ def test_sudo_logs_no_password_and_the_command_still_gets_it(tmp_path):
 
 
 def test_restic_and_rclone_get_their_keys_on_stdin():
-    for name in ('backup_offsite.yaml', 'verify_offsite.yaml'):
+    steps = {'tasks/backup/offsite_restic.yaml': 4, 'tasks/backup/b2_lifecycle.yaml': 2, 'verify_offsite.yaml': 2}
+    for name, count in steps.items():
         tasks = [n for n in _nodes(yaml.safe_load((ROOT / name).read_text()))
                  if '_restic_run' in str(n.get('ansible.builtin.command', ''))
                  or 'rclone_image' in str(n.get('ansible.builtin.command', ''))]
-        assert len(tasks) == {'backup_offsite.yaml': 6, 'verify_offsite.yaml': 2}[name]
+        assert len(tasks) == count, name
         for task in tasks:
             tool = 'restic' if '_restic_run' in task['ansible.builtin.command'] else 'rclone'
             assert task['args']['stdin'] == '{{ _%s_stdin }}' % tool, task['name']
