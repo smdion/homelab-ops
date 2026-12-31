@@ -124,7 +124,6 @@ semaphore_environments:
   - { name: ubuntu_os, json: { hosts_variable: ubuntu, config_file: ubuntu_os } }   # the template names more hosts
   - { name: unifi_network, json: { hosts_variable: unifi_network, config_file: unifi_network } }
   - { name: unifi_protect, json: { hosts_variable: unifi_protect, config_file: unifi_protect } }
-  - { name: unraid_os, json: { hosts_variable: unraid, config_file: unraid_os } }
   - { name: unraid_plugins, json: { hosts_variable: unraid, config_file: unraid_plugins } }
   - { name: verify_isolation, json: {} }
 
@@ -713,14 +712,8 @@ semaphore_templates:
         description: "yes to look at it in Proxmox; it has no network. Test — Cleanup [VMs] deletes it"
 
   # ── Verify ──────────────────────────────────────────────────────
-  - name: "Verify — AMP [Game Servers]"
-    renamed_from: "Verify — AMP [Backup]"
-    playbook: verify_backups.yaml
-    view: Verify
-    inventory: ansible-user-ssh
-    environment: amp
-    suppress_success_alerts: true
-    schedule: [{ cron: "0 4 * * 1", name: "Weekly Monday 4AM" }, { cron: "0 5 * * 4", name: "Weekly Thursday 5AM" }]
+  # The other backups check themselves at the end of their run (backup_hosts.yaml, owner 2026-12-30). To check an older one by
+  # hand: this job with '["-e","hosts_variable=docker_stacks"]' (or amp, docker_run, unraid with config_file=unraid_os...).
   # Restores the newest dump of every database into a throw-away one. One run for every server, like the nightly backup:
   # a server with a bad dump does not stop the next one, and the run fails at its end.
   - name: "Verify — Databases [Dumps] ▾"
@@ -741,48 +734,6 @@ semaphore_templates:
           - { name: "PostgreSQL", value: db_primary_postgres }
           - { name: "Immich PostgreSQL", value: db_secondary_postgres }
     schedule: [{ cron: "0 4 * * 6", name: "Weekly Saturday 4AM" }]
-  - name: "Verify — Docker Run [Appdata]"
-    playbook: verify_backups.yaml
-    view: Verify
-    inventory: ansible-user-ssh
-    environment: docker_run
-    suppress_success_alerts: true
-    schedule: [{ cron: "0 6 * * 0", name: "Weekly Sunday 6AM" }]
-  - name: "Verify — Docker Stacks [Appdata] ▾"
-    renamed_from: "Verify — Docker Stacks [Appdata]"
-    playbook: verify_backups.yaml
-    view: Verify
-    inventory: ansible-user-ssh
-    environment: docker_stacks
-    # Without dev, like the weekly backup it checks ("Backup — Docker Stacks [Appdata + Databases]")
-    arguments: "[\"--limit\", \"docker_stacks:localhost:!dev\"]"
-    suppress_success_alerts: true
-    survey:
-      - name: stack
-        title: "Stack"
-        type: enum
-        values: "{{ form_lists.stacks }}"
-        description: "Empty = every stack. This job leaves dev out"
-      - name: role
-        title: "Only this machine"
-        type: enum
-        values: "{{ form_lists.stack_hosts }}"
-        description: "Empty = every machine that has the stack"
-    schedule: [{ cron: "0 4 * * 0", name: "Weekly Sunday 4AM" }]
-  - name: "Verify — Proxmox [Config]"
-    playbook: verify_backups.yaml
-    view: Verify
-    inventory: ansible-user-ssh
-    environment: proxmox
-    suppress_success_alerts: true
-    schedule: [{ cron: "0 1 * * 1", name: "Weekly Monday 1AM" }]
-  - name: "Verify — unRAID [Config]"
-    playbook: verify_backups.yaml
-    view: Verify
-    inventory: ansible-user-ssh
-    environment: unraid_os
-    suppress_success_alerts: true
-    schedule: [{ cron: "0 4 * * 4", name: "Weekly Thursday 4AM" }]
   - name: "Verify — VLAN [Isolation]"
     playbook: verify_isolation.yaml
     view: Verify

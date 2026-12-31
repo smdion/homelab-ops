@@ -4,7 +4,7 @@
 # Back up host configurations and appdata.
 # Docker stacks: per-stack archives (stop one stack at a time, minimize downtime).
 # Other hosts: monolithic archive (stop Docker, archive all paths, restart).
-# Sends notification + logs each backup to MariaDB.
+# Sends notification + logs each backup to MariaDB, then checks what it stored.
 #
 # The hosts go one by one. A host that fails, or does not answer when its turn comes, is recorded; the next one still gets
 # its backup, and the run fails at the end with every host that has a problem.
@@ -22,6 +22,12 @@
 #                    host           nothing
 # Databases (with_databases=yes): tasks/backup/combined_db.yaml, a play of its own before the hosts. The dumps come first
 # so that every file a dump mentions is in the archive made after it.
+#
+# The check comes after the last host, when everything runs again (owner 2026-12-30; it was a job of its own):
+#   - every archive is unpacked on the controller and looked into (tasks/restore/verify_job.yaml, as verify_backups.yaml).
+#     Not for unifi_protect, whose backup is a file of its own format
+#   - with the databases: could every app be restored from this run? Its archive and all its dumps must be there, of this run
+#     and with the size they were stored with (run_gaps in filter_plugins/backup_names.py)
 #
 # Required extra vars:
 #   hosts_variable  — inventory group to target (pre-filled by Semaphore environment)
@@ -64,11 +70,11 @@
         - not ansible_check_mode
 
 - name: Back up host configurations and appdata
-  hosts: "{{ hosts_variable }}{{ ':&' ~ only_host ~ '.*' if only_host is defined else '' }}"
+  hosts: &hosts "{{ hosts_variable }}{{ ':&' ~ only_host ~ '.*' if only_host is defined else '' }}"
   gather_facts: false   # in the tasks: a host that does not answer would end the run for every later one
   serial: 1
   vars:
-    config_file: "{{ (backup_sets | default({}))[backup_set | default('')] | default(platform_config | default(hosts_variable)) }}"
+    config_file: &config_file "{{ (backup_sets | default({}))[backup_set | default('')] | default(platform_config | default(hosts_variable)) }}"
     log_db_continue: true   # a logging database that is down must not leave the later hosts without a backup
     # The backup is one file for the whole host, reported as one line
     _is_one_archive: "{{ backup_kind not in ['docker_stacks', 'amp'] }}"
@@ -95,9 +101,29 @@
           ansible.builtin.set_fact:
             _backup_host_failure: "{{ ansible_failed_result.msg | default('see log', true) }}"
 
+- name: Check what was stored
+  hosts: *hosts
+  gather_facts: false
+  vars:
+    config_file: *config_file
+    log_db_continue: true
+    verify_max_age_days: 1   # made just now: an older one means that this run did not store it
+  tasks:
+    # _manifest: what tasks/backup/write_manifest.yaml found on the share of this run. A host without it stored nothing, or
+    # was not part of the choice
+    - name: Unpack the new archives and look inside
+      ansible.builtin.include_tasks: tasks/restore/verify_job.yaml
+      vars:
+        # A run for one app or one game server leaves the older archives of the others alone. What failed is already named
+        _verify_only: >-
+          {{ _manifest['files'] | selectattr('kind', 'in', ['appdata', 'game']) | map(attribute='name') | unique | list }}
+      when:
+        - (_manifest | default({}))['files'] | default([]) | length > 0
+        - backup_kind != 'unifi_protect'
+
 # On the backed-up hosts, not on localhost: a --limit without localhost would skip that and let a failed run pass
 - name: Fail the run if anything is missing
-  hosts: "{{ hosts_variable }}{{ ':&' ~ only_host ~ '.*' if only_host is defined else '' }}"
+  hosts: *hosts
   gather_facts: false
   tasks:
     - name: Say what went wrong
@@ -111,6 +137,24 @@
             {%- set _ = out.append(h ~ ': ' ~ hostvars[h]._backup_host_failure) -%}
           {%- endfor -%}
           {{ out }}
+        _bad_archives: >-
+          {%- set out = [] -%}
+          {%- for h in ansible_play_hosts_all if hostvars[h]._verify_problems is defined -%}
+            {%- set _ = out.append(h ~ ': ' ~ hostvars[h]._verify_problems | join(', ')) -%}
+          {%- endfor -%}
+          {{ out }}
+        # What this run backed up without a failure: the chosen stacks of a Docker host, all containers of an unRAID server
+        _backed_up: >-
+          {%- set out = {} -%}
+          {%- for h in ansible_play_hosts_all
+                 if hostvars[h]._backup_host_failure is not defined and hostvars[h]._target_stacks is defined -%}
+            {%- set _ = out.update({h: {'stacks': hostvars[h]._target_stacks,
+                                        'containers': (hostvars[h].host_definition | default({})).unraid_containers | default([])}}) -%}
+          {%- endfor -%}
+          {{ out }}
+        _not_restorable: >-
+          {{ backup_base_dir | run_gaps(hostvars['localhost']['_backup_run'], app_definitions | apps_on(db_servers, _backed_up))
+             if with_databases | default('') == 'yes' and hostvars['localhost']['_backup_run'] is defined else [] }}
         _not_logged: >-
           {{ (ansible_play_hosts_all + ['localhost']) | unique | map('extract', hostvars, '_log_db_down')
              | select('defined') | list }}
@@ -118,6 +162,8 @@
           {{ (['Backup failed on ' ~ (_failed_hosts | length) ~ ' host(s): ' ~ (_failed_hosts | join(' | '))]
               if _failed_hosts else [])
              + (hostvars['localhost']._db_problems | default([]))
+             + (['The new backup is not usable: ' ~ (_bad_archives | join(' | '))] if _bad_archives else [])
+             + (['This run cannot restore: ' ~ (_not_restorable | join(' | '))] if _not_restorable else [])
              + (['The logging database did not answer; nothing was logged from here on: ' ~ (_not_logged | join(' | '))]
                 if _not_logged else []) }}
       when: _problems | length > 0
