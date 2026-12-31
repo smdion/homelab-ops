@@ -119,6 +119,15 @@ def test_an_undo_that_does_not_help_says_so(tmp_path):
     assert done['detail'].endswith('| the previous files are back | STILL BROKEN: one did not come back: bad one')
 
 
+def test_a_failed_undo_is_said_too(tmp_path):
+    """The saved copy is gone when the restart fails, so nothing can be put back."""
+    done = run(tmp_path, more=lambda folder: {'services': [
+        {'name': 'one', 'apply': f'rm -rf {folder}/saved; false'}, {'name': 'two', 'apply': 'docker reload two'}]})
+    assert done['rc'] != 0 and 'finished as failed' in done['out'], done['out']
+    saved = f'{tmp_path}/saved'
+    assert done['detail'].endswith(f'| THE UNDO FAILED TOO, put the files back by hand from {saved}: no saved config at {saved}')
+
+
 def own_tasks(tmp_path):
     """An app with a folder it owns, its own steps instead of a restart, and a check before and after."""
     return {'before': str(tmp_path / 'before.yaml'), 'after': str(tmp_path / 'after.yaml'),

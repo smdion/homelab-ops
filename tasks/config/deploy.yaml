@@ -48,7 +48,7 @@
       ansible.builtin.set_fact:
         _config_leftovers: >-
           {{ _config_owned.results | map(attribute='files') | flatten | map(attribute='path')
-             | difference(app_config.files | map(attribute='dest')) }}
+             | difference(app_config.files | map(attribute='dest')) | sort }}
 
     - name: Save the live files
       ansible.builtin.include_tasks: tasks/docker/config_backup.yaml
@@ -176,3 +176,10 @@
               {{ _config_detail }} | the previous files are back{{
               ' | STILL BROKEN: ' ~ ((_config_down | default([])) + (_config_refused | default([]))) | join('; ')
               if (_config_down | default([])) + (_config_refused | default([])) else '' }}
+      rescue:
+        - name: Say that the undo failed
+          ansible.builtin.set_fact:
+            _config_detail: >-
+              {{ _config_detail }} | THE UNDO FAILED TOO, put the files back by hand from {{ _cfg_backup_root }}:
+              {{ ansible_failed_result.stderr | default(ansible_failed_result.msg, true) | default('no message')
+                 | trim | truncate(300) }}
