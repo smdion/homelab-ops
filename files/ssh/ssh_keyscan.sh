@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Scan one address's SSH host keys one key type at a time: the one implementation used by maintain_known_hosts.yaml,
+# Scan one address's SSH host keys one key type at a time: the one implementation used by tasks/host/known_hosts.yaml,
 # tasks/vm/post_build.yaml and build_pve.yaml (ansible.builtin.script).
 #
 # Usage: ssh_keyscan.sh <address> [timeout_seconds] [tries]

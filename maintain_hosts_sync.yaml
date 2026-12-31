@@ -1,0 +1,133 @@
+---
+# Category: Maintain
+# Schedule: daily 06:00
+# Give everything that keeps a list of our machines the list in the definitions: Guacamole, Beszel, Dozzle and SSH known_hosts.
+# Every run does all four, and each part goes on when another failed; the run fails at its end when one did. Each part has
+# its own alert, and Guacamole and SSH their own maintenance rows (Guacamole / Connections, SSH / Known Hosts).
+#
+# Play 1 (localhost):    Guacamole's connections (tasks/guacamole/guacamole_sync_all.yaml), then the Beszel and Dozzle hubs
+#                        (tasks/monitoring/sync_hubs.yaml). Guacamole first: its alert lists what the run changed so far.
+# Play 2 (every host):   the SSH host keys of all other hosts (tasks/host/known_hosts.yaml). Parked hosts
+#                        (tasks/pve/parked_hosts.yaml) are skipped both ways, reported "parked: skipped".
+# Play 3 (localhost):    clears what a build left on Needs Attention and this run fixed, and fails when play 1 had a failure.
+#
+# maintain_health CHECK 30, 32 and 33 alert on drift twice daily. What is only compared and never written (UniFi, unRAID,
+# Authentik, app settings, ...): maintain_weekly_check.yaml.
+#
+# Usage:
+#   ansible-playbook maintain_hosts_sync.yaml                          # fix the drift now
+#   ansible-playbook maintain_hosts_sync.yaml --check                  # only report it (Semaphore: dry run)
+#
+# Optional extra vars:
+#   remove_unmanaged=yes  — move Guacamole connections that match no definition to the group "Unmanaged"
+#   confirm=yes           — delete them instead (requires remove_unmanaged=yes)
+#   beszel_prune=true     — delete orphans in Beszel (never one the hub reports "up" unless beszel_prune_up=true)
+#   debug_no_log=yes      — show the sync command's raw output (NEVER in production — carries the hub login)
+#
+# How it works: homelab-docs infrastructure/monitoring.md
+# More than ten steps, kept here: only the includes, and what lets one part go on after another failed.
+
+- name: Sync Guacamole, Beszel and Dozzle with the definitions
+  hosts: localhost
+  gather_facts: true
+  gather_subset: ['!all', 'date_time']
+  vars_files:
+    - vars/configs/guacamole.yaml
+  vars:
+    maintenance_name: "Guacamole"
+    maintenance_type: "Local"
+    maintenance_subtype: "Connections"
+    maintenance_description: "Converge Guacamole connection config from definition files"
+
+  pre_tasks:
+    - name: Run standard pre-flight assertions
+      ansible.builtin.include_tasks: tasks/common/pre_task_assertions.yaml
+      vars:
+        pre_playbook: "maintain_hosts_sync.yaml"
+        pre_hostname: "{{ controller_fqdn }}"
+
+  tasks:
+    - name: Resolve Semaphore task URL for notifications
+      ansible.builtin.include_tasks: tasks/common/resolve_semaphore_task.yaml
+
+    - name: Start with no failed parts
+      ansible.builtin.set_fact:
+        _sync_failed: []
+
+    - name: Guacamole
+      block:
+        - name: Sync Guacamole
+          ansible.builtin.include_tasks: tasks/guacamole/guacamole_sync_all.yaml
+      rescue:
+        - name: Remember that Guacamole failed
+          ansible.builtin.set_fact:
+            _sync_failed: "{{ _sync_failed + ['Guacamole'] }}"
+
+    - name: Beszel and Dozzle
+      block:
+        - name: Sync the monitoring hubs
+          ansible.builtin.include_tasks: tasks/monitoring/sync_hubs.yaml
+      rescue:
+        - name: Remember that the monitoring sync failed
+          ansible.builtin.set_fact:
+            _sync_failed: "{{ _sync_failed + ['Beszel or Dozzle'] }}"
+
+    - name: Find the parked hosts among the SSH hosts
+      ansible.builtin.include_tasks: tasks/pve/parked_hosts.yaml
+      vars:
+        _parked_scope: "{{ groups['health_check'] }}"
+
+- name: Synchronize SSH known_hosts
+  hosts: health_check:!parked
+  gather_facts: true
+  gather_subset: ['!all', 'date_time']
+  ignore_unreachable: true
+  vars:
+    maintenance_name: "SSH"
+    maintenance_type: "Servers"
+    maintenance_subtype: "Known Hosts"
+    maintenance_description: "Synchronize SSH known_hosts across inventory hosts"
+
+  pre_tasks:
+    - name: Run standard pre-flight assertions
+      ansible.builtin.include_tasks: tasks/common/pre_task_assertions.yaml
+      vars:
+        pre_playbook: "maintain_hosts_sync.yaml"
+
+  tasks:
+    # An on_demand host (sandbox, bgw-syslog) is normally off. ignore_unreachable kept it in the play without facts,
+    # so its tasks failed on ansible_facts.user_id and its failure alert on date_time: the weekly run ended in error
+    # (task 30753, 2026-12-06). It is caught up the next time it is found running.
+    - name: Skip an on_demand host that is powered off
+      ansible.builtin.meta: end_host
+      when:
+        - inventory_hostname in (groups['on_demand'] | default([]))
+        - ansible_facts.user_id is not defined
+
+    - name: Sync this host's known_hosts
+      ansible.builtin.include_tasks: tasks/host/known_hosts.yaml
+
+# A build whose known_hosts step failed logs "Post-build / Known Hosts: warning" under the VM and says this sync catches
+# up (tasks/vm/post_build.yaml). Once every host that ran here holds a target's full set of keys, that item is fixed:
+# clear it (tasks/common/clear_attention.yaml writes success only where one is open).
+- name: Finish the sync
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Work out the targets every synced host now has all keys for
+      ansible.builtin.set_fact:
+        _kh_fixed: "{{ groups['all'] | known_hosts_complete(hostvars) }}"
+
+    - name: Clear the post-build known_hosts warnings of those targets
+      ansible.builtin.include_tasks: tasks/common/clear_attention.yaml
+      when: _kh_fixed | length > 0
+      vars:
+        _ca_table: maintenance
+        _ca_application: "Post-build"
+        _ca_subtype: "Known Hosts"
+        _ca_hosts: "{{ _kh_fixed }}"
+
+    - name: Fail the run if a part failed
+      ansible.builtin.fail:
+        msg: "Not in sync: {{ _sync_failed | join(', ') }}. Its own alert says why; the other parts were done."
+      when: _sync_failed | length > 0

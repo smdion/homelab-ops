@@ -1,0 +1,134 @@
+---
+# Clear away the connections tasks/guacamole/guacamole_orphans.yaml found (_guac_orphans; allow-listed ones are not in it):
+# move them to the group "Unmanaged", or delete them with confirm=yes. Then remove empty connection groups that are not in
+# guacamole_connection_groups. In check mode nothing is written.
+#
+# Included by tasks/guacamole/guacamole_sync_all.yaml, only with remove_unmanaged=yes.
+
+- name: Show orphaned connections
+  ansible.builtin.debug:
+    msg: "{{ _guac_orphans | length }} orphaned connections found: {{ _guac_orphans | map(attribute='name') | list }}"
+  when: _guac_orphans | length > 0
+
+- name: Move the orphans to the Unmanaged group
+  when:
+    - confirm | default('') != 'yes'
+    - _guac_orphans | length > 0
+    - not ansible_check_mode
+  delegate_to: guac_target
+  block:
+    - name: Ensure Unmanaged group exists
+      ansible.builtin.shell: >-
+        docker exec -i {{ _guac_container }} psql -U {{ _guac_db_user }}
+        -d {{ _guac_db_name }} -t -A
+        -c "INSERT INTO guacamole_connection_group (connection_group_name, type)
+            SELECT 'Unmanaged', 'ORGANIZATIONAL'
+            WHERE NOT EXISTS (
+              SELECT 1 FROM guacamole_connection_group
+              WHERE connection_group_name = 'Unmanaged' AND parent_id IS NULL
+            )"
+      register: _unmanaged_group
+      changed_when: "'INSERT 0 1' in _unmanaged_group.stderr or 'INSERT 0 1' in _unmanaged_group.stdout"
+
+    - name: Consolidate duplicate Unmanaged groups
+      ansible.builtin.shell: |
+        docker exec -i {{ _guac_container }} psql -U {{ _guac_db_user }} -d {{ _guac_db_name }} <<'ENDSQL'
+        DO $$
+        DECLARE
+          keep_id INTEGER;
+        BEGIN
+          SELECT MIN(connection_group_id) INTO keep_id
+          FROM guacamole_connection_group
+          WHERE connection_group_name = 'Unmanaged' AND parent_id IS NULL;
+
+          IF keep_id IS NULL THEN RETURN; END IF;
+
+          -- Move connections from duplicates to the kept group
+          UPDATE guacamole_connection
+          SET parent_id = keep_id
+          WHERE parent_id IN (
+            SELECT connection_group_id FROM guacamole_connection_group
+            WHERE connection_group_name = 'Unmanaged' AND parent_id IS NULL
+              AND connection_group_id != keep_id
+          );
+
+          -- Delete duplicate groups
+          DELETE FROM guacamole_connection_group
+          WHERE connection_group_name = 'Unmanaged' AND parent_id IS NULL
+            AND connection_group_id != keep_id;
+        END $$;
+        ENDSQL
+      changed_when: true
+
+    - name: Get Unmanaged group ID
+      ansible.builtin.shell: >-
+        docker exec -i {{ _guac_container }} psql -U {{ _guac_db_user }}
+        -d {{ _guac_db_name }} -t -A
+        -c "SELECT connection_group_id FROM guacamole_connection_group
+            WHERE connection_group_name = 'Unmanaged' AND parent_id IS NULL
+            LIMIT 1"
+      register: _unmanaged_group_id
+      changed_when: false
+
+    - name: Move orphaned connections to Unmanaged group
+      ansible.builtin.shell: >-
+        docker exec -i {{ _guac_container }} psql -U {{ _guac_db_user }}
+        -d {{ _guac_db_name }}
+        -c "UPDATE guacamole_connection SET parent_id = {{ _unmanaged_group_id.stdout_lines[0] | trim }}
+            WHERE connection_id = {{ item.id }}"
+      loop: "{{ _guac_orphans }}"
+      loop_control:
+        label: "{{ item.name }}"
+      changed_when: true
+
+- name: Delete orphaned connections
+  ansible.builtin.shell: |
+    docker exec -i {{ _guac_container }} psql -U {{ _guac_db_user }} -d {{ _guac_db_name }} <<'ENDSQL'
+    DELETE FROM guacamole_connection_parameter WHERE connection_id = {{ item.id }};
+    DELETE FROM guacamole_connection WHERE connection_id = {{ item.id }};
+    ENDSQL
+  delegate_to: guac_target
+  loop: "{{ _guac_orphans }}"
+  loop_control:
+    label: "{{ item.name }}"
+  changed_when: true
+  when:
+    - confirm | default('') == 'yes'
+    - not ansible_check_mode
+
+# The orphan check logged its warning before the delete; the delete fixed it, so it clears it in the same run (moved
+# orphans are still orphans, so only the delete clears)
+- name: Clear the orphan warning (the orphans were deleted)
+  ansible.builtin.include_tasks: tasks/common/clear_attention.yaml
+  when:
+    - confirm | default('') == 'yes'
+    - _guac_orphans | length > 0
+  vars:
+    _ca_table: maintenance
+    _ca_application: "Guacamole"
+    _ca_subtype: "Orphans"
+    _ca_hosts: ["{{ controller_fqdn }}"]
+
+# Clean up empty connection groups not in the managed list ("Unmanaged" too: move mode makes it again)
+- name: Look for empty connection groups that are not in the list
+  ansible.builtin.shell: |
+    docker exec -i {{ _guac_container }} psql -U {{ _guac_db_user }} -d {{ _guac_db_name }} -t -A <<'ENDSQL'
+    SELECT g.connection_group_name FROM guacamole_connection_group g
+    WHERE g.parent_id IS NULL
+      AND NOT EXISTS (SELECT 1 FROM guacamole_connection c WHERE c.parent_id = g.connection_group_id)
+      AND NOT EXISTS (SELECT 1 FROM guacamole_connection_group s WHERE s.parent_id = g.connection_group_id)
+    ORDER BY 1;
+    ENDSQL
+  delegate_to: guac_target
+  register: _empty_groups
+  changed_when: false
+  check_mode: false
+
+- name: Remove empty connection groups
+  ansible.builtin.command:
+    argv: [docker, exec, -i, "{{ _guac_container }}", psql, -v, ON_ERROR_STOP=1, -U, "{{ _guac_db_user }}",
+           -d, "{{ _guac_db_name }}"]
+    stdin: "{{ item | guac_delete_group_sql }}"
+  delegate_to: guac_target
+  changed_when: true
+  loop: "{{ _empty_groups.stdout_lines | default([]) | difference(guacamole_connection_groups) }}"
