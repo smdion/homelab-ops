@@ -706,7 +706,9 @@ def main():
 
     if args.apply and p["problems"]:
         say("REFUSING to apply: the registry references unknown views/inventories/environments")
-        result["errors"].append("registry has unresolved references")
+        result["errors"].append("registry has unresolved references: " + "; ".join(p["problems"]))
+        for e in result["errors"]:   # the first one is what the alert says: a view that could not be made comes before this
+            say(f"  ERROR {e}")
     elif args.apply:
         def apply_all():
             for c in p["creates"]:

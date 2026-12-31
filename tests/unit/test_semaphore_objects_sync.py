@@ -291,6 +291,18 @@ def test_a_failed_object_write_is_an_error(run):
     assert rc == 1 and any(e.startswith('PUT view Maintain: HTTP 500') for e in res['errors'])
 
 
+def test_a_view_that_cannot_be_made_is_the_first_error_shown(run):
+    """The alert shows the first ERROR line; a refused new tab once ended as only "exit 1" (2026-12-31)."""
+    reg = registry(copy.deepcopy(OBJECTS))
+    reg['objects']['views'].append({'title': 'Machines', 'position': 7})
+    reg['templates'][0]['view'] = 'Machines'
+    rc, res, fake, err = run(reg, '--apply', '--apply-objects', write_status=400)
+    shown = [line.strip() for line in err.splitlines() if line.strip().startswith('ERROR')]
+    assert rc == 1 and shown[0].startswith('ERROR POST view Machines: HTTP 400')
+    assert "unknown view 'Machines'" in shown[1]
+    assert [w[1] for w in fake.writes()] == ['/views']      # no job was touched
+
+
 def test_apply_objects_cannot_combine_with_descriptions_only(run):
     with pytest.raises(SystemExit):
         run(None, '--apply-objects', '--apply-descriptions-only')
