@@ -1,4 +1,4 @@
-"""The weekly Proxmox / PBS checks (maintain_health_weekly.yaml, CHECK 42-45), run for real in ansible-playbook against
+"""The weekly Proxmox / PBS checks (maintain_weekly_check.yaml, CHECK 42-45), run for real in ansible-playbook against
 a fake PVE API.
 
 They pin every maintenance row (application, subtype, hostname, type, status) and Discord alert (name, operation,
@@ -226,11 +226,11 @@ def run(tmp, plays, api, ages, extra=None):
     return json.loads(out_file.read_text())
 
 
-PLAYBOOK = ROOT / 'maintain_health_weekly.yaml'
+PLAYBOOK = ROOT / 'maintain_weekly_check.yaml'
 
 
 def health_plays():
-    """Plays 1 and 2 of the playbook itself, without the pre-flight assertions; the ending (Play 3) is shared code."""
+    """Plays 1 and 2 of the playbook itself, without the pre-flight assertions; the ending (the last play) is shared code."""
     plays = yaml.safe_load(PLAYBOOK.read_text())[:2]
     for play in plays:
         play.pop('pre_tasks', None)
