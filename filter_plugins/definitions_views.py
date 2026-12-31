@@ -203,11 +203,25 @@ def form_lists(hosts):
       stack_vms   the VMs with Docker stacks (a restore test, a rebuild, all stacks of a machine)
       stack_hosts every machine with Docker stacks, the VPS too
       pve_nodes   Build — Proxmox [Node]
+    The lists for "Only this machine" (only_host) hold host names, not keys, and follow the inventory groups of the job:
+      docker_hosts, ubuntu_hosts   the weekly updates, which leave dev out
+      proxmox_hosts, unraid_hosts  every Proxmox machine; both unRAID servers
+      config_hosts                 Backup — Servers [Config]
+    tests/unit/test_check_semaphore_templates.py compares them with the hosts the jobs really cover.
     The lists of stacks and unRAID containers need the container catalogs: container_choices below.
     """
     def pick(role, *more, also=lambda k, e: True):
         return [k for k, e in hosts.items() if {role, *more} <= set(e.get('roles', [])) and also(k, e)]
+
+    def in_groups(*groups, leave_out='-'):
+        return [e['hostname'] for k, e in hosts.items()
+                if set(groups) & set(e.get('groups') or []) and not e.get('unmanaged') and k != leave_out]
     return {
+        'docker_hosts': in_groups('docker_run', 'docker_stacks', leave_out='dev'),
+        'ubuntu_hosts': in_groups('ubuntu', 'debian', 'ledgr_runners', leave_out='dev'),
+        'proxmox_hosts': in_groups('pve', 'pve_standalone', 'pbs', 'pdm'),
+        'unraid_hosts': in_groups('unraid'),
+        'config_hosts': in_groups('pve', 'pve_standalone', 'pbs', 'unraid'),
         'setup': pick('base', also=lambda k, e: not e.get('unmanaged')),
         'build': pick('base', 'pve_guest', also=lambda k, e: k not in OWN_BUILD_JOB),
         'stack_vms': pick('docker_stacks', 'pve_guest'),

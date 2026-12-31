@@ -120,6 +120,34 @@ def test_the_forms_only_offer_what_exists():
     assert offered == {'hosts_variable': servers, 'only_server': servers}
 
 
+def test_only_this_machine_offers_exactly_the_machines_of_the_job():
+    """What only_host offers = the hosts of the job's hosts_variable that its --limit leaves in."""
+    import json
+    import re
+    import sys
+
+    import yaml
+    sys.path.insert(0, str(ROOT / 'filter_plugins'))
+    import inventory_model as im
+    registry = yaml.safe_load((ROOT / 'vars/configs/semaphore_templates.yaml').read_text())
+    model = yaml.safe_load((ROOT / 'vars/definitions/hosts.yaml').read_text())['host_model']
+    groups = im.flat_groups(im.build_inventory(model, 'lan', 'example'))
+    env = {e['name']: e['json'] for e in registry['semaphore_environments']}
+    lists, checked = chk.form_lists(), []
+    for t in registry['semaphore_templates']:
+        for field in [f for f in t.get('survey') or [] if f['name'] == 'only_host']:
+            args = ' '.join(json.loads(t.get('arguments') or '[]'))
+            pattern = re.findall(r'hosts_variable=(\S+)', args) or [env[t['environment']]['hosts_variable']]
+            covers = {h for g in pattern[-1].split(':') for h in groups[g]}
+            for limit in re.findall(r'--limit (\S+)', args):
+                covers &= {h for g in limit.split(':') if g[0] != '!' for h in groups.get(g, [])}
+                covers -= {h for g in limit.split(':') if g[0] == '!' for h in groups[g[1:]]}
+            offered = lists[chk.FORM_LIST.fullmatch(field['values'])[1]]
+            assert sorted(offered) == sorted(h.split('.')[0] for h in covers), t['name']
+            checked.append(t['name'])
+    assert len(checked) == 6
+
+
 def test_a_form_takes_its_machines_from_the_generated_lists():
     field = {'name': 'a', 'title': 'A', 'type': 'enum', 'values': '{{ form_lists.setup }}'}
     form = [{'name': 'Apply — X ▾', 'survey': [field]}]

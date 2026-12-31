@@ -116,9 +116,9 @@ def test_every_update_template_finds_an_engine_for_every_host(repo, inventory):
         'Update — AMP [Instances]': {('amp', 'version')},
         'Update — Docker [Containers] ▾': {('docker_run', 'docker'), ('docker_stacks', 'docker')},
         'Update — PiKVM [Appliance]': {('pikvm', 'version')},
-        'Update — Proxmox [OS]': {('apt', 'version')},
-        'Update — Ubuntu [OS]': {('apt', 'version')},
-        'Update — unRAID [Plugins]': {('unraid_plugins', 'plugins')},
+        'Update — Proxmox [OS] ▾': {('apt', 'version')},
+        'Update — Ubuntu [OS] ▾': {('apt', 'version')},
+        'Update — unRAID [Plugins] ▾': {('unraid_plugins', 'plugins')},
     }
     for engine, report in set().union(*seen.values()):
         assert (ROOT / f'tasks/update/{engine}.yaml').is_file()
@@ -127,7 +127,7 @@ def test_every_update_template_finds_an_engine_for_every_host(repo, inventory):
 
 @pytest.mark.parametrize('name, first, last', [
     ('Update — Docker [Containers] ▾', 'docker_run', 'docker_stacks'),
-    ('Update — Ubuntu [OS]', 'ubuntu', 'ledgr_runners'),       # a runner can wait for hours
+    ('Update — Ubuntu [OS] ▾', 'ubuntu', 'ledgr_runners'),     # a runner can wait for hours
 ])
 def test_the_weekly_updates_go_in_order_and_leave_dev_out(repo, inventory, name, first, last):
     registry = yaml.safe_load((ROOT / 'vars/configs/semaphore_templates.yaml').read_text())
@@ -285,7 +285,7 @@ def test_every_platform_job_is_only_in_group_vars(inventory):
 def test_the_config_backup_of_all_servers_makes_each_ones_own(repo, inventory):
     """Backup — Servers [Config]: one run over two platforms, whose backups keep the names they always had."""
     registry = yaml.safe_load((ROOT / 'vars/configs/semaphore_templates.yaml').read_text())
-    template = next(t for t in registry['semaphore_templates'] if t['name'] == 'Backup — Servers [Config]')
+    template = next(t for t in registry['semaphore_templates'] if t['name'] == 'Backup — Servers [Config] ▾')
     extra = next(e['json'] for e in registry['semaphore_environments'] if e['name'] == template['environment'])
     play = yaml.safe_load((ROOT / 'backup_hosts.yaml').read_text())[1]
     out = repo.tree / 'sets'

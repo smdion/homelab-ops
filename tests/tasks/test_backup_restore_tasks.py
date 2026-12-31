@@ -531,7 +531,8 @@ def test_database_play_keeps_a_later_failure_for_the_end(env, tmp_path):
 
 def test_databases_come_before_every_host_and_are_judged_after():
     plays = yaml.safe_load((ROOT / 'backup_hosts.yaml').read_text())
-    assert [p['hosts'] for p in plays] == ['localhost', '{{ hosts_variable }}', '{{ hosts_variable }}']
+    first, backup, judge = [p['hosts'] for p in plays]
+    assert first == 'localhost' and backup.startswith('{{ hosts_variable }}') and judge == backup
     assert 'combined_db' in yaml.safe_dump(plays[0]) and 'combined_db.yaml' not in yaml.safe_dump(plays[1])
     assert 'ansible.builtin.fail' in plays[2]['tasks'][0]
 

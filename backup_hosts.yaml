@@ -36,8 +36,11 @@
 #   backup_set=config   — for hosts of several platforms in one run: each host's own backup of that sort. A host with
 #                         several backups says which one in backup_sets (group_vars/unraid.yaml)
 #   with_databases=yes  — also dump every MariaDB + Postgres database, before the hosts are backed up
+#   only_host=<name>    — only this machine of the run, by its host name (the databases are still all dumped). A name that is
+#                         empty or not in the run matches nothing, and the run fails (callback_plugins/no_target.py)
 #
 # Usage:
+#   ansible-playbook backup_hosts.yaml -e hosts_variable=unraid -e backup_set=config -e only_host=liberty
 #   ansible-playbook backup_hosts.yaml -e hosts_variable=pve:pve_standalone:pbs:unraid -e backup_set=config
 #   ansible-playbook backup_hosts.yaml -e hosts_variable=proxmox
 #   ansible-playbook backup_hosts.yaml -e hosts_variable=docker_stacks
@@ -61,7 +64,7 @@
         - not ansible_check_mode
 
 - name: Back up host configurations and appdata
-  hosts: "{{ hosts_variable }}"
+  hosts: "{{ hosts_variable }}{{ ':&' ~ only_host ~ '.*' if only_host is defined else '' }}"
   gather_facts: false   # in the tasks: a host that does not answer would end the run for every later one
   serial: 1
   vars:
@@ -94,7 +97,7 @@
 
 # On the backed-up hosts, not on localhost: a --limit without localhost would skip that and let a failed run pass
 - name: Fail the run if anything is missing
-  hosts: "{{ hosts_variable }}"
+  hosts: "{{ hosts_variable }}{{ ':&' ~ only_host ~ '.*' if only_host is defined else '' }}"
   gather_facts: false
   tasks:
     - name: Say what went wrong
