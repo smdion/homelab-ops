@@ -1,5 +1,4 @@
-"""filter_plugins/pve.py: the filters and the call sites that use them (maintain_vm_hardware.yaml, maintain_pve_ha.yaml,
-maintain_pve.yaml).
+"""filter_plugins/pve.py: the filters and the call sites that use them (maintain_vm_hardware.yaml, maintain_pve.yaml).
 
 Each case calls the filter, compares the result with the stored one (frozen() in conftest.py), and checks that the
 playbook's own expression (read from the YAML) gives the same on the same inputs.
@@ -604,9 +603,7 @@ HA_CURRENT = {
     (HA_RESOURCES, HA_CURRENT), ([], HA_CURRENT), (HA_RESOURCES, {}), ([], {}),
 ])
 def test_ha_resource_plan(resources, current, frozen):
-    variables = {'ha_resources': resources, '_ha_cur_res': current}
-    want = frozen(pve.ha_resource_plan(resources, current))
-    assert as_data(render(call_site('maintain_pve_ha.yaml', '_ha_plan', 'ha_resource_plan'), variables)) == want
+    frozen(pve.ha_resource_plan(resources, current))
 
 
 def test_ha_resource_plan_real_definitions(repo_vars):
@@ -622,6 +619,56 @@ def test_ha_resource_plan_unit():
         ('ct:110', 'delete'), ('CT:120', 'delete'), ('vm:999', 'delete')]
     assert plan[1]['changes'] == {'state': 'started'}
     assert plan[3]['changes'] == {'state': 'stopped', 'max_relocate': 1, 'auto-rebalance': 0}
+
+
+HA_OPTIONS = {'ha': {'shutdown_policy': 'migrate'}, 'crs': {'ha': 'static', 'ha-auto-rebalance': 1}}
+
+
+def _ha_reads(resources, options=None, guests=(400, 401, 602, 700)):
+    """The live HA state as `pvesh get` returns it."""
+    return {'resources': resources, 'guests': [{'vmid': v, 'name': 'vm%d' % v} for v in guests],
+            'options': options or {'ha': {'shutdown_policy': 'migrate'}, 'crs': {'ha': 'static', 'ha-auto-rebalance': 1}}}
+
+
+def test_pve_ha_plan_in_sync(repo_vars):
+    live = [{'sid': 'vm:%s' % r['vmid'], 'state': r['state']} for r in repo_vars['ha_resources']]
+    options = {'ha': repo_vars['ha_options'], 'crs': repo_vars['ha_crs']}
+    reads = _ha_reads(live, options, [r['vmid'] for r in repo_vars['ha_resources']])
+    assert pve.pve_ha_plan(repo_vars['ha_resources'], reads, options) == {
+        'in_sync': True, 'findings': [], 'actions': []}
+
+
+def test_pve_ha_plan_says_what_differs_and_how_to_fix_it():
+    reads = _ha_reads([{'sid': 'vm:400', 'state': 'stopped'}, {'sid': 'vm:602', 'state': 'started'}],
+                      {'ha': {}, 'crs': {'ha': 'basic', 'ha-rebalance-on-start': 1}})
+    wanted = [{'vmid': 400, 'name': 'core'}, {'vmid': 700, 'name': 'amp', 'max_restart': 2}]
+    plan = pve.pve_ha_plan(wanted, reads, HA_OPTIONS)
+    assert plan['findings'] == [
+        'core (vm:400): state stopped (want state started)',
+        'amp (vm:700): not under HA (want state started, max_restart 2)',
+        'vm602 (vm:602): under HA, but without an ha block in hosts.yaml (removed only with ha_prune=true)',
+        'cluster option ha: shutdown_policy not set (want shutdown_policy migrate)',
+        'cluster option crs: ha basic, ha-auto-rebalance not set (want ha static, ha-auto-rebalance 1)']
+    assert [a['argv'][1:] for a in plan['actions']] == [
+        ['set', '/cluster/ha/resources/vm:400', '--state', 'started'],
+        ['create', '/cluster/ha/resources', '--sid', 'vm:700', '--state', 'started', '--max_restart', '2'],
+        ['set', '/cluster/options', '--ha', 'shutdown_policy=migrate'],
+        # a live key that is not in the definitions is written back: pvesh replaces the whole option
+        ['set', '/cluster/options', '--crs', 'ha=static,ha-rebalance-on-start=1,ha-auto-rebalance=1']]
+
+
+def test_pve_ha_plan_removes_only_with_prune():
+    reads = _ha_reads([{'sid': 'vm:602', 'state': 'started'}])
+    assert pve.pve_ha_plan([], reads, HA_OPTIONS)['actions'] == []
+    pruned = pve.pve_ha_plan([], reads, HA_OPTIONS, prune=True)
+    assert [a['argv'] for a in pruned['actions']] == [['pvesh', 'delete', '/cluster/ha/resources/vm:602']]
+    assert not pruned['in_sync']
+
+
+def test_pve_ha_plan_reports_a_defined_guest_that_does_not_exist():
+    plan = pve.pve_ha_plan([{'vmid': 999, 'name': 'gone'}], _ha_reads([]), HA_OPTIONS)
+    assert plan['findings'] == ['gone (vm:999): has an ha block in hosts.yaml, but the cluster has no such guest']
+    assert plan['actions'] == [] and not plan['in_sync']
 
 
 # ── maintain_pve.yaml: resource pool sync ───────────────────────────────────────

@@ -18,6 +18,9 @@
 # (tasks/pve/pve_cluster_report.yaml): report only.
 # Play 7 reconciles the PBS datastores and prune / verify / sync jobs with vars/definitions/pbs_definitions.yaml
 # (tasks/pve/pbs_definitions.yaml): report-only unless pbs_apply; access is always report only.
+# Play 8 reconciles Proxmox HA (guests under HA, the cluster's ha / crs options; tasks/pve/pve_ha.yaml): report-only
+# unless ha_apply; ha_prune=true with it also takes guests without an ha block out of HA.
+# The job's form has a yes/no question for each of these switches except ha_prune and proxmox_notify_rotate_secret.
 # Stale snapshots, unused disks, right-sizing and PBS task errors are checked by maintain_health_weekly.yaml.
 #
 # Usage (safe to re-run — idempotent):
@@ -25,6 +28,7 @@
 #   ansible-playbook maintain_pve.yaml -e pve_notify_apply=true -e pbs_notify_apply=true
 #   ansible-playbook maintain_pve.yaml -e pve_notify_apply=true -e pbs_notify_apply=true -e proxmox_notify_rotate_secret=true
 #   ansible-playbook maintain_pve.yaml -e pbs_apply=true
+#   ansible-playbook maintain_pve.yaml -e ha_apply=true -e ha_prune=true
 #
 # Required vault vars: vault_pve_vrrp_password, vault_pve_vrrp_priorities,
 #                       vault_ansible_user_ssh_pubkey
@@ -518,3 +522,70 @@
         log_type: "{{ maintenance_type }}"
         log_subtype: "{{ maintenance_subtype }}"
         log_status: "{{ 'success' if _pbd_plan.in_sync else 'warning' }}"
+
+# ═══════════════════════════════════════════════════════════════════
+# Play 8 — Proxmox HA
+# The guests under HA and the cluster's ha / crs options against the definitions (tasks/pve/pve_ha.yaml).
+# Report-only unless -e ha_apply=true; ha_prune=true with it also takes guests without an ha block out of HA.
+# Drift = a "Proxmox / HA" maintenance warning + a Discord warning, cleared by the next in-sync run.
+# The settings are the cluster's: the first node that answers does the work, once.
+# ═══════════════════════════════════════════════════════════════════
+- name: Reconcile Proxmox HA
+  hosts: pve
+  become: true
+  gather_facts: false
+  vars:
+    maintenance_name: "Proxmox"
+    maintenance_type: "Appliances"
+    maintenance_subtype: "HA"
+
+  tasks:
+    - name: Do the cluster's HA settings once
+      run_once: true
+      block:
+        - name: Check whether the logging database answers
+          ansible.builtin.include_tasks: tasks/common/probe_logging_db.yaml
+
+        - name: Resolve Semaphore task URL for notifications
+          ansible.builtin.include_tasks: tasks/common/resolve_semaphore_task.yaml
+
+        - name: Reconcile the HA settings
+          ansible.builtin.include_tasks: tasks/pve/pve_ha.yaml
+
+        - name: Say what was applied to HA
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
+          when: _ha_applied | length > 0
+          vars:
+            discord_name: "{{ maintenance_name }}"
+            discord_operation: "HA"
+            discord_status: "successful"
+            discord_detail: "{{ _ha_applied | join('; ') | truncate(1000) }}"
+            discord_color: "{{ discord_color_success }}"
+            discord_author: "{{ controller_fqdn }}"
+            discord_changes: true
+
+        - name: Send alert for HA drift
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
+          when: not _ha_plan.in_sync
+          vars:
+            discord_name: "{{ maintenance_name }}"
+            discord_operation: "HA"
+            discord_status: "warning"
+            discord_detail: >-
+              {{ _ha_plan.findings | length }} difference(s) from the HA settings in hosts.yaml / 30_pve_platform.yaml{{
+                 ' (report only: apply with -e ha_apply=true)' if _ha_plan.actions and not ha_apply | bool else '' }}
+            discord_color: "{{ discord_color_warning }}"
+            discord_author: "{{ controller_fqdn }}"
+            discord_fields:
+              - name: "Findings"
+                value: "{{ _ha_plan.findings | join('\n') | truncate(1000) }}"
+
+        - name: Log the HA check to MariaDB
+          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
+          vars:
+            log_table: maintenance
+            log_application: "{{ maintenance_name }}"
+            log_hostname: "{{ controller_fqdn }}"
+            log_type: "{{ maintenance_type }}"
+            log_subtype: "{{ maintenance_subtype }}"
+            log_status: "{{ 'success' if _ha_plan.in_sync else 'warning' }}"

@@ -206,7 +206,7 @@ def definitions_views(v2, domain_local=None, domain_ext=None):
         b = _ha_block(e)
         if b is not None:
             # vmid, name, then the block as written (state + the optional max_relocate, max_restart, failback,
-            # auto-rebalance that maintain_pve_ha passes to pvesh). Host order = HA order (quirk 5).
+            # auto-rebalance that tasks/pve/pve_ha.yaml passes to pvesh). Host order = HA order (quirk 5).
             ha.append(dict({'vmid': b.get('vmid'), 'name': k}, **b['ha']))
 
     standalone = {k for k, p in pve.items() if p.get('standalone')}
