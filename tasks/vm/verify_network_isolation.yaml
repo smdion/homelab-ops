@@ -2,12 +2,12 @@
 # Verify test VLAN isolation from production networks.
 # Confirms from a test VM that UniFi's firewall closes the test network (the rules: vars/configs/jobs/test_network.yaml):
 #   - PVE VIP must be unreachable (ping + TCP {{ pve_api_port }})
-#   - Public DNS must be REACHABLE
+#   - names must resolve, through the gateway of the test network
 #
 # Skips cleanly on non-VLAN hosts (production VMs).
 #
 # Requires:
-#   pve_vip, pve_api_port (group_vars/all/30_pve_platform.yaml)
+#   pve_vip, pve_api_port (group_vars/all/30_pve_platform.yaml), vault_test_vlan_gateway
 #   _vm — the current VM definition (must have vm_vlan_tag for VLAN hosts; a test-pool slot without one fails)
 # Sets:
 #   _network_isolation_summary — human-readable verification result
@@ -53,13 +53,10 @@
         _ping_blocked: "{{ _ping_pve.rc != 0 }}"
         _tcp_blocked: "{{ _tcp_pve.rc != 0 }}"
 
-    # Public DNS until the D30 egress allow-list is enforced (vars/configs/jobs/test_network.yaml); after that only the
-    # test VLAN gateway resolver is allowed, so the check asks it instead.
+    # The gateway of the test network is the only resolver its firewall rules let through
     - name: Verify DNS resolution (DNS must work)
       ansible.builtin.command:
-        cmd: >-
-          dig +short +time=5 +tries=1 google.com
-          @{{ vault_test_vlan_gateway if (test_egress.enforced | default(false) | bool) else '8.8.8.8' }}
+        cmd: dig +short +time=5 +tries=1 google.com @{{ vault_test_vlan_gateway }}
       register: _dns_check
       check_mode: false
       changed_when: false

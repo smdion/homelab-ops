@@ -399,6 +399,34 @@ def test_isolation_check_fails_on_an_untagged_slot(env, vm, ok):
     assert ok or 'NETWORK ISOLATION BREACH' in out, out
 
 
+@needs_ansible
+def test_the_restore_test_names_the_apps_that_ran_out_of_memory(env):
+    """A good restore has no 'oom' field at all; the report stopped every run with "No test named 'default'"."""
+    task = playbook_task('test_backup_restore.yaml', 'Report OOM-killed apps (if any)')
+    results = [{'app': 'good', 'passed': True}, {'app': 'broken', 'passed': False, 'oom': False}]
+    rc, out = env.run([task], play_vars={'_app_restore_results': results})
+    assert rc == 0 and 'OOM-killed apps detected' not in out, out
+    rc, out = env.run([task], play_vars={'_app_restore_results': [*results, {'app': 'big', 'passed': False, 'oom': True}]})
+    assert rc == 0 and 'OOM-killed apps detected: big.' in out, out
+
+
+@pytest.mark.parametrize('accepts, rc, says', [
+    ('--skip-password', 0, 'password reset successful on attempt 1'),
+    ('MYSQL_PWD=from-the-vault', 0, 'the password was right already'),
+    ('nothing', 1, 'both without a password and with the one from the vault'),
+])
+def test_the_password_reset_accepts_a_database_that_is_right_already(tmp_path, accepts, rc, says):
+    """Restoring again on the same machine: the first run set the password, so the login without one is refused."""
+    task = playbook_task('tasks/db/reset_db_auth.yaml', 'Wait for MariaDB to stabilize and reset root password')
+    for name, body in (('docker', 'case " $* " in *" %s "*) exit 0;; esac; exit 1' % accepts), ('sleep', 'exit 0')):
+        (tmp_path / name).write_text('#!/bin/sh\n%s\n' % body)
+        (tmp_path / name).chmod(0o755)
+    out = subprocess.run(['sh', '-c', task['ansible.builtin.shell']], input='DB_PASSWORD=from-the-vault\n', text=True,
+                         capture_output=True, check=False, timeout=60,
+                         env={'PATH': '%s:/usr/bin:/bin' % tmp_path, 'MARIA_CONTAINER': 'mariadb'})
+    assert out.returncode == rc and says in out.stdout, out
+
+
 # ── Semaphore templates, dr_rebuild_all.sh ──────────────────────────────────────────────────────────────────────
 
 def test_no_template_prefills_confirm():
