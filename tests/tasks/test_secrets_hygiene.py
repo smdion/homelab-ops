@@ -184,7 +184,7 @@ def test_the_first_beszel_install_is_a_fixed_checked_release():
 
 SECRET_NAME = re.compile(r'(PASS|PWD|PW$|SECRET|TOKEN|KEY|WEBHOOK|CREDENTIAL)', re.I)
 SECRET_VALUE = re.compile(r'vault_|passw|secret|token', re.I)
-NOT_SECRET = {'NODE_KEY'}  # build_pve.yaml: a node's public SSH key
+NOT_SECRET = {'NODE_KEY'}  # tasks/pve/join_cluster.yaml: a node's public SSH key
 
 
 def _nodes(node):
