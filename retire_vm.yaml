@@ -133,32 +133,15 @@
             _online_node: "{{ (_reads.results[3].json.data | selectattr('status', 'equalto', 'online') | list | first).node }}"
 
         # ── PBS backups of this VMID (read-only listing; deletion only with retire_backups=delete) ──
-        - name: List PBS backups of the VM
-          ansible.builtin.uri:
-            url: "{{ _api_base }}/nodes/{{ _online_node }}/storage/{{ item }}/content?vmid={{ _vm.vm_id }}"
-            method: GET
-            headers:
-              Authorization: "{{ _api_auth }}"
-            validate_certs: false
-          register: _backups
-          check_mode: false
-          loop: "{{ _pbs_storages }}"
-          no_log: "{{ _no_log }}"
-
-        - name: Flatten the backup list
-          ansible.builtin.set_fact:
-            _backup_list: >-
-              {%- set out = [] -%}
-              {%- for r in _backups.results -%}
-                {%- for b in r.json.data | default([]) -%}
-                  {%- set _ = out.append({'storage': r.item, 'volid': b.volid, 'ctime': b.ctime | default(0)}) -%}
-                {%- endfor -%}
-              {%- endfor -%}
-              {{ out | to_json }}
-
-        - name: Normalise the backup list
-          ansible.builtin.set_fact:
-            _backup_list: "{{ _backup_list if _backup_list is not string else _backup_list | from_json }}"
+        - name: List the PBS backups of the VM
+          ansible.builtin.include_tasks: tasks/pve/guest_backups.yaml
+          vars:
+            _gb_action: list
+            _gb_base: "{{ _api_base }}"
+            _gb_auth: "{{ _api_auth }}"
+            _gb_node: "{{ _online_node }}"
+            _gb_vmid: "{{ _vm.vm_id }}"
+            _gb_storages: "{{ _pbs_storages }}"
 
         # ── Guacamole: its connection, extra connections tied to it (host_ref/vm_ref), user groups only they used ──
         - name: Plan the Guacamole cleanup
@@ -180,7 +163,7 @@
               {% endif %}
               HA resource    : {{ ('vm:' ~ _vm.vm_id ~ ' state ' ~ _ha_entry.state | default('?') ~ ' -> will be removed first') if _ha_entry else 'none' }}
               Protection     : {{ 'vm_protection set -> cleared before the delete' if _vm.vm_protection | default(false) | bool else 'not set in the definition (cleared before the delete if set live)' }}
-              PBS backups    : {{ _backup_list | length }} found{{ ' -> ' ~ ('WILL BE DELETED' if retire_backups == 'delete' else 'kept (use -e retire_backups=delete to remove)') if _backup_list | length > 0 else '' }}
+              PBS backups    : {{ _gb_list | length }} found{{ ' -> ' ~ ('WILL BE DELETED' if retire_backups == 'delete' else 'kept (use -e retire_backups=delete to remove)') if _gb_list | length > 0 else '' }}
               {% for l in _gr_lines %}
               Guacamole      : {{ l }}
               {% endfor %}
@@ -242,18 +225,13 @@
           when: retire_apply | bool
 
         - name: Delete the VM's PBS backups
-          ansible.builtin.uri:
-            url: "{{ _api_base }}/nodes/{{ _online_node }}/storage/{{ item.storage }}/content/{{ item.volid | urlencode }}"
-            method: DELETE
-            headers:
-              Authorization: "{{ _api_auth }}"
-            validate_certs: false
-          loop: "{{ _backup_list }}"
-          loop_control:
-            label: "{{ item.volid }}"
+          ansible.builtin.include_tasks: tasks/pve/guest_backups.yaml
+          vars:
+            _gb_action: delete
+            _gb_base: "{{ _api_base }}"
+            _gb_auth: "{{ _api_auth }}"
+            _gb_node: "{{ _online_node }}"
           when: (retire_apply | bool) and retire_backups == 'delete'
-          changed_when: true
-          no_log: "{{ _no_log }}"
 
         - name: Remove the VM's Guacamole connections and user groups
           ansible.builtin.include_tasks: tasks/guacamole/guacamole_retire.yaml
@@ -394,30 +372,15 @@
                  | selectattr('vmid', 'search', '(^|,)' ~ _ct.vmid ~ '(,|$)') | map(attribute='id') | list }}
             _ct_pbs: "{{ _ct_reads.results[2].json.data | selectattr('type', 'equalto', 'pbs') | map(attribute='storage') | list }}"
 
-        - name: List the CT's PBS backups
-          ansible.builtin.uri:
-            url: "{{ _ct.base }}/nodes/{{ _ct.node }}/storage/{{ item }}/content?vmid={{ _ct.vmid }}"
-            method: GET
-            headers:
-              Authorization: "{{ _ct.auth | trim }}"
-            validate_certs: false
-          register: _ct_backups
-          check_mode: false
-          loop: "{{ _ct_pbs }}"
-          no_log: "{{ _no_log | default(true) }}"
-
-        - name: Flatten the backup list ([storage, backup] pairs)
-          ansible.builtin.set_fact:
-            _ct_backup_list: >-
-              {%- set out = [] -%}
-              {%- for r in _ct_backups.results | default([]) -%}
-                {%- for b in (r.json | default({})).data | default([]) -%}{%- set _ = out.append([r.item, b]) -%}{%- endfor -%}
-              {%- endfor -%}
-              {{ out | to_json }}
-
-        - name: Normalise the backup list
-          ansible.builtin.set_fact:
-            _ct_backup_list: "{{ _ct_backup_list if _ct_backup_list is not string else _ct_backup_list | from_json }}"
+        - name: List the PBS backups of the CT
+          ansible.builtin.include_tasks: tasks/pve/guest_backups.yaml
+          vars:
+            _gb_action: list
+            _gb_base: "{{ _ct.base }}"
+            _gb_auth: "{{ _ct.auth | trim }}"
+            _gb_node: "{{ _ct.node }}"
+            _gb_vmid: "{{ _ct.vmid }}"
+            _gb_storages: "{{ _ct_pbs }}"
 
         # Same Guacamole cleanup as the VM path: its connection (post_build creates one when the definition has a
         # guacamole: block), extra connections tied to it, user groups only they used
@@ -434,7 +397,7 @@
               === RETIRE {{ vm_name }} (LXC CT {{ _ct.vmid }} on {{ _ct.node }}) — {{ 'APPLY' if retire_apply | bool else 'report only' }} ===
               CT             : {{ ('exists (' ~ _ct_live.status ~ ') -> protection cleared, stopped, destroyed (purged from backup jobs)') if _ct_live else 'not on the node (already gone)' }}
               Backup jobs    : {{ _ct_jobs | join(', ') or 'none' }}{{ ' -> the CT is removed from them (purge)' if _ct_jobs else '' }}
-              PBS backups    : {{ _ct_backup_list | length }} found{{ ' -> ' ~ ('WILL BE DELETED' if retire_backups == 'delete' else 'kept (use -e retire_backups=delete to remove)') if _ct_backup_list | length > 0 else '' }}
+              PBS backups    : {{ _gb_list | length }} found{{ ' -> ' ~ ('WILL BE DELETED' if retire_backups == 'delete' else 'kept (use -e retire_backups=delete to remove)') if _gb_list | length > 0 else '' }}
               {% for l in _gr_lines %}
               Guacamole      : {{ l }}
               {% endfor %}
@@ -443,95 +406,32 @@
               {% endif %}
 
         # ── Apply ──
+        - name: Stop and delete the CT (a dry run only checks that it is the right guest)
+          ansible.builtin.include_tasks: tasks/pve/destroy_ct.yaml
+          vars:
+            _dc_live: "{{ _ct_live }}"
+            _dc_expect: "{{ expect_live_name | default(_ct.hostname, true) }}"
+            _dc_base: "{{ _ct.base }}"
+            _dc_auth: "{{ _ct.auth | trim }}"
+          when: (retire_apply | bool) and _ct_live | length > 0
+
         - name: Say that a real run would do it
           ansible.builtin.debug:
             msg: "Dry run, nothing was changed. A real run would do what the report above says for {{ vm_name }}."
           when: ansible_check_mode and (retire_apply | bool)
 
-        # The steps below wait for what the step before them really did
         - name: Stop a dry run of the apply here
           ansible.builtin.meta: end_play
           when: ansible_check_mode and (retire_apply | bool)
 
-        - name: Clear the CT's protection flag
-          ansible.builtin.uri:
-            url: "{{ _ct.base }}/nodes/{{ _ct.node }}/lxc/{{ _ct.vmid }}/config"
-            method: PUT
-            headers:
-              Authorization: "{{ _ct.auth | trim }}"
-            body_format: form-urlencoded
-            body:
-              protection: 0
-            validate_certs: false
-          when: (retire_apply | bool) and _ct_live | length > 0
-          changed_when: true
-          no_log: "{{ _no_log | default(true) }}"
-
-        - name: Stop the CT
-          ansible.builtin.uri:
-            url: "{{ _ct.base }}/nodes/{{ _ct.node }}/lxc/{{ _ct.vmid }}/status/stop"
-            method: POST
-            headers:
-              Authorization: "{{ _ct.auth | trim }}"
-            validate_certs: false
-          when: (retire_apply | bool) and (_ct_live.status | default('')) == 'running'
-          changed_when: true
-          no_log: "{{ _no_log | default(true) }}"
-
-        - name: Wait for the CT to stop
-          ansible.builtin.uri:
-            url: "{{ _ct.base }}/nodes/{{ _ct.node }}/lxc/{{ _ct.vmid }}/status/current"
-            method: GET
-            headers:
-              Authorization: "{{ _ct.auth | trim }}"
-            validate_certs: false
-          register: _ct_state
-          until: _ct_state.json.data.status == 'stopped'
-          retries: 30
-          delay: 2
-          when: (retire_apply | bool) and _ct_live | length > 0
-          no_log: "{{ _no_log | default(true) }}"
-
-        - name: Destroy the CT (purge = also drop it from backup jobs)
-          ansible.builtin.uri:
-            url: "{{ _ct.base }}/nodes/{{ _ct.node }}/lxc/{{ _ct.vmid }}?purge=1&destroy-unreferenced-disks=1"
-            method: DELETE
-            headers:
-              Authorization: "{{ _ct.auth | trim }}"
-            validate_certs: false
-          register: _ct_destroy
-          changed_when: true
-          when: (retire_apply | bool) and _ct_live | length > 0
-          no_log: "{{ _no_log | default(true) }}"
-
-        - name: Wait for the destroy task
-          ansible.builtin.uri:
-            url: "{{ _ct.base }}/nodes/{{ _ct.node }}/tasks/{{ _ct_destroy.json.data | urlencode }}/status"
-            method: GET
-            headers:
-              Authorization: "{{ _ct.auth | trim }}"
-            validate_certs: false
-          register: _ct_task
-          until: _ct_task.json.data.status == 'stopped'
-          retries: 60
-          delay: 2
-          failed_when: _ct_task.json.data.status == 'stopped' and _ct_task.json.data.exitstatus | default('OK') != 'OK'
-          when: (retire_apply | bool) and _ct_live | length > 0
-          no_log: "{{ _no_log | default(true) }}"
-
         - name: Delete the CT's PBS backups
-          ansible.builtin.uri:
-            url: "{{ _ct.base }}/nodes/{{ _ct.node }}/storage/{{ item.0 }}/content/{{ item.1.volid | urlencode }}"
-            method: DELETE
-            headers:
-              Authorization: "{{ _ct.auth | trim }}"
-            validate_certs: false
-          loop: "{{ _ct_backup_list }}"
-          loop_control:
-            label: "{{ item.1.volid }}"
+          ansible.builtin.include_tasks: tasks/pve/guest_backups.yaml
+          vars:
+            _gb_action: delete
+            _gb_base: "{{ _ct.base }}"
+            _gb_auth: "{{ _ct.auth | trim }}"
+            _gb_node: "{{ _ct.node }}"
           when: (retire_apply | bool) and retire_backups == 'delete'
-          changed_when: true
-          no_log: "{{ _no_log | default(true) }}"
 
         - name: Remove the CT's Guacamole connections and user groups
           ansible.builtin.include_tasks: tasks/guacamole/guacamole_retire.yaml
