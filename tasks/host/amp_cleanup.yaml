@@ -12,7 +12,7 @@
     recurse: "{{ item.recurse | default(false) }}"
     age: "{{ item.age | default(omit) }}"
   register: _amp_cleanup_found
-  # keep: the newest so many stay
+  # keep: the newest so many stay. folder: only files somewhere below a folder with a name like this
   loop:
     - {what: AMP versions, path: "{{ amp_home }}/.ampdata/Versions/Mainline", patterns: ["*"], type: directory,
        keep: "{{ amp_versions_keep }}"}
@@ -22,8 +22,10 @@
     # a game or to AMP itself, such as its templates for Core Keeper.
     - {what: crash dumps, path: "{{ amp_home }}/.ampdata/instances", patterns: ['^core(\.[0-9]+)?$'], regex: true,
        recurse: true}
+    # Only in log folders: some games keep a world as a database whose newest changes are in a file like 000123.log
+    # (Windrose, also in its own world backups).
     - {what: instance logs, path: "{{ amp_home }}/.ampdata/instances", patterns: ["*.log", "*.log.*"], recurse: true,
-       age: 30d}
+       age: 30d, folder: "AMP_Logs|[Ll]ogs"}
     - {what: leftover backup files, path: /tmp/backup, patterns: ["*.tar.gz"], age: 1d}
   loop_control:
     label: "{{ item.what }}"
@@ -36,7 +38,9 @@
     {%- set out = [] -%}
     {%- for r in _amp_cleanup_found.results -%}
       {%- set keep = r.item.keep | default(0) | int -%}
-      {%- set newest_first = r.files | sort(attribute='mtime', reverse=true) | map(attribute='path') | list -%}
+      {%- set below = '/(' ~ r.item.folder ~ ')/' if r.item.folder is defined else '/' -%}
+      {%- set files = r.files | selectattr('path', 'search', below) -%}
+      {%- set newest_first = files | sort(attribute='mtime', reverse=true) | map(attribute='path') | list -%}
       {%- set _ = out.extend(newest_first[keep:]) -%}
     {%- endfor -%}
     {{ out }}
