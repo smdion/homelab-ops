@@ -68,9 +68,11 @@ class PveStub:
     delete_keeps    the guest delete task ends OK but the guest stays (what a silent no-op looks like afterwards)
     shutdown_error  the shutdown POST answers HTTP 500 with this message (e.g. a VM locked by a backup)
     task_exit       {upid: exitstatus} for tasks this stub did not start itself (wait_task tests); None = never stops
+    backups         {storage: [volid]}, each volid naming its VMID as PBS does (backup/vm/900/...)
     """
 
-    def __init__(self, tls, guests=(), delete_keeps=False, shutdown_error=None, task_exit=None):
+    def __init__(self, tls, guests=(), delete_keeps=False, shutdown_error=None, task_exit=None, backups=None):
+        self.backups = {s: list(v) for s, v in (backups or {}).items()}
         self.guests = {g['vmid']: dict(g) for g in guests}
         self.delete_keeps = delete_keeps
         self.shutdown_error = shutdown_error
@@ -138,6 +140,28 @@ class PveStub:
                             del stub.guests[vmid]
                         stub.tasks[_upid('qmdestroy', vmid)] = 'OK'
                         return self._send(200, _upid('qmdestroy', vmid))
+                if len(parts) >= 5 and parts[2] == 'storage' and parts[4] == 'content':
+                    held = stub.backups[parts[3]]
+                    if method == 'GET':
+                        return self._send(200, [{'volid': v, 'ctime': 1} for v in held if '/%s/' % query['vmid'][0] in v])
+                    held.remove('/'.join(parts[5:]))
+                    return self._send(200, None)
+                if len(parts) >= 4 and parts[2] == 'lxc':
+                    guest = stub.guests[int(parts[3])]
+                    if method == 'PUT' and parts[4:] == ['config']:
+                        guest['protection'] = 0
+                        return self._send(200, None)
+                    if method == 'POST' and parts[4:] == ['status', 'stop']:
+                        guest['status'] = 'stopped'
+                        stub.tasks[_upid('vzstop', guest['vmid'])] = 'OK'
+                        return self._send(200, _upid('vzstop', guest['vmid']))
+                    if method == 'DELETE' and parts[4:] == []:
+                        if guest['status'] == 'running' or guest.get('protection'):
+                            return self._send(500, None, 'CT is running or protected')
+                        assert query == {'purge': ['1'], 'destroy-unreferenced-disks': ['1']}, query
+                        del stub.guests[guest['vmid']]
+                        stub.tasks[_upid('vzdestroy', guest['vmid'])] = 'OK'
+                        return self._send(200, _upid('vzdestroy', guest['vmid']))
                 stub.unknown.append((method, path))
                 return self._send(501, None, 'stub: not implemented')
 
@@ -317,6 +341,48 @@ def test_destroy_of_a_free_vmid_is_a_noop(tmp_path, stub_factory):
     assert rc == 0, out
     assert 'DESTROY_DONE gone=True' in out, out
     assert stub.writes() == [], stub.requests
+
+
+# ── destroy_ct and guest_backups (retire_vm.yaml) ─────────────────────────────
+
+
+def destroy_ct(tmp_path, stub, live):
+    task = {'name': 'Destroy', 'ansible.builtin.include_tasks': 'tasks/pve/destroy_ct.yaml',
+            'vars': {'_dc_live': live, '_dc_expect': 'syslog', '_dc_base': '{{ _pve.base }}', '_dc_auth': '{{ _pve.auth }}'}}
+    return run_tasks(tmp_path, [task], port=stub.port)
+
+
+@pytest.mark.parametrize('status', ['running', 'stopped'])
+def test_a_protected_ct_is_stopped_and_deleted(tmp_path, stub_factory, status):
+    live = dict(_guest(950, 'syslog', status=status, gtype='lxc'), protection=1)
+    stub = stub_factory(guests=[live])
+    rc, out = destroy_ct(tmp_path, stub, live)
+    assert rc == 0, out
+    assert stub.guests == {}, stub.requests
+    assert [r[0] for r in stub.writes()] == (['PUT', 'POST', 'DELETE'] if status == 'running' else ['PUT', 'DELETE'])
+
+
+@pytest.mark.parametrize('live', [_guest(950, 'other', gtype='lxc'), _guest(950, 'syslog')], ids=['other-name', 'vm-at-vmid'])
+def test_another_guest_at_the_vmid_of_a_ct_is_left_alone(tmp_path, stub_factory, live):
+    stub = stub_factory(guests=[live])
+    rc, out = destroy_ct(tmp_path, stub, live)
+    assert rc != 0 and 'Nothing was changed: VMID 950 is' in out, out
+    assert stub.writes() == [], stub.requests
+
+
+def test_only_the_backups_of_the_guest_are_listed_and_deleted(tmp_path, stub_factory):
+    stub = stub_factory(backups={'pbs': ['pbs:backup/vm/900/2026-12-29T07:00:00Z', 'pbs:backup/vm/901/2026-12-29T07:00:00Z'],
+                                 'pbs2': ['pbs2:backup/vm/900/2026-12-28T07:00:00Z']})
+    common = {'_gb_base': '{{ _pve.base }}', '_gb_auth': '{{ _pve.auth }}', '_gb_node': NODE}
+    include = {'ansible.builtin.include_tasks': 'tasks/pve/guest_backups.yaml'}
+    rc, out = run_tasks(tmp_path, [
+        dict(include, name='List', vars=dict(common, _gb_action='list', _gb_vmid=900, _gb_storages=['pbs', 'pbs2'])),
+        {'name': 'Marker', 'ansible.builtin.debug': {'msg': 'FOUND {{ _gb_list | length }} on {{ _gb_list | map(attribute="storage") | join(",") }}'}},
+        dict(include, name='Delete', vars=dict(common, _gb_action='delete')),
+    ], port=stub.port)
+    assert rc == 0, out
+    assert 'FOUND 2 on pbs,pbs2' in out, out
+    assert stub.backups == {'pbs': ['pbs:backup/vm/901/2026-12-29T07:00:00Z'], 'pbs2': []}
 
 
 # ── assert_guest_identity (no HTTP when the caller hands over the resources) ──
