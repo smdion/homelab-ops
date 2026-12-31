@@ -117,7 +117,7 @@ def test_home_assistant_app_user_agent():
 
 def test_deploy_writes_host_first_log_format():
     """The whitelist needs evt.Meta.target_fqdn: crowdsec.log must be written with $host first."""
-    config = yaml.safe_load((ROOT / 'vars/configs/crowdsec.yaml').read_text())
+    config = yaml.safe_load((ROOT / 'vars/configs/apps/crowdsec.yaml').read_text())
     fmt, log, _ = config['crowdsec_engine_lines']
     assert "'$host $remote_addr - $remote_user [$time_local] " in fmt['line']
     assert log['line'].strip() == 'access_log /config/log/nginx/crowdsec.log crowdsec;'

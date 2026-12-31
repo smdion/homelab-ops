@@ -16,7 +16,8 @@ for _d in ('files/media_settings', 'filter_plugins'):
 import app_settings_dump as dumper  # noqa: E402
 from media_settings import fingerprint, media_settings_dumps, media_settings_report  # noqa: E402
 
-CONFIG = yaml.safe_load((ROOT / 'vars/configs/media_settings.yaml').read_text())
+CONFIG = yaml.safe_load((ROOT / 'vars/configs/records/media_apps.yaml').read_text())
+SMART_HOME = yaml.safe_load((ROOT / 'vars/configs/records/smart_home.yaml').read_text())
 
 
 @pytest.fixture
@@ -90,4 +91,8 @@ def test_every_recorded_app_has_exactly_one_way_to_be_read():
     api, by_file = set(CONFIG['media_settings_apps']), set(CONFIG['media_settings_files'])
     assert not api & by_file
     assert api | by_file == set(CONFIG['media_settings']) and set(CONFIG['media_fingerprints']) <= api | by_file
-    assert {s['kind'] for f in CONFIG['media_settings_files'].values() for s in f['sources']} <= set(dumper.READERS)
+    home = set(SMART_HOME['smart_home_settings_files'])
+    assert home == set(SMART_HOME['smart_home_settings']) >= set(SMART_HOME['smart_home_fingerprints'])
+    assert not home & (api | by_file)      # the check joins the two files: the same name in both would lose one
+    files = [*CONFIG['media_settings_files'].values(), *SMART_HOME['smart_home_settings_files'].values()]
+    assert {s['kind'] for f in files for s in f['sources']} <= set(dumper.READERS)

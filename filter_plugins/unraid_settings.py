@@ -1,4 +1,4 @@
-"""unRAID settings and User Scripts drift (plan PR 20c): what the hosts have against vars/configs/unraid_settings.yaml
+"""unRAID settings and User Scripts drift (plan PR 20c): what the hosts have against vars/configs/records/unraid_settings.yaml
 and each host's unraid_host.user_scripts (vars/definitions/hosts.yaml).
 
 Used by tasks/monitoring/unraid_settings_check.yaml; unit-tested in tests/unit/test_unraid_settings.py.

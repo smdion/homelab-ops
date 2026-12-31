@@ -1,4 +1,4 @@
-"""vars/configs/pikvm.yaml: its files, written by ansible-playbook into a scratch folder, and what the scripts do."""
+"""vars/configs/apps/pikvm.yaml: its files, written by ansible-playbook into a scratch folder, and what the scripts do."""
 import json
 import subprocess
 
@@ -6,7 +6,7 @@ import pytest
 import yaml
 from test_backup_restore_tasks import ROOT, Env, debug
 
-CONFIG = yaml.safe_load((ROOT / 'vars/configs/pikvm.yaml').read_text())['app_config']
+CONFIG = yaml.safe_load((ROOT / 'vars/configs/apps/pikvm.yaml').read_text())['app_config']
 CHECKS = yaml.safe_load((ROOT / 'tasks/config/pikvm_check.yaml').read_text())
 
 

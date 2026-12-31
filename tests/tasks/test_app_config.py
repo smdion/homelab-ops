@@ -255,9 +255,10 @@ def test_a_container_counts_as_back_when_it_is_healthy(tmp_path, state, ok):
 
 
 def configs():
-    for path in sorted((ROOT / 'vars/configs').glob('*.yaml')):
+    for path in sorted((ROOT / 'vars/configs').rglob('*.yaml')):
         data = yaml.safe_load(path.read_text())
         if isinstance(data, dict) and 'app_config' in data:
+            assert path.parent.name == 'apps', path      # where deploy_app_config.yaml looks for it
             config = data['app_config']
             if isinstance(config['files'], str):      # an expression over lists in the same file: check what is written out
                 config['files'] = [f for value in data.values() if isinstance(value, list)

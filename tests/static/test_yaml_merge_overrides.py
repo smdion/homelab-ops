@@ -43,5 +43,5 @@ def test_an_override_is_found():
 def test_no_file_overrides_a_merged_key():
     files = subprocess.run(['git', 'grep', '-lE', '<<: *[*&[]', '--', '*.yaml', '*.yml'], cwd=ROOT, check=True,
                            capture_output=True, text=True).stdout.split()
-    assert 'vars/configs/media_settings.yaml' in files
+    assert 'vars/configs/records/media_apps.yaml' in files
     assert {f: o for f in files if (o := overrides((ROOT / f).read_text()))} == {}

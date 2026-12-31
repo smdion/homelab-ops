@@ -14,7 +14,7 @@ from them. This check:
      variable is left in a group_vars file that loads later (pve_platform.yaml once held pve_pool_exclude_vmids)
   4. renders the Jinja views in vars/definitions/definition_views.yaml (stack_roles, host_roles, all_definitions)
      from the generated data with placeholder domains and compares them with the Python views
-  5. every Guacamole entry (hosts, containers, PiKVM, extra) is in a group of vars/configs/guacamole.yaml and has its
+  5. every Guacamole entry (hosts, containers, PiKVM, extra) is in a group of vars/configs/apps/guacamole.yaml and has its
      own name there
 
 Usage: python3 scripts/check_definitions.py     (exit 1 with the problems listed)
@@ -147,7 +147,7 @@ def run(root=ROOT):
         if rendered[name] != views[name]:
             problems.append('%s: definition_views.yaml and the Python view disagree' % name)
 
-    guac = _file('vars/configs/guacamole.yaml')
+    guac = _file('vars/configs/apps/guacamole.yaml')
     problems += guacamole_problems(_guacamole_entries(hosts, catalog['container_definitions'], guac),
                                    guac['guacamole_connection_groups'])
     return problems, len(hosts)

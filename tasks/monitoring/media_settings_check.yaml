@@ -1,11 +1,12 @@
 ---
-# Compare the settings of the media and smart-home apps with vars/configs/media_settings.yaml. REPORT ONLY.
+# Compare the settings of the media and smart-home apps with vars/configs/records/media_apps.yaml and smart_home.yaml.
+# REPORT ONLY.
 #   over their API    Sonarr, Radarr, Prowlarr, SABnzbd (media_settings_apps)
-#   from their files  Seerr, Tautulli, Cleanuparr, Immich, Zigbee2MQTT, Mosquitto, go2rtc (media_settings_files,
+#   from their files  Seerr, Tautulli, Cleanuparr, Immich, Zigbee2MQTT, Mosquitto, go2rtc (_app_files,
 #                     files/media_settings/app_settings_dump.py)
 #
-# Reads (play scope): media_settings_apps, media_settings_files, media_settings, media_fingerprints
-#   (vars/configs/media_settings.yaml), host_definitions, vm_definitions, vm_user, the API keys named there.
+# Pass: _app_files, _app_settings, _app_fingerprints: those of both files together.
+# Reads (play scope): media_settings_apps, host_definitions, vm_definitions, vm_user, the API keys named there.
 # Sets:
 #   _media_settings   {drift: ['<app> <section>...: <what differs>', ...], record: {'<app> <section>': {count, sha256}}}
 # Fails when an app can't be read (drift is not a failure: the caller judges _media_settings.drift).
@@ -16,7 +17,7 @@
     headers:
       X-Api-Key: "{{ item.key }}"
     timeout: 20
-  loop: "{{ media_settings | media_settings_requests(media_fingerprints, media_settings_apps, _media_locations) }}"
+  loop: "{{ _app_settings | media_settings_requests(_app_fingerprints, media_settings_apps, _media_locations) }}"
   loop_control:
     label: "{{ item.app }} {{ item.section }}"
   register: _media_live
@@ -33,11 +34,11 @@
 
 - name: Read the settings of the apps that keep them in files on their host
   ansible.builtin.script:
-    cmd: "files/media_settings/app_settings_dump.py {{ {'sources': media_settings_files[item].sources, 'sections': item | media_settings_sections(media_settings, media_fingerprints)} | to_json | quote }}"
+    cmd: "files/media_settings/app_settings_dump.py {{ {'sources': _app_files[item].sources, 'sections': item | media_settings_sections(_app_settings, _app_fingerprints)} | to_json | quote }}"
     executable: python3
-  loop: "{{ media_settings_files | list }}"
+  loop: "{{ _app_files | list }}"
   register: _media_files
-  delegate_to: "{{ (vm_definitions[media_settings_files[item].host] | default(host_definitions[media_settings_files[item].host])).vm_hostname }}"
+  delegate_to: "{{ (vm_definitions[_app_files[item].host] | default(host_definitions[_app_files[item].host])).vm_hostname }}"
   become: true
   no_log: true   # the files hold the apps' keys and passwords
   changed_when: false
@@ -47,7 +48,7 @@
 
 - name: Compare them with the recorded settings
   ansible.builtin.set_fact:
-    _media_settings: "{{ (_media_live.results + _media_files.results | media_settings_dumps(media_settings, media_fingerprints)) | media_settings_report(media_settings, media_fingerprints) }}"
+    _media_settings: "{{ (_media_live.results + _media_files.results | media_settings_dumps(_app_settings, _app_fingerprints)) | media_settings_report(_app_settings, _app_fingerprints) }}"
   no_log: true   # its input holds the secrets; the report below does not
 
 - name: Show the media settings report

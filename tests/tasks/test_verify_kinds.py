@@ -187,7 +187,7 @@ def test_a_bad_server_does_not_stop_the_next_one_and_the_run_names_it(env, tmp_p
     def verify(steps, **extra):
         return env.run(steps, play_vars={'config_file': '{{ hosts_variable }}', '_servers_here': main['vars']['_servers_here'],
                                          'db_servers': servers, 'host_stacks': []},
-                       vars_files=['vars/configs/{{ config_file }}.yaml'], env={'TABLE_COUNT': '3'},
+                       vars_files=['vars/configs/jobs/{{ config_file }}.yaml'], env={'TABLE_COUNT': '3'},
                        extra=dict({'hosts_variable': 'databases', 'backup_base_dir': share}, **extra))
     rc, out = verify(tasks)
     assert rc != 0 and 'Backup verification failed: Database (broken): No backup found on controller for: gone' in out, out

@@ -11,7 +11,7 @@ HOSTS = yaml.safe_load((ROOT / 'vars/definitions/hosts.yaml').read_text())['host
 
 def test_a_stack_group_used_by_a_play_is_one_host():
     used = {}
-    for path in [*ROOT.glob('*.yaml'), *ROOT.glob('vars/configs/*.yaml')]:   # configs: app_config.hosts
+    for path in [*ROOT.glob('*.yaml'), *ROOT.glob('vars/configs/apps/*.yaml')]:   # configs: app_config.hosts
         for group in re.findall(r"""(?:^  hosts: .*?\b|groups\[['"])stack_(\w+)""", path.read_text(), re.M):
             used.setdefault(group, set()).add(path.name)
     assert used

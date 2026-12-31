@@ -6,7 +6,7 @@ included. For both, Ansible loads the real inventory, group_vars and host_vars, 
 rendered. Printed are the variables whose value differs, with the hosts they differ on, and group membership changes.
 
     python3 scripts/render_diff.py                              everything the inventory gives each host
-    python3 scripts/render_diff.py --load vars/configs/pikvm.yaml --limit pikvm
+    python3 scripts/render_diff.py --load vars/configs/apps/pikvm.yaml --limit pikvm
                                                                 the same with a file a playbook loads over it; for a
                                                                 value that moves from that file into group_vars
     python3 scripts/render_diff.py --only 'backup_*,update_*'   only some variables

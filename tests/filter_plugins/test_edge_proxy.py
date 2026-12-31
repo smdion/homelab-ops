@@ -70,6 +70,6 @@ def test_certificate_close_to_expiry_warns():
 
 
 def test_config_records_today():
-    cfg = yaml.safe_load((ROOT / 'vars' / 'configs' / 'edge_proxy.yaml').read_text())['edge_proxy_npm']
+    cfg = yaml.safe_load((ROOT / 'vars' / 'configs' / 'apps' / 'edge_proxy.yaml').read_text())['edge_proxy_npm']
     assert cfg['proxy_hosts']['count'] == 6 and len(cfg['proxy_hosts']['sha256']) == 64
     assert set(cfg['expected_counts']) == {'redirection-hosts', 'streams', 'dead-hosts', 'access-lists'}

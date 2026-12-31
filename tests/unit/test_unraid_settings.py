@@ -24,7 +24,7 @@ def _load(name, rel):
 
 script = _load('unraid_settings_script', 'files/unraid/unraid_settings.py')
 flt = _load('unraid_settings_filter', 'filter_plugins/unraid_settings.py')
-SETTINGS = yaml.safe_load((ROOT / 'vars/configs/unraid_settings.yaml').read_text())['unraid_settings']
+SETTINGS = yaml.safe_load((ROOT / 'vars/configs/records/unraid_settings.yaml').read_text())['unraid_settings']
 SCRIPTS = yaml.safe_load((ROOT / 'vars/definitions/generated/derived_definitions.yaml').read_text())['unraid_host_user_scripts']
 SRC = 'files/unraid/user_scripts/restart_services.sh'
 CRON = ('# Generated cron schedule for user.scripts\n'

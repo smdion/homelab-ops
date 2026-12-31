@@ -118,7 +118,7 @@ def test_a_long_error_is_clamped_to_discord_limits():
 
 def test_deploy_copies_the_helpers_before_the_scripts():
     import yaml
-    job = yaml.safe_load((ROOT / 'vars/configs/user_scripts/pia_port_forward.yaml').read_text())['user_script_job']
+    job = yaml.safe_load((ROOT / 'vars/configs/jobs/user_scripts/pia_port_forward.yaml').read_text())['user_script_job']
     copied = [f['src'] for f in job['files']]
     assert copied[:2] == ['filter_plugins/discord_embed.py', 'files/pia/discord_post.py']
     assert {'files/pia/pia_port_forward.py', 'files/pia/pia_wg_rotate.py'} <= set(copied[2:])

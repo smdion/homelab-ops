@@ -1,4 +1,4 @@
-"""NPM (the VPS edge proxy): proxy hosts and certificates against vars/configs/edge_proxy.yaml (plan PR 19 part b).
+"""NPM (the VPS edge proxy): proxy hosts and certificates against vars/configs/apps/edge_proxy.yaml (plan PR 19 part b).
 
 Report only. Used by tasks/monitoring/edge_proxy_check.yaml; unit-tested in tests/filter_plugins/test_edge_proxy.py.
 

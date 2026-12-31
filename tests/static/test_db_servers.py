@@ -29,15 +29,15 @@ def test_every_server_has_every_key():
 
 
 def test_each_server_has_its_job_settings_file():
-    """A database job is started with the server's name as config_file: vars/configs/<name>.yaml, a link to the shared
+    """A database job is started with the server's name as config_file: vars/configs/jobs/<name>.yaml, a link to the shared
     settings."""
-    links = {p.stem: p.resolve() for p in (ROOT / 'vars/configs').glob('db_*.yaml') if p.is_symlink()}
-    assert links == {name: (ROOT / 'vars/configs/db_server.yaml').resolve() for name in SERVERS}
-    assert (ROOT / 'vars/configs/databases.yaml').resolve() == (ROOT / 'vars/configs/db_server.yaml').resolve()
+    links = {p.stem: p.resolve() for p in (ROOT / 'vars/configs/jobs').glob('db_*.yaml') if p.is_symlink()}
+    assert links == {name: (ROOT / 'vars/configs/jobs/db_server.yaml').resolve() for name in SERVERS}
+    assert (ROOT / 'vars/configs/jobs/databases.yaml').resolve() == (ROOT / 'vars/configs/jobs/db_server.yaml').resolve()
 
 
 def test_job_settings_pass_on_every_key_of_the_server():
-    settings = _load('vars/configs/db_server.yaml')
+    settings = _load('vars/configs/jobs/db_server.yaml')
     for key in next(iter(SERVERS.values())):
         assert settings[key] == '{{ db_server.%s }}' % key
 
@@ -52,7 +52,7 @@ def test_apps_and_labels_name_known_servers():
 
 
 def test_nothing_reads_a_server_from_its_settings_file():
-    """Only a job started for one server loads vars/configs/<server>.yaml (vars_files); the rest reads db_servers."""
+    """Only a job started for one server loads vars/configs/jobs/<server>.yaml (vars_files); the rest reads db_servers."""
     files = [*ROOT.glob('*.yaml'), *(ROOT / 'tasks').rglob('*.yaml'), *(ROOT / 'roles').rglob('*.yaml')]
     found = [str(f.relative_to(ROOT)) for f in files
              if any(('vars/configs/' in ln and 'db_' in ln) for ln in f.read_text().splitlines()

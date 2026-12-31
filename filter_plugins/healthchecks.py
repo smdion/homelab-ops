@@ -1,4 +1,4 @@
-"""Healthchecks.io drift (plan O9): the live checks against vars/configs/healthchecks.yaml.
+"""Healthchecks.io drift (plan O9): the live checks against vars/configs/records/healthchecks.yaml.
 
 Used by tasks/monitoring/healthchecks_check.yaml; unit-tested in tests/filter_plugins/test_healthchecks.py.
 

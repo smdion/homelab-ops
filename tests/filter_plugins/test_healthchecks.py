@@ -1,4 +1,4 @@
-"""filter_plugins/healthchecks.py and vars/configs/healthchecks.yaml (plan O9)."""
+"""filter_plugins/healthchecks.py and vars/configs/records/healthchecks.yaml (plan O9)."""
 
 import sys
 from pathlib import Path
@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'filter_plugins'))
 from healthchecks import healthchecks_drift, unique_key  # noqa: E402
 
-CONFIG = yaml.safe_load((ROOT / 'vars' / 'configs' / 'healthchecks.yaml').read_text())
+CONFIG = yaml.safe_load((ROOT / 'vars' / 'configs' / 'records' / 'healthchecks.yaml').read_text())
 URL = 'https://hc-ping.com/01234567-89ab-cdef-0123-456789abcdef'
 WANT = [{'label': 'Run', 'ping_url': URL, 'want': {'schedule': '0 7,19 * * *', 'tz': 'America/Chicago', 'grace': 3600}}]
 

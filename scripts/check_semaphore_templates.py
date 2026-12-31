@@ -110,7 +110,7 @@ def unscheduled_not_exempt(templates):
     """Offline twin of maintain_health CHECK 28 (tasks/health/28_schedule_coverage.yaml): a template with no
     `schedule:` must be exempt in its playbook, by the whole-playbook marker (`# Schedule: none`) or by a
     `# Schedule-exempt: <text>` line whose text appears in the template name. Otherwise the health run alerts."""
-    with open(os.path.join(ROOT, "group_vars", "all", "40_health.yaml")) as f:
+    with open(os.path.join(ROOT, "group_vars", "all", "42_semaphore.yaml")) as f:
         cfg = yaml.safe_load(f)
     marker, pattern = cfg["schedule_exempt_marker"], cfg["schedule_exempt_pattern"]
     problems = []

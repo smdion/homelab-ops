@@ -5,7 +5,7 @@
 #   * its HA resource (if any), then the VM itself (stop + delete, purged from HA/backup/replication jobs)
 #   * its Guacamole connection, every guacamole_extra_connections entry tied to it (host_ref/vm_ref; the sync would
 #     only skip those, never delete them), and the Guacamole user groups only those referenced (tasks/guacamole/guacamole_retire.yaml,
-#     shared by the VM and the LXC path); the checklist names the extra entries to delete from vars/configs/guacamole.yaml
+#     shared by the VM and the LXC path); the checklist names the extra entries to delete from vars/configs/apps/guacamole.yaml
 #   * its PBS backups (only with retire_backups=delete — recovery data is kept by default)
 #   * its protection flag (vm_protection), cleared just before the delete
 #   * its SSH known_hosts entries (name, FQDN, IP) on every health_check host and the controller
@@ -45,7 +45,7 @@
   gather_facts: true
   gather_subset: ['!all', 'date_time']
   vars_files:
-    - vars/configs/guacamole.yaml
+    - vars/configs/apps/guacamole.yaml
   vars:
     retire_apply: false
     retire_backups: keep
@@ -259,7 +259,7 @@
                   non-interactive shell (it once rewrote the vault so it no longer decrypted). Edit from an interactive
                   terminal, or rewrite a copy with the Python VaultLib API and check it decrypts with the same key count first
                 * regenerate docs; check the Authentik group(s) by hand
-                * vars/configs/guacamole.yaml: {{ ('delete the guacamole_extra_connections entries ' ~ (_gr_extra_entries | join(', '))
+                * vars/configs/apps/guacamole.yaml: {{ ('delete the guacamole_extra_connections entries ' ~ (_gr_extra_entries | join(', '))
                     ~ ' (their connections are removed by this run' ~ ('' if retire_apply | bool else ', report only') ~ ')')
                     if _gr_extra_entries | default([]) | length > 0 else 'no extra connection references it' }}
                 * SSH known_hosts entries ({{ vm_name }}, {{ _vm.vm_hostname | default('-') }}, {{ _vm.vm_ip | default('-') }}): removed by the next play of this run{{ '' if retire_apply | bool else ' (report only)' }}
@@ -291,7 +291,7 @@
   hosts: localhost
   gather_facts: false
   vars_files:
-    - vars/configs/guacamole.yaml
+    - vars/configs/apps/guacamole.yaml
   vars:
     retire_apply: false
     retire_backups: keep
@@ -315,7 +315,7 @@
         # Top-level, so the spec's own templates ({{ bgw_ct_vmid }}) resolve
         - name: Load the CT's config file
           ansible.builtin.include_vars:
-            file: "{{ playbook_dir }}/vars/configs/{{ host_definitions[vm_name].lxc.config }}.yaml"
+            file: "{{ playbook_dir }}/vars/configs/jobs/{{ host_definitions[vm_name].lxc.config }}.yaml"
 
         - name: Resolve the PVE API endpoints
           ansible.builtin.include_tasks: tasks/pve/resolve_pve_api.yaml
@@ -462,7 +462,7 @@
                     ((_unifi_sync | default({}))['items'] | default([]) | map(attribute='action') | first | default('no unifi block — nothing managed'))
                     ~ (' (applied)' if (_unifi_sync | default({})).applied | default([]) | length > 0 else (' (report only)' if not (retire_apply | bool) else '')) }}
                 * PBS backups: {{ 'deleted' if (retire_apply | bool and retire_backups == 'delete') else 'still present' }}
-                * vars/configs/guacamole.yaml: {{ ('delete the guacamole_extra_connections entries ' ~ (_gr_extra_entries | join(', '))
+                * vars/configs/apps/guacamole.yaml: {{ ('delete the guacamole_extra_connections entries ' ~ (_gr_extra_entries | join(', '))
                     ~ ' (their connections are removed by this run' ~ ('' if retire_apply | bool else ', report only') ~ ')')
                     if _gr_extra_entries | default([]) | length > 0 else 'no extra connection references it' }}
                 * regenerate docs (homelab-docs infrastructure/<guest>.md, vmid-scheme.md)

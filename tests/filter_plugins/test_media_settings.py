@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT / 'filter_plugins'))
 
 from media_settings import fingerprint, media_settings_report, media_settings_requests  # noqa: E402
 
-CONFIG = yaml.safe_load((ROOT / 'vars/configs/media_settings.yaml').read_text())
+CONFIG = yaml.safe_load((ROOT / 'vars/configs/records/media_apps.yaml').read_text())
 
 SETTINGS = {'sonarr': {'downloadclient': {'SAB': {'enable': True, 'fields': {'tvCategory': 'tv'}}},
                        'config/naming': {'renameEpisodes': True},

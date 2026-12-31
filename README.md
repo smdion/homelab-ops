@@ -54,7 +54,7 @@ ansible-playbook backup_hosts.yaml \
   --vault-password-file ~/.vault_pass
 ```
 
-Once that works, add more platforms by creating `vars/configs/` files and inventory groups.
+Once that works, add more platforms: [Adding a New Platform](CONTRIBUTING.md#adding-a-new-platform).
 
 ## Stack
 
@@ -235,8 +235,11 @@ SMBIOS UUID (`hardware/system-uuid.txt`). Full steps: `unraid-system/RESTORE.txt
 | File | Purpose |
 |---|---|
 | `vars/secrets.yaml.example` | All vault keys with descriptions |
-| `vars/example.yaml` | All vars file keys with descriptions |
+| `vars/example.yaml` | The settings of a backup and an update job, explained |
+| `vars/configs/` | Settings: `apps/` (an app's own config), `jobs/` (how a job works), `records/` (what the weekly check expects) and Semaphore's job list ([which file to open](vars/configs/README.md)) |
 | `group_vars/all/40_health.yaml` | Health check thresholds (all tunable, also per group/host in `group_vars/<group>.yaml` or inventory vars) |
+| `group_vars/all/41_needs_attention.yaml` | What stays off the Needs Attention list on purpose, and how far back it looks |
+| `group_vars/all/42_semaphore.yaml` | Semaphore's address, what its container needs, and which warnings in its runs are harmless |
 | `vars/definitions/hosts.yaml` | **Every machine, defined once** (host model v2: identity, roles, settings, registrations), and which stacks run on it |
 | `vars/definitions/stacks/` | **Every stack, one file each**: its settings, its containers, and what a restore of its apps needs. The same format for Compose and unRAID ([how to write one](vars/definitions/stacks/README.md)) |
 | `vars/definitions/generated/` | What the playbooks read, generated from the two rows above. Never edit it: change `hosts.yaml` or a stack file, then run `python3 scripts/gen_definitions.py` (CI fails on a stale file) |
