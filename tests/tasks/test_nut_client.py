@@ -1,9 +1,9 @@
-"""tasks/host/nut_client.yaml in ansible-playbook against a scratch root.
+"""roles/pve_node/tasks/nut_client.yaml in ansible-playbook against a scratch root.
 
 Nothing touches the real /etc or a real UPS: written paths are prefixed with nut_root, PATH holds stubs for dpkg-query,
 upsc and systemctl, and a tiny TCP server on 127.0.0.1 answers NUT's LIST CLIENT. Scenarios: a node in sync, a node
-whose files differ (report only: untouched; apply: rewritten and nut-monitor restarted), an undecided node, a monitor
-whose host key is unknown, and an apply the server never confirms.
+whose files differ (dry run: untouched; run: rewritten and nut-monitor restarted), an undecided node, a monitor whose host
+key is unknown, and a node that would not notice a power failure.
 """
 
 import json
@@ -24,7 +24,8 @@ HAVE_ANSIBLE = shutil.which('ansible-playbook') is not None
 
 STUBS = {
     'dpkg-query': '#!/bin/sh\n[ -n "$STUB_PKG" ] && printf "install ok installed" && exit 0\nexit 1\n',
-    'upsc': '#!/bin/sh\necho "upsc $*" >> "$STUB_LOG"\necho OL\n',
+    'upsc': '#!/bin/sh\necho "upsc $*" >> "$STUB_LOG"\n[ -n "$STUB_UPS" ] && echo OL && exit 0\n'
+            'echo "Error: Connection failure" >&2; exit 1\n',
     # Enough of systemctl for ansible.builtin.systemd and `systemctl is-active`.
     'systemctl': r'''#!/bin/sh
 echo "systemctl $*" >> "$STUB_LOG"
@@ -73,8 +74,8 @@ class FakeUpsd:
         self.sock.close()
 
 
-def run(tmp_path, *, mode='netclient', monitor='Liberty@liberty', applied=False, pkg=True, clients=('127.0.0.1',),
-        host_ips=None, preexisting=None):
+def run(tmp_path, *, mode='netclient', monitor='Liberty@liberty', check=False, clients=('127.0.0.1',), ups=True,
+        preexisting=None):
     root = tmp_path / 'root'
     (root / 'etc' / 'nut').mkdir(parents=True)
     for name, text in (preexisting or {}).items():
@@ -91,8 +92,7 @@ def run(tmp_path, *, mode='netclient', monitor='Liberty@liberty', applied=False,
     server = FakeUpsd(list(clients))
     play = tmp_path / 'play'
     play.mkdir()
-    (play / 'tasks').symlink_to(ROOT / 'tasks')
-    (play / 'templates').symlink_to(ROOT / 'templates')
+    (play / 'roles').symlink_to(ROOT / 'roles')
     me = subprocess.run(['id', '-un'], capture_output=True, text=True).stdout.strip()
     grp = subprocess.run(['id', '-gn'], capture_output=True, text=True).stdout.strip()
     extra = dict(CONFIG)
@@ -100,27 +100,23 @@ def run(tmp_path, *, mode='netclient', monitor='Liberty@liberty', applied=False,
         'nut_root': str(root), 'nut_become': False, 'nut_conf_owner': me, 'nut_conf_group': grp, 'nut_server_port': server.port,
         'nut_monitor_password': 'test-secret', 'nut_verify_retries': 1, 'nut_verify_delay': 0,
         'pve_definitions': {'homeone': {'node_ip': '127.0.0.1', 'ups': {'mode': mode, 'monitor': monitor}}},
-        'host_ips': host_ips if host_ips is not None else {'liberty': '127.0.0.1'},
-        '_hwr_applied': applied,
+        'host_ips': {'liberty': '127.0.0.1'},
     })
     (play / 'vars.json').write_text(json.dumps(extra))
     (play / 'inventory').write_text('homeone ansible_connection=local ansible_python_interpreter=%s\n' % sys.executable)
     (play / 'play.yaml').write_text(
         '- hosts: homeone\n  gather_facts: false\n  tasks:\n'
-        '    - ansible.builtin.include_tasks: tasks/host/nut_client.yaml\n'
-        '    - ansible.builtin.copy: {content: "{{ _nut_result | to_json }}", dest: "%s/result.json"}\n'
-        '      check_mode: false\n' % tmp_path)
+        '    - ansible.builtin.include_role: {name: pve_node, tasks_from: nut_client}\n')
     # The stubs shadow the real tools; everything else comes from the normal PATH.
     env = dict(os.environ, PATH='%s:%s' % (bindir, os.environ.get('PATH', '')),
-               STUB_LOG=str(log), STUB_PKG='1' if pkg else '', ANSIBLE_NOCOLOR='1', ANSIBLE_RETRY_FILES_ENABLED='0')
+               STUB_LOG=str(log), STUB_PKG='1', STUB_UPS='1' if ups else '', ANSIBLE_NOCOLOR='1', ANSIBLE_RETRY_FILES_ENABLED='0')
     try:
         proc = subprocess.run(['ansible-playbook', '-i', str(play / 'inventory'), str(play / 'play.yaml'),
-                               '-e', '@%s' % (play / 'vars.json')], cwd=play, env=env, capture_output=True, text=True,
+                               '-e', '@%s' % (play / 'vars.json'), *(['--check'] if check else [])], cwd=play, env=env, capture_output=True, text=True,
                               timeout=240)
     finally:
         server.close()
-    result = json.loads((tmp_path / 'result.json').read_text()) if (tmp_path / 'result.json').exists() else None
-    return proc, result, root / 'etc' / 'nut', log.read_text()
+    return proc, root / 'etc' / 'nut', log.read_text()
 
 
 def rendered(system='Liberty@127.0.0.1'):
@@ -140,8 +136,8 @@ def test_the_writes_run_as_root_outside_tests():
     """The first live apply (task 31769) failed with "/etc/nut not writable": the block had no become. The tests run
     without it (scratch root), so the default and the block's use of it are checked here."""
     assert CONFIG['nut_become'] is True
-    tasks = yaml.safe_load((ROOT / 'tasks' / 'host' / 'nut_client.yaml').read_text())
-    block = next(t for t in tasks if t.get('name') == 'NUT — netclient')
+    tasks = yaml.safe_load((ROOT / 'roles/pve_node/tasks/nut_client.yaml').read_text())
+    block = next(t for t in tasks if 'block' in t)
     assert block['become'] == '{{ nut_become }}'
 
 
@@ -151,56 +147,57 @@ def test_config_lists_every_directive_once():
     assert 'SHUTDOWNCMD' in keys and 'MINSUPPLIES' in keys
 
 
-def test_apply_writes_both_files_and_restarts(tmp_path):
-    proc, result, etc, log = run(tmp_path, applied=True,
-                                 preexisting={'nut.conf': 'MODE=netclient\n', 'upsmon.conf': 'MONITOR old\n'})
+OLD = {'nut.conf': 'MODE=netclient\n', 'upsmon.conf': 'MONITOR old\n'}
+
+
+def test_a_run_writes_both_files_and_restarts(tmp_path):
+    proc, etc, log = run(tmp_path, preexisting=OLD)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert body(etc / 'nut.conf') == ['MODE=netclient']
     assert body(etc / 'upsmon.conf') == rendered()
-    # A hand-written nut.conf gains the "Managed by" header, so the first apply rewrites both.
-    assert result['files_changed'] == ['nut.conf', 'upsmon.conf'] and result['client_listed'] is True
-    assert 'systemctl restart nut-monitor' in log or 'restart nut-monitor' in log
+    assert 'restart nut-monitor' in log
+    assert 'Follows Liberty@liberty, status OL' in proc.stdout
     assert 'test-secret' not in proc.stdout  # the upsmon.conf task never logs its content
 
 
-def test_report_only_leaves_files_untouched(tmp_path):
-    proc, result, etc, log = run(tmp_path, applied=False, preexisting={'nut.conf': 'MODE=netclient\n',
-                                                                        'upsmon.conf': 'MONITOR old\n'})
+def test_a_dry_run_shows_the_files_and_leaves_them(tmp_path):
+    proc, etc, log = run(tmp_path, check=True, preexisting=OLD)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert (etc / 'upsmon.conf').read_text() == 'MONITOR old\n'
-    assert result['files_changed'] == ['nut.conf', 'upsmon.conf']
+    assert proc.stdout.count('changed: [homeone]') >= 2
     assert 'restart' not in log
-    assert 'an apply would change: nut.conf, upsmon.conf' in proc.stdout
 
 
 def test_in_sync_node_changes_nothing(tmp_path):
-    proc, _, first, _ = run(tmp_path, applied=True)
+    proc, first, _ = run(tmp_path)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     again = tmp_path / 'again'
     again.mkdir()
-    proc2, result, _, log = run(again, applied=True, preexisting={
-        'nut.conf': (first / 'nut.conf').read_text(), 'upsmon.conf': (first / 'upsmon.conf').read_text()})
+    proc2, _, log = run(again, preexisting={n: (first / n).read_text() for n in OLD})
     assert proc2.returncode == 0, proc2.stdout + proc2.stderr
-    assert result['files_changed'] == []
+    assert 'changed=0' in proc2.stdout
     assert 'restart' not in log
-    assert 'files in sync' in proc2.stdout
 
 
-def test_undecided_node_is_only_reported(tmp_path):
-    proc, result, etc, log = run(tmp_path, mode=None, monitor=None, applied=True)
+def test_undecided_node_is_left_alone(tmp_path):
+    proc, etc, log = run(tmp_path, mode=None, monitor=None)
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert 'null' in result['notes'][0]
     assert not (etc / 'upsmon.conf').exists()
     assert log == ''
 
 
 def test_unknown_host_key_fails(tmp_path):
-    proc, _, _, _ = run(tmp_path, monitor='Liberty@nosuchhost', host_ips={'liberty': '127.0.0.1'})
+    proc, _, log = run(tmp_path, monitor='Liberty@nosuchhost')
     assert proc.returncode != 0
-    assert 'must be a host key' in proc.stdout
+    assert 'must be a host key' in ' '.join(proc.stdout.split())
+    assert log == ''
 
 
-def test_apply_fails_when_the_server_does_not_list_the_node(tmp_path):
-    proc, _, _, _ = run(tmp_path, applied=True, clients=('10.9.9.9',))
+@pytest.mark.parametrize('case, why', [
+    ({'clients': ('10.9.9.9',)}, 'the server of Liberty@liberty does not list it as a client'),
+    ({'ups': False}, 'the UPS Liberty@liberty cannot be read (Error: Connection failure)'),
+])
+def test_a_node_that_would_not_notice_a_power_failure_fails(tmp_path, case, why):
+    proc, _, _ = run(tmp_path, **case)
     assert proc.returncode != 0
-    assert 'not working after the apply' in proc.stdout
+    assert why in proc.stdout

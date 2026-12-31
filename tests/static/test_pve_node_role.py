@@ -21,6 +21,8 @@ def parts(groups):
     given = {k: env.from_string(str(v)).render(group_names=groups, ansible_facts={'distribution_release': 'trixie'}).strip()
              for k, v in inputs.items() if k.startswith('pve_node_') and k != 'pve_node_offline_cpus'}
     given['pve_node_cluster'] = given['pve_node_cluster'] == 'True'
+    # pve_definitions holds the Proxmox VE machines (filter_plugins/definitions_views.py)
+    given |= {'inventory_hostname': 'x.example', 'pve_definitions': {'x': {}} if given['pve_node_product'] == 'pve' else {}}
     out = []
     for task in yaml.safe_load((ROOT / 'roles/pve_node/tasks/main.yaml').read_text()):
         if env.compile_expression(task.get('when', 'true'))(**given):
@@ -30,10 +32,12 @@ def parts(groups):
 
 
 @pytest.mark.parametrize('groups,want', [
-    (['proxmox', 'pve'], ['repos.yaml', 'vip', 'base', 'offline_cpus.yaml', 'ceph_units.yaml']),
-    (['proxmox', 'pve_standalone'], ['repos.yaml', 'base', 'offline_cpus.yaml']),
-    (['proxmox', 'pdm'], ['repos_pdm.yaml', 'base', 'offline_cpus.yaml']),
-    (['proxmox', 'pbs'], ['base', 'offline_cpus.yaml']),
+    (['proxmox', 'pve'],
+     ['repos.yaml', 'vip', 'base', 'offline_cpus.yaml', 'ceph_units.yaml', 'hardware_resilience.yaml', 'nut_client.yaml']),
+    (['proxmox', 'pve_standalone'],
+     ['repos.yaml', 'base', 'offline_cpus.yaml', 'hardware_resilience.yaml', 'nut_client.yaml']),
+    (['proxmox', 'pdm'], ['repos_pdm.yaml', 'base', 'offline_cpus.yaml', 'hardware_resilience.yaml']),
+    (['proxmox', 'pbs'], ['base', 'offline_cpus.yaml', 'hardware_resilience.yaml']),
 ])
 def test_each_machine_gets_its_own_parts(groups, want):
     assert parts(groups) == want

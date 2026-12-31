@@ -243,7 +243,7 @@ SMBIOS UUID (`hardware/system-uuid.txt`). Full steps: `unraid-system/RESTORE.txt
 | `vars/definitions/definition_views.yaml` | Derived views over the definitions (`stack_roles`, `host_roles`, `all_definitions`, Dozzle agents) and the Ledgr Node/pnpm pins, as `group_vars/all/25_views.yaml` |
 | `vars/definitions/pve_cluster.yaml` | The PVE cluster outside guests and nodes (storage, vzdump jobs, datacenter options, metric servers, HA rules, firewall, SDN, Ceph pools, access by name, notification targets, the standalone node): **report only**, `maintain_pve.yaml` Play 10 lists drift |
 | `group_vars/all/30_pve_platform.yaml` | Proxmox platform settings (API, template, pools, disk flags) |
-| `group_vars/all/70_hardware_resilience.yaml` | Hardware watchdog drivers, crash-capture sysctls and pstore settings for bare-metal hosts (`maintain_hardware_resilience.yaml`, health CHECK 38) |
+| `group_vars/all/70_hardware_resilience.yaml` | Hardware watchdog drivers, crash-capture sysctls and pstore settings for bare-metal hosts (`roles/pve_node`, health CHECK 38) |
 | `group_vars/all/` | Loaded for every play: the shared settings (`00_main.yaml`, `40_health.yaml`, `45_docker.yaml` and so on) plus symlinks to the secrets and every `vars/definitions` file (numbered so a later file wins) |
 | `filter_plugins/` | Data transforms as tested Python filters (`tests/filter_plugins/`), instead of long inline Jinja |
 | `tasks/<area>/` | Shared task files by area (common, host, pve, vm, docker, db, backup, restore, monitoring, guacamole, health); include them by full path |
