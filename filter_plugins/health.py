@@ -72,7 +72,6 @@ ITEM_RULES = {
     'stale_backup': {'mode': 'list', 'sep': ' | ', 'item_subs': [(r' — .*$', '')]},   # "host — 5d ago (...)"
     # "core (400) — 40h old, limit 36h" -> "core (400)": a guest whose snapshot keeps ageing stays one item
     'pbs_backup_age': {'mode': 'list', 'sep': ' | ', 'item_subs': [(r' — .*$', '')]},
-    'appliance_reachable': {'mode': 'list', 'sep': ', '},
     # The trailing "paused (intentional): ..." note (registry pauses, CHECK 28) is informational, never an item.
     'schedule_coverage': {'mode': 'list', 'sep': ', ', 'seg_subs': [(r'(^|; )paused \(intentional\): .*$', '')]},
     'unifi_device_health': {'mode': 'list', 'sep': ', '},
