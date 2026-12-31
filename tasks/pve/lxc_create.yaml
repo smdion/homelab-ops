@@ -1,0 +1,78 @@
+---
+# Create the container when it does not exist, give an existing one its fixed MAC addresses and nesting, start it, and
+# wait until it has a network (build_bgw_syslog.yaml, on the Proxmox node, become). It is the only container that is
+# built from code, so its values are read by their own names.
+#
+# Expects: bgw_ct_* (vars/configs/jobs/bgw_syslog.yaml), _ct (the result of `pct status`: rc 0 = it exists)
+
+- name: Ensure the CT template is downloaded
+  ansible.builtin.shell: |
+    set -o pipefail
+    pveam list local | grep '{{ bgw_ct_template }}' >/dev/null && echo present && exit 0
+    pveam update >/dev/null
+    pveam download local {{ bgw_ct_template }} >/dev/null && echo downloaded
+  args:
+    executable: /bin/bash
+  register: _tmpl
+  changed_when: "'downloaded' in _tmpl.stdout"
+  when: _ct.rc != 0
+
+- name: Create the CT
+  ansible.builtin.command: >-
+    pct create {{ bgw_ct_vmid }} local:vztmpl/{{ bgw_ct_template }}
+    --hostname {{ bgw_ct_hostname }}
+    --unprivileged 1 --onboot {{ bgw_ct_config.onboot }} --features nesting=1
+    --cores {{ bgw_ct_cores }} --memory {{ bgw_ct_memory_mb }} --swap {{ bgw_ct_swap_mb }}
+    --rootfs {{ bgw_ct_rootfs }}
+    --net0 {{ bgw_ct_net0 }}
+    --net1 {{ bgw_ct_net1 }}
+    --nameserver {{ bgw_ct_nameserver }}
+    --description "BGW syslog collector - managed by build_bgw_syslog.yaml"
+  changed_when: true
+  when: _ct.rc != 0
+
+# The BGW and UniFi know the CT by MAC — converge an existing CT onto the pinned MACs
+- name: Ensure CT NICs carry the pinned MACs
+  ansible.builtin.shell: |
+    cfg=$(pct config {{ bgw_ct_vmid }}) || exit 1
+    out=ok
+    grep -qi '^net0:.*hwaddr={{ bgw_ct_mgmt_mac }}' <<< "$cfg" || { pct set {{ bgw_ct_vmid }} --net0 {{ bgw_ct_net0 }} && out=set; }
+    grep -qi '^net1:.*hwaddr={{ bgw_ct_bgw_mac }}' <<< "$cfg" || { pct set {{ bgw_ct_vmid }} --net1 {{ bgw_ct_net1 }} && out=set; }
+    echo $out
+  args:
+    executable: /bin/bash
+  register: _macs
+  changed_when: "'set' in _macs.stdout"
+
+# systemd 252+ (Debian 12) in an unprivileged CT needs nesting (PVE default for new CTs)
+- name: Ensure CT nesting is enabled
+  ansible.builtin.shell: |
+    cfg=$(pct config {{ bgw_ct_vmid }}) || exit 1
+    grep -q '^features:.*nesting=1' <<< "$cfg" && echo ok && exit 0
+    pct set {{ bgw_ct_vmid }} --features nesting=1 && echo set
+  args:
+    executable: /bin/bash
+  register: _nesting
+  changed_when: "'set' in _nesting.stdout"
+
+- name: Start the CT if it is not running
+  ansible.builtin.shell: |
+    [ "$(pct status {{ bgw_ct_vmid }})" = "status: running" ] && echo running && exit 0
+    pct start {{ bgw_ct_vmid }} && echo started
+  register: _start
+  changed_when: "'started' in _start.stdout"
+
+- name: Reboot the CT to apply nesting
+  ansible.builtin.command: pct reboot {{ bgw_ct_vmid }}
+  changed_when: true
+  when:
+    - _nesting.changed
+    - "'started' not in _start.stdout"
+
+- name: Wait for CT network (DNS resolves)
+  ansible.builtin.command: pct exec {{ bgw_ct_vmid }} -- getent hosts deb.debian.org
+  register: _ct_net
+  until: _ct_net.rc == 0
+  retries: 12
+  delay: 5
+  changed_when: false

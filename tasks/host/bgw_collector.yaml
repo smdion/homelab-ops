@@ -1,0 +1,32 @@
+---
+# Let rsyslog collect what the BGW sends, in /var/log/bgw (build_bgw_syslog.yaml, on the collector, become).
+# tasks/host/bgw_collector_check.yaml looks afterwards whether it works.
+#
+# Expects: bgw_source_ip, bgw_log_rotate_weeks (vars/configs/jobs/bgw_syslog.yaml, read by the templates)
+# Sets:    _bgw_files (what was written)
+
+- name: Ensure the log directory exists
+  ansible.builtin.file:
+    path: /var/log/bgw
+    state: directory
+    mode: "0755"
+
+- name: Write collector config files
+  ansible.builtin.template:
+    src: "templates/bgw_syslog/{{ item.src }}"
+    dest: "{{ item.dest }}"
+    mode: "0644"
+    owner: root
+    group: root
+  loop:
+    - { src: 10-bgw.conf.j2, dest: /etc/rsyslog.d/10-bgw.conf }
+    - { src: bgw.logrotate.j2, dest: /etc/logrotate.d/bgw }
+  loop_control:
+    label: "{{ item.dest }}"
+  register: _bgw_files
+
+- name: Run rsyslog with these files
+  ansible.builtin.systemd:
+    name: rsyslog
+    enabled: true
+    state: "{{ 'restarted' if _bgw_files.results[0] is changed else 'started' }}"
