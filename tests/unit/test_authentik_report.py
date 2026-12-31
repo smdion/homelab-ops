@@ -15,7 +15,7 @@ for _d in ('files/authentik', 'filter_plugins'):
 import authentik_fingerprint as fp  # noqa: E402
 from authentik import MARKER, authentik_report  # noqa: E402
 
-CONFIG = yaml.safe_load((ROOT / 'vars/configs/authentik.yaml').read_text())
+CONFIG = yaml.safe_load((ROOT / 'vars/configs/records/authentik.yaml').read_text())
 
 EXPORT = '''
 context: {}

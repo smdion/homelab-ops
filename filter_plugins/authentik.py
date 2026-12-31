@@ -1,4 +1,4 @@
-"""Authentik's live configuration fingerprints against vars/configs/authentik.yaml.
+"""Authentik's live configuration fingerprints against vars/configs/records/authentik.yaml.
 
 Used by tasks/monitoring/authentik_check.yaml; unit-tested in tests/unit/test_authentik_report.py.
 

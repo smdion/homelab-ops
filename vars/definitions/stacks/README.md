@@ -52,7 +52,7 @@ read. CI fails when that is forgotten, when a container or app is in two files, 
 | `compose` | The service itself, below |
 | `dashboard` | Its tile on Homepage |
 | `proxy` | Its web address when the labels below are not enough (several locations, headers, another upstream). `templates/swag/swag_site.conf.j2` reads every key |
-| `guacamole` | Its entry in Guacamole: `name`, `group` (`SSH` or `Desktops`, `vars/configs/guacamole.yaml`), `protocol` (`ssh` or `vnc`), `port`, `command`, `user_groups` (none: admins only) |
+| `guacamole` | Its entry in Guacamole: `name`, `group` (`SSH` or `Desktops`, `vars/configs/apps/guacamole.yaml`), `protocol` (`ssh` or `vnc`), `port`, `command`, `user_groups` (none: admins only) |
 | `fetch_files` | Files the image lacks: `url` (a fixed release), `dest`, `checksum` (`sha256:<hex>`; a changed file fails the deploy) |
 | `template_values` | unRAID only: `${VARS}` whose value is only in unRAID's own template. They need an `env:` entry before Compose can run the container |
 

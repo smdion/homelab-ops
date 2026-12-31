@@ -1,7 +1,7 @@
 """templates/edge_proxy render byte-identical to the NPM custom files they replaced (plan PR 19a).
 
 The SHA-256 below are those of the live /opt/npm/nginx/custom files on 2026-12-25, before IaC took them over. A change
-to a template or to vars/configs/edge_proxy.yaml must update the hash here on purpose (and go out through
+to a template or to vars/configs/apps/edge_proxy.yaml must update the hash here on purpose (and go out through
 Deploy — App [Config], whose dry run shows the diff first).
 """
 
@@ -27,7 +27,7 @@ def test_templates_render_the_live_files(tmp_path):
         '- hosts: localhost\n  gather_facts: false\n  vars_files: [%s, %s]\n  tasks:\n'
         '    - ansible.builtin.template: {src: "%s/{{ item }}.j2", dest: "%s/{{ item }}"}\n'
         '      loop: "{{ edge_proxy_files }}"\n'
-        % (ROOT / 'vars' / 'configs' / 'edge_proxy.yaml', ROOT / 'vars' / 'definitions' / 'network_definitions.yaml',
+        % (ROOT / 'vars' / 'configs' / 'apps' / 'edge_proxy.yaml', ROOT / 'vars' / 'definitions' / 'network_definitions.yaml',
            ROOT / 'templates' / 'edge_proxy', tmp_path))
     proc = subprocess.run(['ansible-playbook', '-i', 'localhost,', '-c', 'local', '-e', 'docker_appsdir=/opt',
                            str(play)], capture_output=True, text=True, timeout=180)

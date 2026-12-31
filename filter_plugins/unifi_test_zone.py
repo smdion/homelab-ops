@@ -1,6 +1,6 @@
 """What a VM on the test network can reach, read from UniFi's own firewall rules (owner decision D30).
 
-UniFi's zone rules are made by hand, so this reads them back and compares them with vars/configs/test_network.yaml.
+UniFi's zone rules are made by hand, so this reads them back and compares them with vars/configs/jobs/test_network.yaml.
 Input: the answers of the console's read-only addresses /v2/api/site/default/firewall/zone and /firewall-policies,
 and /api/s/default/rest/networkconf. Used by setup_test_network.yaml.
 """

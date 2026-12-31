@@ -16,7 +16,7 @@ for _d in ('files/media_settings', 'filter_plugins'):
 import app_settings_dump as dumper  # noqa: E402
 from media_settings import fingerprint, media_settings_dumps, media_settings_report  # noqa: E402
 
-CONFIG = yaml.safe_load((ROOT / 'vars/configs/media_settings.yaml').read_text())
+CONFIG = yaml.safe_load((ROOT / 'vars/configs/records/media_apps.yaml').read_text())
 
 
 @pytest.fixture

@@ -229,7 +229,7 @@ def swag_proxies(container_definitions, vm_definitions, host_definitions=None, s
 # A tile comes from a `dashboard:` dict on a container definition, on a host/vm
 # proxy entry, or on one of that entry's locations (path-based services such as
 # media.<domain>/sonarr). `hide: true` marks a service as deliberately absent.
-# Pure externals (no IaC definition) come from vars/configs/homepage.yaml.
+# Pure externals (no IaC definition) come from vars/configs/apps/homepage.yaml.
 # ---------------------------------------------------------------------------
 
 # `id` is the service element's HTML id, for homepage_custom_css to target one tile
@@ -285,7 +285,7 @@ def _local_target(key, definition, role, local_role, port):
     is blocked (confirmed 2026-09-19 — every widget pointed at the apps VM's own IP
     failed from inside the container, both before and after the IaC cutover). They
     share the external 'homelab' docker network, so address it by container name on
-    its internal port instead — the same rule vars/configs/swag.yaml already uses
+    its internal port instead — the same rule vars/configs/apps/swag.yaml already uses
     for upstreams on SWAG's host. Returns (None, None) when the rule doesn't apply.
     """
     if not local_role or role != local_role:
@@ -496,7 +496,7 @@ def _amp_steam_appid(args):
 def amp_game_tiles(instances, amp_addr, domain='', config=None):
     """Games-group tiles, one per AMP game instance (the ADS panel itself excluded).
 
-    ``config`` (vars/configs/homepage.yaml homepage_amp): group, href, description, and either
+    ``config`` (vars/configs/apps/homepage.yaml homepage_amp): group, href, description, and either
     ``feed_url`` — every instance gets a customapi widget reading its entry (instances.<InstanceName>) in the amp-feed
     JSON: Status, Players, CPU, Memory, straight from AMP — or, without it, ``widgets``: a game display name ->
     gamedig serverType map (needs the game to answer queries; a game with no mapping gets a tile without a widget).

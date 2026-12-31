@@ -1,4 +1,4 @@
-"""The live settings of the media apps against vars/configs/media_settings.yaml.
+"""The live settings of the media apps against vars/configs/records/media_apps.yaml.
 
 Used by tasks/monitoring/media_settings_check.yaml; unit-tested in tests/filter_plugins/test_media_settings.py.
 

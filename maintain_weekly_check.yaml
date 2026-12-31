@@ -10,12 +10,12 @@
 #
 # Changed by hand, with the record it is compared with (tasks/monitoring/<name>.yaml):
 #   unifi_client_sync       UniFi client records (fixed IP + local DNS record per VM MAC): vm_definitions, host_definitions
-#   healthchecks_check      the two Healthchecks.io checks: vars/configs/healthchecks.yaml
+#   healthchecks_check      the two Healthchecks.io checks: vars/configs/records/healthchecks.yaml
 #   unraid_catalog_check    containers on the unRAID hosts: their stacks in vars/definitions/stacks/
-#   unraid_settings_check   their User Scripts, Docker, notification, NUT and Scrutiny settings: vars/configs/unraid_settings.yaml
-#   authentik_check         apps, who may use them, login flows, policies, as fingerprints: vars/configs/authentik.yaml
-#   media_settings_check    the media and smart-home apps: vars/configs/media_settings.yaml
-#   edge_proxy_check        Nginx Proxy Manager on the VPS (proxy hosts, certificates, custom nginx files): vars/configs/edge_proxy.yaml
+#   unraid_settings_check   their User Scripts, Docker, notification, NUT and Scrutiny settings: vars/configs/records/unraid_settings.yaml
+#   authentik_check         apps, who may use them, login flows, policies, as fingerprints: vars/configs/records/authentik.yaml
+#   media_settings_check    the media and smart-home apps: vars/configs/records/media_apps.yaml
+#   edge_proxy_check        Nginx Proxy Manager on the VPS (proxy hosts, certificates, custom nginx files): vars/configs/apps/edge_proxy.yaml
 #
 # Schedule: weekly Sunday 07:30 — defined in vars/configs/semaphore_templates.yaml (never in Semaphore itself).
 # What Ansible corrects by itself every day (Guacamole, Beszel, Dozzle, SSH known_hosts): maintain_hosts_sync.yaml.
@@ -84,11 +84,11 @@
   hosts: localhost
   gather_facts: false
   vars_files:
-    - vars/configs/authentik.yaml
-    - vars/configs/edge_proxy.yaml
-    - vars/configs/healthchecks.yaml
-    - vars/configs/media_settings.yaml
-    - vars/configs/unraid_settings.yaml
+    - vars/configs/records/authentik.yaml
+    - vars/configs/apps/edge_proxy.yaml
+    - vars/configs/records/healthchecks.yaml
+    - vars/configs/records/media_apps.yaml
+    - vars/configs/records/unraid_settings.yaml
     - vars/definitions/generated/unraid_container_definitions.yaml
   vars:
     _mon_failures: []
@@ -160,7 +160,7 @@
             _drift_items: "{{ _healthchecks.drift }}"
             _drift_skipped: "{{ _healthchecks.skipped }}"
             _drift_what: "setting(s) differ from the definitions"
-            _drift_help: "Fix it in the Healthchecks.io UI, or change vars/configs/healthchecks.yaml if the new value is wanted."
+            _drift_help: "Fix it in the Healthchecks.io UI, or change vars/configs/records/healthchecks.yaml if the new value is wanted."
       rescue:
         - name: Remember the Healthchecks.io failure
           ansible.builtin.set_fact:
@@ -200,7 +200,7 @@
             _drift_subtype: "Settings Drift"
             _drift_items: "{{ _unraid_settings.drift }}"
             _drift_what: "setting(s) differ from the definitions"
-            _drift_help: "Undo it in the unRAID or Scrutiny web UI, or record the wanted value: settings in vars/configs/unraid_settings.yaml, User Scripts in vars/definitions/hosts.yaml. Script content: run Deploy — unRAID [User Scripts]."
+            _drift_help: "Undo it in the unRAID or Scrutiny web UI, or record the wanted value: settings in vars/configs/records/unraid_settings.yaml, User Scripts in vars/definitions/hosts.yaml. Script content: run Deploy — unRAID [User Scripts]."
       rescue:
         - name: Remember the unRAID settings failure
           ansible.builtin.set_fact:
@@ -224,7 +224,7 @@
               - name: "Changes in the last {{ authentik_change_log_days }} days"
                 value: "{{ (_authentik.changes | join('\n') | truncate(1000)) or 'None in the Authentik event log (an Authentik update can also cause this)' }}"
                 inline: false
-            _drift_help: "If you made the change, record the new values from the task output in vars/configs/authentik.yaml. If not, undo it in Authentik."
+            _drift_help: "If you made the change, record the new values from the task output in vars/configs/records/authentik.yaml. If not, undo it in Authentik."
       rescue:
         - name: Remember the Authentik failure
           ansible.builtin.set_fact:
@@ -244,7 +244,7 @@
             _drift_subtype: "Config Drift"
             _drift_items: "{{ _media_settings.drift }}"
             _drift_what: "setting(s) differ from what was recorded"
-            _drift_help: "If you made the change, record it in vars/configs/media_settings.yaml (new values are in the task output). If not, undo it in the app."
+            _drift_help: "If you made the change, record it in vars/configs/records/media_apps.yaml (new values are in the task output). If not, undo it in the app."
       rescue:
         - name: Remember the app settings failure
           ansible.builtin.set_fact:
@@ -265,7 +265,7 @@
             _drift_subtype: "Edge Proxy Hosts"
             _drift_items: "{{ _edge_proxy.drift }}"
             _drift_what: "finding(s) on the VPS edge proxy"
-            _drift_help: "Proxy hosts, certificates and other objects: undo it in the NPM UI, or record the wanted value in vars/configs/edge_proxy.yaml. Custom nginx files: run Deploy — App [Config] for NPM."
+            _drift_help: "Proxy hosts, certificates and other objects: undo it in the NPM UI, or record the wanted value in vars/configs/apps/edge_proxy.yaml. Custom nginx files: run Deploy — App [Config] for NPM."
       rescue:
         - name: Remember the edge proxy failure
           ansible.builtin.set_fact:

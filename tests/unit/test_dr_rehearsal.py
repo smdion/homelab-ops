@@ -218,7 +218,7 @@ def test_egress_enforced_breach_fails():
 
 
 def test_egress_config_defaults_to_report_only():
-    cfg = yaml.safe_load((ROOT / 'vars' / 'configs' / 'test_network.yaml').read_text())['test_egress']
+    cfg = yaml.safe_load((ROOT / 'vars' / 'configs' / 'jobs' / 'test_network.yaml').read_text())['test_egress']
     assert cfg['enforced'] is False   # flipped by hand once the owner has created the UniFi policies
     assert cfg['deny_probe'] not in cfg['allow_domains']
 

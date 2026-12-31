@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'filter_plugins'))
 from unifi_test_zone import LAST, unifi_test_zone_findings  # noqa: E402
 
-DOMAINS = yaml.safe_load((ROOT / 'vars' / 'configs' / 'test_network.yaml').read_text())['test_egress']['allow_domains']
+DOMAINS = yaml.safe_load((ROOT / 'vars' / 'configs' / 'jobs' / 'test_network.yaml').read_text())['test_egress']['allow_domains']
 NETWORKS = [{'_id': 'srv', 'name': 'servers', 'vlan': 10}, {'_id': 'tst', 'name': 'test', 'vlan': 1683},
             {'_id': 'iot', 'name': 'iot', 'vlan': 13}]
 
