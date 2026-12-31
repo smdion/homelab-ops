@@ -64,7 +64,7 @@ def test_rehearsals_run_on_test_slots_only():
 
 def test_production_dr_templates_never_scheduled():
     prod = [t for t in REGISTRY if t['playbook'] == 'dr_rebuild.yaml' and 'vm_name=test-vm' not in t.get('arguments', '')]
-    assert {t['name'] for t in prod} == {'DR — Rebuild [VM]'}
+    assert {t['name'] for t in prod} == {'DR — Rebuild [VM] ▾'}
     assert all(not t.get('schedule') for t in prod)
     form = {f['name']: f for f in prod[0]['survey']}
     # The VM to overwrite and its confirmation are typed by hand: no drop-down, no default
@@ -77,7 +77,7 @@ def test_production_dr_templates_never_scheduled():
 def test_ci_guard_refuses_a_scheduled_production_dr_even_paused():
     for sched in ({'cron': '0 1 * * 0', 'name': 'x'},
                   {'cron': '0 1 * * 0', 'name': 'x', 'active': False, 'paused_reason': 'r'}):
-        bad = [dict(BY_NAME['DR — Rebuild [VM]'], schedule=[sched])]
+        bad = [dict(BY_NAME['DR — Rebuild [VM] ▾'], schedule=[sched])]
         assert chk.production_dr_scheduled(bad), sched
         ok = [dict(bad[0], arguments='["-e", "vm_name=test-vm", "-e", "role=core"]')]
         assert chk.production_dr_scheduled(ok) == [], sched
