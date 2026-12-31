@@ -28,12 +28,18 @@ def test_amp_clean_up_removes_only_what_is_old_or_a_crash_dump(env, tmp_path):
         os.utime(data / 'Versions/Mainline' / name, (time.time() - i * DAY,) * 2)
         _file(data / ('instances.json-%s.bak' % name), i)
     game = data / 'instances' / 'Game01'
-    keep = [game / 'core-keeper.kvp', game / 'corelib.dll', game / 'core.json', game / 'today.log', data / 'instances.json']
+    keep = [game / 'core-keeper.kvp', game / 'corelib.dll', game / 'core.json', game / 'AMP_Logs/today.log',
+            data / 'instances.json']
     gone = [game / 'core', game / 'deep' / 'core.12345']
     for path in keep + gone:
         _file(path)
-    _file(game / 'old.log', 40)
-    _file(game / 'old.log.1', 40)
+    # A world's database keeps its newest changes in a .log file: not a log, however old
+    old_keep = [game / 'Saved/Worlds/ABC/089000.log', game / 'Saved/Backups/Worlds/ABC/088973.log']
+    old_gone = [game / 'AMP_Logs/AMPLOG 1.log', game / 'game/Saved/Logs/R5.log', game / 'game/logs/backup/x.log.1']
+    for path in old_keep + old_gone:
+        _file(path, 40)
+    keep += old_keep
+    gone += old_gone
     tasks = [dict(playbook_task('tasks/host/amp_cleanup.yaml', n)) for n in ('Find what can go', 'Remove it')]
     code, out = env.run(tasks, {'amp_home': str(tmp_path / 'amp'), 'amp_versions_keep': 2})
     assert code == 0, out
@@ -41,7 +47,6 @@ def test_amp_clean_up_removes_only_what_is_old_or_a_crash_dump(env, tmp_path):
     assert sorted(p.name for p in data.glob('*.bak')) == ['instances.json-middle.bak', 'instances.json-new.bak']
     assert [p.name for p in keep if not p.exists()] == []
     assert [p.name for p in gone if p.exists()] == []
-    assert sorted(p.name for p in game.glob('*.log*')) == ['today.log']
 
 
 DF = '''TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE
