@@ -70,6 +70,32 @@
       ansible.builtin.set_fact:
         _missing_schedules: "{{ _missing_schedules | default([]) }}"
 
+    # The list above leaves out a schedule that waits for a new commit (registry: on_commit); only the template's own list
+    # has it, and only that kind.
+    - name: Get the schedules that wait for a commit, of the templates without another
+      ansible.builtin.uri:
+        url: "{{ semaphore_url }}/api/project/{{ project_id }}/templates/{{ item.id }}/schedules"
+        method: GET
+        headers:
+          Authorization: "Bearer {{ vault_semaphore_api_token }}"
+          Accept: "application/json"
+        status_code: 200
+      loop: "{{ _missing_schedules }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: _sched_on_commit
+      check_mode: false
+      no_log: "{{ _no_log }}"
+
+    - name: Count the templates that wait for a commit as scheduled
+      ansible.builtin.set_fact:
+        _scheduled_ids: "{{ _scheduled_ids + _on_commit_ids }}"
+        _missing_schedules: "{{ _missing_schedules | rejectattr('id', 'in', _on_commit_ids) | list }}"
+      vars:
+        _on_commit_ids: >-
+          {{ _sched_on_commit.results | map(attribute='json') | map('default', [], true) | flatten
+             | selectattr('active') | map(attribute='template_id') | unique | list }}
+
     # A template whose registry schedules are ALL `active: false` (a pause recorded with paused_reason in
     # vars/configs/semaphore_templates.yaml) is intentionally unscheduled: informational, not a warning. Everything
     # else stays missing. A live/registry mismatch in either direction is drift in CHECK 34.

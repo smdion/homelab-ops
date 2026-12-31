@@ -75,7 +75,7 @@ class FakeSemaphore:
                     return self._send(fake.write_status, {'error': 'boom'} if fake.write_status >= 400 else None)
                 static = {
                     '/templates': [{'id': i, 'name': t['name']} for i, t in fake.templates.items()],
-                    '/schedules': fake.schedules,
+                    '/schedules': [s for s in fake.schedules if s.get('repository_id') is None],
                     '/views': [{'id': 3, 'title': 'Maintain'}],
                     '/inventory': [{'id': 4, 'name': 'main'}],
                     '/environment': [{'id': 5, 'name': 'default'}],
@@ -83,6 +83,10 @@ class FakeSemaphore:
                 }
                 if path in static:
                     return self._send(200, static[path])
+                if path.startswith('/templates/') and path.endswith('/schedules'):   # as the real one: only these
+                    tid = int(path.split('/')[2])
+                    return self._send(200, [s for s in fake.schedules
+                                            if s['template_id'] == tid and s.get('repository_id') is not None])
                 if path.startswith('/templates/'):
                     t = fake.templates.get(int(path.rsplit('/', 1)[1]))
                     return self._send(200 if t else 404, t)
@@ -358,6 +362,18 @@ def test_waiting_for_a_commit_is_switched_on_and_off_in_place(run, sched, live_r
     assert (rc, res['details']['schedules_changed']) == (2, ['Maintain — Example @ 0 1 * * 0 (on_commit)'])
     _, _, fake, _ = run([LIVE_TEMPLATE], _with_schedule([sched]), '--apply', derived={PLAYBOOK: OLD_DESC}, schedules=live)
     assert [b['repository_id'] for m, p, b in fake.writes() if p == '/schedules/5'] == [wanted]
+
+
+def test_a_live_commit_schedule_is_found_and_not_made_again(run):
+    """The project's schedule list leaves it out: each run made one more, which started the next run (2026-12-30)."""
+    live = [dict(_live(True)[0], repository_id=1)]
+    rc, res, fake, _ = run([LIVE_TEMPLATE], _with_schedule([ON_COMMIT]), '--apply', derived={PLAYBOOK: OLD_DESC},
+                           schedules=live)
+    assert (rc, fake.writes(), res['details']['schedules_missing']) == (0, [], [])
+    extra = live + [dict(live[0], id=6), dict(live[0], id=7)]
+    rc, res, fake, _ = run([LIVE_TEMPLATE], _with_schedule([ON_COMMIT]), '--apply', derived={PLAYBOOK: OLD_DESC},
+                           schedules=extra)
+    assert fake.writes() == [] and len(res['details']['schedules_extra']) == 2
 
 
 def test_a_matching_commit_schedule_is_not_drift():

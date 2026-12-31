@@ -86,7 +86,8 @@ class FakeSemaphore:
                 fake.requests.append((method, path, body))
                 if method != 'GET':
                     return self._send(fake.write_status, {'id': 100} if fake.write_status < 400 else {'error': 'x'})
-                static = {'/templates': [{'id': 11, 'name': LIVE_TEMPLATE['name']}], '/schedules': [], **fake.live}
+                static = {'/templates': [{'id': 11, 'name': LIVE_TEMPLATE['name']}], '/schedules': [],
+                          '/templates/11/schedules': [], **fake.live}
                 if path in static:
                     return self._send(200, static[path])
                 if path == '/templates/11':
