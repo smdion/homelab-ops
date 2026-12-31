@@ -1,0 +1,103 @@
+---
+stack:
+  description: "Download clients and the apps that drive them (liberty)"
+  network: br0.1681
+
+containers:
+  radarr:
+    image: "ghcr.io/linuxserver/radarr"
+    tag: "latest"
+    compose:
+      base: baseuid
+      network_mode: bridge
+      ports: ["7878:7878"]
+      labels:
+        homelab.backup.paths: "/mnt/user/appdata/radarr"
+        homelab.restore.app: "radarr"
+      volumes:
+        - "${APPSDIR}/radarr:/config"
+        - "/mnt/remotes/REDEMPTION.SEANDION_Movies:/movies:rw,slave"
+        - "/mnt/user/Downloads:/downloads"
+  sonarr:
+    image: "lscr.io/linuxserver/sonarr"
+    tag: "develop"
+    compose:
+      base: baseuid
+      network_mode: host
+      labels:
+        homelab.backup.paths: "/mnt/user/appdata/sonarr"
+        homelab.restore.app: "sonarr"
+      volumes:
+        - "${APPSDIR}/sonarr:/config"
+        - "/mnt/remotes/REDEMPTION.SEANDION_TV:/tv:rw,slave"
+        - "/mnt/user/Downloads:/downloads"
+        - "/mnt/user:/array"
+  prowlarr:
+    image: "lscr.io/linuxserver/prowlarr"
+    tag: "develop"
+    compose:
+      base: baseuid
+      network_mode: host
+      labels:
+        homelab.backup.paths: "/mnt/user/appdata/prowlarr"
+        homelab.restore.app: "prowlarr"
+      volumes:
+        - "${APPSDIR}/prowlarr:/config"
+  sabnzbd:
+    image: "lscr.io/linuxserver/sabnzbd"
+    tag: "latest"
+    compose:
+      base: baseuid
+      static_ip: 192.168.11.19
+      labels:
+        homelab.backup.paths: "/mnt/user/appdata/sabnzbd"
+      volumes:
+        - "${APPSDIR}/sabnzbd:/config"
+        - "/mnt/user/Downloads:/downloads"
+  transmission:
+    image: "lscr.io/linuxserver/transmission"
+    tag: "latest"
+    template_values: [TRANSMISSION_USER, TRANSMISSION_PASS]
+    compose:
+      base: baseuid
+      static_ip: 192.168.11.18
+      labels:
+        homelab.backup.paths: "/mnt/user/appdata/transmission"
+      environment:
+        USER: "${TRANSMISSION_USER}"
+        PASS: "${TRANSMISSION_PASS}"
+        # set but empty in the dockerman template
+        HOST_WHITELIST: '""'
+        PEERPORT: '""'
+        TRANSMISSION_WEB_HOME: '""'
+        WHITELIST: '""'
+      volumes:
+        - "${APPSDIR}/transmission:/config"
+        - "/mnt/user/Downloads:/downloads"
+  privoxy:
+    image: "lusky3/privoxy"
+    tag: "latest"
+    compose:
+      base: baseenv
+      static_ip: 192.168.11.17
+      labels:
+        homelab.presence: "false"
+      environment:
+        Community_Applications_Conversion: '"true"'
+
+apps:
+  sonarr:
+    db_config: db_primary_postgres
+    db_host: "{{ vault_db_host_primary }}"
+    db_names: [sonarr-log, sonarr-main]
+    containers: [sonarr]
+  radarr:
+    db_config: db_primary_postgres
+    db_host: "{{ vault_db_host_primary }}"
+    db_names: [radarr-log, radarr-main]
+    containers: [radarr]
+  prowlarr:
+    db_config: db_primary_postgres
+    db_host: "{{ vault_db_host_primary }}"
+    db_names: [prowlarr-log, prowlarr-main]
+    containers: [prowlarr]

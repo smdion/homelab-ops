@@ -83,7 +83,7 @@ def test_dashboard_variable_and_container_match_the_config():
     """The dashboard's datasource variable names the fixed uid, and the container has the env var and both mounts."""
     current = next(v['current'] for v in REPO['templating']['list'] if v['type'] == 'datasource')
     assert current == {'text': CONFIG['grafana_datasource']['name'], 'value': UID}
-    text = (ROOT / 'vars' / 'definitions' / 'container_definitions.yaml').read_text()
+    text = (ROOT / 'vars' / 'definitions' / 'generated' / 'container_definitions.yaml').read_text()
     grafana = yaml.safe_load(text)['container_definitions']['grafana']
     env = CONFIG['grafana_datasource_password_env']
     assert grafana['env'][env] == '{{ vault_logging_db_password }}'

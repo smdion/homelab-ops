@@ -275,7 +275,7 @@ def test_non_json_http_error_stays_request_error(config, monkeypatch):
 
 # ── IaC: the tautulli definition deploys the script, and a changed copy restarts nothing ──
 
-CONTAINERS = yaml.safe_load((ROOT / 'vars/definitions/container_definitions.yaml').read_text())['container_definitions']
+CONTAINERS = yaml.safe_load((ROOT / 'vars/definitions/stacks/tautulli.yaml').read_text())['containers']
 
 
 def test_definition_copies_script_into_config_scripts():

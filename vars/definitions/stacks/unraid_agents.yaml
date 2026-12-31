@@ -1,0 +1,43 @@
+---
+stack:
+  description: "Dozzle and Beszel agents (both unRAID hosts)"
+  network: false
+
+containers:
+  # The backup leaves the agents running, so it does not show the whole host as down in Beszel (it did, every Sunday
+  # ~03:06 on liberty) and the logs stay visible in Dozzle.
+  # The keys start with unraid_ because the Compose stacks already have a dozzle_agent and a beszel_agent.
+  unraid_dozzle_agent:
+    # DOZZLE_HOSTNAME is written into the dockerman template by tasks/monitoring/dozzle_sync.yaml.
+    image: "amir20/dozzle"
+    tag: "latest"
+    template_values: [DOZZLE_HOSTNAME]
+    compose:
+      container_name: dozzle-agent
+      base: baseenv
+      network_mode: bridge
+      ports: ["7007:7007"]
+      labels:
+        homelab.backup.exclude: "true"
+      environment:
+        DOZZLE_HOSTNAME: "${DOZZLE_HOSTNAME}"
+      volumes:
+        - "/var/run/docker.sock:/var/run/docker.sock:ro"
+      command: ["agent"]
+  unraid_beszel_agent:
+    image: "henrygd/beszel-agent"
+    tag: "latest"
+    template_values: [BESZEL_AGENT_KEY]
+    compose:
+      container_name: beszel-agent
+      base: baseenv
+      network_mode: host
+      labels:
+        homelab.backup.exclude: "true"
+      environment:
+        FILESYSTEM: /
+        KEY: "${BESZEL_AGENT_KEY}"
+        PORT: "45876"
+      volumes:
+        - "/mnt/cache/.beszel:/extra-filesystems/cache:ro"
+        - "/var/run/docker.sock:/var/run/docker.sock:ro"

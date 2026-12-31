@@ -65,7 +65,7 @@ class Facts:
             return data[key] if key else data
         hosts = load('vars/definitions/hosts.yaml', 'host_model')['hosts']
         self.stack_host = dict(OLD_STACKS)
-        for host, d in load('vars/definitions/vm_definitions.yaml', 'vm_definitions').items():
+        for host, d in load('vars/definitions/generated/vm_definitions.yaml', 'vm_definitions').items():
             for stack in d.get('stacks') or []:
                 self.stack_host[stack] = host
         self.config = {}
@@ -75,10 +75,10 @@ class Facts:
             for group in d.get('groups') or []:
                 if group in GROUP_CONFIG:
                     self.config[str(d.get('hostname') or host).lower()] = GROUP_CONFIG[group]
-        containers = load('vars/definitions/container_definitions.yaml', 'container_definitions')
+        containers = load('vars/definitions/generated/container_definitions.yaml', 'container_definitions')
         self.server_host, self.database = dict(server_host or {}), {}
         db_servers = load('vars/definitions/db_servers.yaml', 'db_servers')
-        for app in load('vars/definitions/app_definitions.yaml', 'app_definitions').values():
+        for app in load('vars/definitions/generated/app_definitions.yaml', 'app_definitions').values():
             if not app.get('db_config'):
                 continue
             server = db_servers[app['db_config']]['db_container_name']

@@ -245,7 +245,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--definitions-dir", type=Path, default=None,
-        help="Path to vars/definitions/ directory (auto-detected if omitted)",
+        help="Path to vars/definitions/generated/ (auto-detected if omitted)",
     )
     args = parser.parse_args()
 
@@ -253,10 +253,10 @@ def main() -> int:
     if args.definitions_dir:
         defs_dir = args.definitions_dir
     else:
-        # Walk up from script location to find vars/definitions/
+        # Walk up from script location to find vars/definitions/generated/
         script_dir = Path(__file__).resolve().parent
         repo_root = script_dir.parent
-        defs_dir = repo_root / "vars" / "definitions"
+        defs_dir = repo_root / "vars" / "definitions" / "generated"
 
     required_files = {
         "container": defs_dir / "container_definitions.yaml",

@@ -237,7 +237,9 @@ SMBIOS UUID (`hardware/system-uuid.txt`). Full steps: `unraid-system/RESTORE.txt
 | `vars/secrets.yaml.example` | All vault keys with descriptions |
 | `vars/example.yaml` | All vars file keys with descriptions |
 | `group_vars/all/40_health.yaml` | Health check thresholds (all tunable, also per group/host in `group_vars/<group>.yaml` or inventory vars) |
-| `vars/definitions/hosts.yaml` | **Every machine, defined once** (host model v2: identity, roles, settings, registrations). `vm_definitions.yaml`, `host_definitions.yaml` and `derived_definitions.yaml` (pve/vip definitions, HA resources, pool exclusions, test VIP offsets, `host_ips`) are generated from it: edit `hosts.yaml`, then `python3 scripts/gen_definitions.py` (CI fails on a stale generated file) |
+| `vars/definitions/hosts.yaml` | **Every machine, defined once** (host model v2: identity, roles, settings, registrations), and which stacks run on it |
+| `vars/definitions/stacks/` | **Every stack, one file each**: its settings, its containers, and what a restore of its apps needs. The same format for Compose and unRAID ([how to write one](vars/definitions/stacks/README.md)) |
+| `vars/definitions/generated/` | What the playbooks read, generated from the two rows above. Never edit it: change `hosts.yaml` or a stack file, then run `python3 scripts/gen_definitions.py` (CI fails on a stale file) |
 | `vars/definitions/definition_views.yaml` | Derived views over the definitions (`stack_roles`, `host_roles`, `all_definitions`, Dozzle agents) and the Ledgr Node/pnpm pins, as `group_vars/all/25_views.yaml` |
 | `vars/definitions/pve_cluster.yaml` | The PVE cluster outside guests and nodes (storage, vzdump jobs, datacenter options, metric servers, HA rules, firewall, SDN, Ceph pools, access by name, notification targets, the standalone node): **report only**, `maintain_pve.yaml` Play 10 lists drift |
 | `group_vars/all/30_pve_platform.yaml` | Proxmox platform settings (API, template, pools, disk flags) |

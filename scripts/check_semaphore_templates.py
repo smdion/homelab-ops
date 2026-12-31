@@ -175,7 +175,7 @@ FORM_LIST = re.compile(r"\{\{ form_lists\.(\w+) \}\}")
 
 def form_lists():
     """The generated machine lists (scripts/gen_definitions.py). Ansible fills them in when the sync reads the registry."""
-    with open(os.path.join(ROOT, "vars", "definitions", "derived_definitions.yaml")) as f:
+    with open(os.path.join(ROOT, "vars", "definitions", "generated", "derived_definitions.yaml")) as f:
         return yaml.safe_load(f)["form_lists"]
 
 

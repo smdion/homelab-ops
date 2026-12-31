@@ -16,9 +16,8 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 TEMPLATE = ROOT / 'templates' / 'crowdsec' / 'owner-apps-whitelist.yaml.j2'
 DEFS = yaml.safe_load((ROOT / 'vars' / 'definitions' / 'crowdsec_definitions.yaml').read_text())['crowdsec']
-CONTAINERS = yaml.safe_load((ROOT / 'vars' / 'definitions' / 'container_definitions.yaml').read_text())
-VMS = yaml.safe_load((ROOT / 'vars' / 'definitions' / 'vm_definitions.yaml').read_text())
-HOSTS = yaml.safe_load((ROOT / 'vars' / 'definitions' / 'host_definitions.yaml').read_text())
+CONTAINERS, VMS, HOSTS = (yaml.safe_load((ROOT / 'vars' / 'definitions' / 'generated' / f'{n}_definitions.yaml').read_text())
+                          for n in ('container', 'vm', 'host'))
 DOMAIN = 'example.test'
 
 

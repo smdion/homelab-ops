@@ -1,0 +1,151 @@
+---
+stack:
+  description: "Budget — Actual Budget and its HTTP API"
+  globals: [mem_limit, restart, tz, puid, pgid, umask, appsdir]
+
+containers:
+  actual_budget:
+    # Pinned (2026-09-01), same as authentik — see actual_http_api's
+    # comment below for the full incident. Was floating on "latest",
+    # which silently auto-updated to 26.9.0 overnight and broke Ledgr's
+    # Actual sync integration (26.9.0 added a DB column, account_group_id,
+    # that actual_http_api's bundled client doesn't know about).
+    #
+    # RESOLUTION (2026-09-01): confirmed live that a downgrade alone does
+    # NOT fix this — even with actual_budget rolled back to 26.8.1 (this
+    # pin) matching actual_http_api's 26.8.1 exactly, and the correct
+    # groupId identifier, the download still failed replaying a
+    # `UPDATE accounts SET account_group_id = ?` sync-log entry that the
+    # 26.9.0 server had already written overnight. The DATA (the sync log
+    # itself, not just the live schema) was migrated forward and can't be
+    # un-migrated by swapping the server binary back. Fixed by RESTORING
+    # /opt/actual_budget/data from the last pre-incident backup
+    # (backup_apps_appdata_2026-08-30.tar.gz, itself from an ~8/29
+    # snapshot) rather than trying to reconcile the migrated data with an
+    # older client — the migrated (post-incident) data was moved aside,
+    # not deleted: /opt/actual_budget/data.migrated-pre-restore-* on
+    # the apps VM. User accepted losing entries made between the
+    # backup and the restore and is manually re-adding them.
+    #
+    # Pinned, not frozen: bump together with actual_http_api to the SAME
+    # version, in one commit (procedure: homelab-docs runbooks/common-changes
+    # "Update Actual Budget"). 26.11.0 -> 26.12.0 on 2026-12-01.
+    image: "actualbudget/actual-server"
+    tag: "26.12.0"
+    dashboard:
+      group: Finance
+      name: Actual Budget
+      icon: actual-budget.png
+      description: budgeting
+    compose:
+      image_var: ACTUAL
+      base: base
+      ports: ["5006:5006"]
+      labels:
+        homelab.backup.paths: "/opt/actual_budget"
+        homelab.proxy.subdomain: "budget"
+        homelab.proxy.auth: "true"
+        homelab.proxy.external: "true"
+        homelab.proxy.websocket: "true"
+        homelab.proxy.error_pages: "true"
+      environment:
+        # Auto-provision an Actual user on first OpenID login instead of
+        # requiring the owner to pre-add each one. Authentik is the gate:
+        # anyone its Actual app authorises gets a BASIC user created on
+        # first login. Default "manual" rejects unknown users, which Actual
+        # surfaces as {"status":"error","reason":"openid-grant-failed"}.
+        # (actual-server >= 25.5.0; the OpenID provider itself is configured
+        # in Actual's UI, stored in the data volume.)
+        ACTUAL_USER_CREATION_MODE: "login"
+      volumes:
+        - "${APPSDIR}/actual_budget/data:/data"
+      healthcheck:
+        test: ["CMD-SHELL", "node scripts/health-check.js"]
+        interval: "60s"
+        timeout: "10s"
+        retries: 3
+        start_period: "20s"
+  actual_http_api:
+    # REST wrapper sidecar for actual_budget — Actual has no hosted REST API
+    # of its own; Ledgr's Actual integration talks to this instead. Same
+    # compose stack (apps) as actual_budget so it reaches it by service name
+    # over the internal docker network; published on the host (not proxied
+    # through SWAG/Authentik) so Ledgr — a different stack/host — reaches it
+    # via host-IP:5007 with the API key, same machine-to-machine pattern as
+    # other internal-only APIs here.
+    #
+    # Pinned (2026-09-01), same as authentik — was floating on "latest".
+    # INCIDENT: actual_budget auto-updated to 26.9.0 overnight (both
+    # containers were on "latest"), which added a DB column
+    # (account_group_id) this wrapper's bundled @actual-app/api@26.8.1
+    # client doesn't know about. Every Ledgr sync since failed with
+    # "invalid-schema" / "no such column: account_group_id" (actual-http-api
+    # container logs).
+    #
+    # DIAGNOSIS NOTE — a real methodology trap, worth reading if this ever
+    # needs re-diagnosing: /v1/budgets' `id` field and this wrapper's
+    # error messages ("Budget <x> not found") are NOT a stable syncId —
+    # `id` is generated from local directory NAMES under
+    # /opt/actual_http_api/data/, which is cosmetic and gets stale/wrong
+    # the moment that directory is renamed or removed by hand (as
+    # happened repeatedly while debugging this). The ACTUAL identifier
+    # `download-budget` matches against is each file's `groupId` (per
+    # @actual-app/api's dist/index.js: `files.find(f => f.groupId ===
+    # syncId)`), confirmed against actual-budget's own authoritative
+    # `/sync/list-user-files` response, NOT the `fileId`/`cloudFileId`.
+    # Testing with the wrong identifier produces a misleading
+    # "budget-not-found" that looks like a deeper protocol gap but isn't
+    # one — always get the real syncId from Actual's own Settings >
+    # Advanced page (or `/sync/list-user-files`'s `groupId`), never from
+    # this wrapper's own /v1/budgets listing.
+    #
+    # ROOT CAUSE, confirmed with the CORRECT groupId and a clean local
+    # cache: even with actual_budget matched exactly to this wrapper's
+    # 26.8.1, download still failed replaying a real sync-log entry
+    # (`UPDATE accounts SET account_group_id = ?`) that the 26.9.0 server
+    # had already written overnight — the underlying sync log/data was
+    # migrated forward, not just the live server version, so downgrading
+    # the server alone can't fix it. See actual_budget's comment above for
+    # the resolution (restored /opt/actual_budget/data from the
+    # 2026-08-30 pre-incident backup instead).
+    #
+    # 26.8.1 is jhonderson/actual-http-api's newest NUMBERED release as of
+    # this pin. Tried the "main" branch tag (2026-08-31 build) as a
+    # workaround for the ORIGINAL (pre-restore) mismatch: it resolves the
+    # schema error but has its OWN bug (downloadBudget() throws
+    # "budget-not-found" for a real, listable budget, independent of the
+    # identifier-confusion above) — NOT safe for production, don't use it.
+    #
+    # Pinned (not "latest") so the pair can't drift apart; bump together
+    # with actual_budget to the SAME version, in one commit (procedure:
+    # homelab-docs runbooks/common-changes "Update Actual Budget"), and
+    # live-test with the groupId identifier (diagnosis note above).
+    # maintain_health's image-update check alerts when a newer pair exists.
+    # 26.11.0 -> 26.12.0 on 2026-12-01. The first request after this
+    # wrapper starts must run alone (it loads the budget and runs its
+    # migrations); Ledgr v0.8.14+ does that itself.
+    # Wrapper tag 26.12.0 = commit ff5fac8ce5364b4ccda973ed2d9c8da8be5b088a.
+    image: "jhonderson/actual-http-api"
+    tag: "26.12.0"
+    env:
+      ACTUAL_HTTP_API_SERVER_URL: "http://actual-budget:5006/"
+      ACTUAL_HTTP_API_SERVER_PASSWORD: "{{ vault_docker_actual_http_api_password }}"
+      ACTUAL_HTTP_API_KEY: "{{ vault_docker_actual_http_api_key }}"
+    compose:
+      base: base
+      depends_on: ["actual-budget"]
+      ports: ["5007:5007"]
+      labels:
+        homelab.backup.paths: "/opt/actual_http_api"
+      volumes:
+        - "${APPSDIR}/actual_http_api/data:/data"
+      environment:
+        ACTUAL_SERVER_URL: "${ACTUAL_HTTP_API_SERVER_URL}"
+        ACTUAL_SERVER_PASSWORD: "${ACTUAL_HTTP_API_SERVER_PASSWORD}"
+        API_KEY: "${ACTUAL_HTTP_API_KEY}"
+      healthcheck:
+        test: ["CMD-SHELL", "node -e \"require('http').get('http://localhost:5007/api-docs/',r=>process.exit(r.statusCode<500?0:1)).on('error',()=>process.exit(1))\""]
+        interval: "30s"
+        timeout: "10s"
+        retries: 3
+        start_period: "20s"

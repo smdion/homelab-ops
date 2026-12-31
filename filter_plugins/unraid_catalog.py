@@ -1,4 +1,4 @@
-"""The unRAID container catalog (vars/definitions/unraid_container_definitions.yaml), by host and by label.
+"""The unRAID container catalog (the stacks of vars/definitions/stacks/ an unRAID server runs), by host and by label.
 
 Plan PR 20a (homelab-docs tasks/repo-structure-proposal.md 1.4 and 1.6). Used by scripts/gen_definitions.py, which
 writes the lists the playbooks read as plain data, and by scripts/check_container_catalog.py. The lists are generated,
@@ -27,8 +27,8 @@ def label_is(entry, label, value):
 
 
 def host_entries(stacks, containers):
-    """{catalog key: entry} for the containers of these stacks, in catalog order."""
-    return {k: e for k, e in (containers or {}).items() if e.get('stack') in (stacks or [])}
+    """{catalog key: entry} for the containers of these stacks, stack by stack in the order given."""
+    return {k: e for s in stacks or [] for k, e in (containers or {}).items() if e.get('stack') == s}
 
 
 def presence_names(stacks, containers):

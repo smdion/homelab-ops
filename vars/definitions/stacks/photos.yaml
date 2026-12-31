@@ -1,0 +1,96 @@
+---
+stack:
+  description: "Immich with its database, cache and machine learning (redemption)"
+  network: false
+
+containers:
+  immich:
+    image: "ghcr.io/immich-app/immich-server"
+    tag: "v4"
+    template_values: [IMMICH_DB_USERNAME, IMMICH_DB_PASSWORD, IMMICH_REDIS_PASSWORD]
+    compose:
+      base: baseenv
+      network_mode: bridge
+      ports: ["8081:2283"]
+      labels:
+        homelab.backup.paths: "/mnt/user/appdata/immich"
+        homelab.restore.app: "immich"
+      environment:
+        DB_HOSTNAME: "10.10.10.17"
+        DB_PORT: "5433"
+        DB_DATABASE_NAME: immich
+        DB_USERNAME: "${IMMICH_DB_USERNAME}"
+        DB_PASSWORD: "${IMMICH_DB_PASSWORD}"
+        REDIS_HOSTNAME: "10.10.10.17"
+        REDIS_PORT: "6379"
+        REDIS_PASSWORD: "${IMMICH_REDIS_PASSWORD}"
+        IMMICH_CONFIG_MACHINE_LEARNING_URLS: "http://10.10.10.17:3003"
+      volumes:
+        - "/mnt/cache/appdata/immich:/config"
+        - "/mnt/user/Photos:/photos"
+        - "/mnt/user/Photos:/usr/src/app/upload"
+  immich_machine_learning:
+    image: "ghcr.io/immich-app/immich-machine-learning"
+    tag: "v4"
+    template_values: [IMMICH_DB_USERNAME, IMMICH_DB_PASSWORD, IMMICH_REDIS_PASSWORD]
+    compose:
+      base: baseenv
+      network_mode: bridge
+      ports: ["3003:3003"]
+      labels:
+        homelab.backup.paths: "/mnt/user/appdata/immich/model-cache"
+        homelab.presence: "false"
+        homelab.restore.app: "immich"
+      environment:
+        IMMICH_HOST: "0.0.0.0"
+        DB_HOSTNAME: "10.10.10.17"
+        DB_PORT: "5433"
+        DB_DATABASE_NAME: immich
+        DB_USERNAME: "${IMMICH_DB_USERNAME}"
+        DB_PASSWORD: "${IMMICH_DB_PASSWORD}"
+        REDIS_HOSTNAME: "10.10.10.17"
+        REDIS_PORT: "6379"
+        REDIS_PASSWORD: "${IMMICH_REDIS_PASSWORD}"
+      volumes:
+        - "/mnt/cache/appdata/immich/model-cache:/cache"
+  postgres_immich:
+    image: "ghcr.io/immich-app/postgres"
+    tag: "16-vectorchord1.5.0"
+    template_values: [POSTGRES_IMMICH_DB, POSTGRES_IMMICH_USER, POSTGRES_IMMICH_PASSWORD]
+    compose:
+      base: baseenv
+      network_mode: bridge
+      ports: ["5433:5432"]
+      labels:
+        homelab.backup.paths: "/mnt/user/appdata/PostgreSQL_Immich"
+        homelab.presence: "false"
+      environment:
+        POSTGRES_DB: "${POSTGRES_IMMICH_DB}"
+        POSTGRES_USER: "${POSTGRES_IMMICH_USER}"
+        POSTGRES_PASSWORD: "${POSTGRES_IMMICH_PASSWORD}"
+      volumes:
+        - "${APPSDIR}/PostgreSQL_Immich:/var/lib/postgresql/data"
+  redis:
+    image: "bitnami/redis"
+    tag: "latest"
+    template_values: [REDIS_PASSWORD, REDIS_EXTRA_FLAGS]
+    compose:
+      base: baseenv
+      network_mode: bridge
+      ports: ["6379:6379"]
+      labels:
+        homelab.backup.paths: "/mnt/user/appdata/redis"
+        homelab.presence: "false"
+      environment:
+        ALLOW_EMPTY_PASSWORD: '"no"'  # quoted in the rendered file: a bare no is a YAML boolean
+        REDIS_PASSWORD: "${REDIS_PASSWORD}"
+        REDIS_EXTRA_FLAGS: "${REDIS_EXTRA_FLAGS}"
+      volumes:
+        - "${APPSDIR}/redis:/bitnami/redis"
+
+apps:
+  immich:
+    db_config: db_secondary_postgres
+    db_host: "{{ vault_db_host_secondary }}"
+    db_names: [immich]
+    containers: [immich, immich-machine-learning]   # live unRAID names (the server container is "immich", not "immich-server")

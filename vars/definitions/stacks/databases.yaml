@@ -1,0 +1,90 @@
+---
+stack:
+  description: "Database services — MariaDB, PostgreSQL, Adminer"
+  globals: [mem_limit, restart, tz, puid, pgid, umask, appsdir]
+
+containers:
+  adminer:
+    image: "adminer"
+    tag: "latest"
+    dashboard:
+      group: Database
+      name: SQL
+      icon: adminer.png
+      description: sql
+    env:
+      ADMINER_DESIGN: "hydra"
+    compose:
+      base: base
+      ports: ["8087:8080"]
+      labels:
+        homelab.backup.paths: "/opt/adminer"
+        homelab.proxy.subdomain: "sql"
+        homelab.proxy.port: "8080"
+        homelab.proxy.external: "false"
+        homelab.proxy.websocket: "true"
+        homelab.proxy.buffering: "off"
+      environment:
+        ADMINER_DESIGN: "${ADMINER_DESIGN}"
+      volumes:
+        - "${APPSDIR}/adminer/hydra.css:/var/www/html/designs/hydra/adminer.css"
+      healthcheck:
+        test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:8080 || exit 1"]
+        interval: "30s"
+        timeout: "10s"
+        retries: 3
+        start_period: "15s"
+  mariadb:
+    image: "lscr.io/linuxserver/mariadb"
+    tag: "latest"
+    env:
+      MARIA_PASSWORD: "{{ vault_docker_mariadb_password }}"
+    compose:
+      image_var: MARIA
+      base: baseuid
+      ports: ["3306:3306"]
+      labels:
+        homelab.wait_port: "3306"
+        homelab.health_timeout: "180"
+      environment:
+        MYSQL_ROOT_PASSWORD: "${MARIA_PASSWORD}"
+      volumes:
+        - "${APPSDIR}/mariadb:/config"
+      healthcheck:
+        test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+        interval: "15s"
+        timeout: "5s"
+        retries: 3
+        start_period: "30s"
+  postgres:
+    image: "postgres"
+    tag: "16-alpine"
+    env:
+      POSTGRES_PASSWORD: "{{ vault_docker_postgres_password }}"
+      POSTGRES_USER: "{{ docker_postgres_user }}"
+      POSTGRES_DEFAULT_DB: "{{ docker_postgres_default_db }}"
+    compose:
+      base: baseuid
+      ports: ["5432:5432"]
+      command: "postgres -c max_connections=200"
+      labels:
+        homelab.wait_port: "5432"
+        homelab.health_timeout: "180"
+      environment:
+        POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
+        POSTGRES_USER: "${POSTGRES_USER}"
+        POSTGRES_DB: "${POSTGRES_DEFAULT_DB}"
+      volumes:
+        - "${APPSDIR}/postgres:/var/lib/postgresql/data/"
+      healthcheck:
+        test: ["CMD-SHELL", "pg_isready -U postgres"]
+        interval: "15s"
+        timeout: "5s"
+        retries: 3
+        start_period: "30s"
+
+apps:
+  ansible_logging:
+    db_config: db_primary_mariadb
+    db_names: [ansible_logging]
+    stack: none   # a database only: no app to stop or restore
