@@ -29,6 +29,8 @@ def test_active_true_reason_without_pause_and_unknown_keys_fail():
     assert chk.schedule_problems(_t({'cron': '0 1 * * 0', 'paused_reason': 'x'}))
     assert chk.schedule_problems(_t({'cron': '0 1 * * 0', 'enabled': False}))
     assert chk.schedule_problems(_t({'name': 'no cron'}))
+    assert chk.schedule_problems(_t({'cron': '*/5 * * * *', 'on_commit': False}))
+    assert chk.schedule_problems(_t({'cron': '*/5 * * * *', 'on_commit': True})) == []
 
 
 def test_the_registry_passes():

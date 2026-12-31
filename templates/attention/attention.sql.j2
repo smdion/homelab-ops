@@ -100,7 +100,7 @@ DROP TABLE IF EXISTS container_watch;
 --   stale_schedule  an active Semaphore schedule whose template has not run within its interval: monthly
 --                 (day-of-month set) 32 days, weekly (day-of-week set) 8 days, otherwise 36 hours. Counted from the
 --                 last run or the last change of the schedule (Semaphore's event log), whichever is later: one that
---                 was just added or made more frequent has not missed a run yet
+--                 was just added or made more frequent has not missed a run yet. Not for one that waits for a commit
 --   stale_proof   the latest SUCCESS of a DR rehearsal proof (restores rows of attention_proof_operations, per
 --                 application + operation) is older than attention_proof_stale_days (plan §6 / B-DR, owner D31).
 --                 Catches a rehearsal that silently stopped; a proof that never succeeded is not listed.
@@ -271,7 +271,8 @@ FROM (
                    FROM {{ semaphore_db_name }}.event
                    WHERE object_type = 'schedule' AND description LIKE 'Schedule ID %'
                    GROUP BY object_id) ch ON ch.object_id = s.id
-        WHERE s.active = 1
+        -- with a repository it only waits for a new commit: no commit, no run, and nothing is overdue
+        WHERE s.active = 1 AND s.repository_id IS NULL
         GROUP BY s.template_id) sc
   JOIN {{ semaphore_db_name }}.project__template tp ON tp.id = sc.template_id
   JOIN ({{ real_runs('MAX(created) AS last_run, MAX(id) AS id') }}) lr

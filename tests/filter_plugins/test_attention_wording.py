@@ -14,7 +14,7 @@ from conftest import ROOT, as_data, call_site, render
 from test_attention_removed_apps import _attention_source
 
 NOW = '2027-01-20 12:00:00'
-NIGHTLY, WEEKLY = '15 0 * * *', '0 3 * * 0'
+NIGHTLY, WEEKLY, ON_COMMIT = '15 0 * * *', '0 3 * * 0', '*/5 * * * *'
 CHECK = 'tasks/health/35_reboot_pending.yaml'
 
 
@@ -41,6 +41,7 @@ def _substring_index(text, sep, n):
                                       (5, 'Template ID 5 created', '2027-01-20 09:00:00')], True),
     (WEEKLY, '2027-01-14 09:00:00', [], False),
     (WEEKLY, '2027-01-10 09:00:00', [], True),
+    (ON_COMMIT, '2027-01-10 09:00:00', [], False),   # it waits for a commit, and there was none
 ])
 def test_stale_schedule(cron, last_run, events, listed):
     sql = re.sub(r' - INTERVAL \d+ DAY', '', _attention_source('stale_schedule'))
@@ -54,13 +55,13 @@ def test_stale_schedule(cron, last_run, events, listed):
     db.execute("ATTACH ':memory:' AS s")
     db.execute('CREATE TABLE s.task (id INTEGER PRIMARY KEY, template_id, status, params, created)')
     db.execute('CREATE TABLE s.project__template (id, name)')
-    db.execute('CREATE TABLE s.project__schedule (id, template_id, cron_format, active)')
+    db.execute('CREATE TABLE s.project__schedule (id, template_id, cron_format, active, repository_id)')
     db.execute('CREATE TABLE s.event (object_type, object_id, description, created)')
     db.execute('CREATE TABLE backups (hostname, backup_level, application, file_name, timestamp)')
     db.execute('CREATE TABLE v_removed_apps (hostname, backup_level, application)')
     db.execute('CREATE TABLE estate_hosts (hostname)')
     db.execute("INSERT INTO s.project__template VALUES (7, 'Job')")
-    db.execute('INSERT INTO s.project__schedule VALUES (5, 7, ?, 1)', [cron])
+    db.execute('INSERT INTO s.project__schedule VALUES (5, 7, ?, 1, ?)', [cron, 1 if cron == ON_COMMIT else None])
     db.execute("INSERT INTO s.task (template_id, status, created) VALUES (7, 'success', ?)", [last_run])
     db.executemany("INSERT INTO s.event VALUES ('schedule', ?, ?, ?)", events)
     # the first source of the UNION has no head of its own to cut, the last one ends with the view's closing part

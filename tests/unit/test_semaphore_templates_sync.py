@@ -339,6 +339,33 @@ def test_apply_creates_a_missing_paused_schedule_inactive(run):
     assert [(b['cron_format'], b['active']) for b in posts] == [('0 1 * * 0', False)]
 
 
+# ── on_commit: the schedule only looks for a new commit (a schedule with a repository in Semaphore) ──
+
+ON_COMMIT = {'cron': '0 1 * * 0', 'name': 'Sun', 'on_commit': True}
+
+
+def test_a_new_schedule_waits_for_a_commit_only_when_the_registry_says_so(run):
+    for sched, repository in ((ON_COMMIT, 1), (ACTIVE_REG[0]['schedule'][0], None)):
+        _, _, fake, _ = run([LIVE_TEMPLATE], _with_schedule([sched]), '--apply', derived={PLAYBOOK: OLD_DESC})
+        assert [b['repository_id'] for m, p, b in fake.writes() if (m, p) == ('POST', '/schedules')] == [repository]
+
+
+@pytest.mark.parametrize('sched, live_repository, wanted', [
+    (ON_COMMIT, None, 1), (ACTIVE_REG[0]['schedule'][0], 1, None)])
+def test_waiting_for_a_commit_is_switched_on_and_off_in_place(run, sched, live_repository, wanted):
+    live = [dict(_live(True)[0], repository_id=live_repository)]
+    rc, res, _, _ = run([LIVE_TEMPLATE], _with_schedule([sched]), derived={PLAYBOOK: OLD_DESC}, schedules=live)
+    assert (rc, res['details']['schedules_changed']) == (2, ['Maintain — Example @ 0 1 * * 0 (on_commit)'])
+    _, _, fake, _ = run([LIVE_TEMPLATE], _with_schedule([sched]), '--apply', derived={PLAYBOOK: OLD_DESC}, schedules=live)
+    assert [b['repository_id'] for m, p, b in fake.writes() if p == '/schedules/5'] == [wanted]
+
+
+def test_a_matching_commit_schedule_is_not_drift():
+    live = [dict(_live(True)[0], repository_id=1)]
+    sp = sync.plan_schedules([dict(ACTIVE_REG[0], schedule=[ON_COMMIT])], live, TID)
+    assert (sp['creates'], sp['updates'], sp['extras']) == ([], [], [])
+
+
 # ── in-place schedule updates: a changed cron/name rewrites the live schedule ──
 # (before, a changed cron created a second schedule and left the old one for a prune run: #204, 2026-12-23)
 
