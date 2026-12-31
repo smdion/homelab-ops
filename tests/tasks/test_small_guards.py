@@ -1,7 +1,6 @@
-"""Small guards (roadmap G1 to G3): a run that cannot know the live state stops instead of guessing.
+"""Small guards (roadmap G2 and G3; G1 is in test_amp_build.py): a run that cannot know the live state stops instead of
+guessing.
 
-  - G1: the AMP build stops when there is nothing to restore or when the machine already holds game servers, and only
-    deletes the data its own installer made;
   - G2: an unknown Debian release stops before any Proxmox repo file is touched;
   - G3: a failed container listing on a docker_run host fails the backup instead of copying live data.
 """
@@ -10,10 +9,9 @@ from pathlib import Path
 
 import pytest
 import yaml
-from test_backup_restore_tasks import Env, PLAYBOOK_BIN, include, playbook_task
+from test_backup_restore_tasks import Env, PLAYBOOK_BIN, include
 
 ROOT = Path(__file__).resolve().parents[2]
-AMP, AMP_INSTALL = 'bootstrap_amp.yaml', 'tasks/host/amp_install.yaml'
 
 needs_ansible = pytest.mark.skipif(not PLAYBOOK_BIN, reason='ansible-playbook not installed')
 
@@ -21,88 +19,6 @@ needs_ansible = pytest.mark.skipif(not PLAYBOOK_BIN, reason='ansible-playbook no
 @pytest.fixture
 def env(tmp_path):
     return Env(tmp_path)
-
-
-# ── G1: bootstrap_amp ───────────────────────────────────────────────────────────────────────────────────────────
-
-@needs_ansible
-@pytest.mark.parametrize('instances,ok', [(None, True), ([], True), (['ADS01', 'Icarus01'], False)])
-def test_amp_build_refuses_a_machine_with_game_servers(env, tmp_path, instances, ok):
-    home = tmp_path / 'amp'
-    home.mkdir()
-    if instances is not None:
-        (home / '.ampdata' / 'instances').mkdir(parents=True)
-        for name in instances:
-            (home / '.ampdata' / 'instances' / name).mkdir()
-    rc, out = env.run([include('tasks/restore/refuse_live_amp_data.yaml')], extra={'amp_home': str(home)})
-    assert (rc == 0) is ok, out
-    if not ok:
-        assert 'ADS01, Icarus01' in out and 'restore_hosts.yaml' in out
-
-
-def test_amp_build_checks_before_it_changes_anything():
-    plays = yaml.safe_load((ROOT / AMP).read_text())
-    names = [p['name'] for p in plays]
-    assert names.index('Discover AMP backup archives') < names.index('Provision AMP VM on Proxmox')
-    boot = plays[names.index('Bootstrap AMP Ubuntu VM')]
-    assert [t.get('ansible.builtin.include_tasks') for t in boot['pre_tasks'][:2]] == \
-        [None, 'tasks/restore/refuse_live_amp_data.yaml']
-    assert boot['hosts'] == 'amp'               # amp_home is in group_vars/amp.yaml
-
-
-@needs_ansible
-@pytest.mark.parametrize('fresh', [True, False])
-def test_amp_data_is_deleted_only_after_a_fresh_install(env, tmp_path, fresh):
-    data = tmp_path / 'amp' / '.ampdata'
-    data.mkdir(parents=True)
-    task = playbook_task(AMP_INSTALL, 'Remove installer-created .ampdata (will restore from backup)')
-    rc, out = env.run([task], extra={'amp_home': str(tmp_path / 'amp'), '_ampinstmgr': {'stat': {'exists': not fresh}}})
-    assert rc == 0, out
-    assert data.exists() is not fresh
-
-
-def test_amp_installer_is_pinned():
-    cfg = yaml.safe_load((ROOT / 'group_vars/amp.yaml').read_text())
-    assert cfg['amp_installer_url'].startswith('https://')
-    assert len(cfg['amp_installer_sha256']) == 64
-    get = playbook_task(AMP_INSTALL, 'Download the AMP installer')['ansible.builtin.get_url']
-    assert get['checksum'] == 'sha256:{{ amp_installer_sha256 }}'
-    run = playbook_task(AMP_INSTALL, 'Install AMP game server manager (unattended)')['ansible.builtin.shell']
-    assert f'exec /bin/bash {get["dest"]} ' in run
-
-
-GOOD = {'instance': 'ADS01', 'archive': 'a.tar.gz', 'failed': False}
-BAD = {'instance': 'Icarus01', 'archive': 'b.tar.gz', 'failed': True, 'reason': 'the archive is damaged'}
-
-
-@needs_ansible
-@pytest.mark.parametrize('results,start_fails,want', [
-    ([GOOD], False, ['successful', '✅ ADS01', '1 of 1 game server(s) restored and started']),
-    # The others run, and the one that is missing is never a green alert
-    ([GOOD, BAD], False, ['failed', '✅ ADS01', '❌ Icarus01', 'not restored: the archive is damaged',
-                          '1 of 2 game server(s) restored and started; not restored: Icarus01']),
-    ([GOOD], True, ['failed', '✅ ADS01', 'Start all AMP instances: no room left']),
-])
-def test_amp_build_sends_one_alert_that_says_what_is_missing(env, results, start_fails, want):
-    play = next(p for p in yaml.safe_load((ROOT / AMP).read_text()) if p['name'] == 'Install AMP and restore its game servers')
-    start = {'name': 'Start all AMP instances', 'ansible.builtin.fail': {'msg': 'no room left'}, 'when': start_fails}
-    stand_ins = {
-        'tasks/host/amp_install.yaml': {'name': 'Install', 'ansible.builtin.debug': {'msg': 'x'}},
-        'tasks/restore/amp_first_restore.yaml': {'name': 'Restore', 'ansible.builtin.set_fact': {'_amp_restore_results': results}},
-        'tasks/host/amp_first_start.yaml': start,
-    }
-    main = next(t for t in play['tasks'] if 'block' in t)
-    main['block'] = [stand_ins.get(t.get('ansible.builtin.include_tasks'), t) for t in main['block']]
-    alert = next(t for t in main['always'] if t.get('ansible.builtin.include_tasks') == 'tasks/common/notify.yaml')
-    fail = next(t for t in main['always'] if 'ansible.builtin.fail' in t)
-    main['always'] = [{'name': 'Alert', 'vars': alert['vars'], 'ansible.builtin.debug': {
-        'msg': 'ALERT {{ discord_status }} {{ discord_fields | to_json(ensure_ascii=false) }}'}}, fail]
-    facts = dict(play['vars'], _restore_instances=[r['instance'] for r in results], controller_fqdn='c',
-                 discord_color_failure=1, discord_color_success=2)
-    rc, out = env.run(play['tasks'], play_vars=facts)
-    said = next(line for line in out.splitlines() if 'ALERT ' in line)
-    assert all(word in said for word in want), said
-    assert (rc == 0) is (want[0] == 'successful'), out
 
 
 # ── G2: Proxmox repos ───────────────────────────────────────────────────────────────────────────────────────────
