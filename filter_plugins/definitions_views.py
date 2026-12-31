@@ -37,6 +37,7 @@ Views (definitions_views):
   ha_resources            hosts whose pve_guest / pve_hardware block has ha
   pve_pool_exclude_vmids  cluster guests (not on a standalone node) with backup.none and no VLAN tag
   host_ips                every host's literal ip by host key (PR 16: pve_cluster.yaml names hosts, not addresses)
+  form_lists              the choices of the drop-downs in Semaphore (vars/configs/semaphore_templates.yaml, `survey`)
   stack_roles, all_definitions, host_roles (the last needs the two domain names)
 
 PR 5 rules: a host-only entry's proxy entries take its `ip` as upstream_ip unless they set their own (D2); a PVE
@@ -191,6 +192,27 @@ def _ha_block(e):
     return None
 
 
+# Guests with a build playbook of their own (bootstrap_amp.yaml), so not offered by Build — Ubuntu [VM]
+OWN_BUILD_JOB = ('amp',)
+
+
+def form_lists(hosts):
+    """The machines each kind of job can be started for, in the order of hosts.yaml:
+      setup       Apply — Host: what the host setup applies to, without the hosts IaC leaves alone (unmanaged)
+      build       Build — Ubuntu [VM]: every VM with the base role; unmanaged ones too, those are built when wanted
+      stack_vms   the VMs with Docker stacks (a restore test, a rebuild, all stacks of a machine)
+      pve_nodes   Build — Proxmox [Node]
+    """
+    def pick(role, *more, also=lambda k, e: True):
+        return [k for k, e in hosts.items() if {role, *more} <= set(e.get('roles', [])) and also(k, e)]
+    return {
+        'setup': pick('base', also=lambda k, e: not e.get('unmanaged')),
+        'build': pick('base', 'pve_guest', also=lambda k, e: k not in OWN_BUILD_JOB),
+        'stack_vms': pick('docker_stacks', 'pve_guest'),
+        'pve_nodes': pick('pve_node'),
+    }
+
+
 def definitions_views(v2, domain_local=None, domain_ext=None):
     """Every legacy definition view, computed from one v2 dict. host_roles only when both domains are given."""
     hosts = (v2 or {}).get('hosts', {})
@@ -229,7 +251,7 @@ def definitions_views(v2, domain_local=None, domain_ext=None):
     out = {
         'vm_definitions': vm, 'host_definitions': host, 'pve_definitions': pve, 'vip_definitions': vip,
         'docker_test_vip_offsets': test_offsets, 'ha_resources': ha, 'pve_pool_exclude_vmids': exclude,
-        'stack_roles': stack_roles, 'all_definitions': all_defs, 'host_ips': host_ips,
+        'stack_roles': stack_roles, 'all_definitions': all_defs, 'host_ips': host_ips, 'form_lists': form_lists(hosts),
     }
     if domain_local is not None and domain_ext is not None:
         entries = ([(k, v) for k, v in vm.items() if 'vm_vlan_tag' not in v and 'stacks' in v]
