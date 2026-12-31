@@ -39,8 +39,8 @@
 #
 # Options:
 #   config_file=<name>  — the backup to make. Default: the host's platform_config, else hosts_variable
-#   backup_set=config   — for hosts of several platforms in one run: each host's own backup of that sort. A host with
-#                         several backups says which one in backup_sets (group_vars/unraid.yaml)
+#   backup_set=<sort>   — for hosts of several platforms in one run: each host's own backup of that sort, config or appdata.
+#                         A host says which one that is in backup_sets (group_vars/unraid.yaml, docker_stacks.yaml)
 #   with_databases=yes  — also dump every MariaDB + Postgres database, before the hosts are backed up
 #   only_host=<name>    — only this machine of the run, by its host name (the databases are still all dumped). A name that is
 #                         empty or not in the run matches nothing, and the run fails (callback_plugins/no_target.py)
@@ -48,6 +48,7 @@
 # Usage:
 #   ansible-playbook backup_hosts.yaml -e hosts_variable=unraid -e backup_set=config -e only_host=liberty
 #   ansible-playbook backup_hosts.yaml -e hosts_variable=pve:pve_standalone:pbs:unraid -e backup_set=config
+#   ansible-playbook backup_hosts.yaml -e hosts_variable=docker_stacks:docker_run -e backup_set=appdata -e with_databases=yes
 #   ansible-playbook backup_hosts.yaml -e hosts_variable=proxmox
 #   ansible-playbook backup_hosts.yaml -e hosts_variable=docker_stacks
 #   ansible-playbook backup_hosts.yaml -e hosts_variable=docker_stacks -e stack=proxy
@@ -61,7 +62,7 @@
   gather_facts: true
   gather_subset: ['!all', 'date_time']
   vars:
-    config_file: "{{ hosts_variable }}"
+    config_file: "{{ backup_set | default(hosts_variable) }}"   # part of the name of the dumps' manifest
   tasks:
     - name: Dump every database
       ansible.builtin.include_tasks: tasks/backup/combined_db.yaml
@@ -70,7 +71,8 @@
         - not ansible_check_mode
 
 - name: Back up host configurations and appdata
-  hosts: &hosts "{{ hosts_variable }}{{ ':&' ~ only_host ~ '.*' if only_host is defined else '' }}"
+  # A chosen stack, app or role is one of the Docker stacks: the unRAID servers of the same run have no part in it
+  hosts: &hosts "{{ hosts_variable }}{{ ':!docker_run' if stack is defined or app is defined or role is defined else '' }}{{ ':&' ~ only_host ~ '.*' if only_host is defined else '' }}"
   gather_facts: false   # in the tasks: a host that does not answer would end the run for every later one
   serial: 1
   vars:

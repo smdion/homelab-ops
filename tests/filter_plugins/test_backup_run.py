@@ -181,9 +181,10 @@ def test_the_health_labels_of_an_app():
     assert (plan('sonarr')['health_url'], plan('sonarr')['health_timeout']) == ('', 0)
 
 
-def test_both_scheduled_appdata_backups_take_the_databases_along():
-    """Without them no run ever holds an app's files and databases together."""
+def test_the_scheduled_appdata_backup_takes_all_apps_and_the_databases_along():
+    """Without that no run ever holds an app's files and databases together."""
     templates = yaml.safe_load((ROOT / 'vars/configs/semaphore_templates.yaml').read_text())['semaphore_templates']
-    scheduled = {t['name']: t.get('arguments', '') for t in templates if t.get('playbook') == 'backup_hosts.yaml'
-                 and t.get('schedule') and t['environment'] in ('docker_run', 'docker_stacks_combined')}
-    assert len(scheduled) == 2 and all('with_databases=yes' in a for a in scheduled.values()), scheduled
+    scheduled = [json.loads(t['arguments']) for t in templates if t.get('playbook') == 'backup_hosts.yaml'
+                 and t.get('schedule') and 'backup_set=appdata' in t.get('arguments', '')]
+    assert len(scheduled) == 1 and 'with_databases=yes' in scheduled[0], scheduled
+    assert 'hosts_variable=docker_stacks:docker_run' in scheduled[0], scheduled

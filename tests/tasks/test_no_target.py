@@ -108,6 +108,22 @@ def test_only_this_machine(tmp_path, hosts, chosen, worked):
     assert (code == 0) == bool(worked) and ('No machine matches' in out) != bool(worked), out
 
 
+@pytest.mark.parametrize('args, worked', [
+    (['-e', 'stack=web'], ['one', 'two', 'dev']),             # the machines without the stack are left out by resolve_scope
+    (['-e', 'app=sonarr'], ['one', 'two', 'dev']),            # refused there; never "everything on the unRAID servers"
+    (['-e', 'role=two', '-e', 'only_host=two'], ['two']),
+    (['-e', 'stack=web', '-e', 'only_host=nas'], []),
+])
+def test_a_backup_of_one_stack_leaves_the_unraid_servers_out(tmp_path, args, worked):
+    for number, hosts in enumerate(p['hosts'] for p in yaml.safe_load((ROOT / 'backup_hosts.yaml').read_text())[1:]):
+        folder = tmp_path / str(number)
+        folder.mkdir()
+        works = play(hosts, tasks=[{'name': 'Work', 'ansible.builtin.debug': {'msg': 'worked on {{ host_key }}.'}}])
+        code, out = run(folder, [LOCAL, works], '-e', 'hosts_variable=docker_stacks:docker_run', *args)
+        assert [h for h in ('one', 'two', 'dev', 'nas', 'nas2') if 'worked on %s.' % h in out] == worked, out
+        assert (code == 0) == bool(worked), out
+
+
 def test_a_failed_run_keeps_its_own_error(tmp_path):
     broken = dict(LOCAL, tasks=[{'name': 'Break', 'ansible.builtin.fail': {'msg': 'broken'}}])
     code, out = run(tmp_path, [broken, CHOSEN], '-e', 'target=typo')
