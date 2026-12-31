@@ -8,8 +8,7 @@ ever proves an entry right. This check reads them from vars/definitions/generate
      as well; no key is also a Compose container's
   2. every entry has an image, a tag, its appdata paths (homelab.backup.paths, matching its appdata binds) and only
      fields compose.j2 renders
-  3. every ${VAR} an entry uses is a stack global, or is listed in its `env:` or `template_values:`, and none is
-     listed for nothing
+  3. every ${VAR} an entry uses is a stack global or has its value in `env:`, and none is there for nothing
   4. homelab.restore.app and app_definitions `containers` name the same containers
   5. two containers on one host never share a name, a published port or a fixed address, and a fixed address belongs
      to a network declared for that host in unraid_docker_networks
@@ -41,7 +40,7 @@ APPDATA = ("${APPSDIR}/", "/mnt/user/appdata/", "/mnt/cache/appdata/")
 GLOBALS = {"MEM_LIMIT": "0", "RESTART": "unless-stopped", "TZ": "UTC", "PUID": "99", "PGID": "100", "UMASK": "022",
            "APPSDIR": "/mnt/user/appdata"}
 VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
-ENTRY_FIELDS = {"image", "tag", "stack", "env", "template_values", "compose"}
+ENTRY_FIELDS = {"image", "tag", "stack", "env", "compose"}
 
 
 def load(root=ROOT):
@@ -115,9 +114,9 @@ def entry_problems(key, entry, fields):
             out.append("%s: homelab.backup.paths names %s, which it does not mount" % (key, path))
 
     refs = set(VAR.findall(json.dumps(compose))) - set(GLOBALS)
-    known = set(entry.get("env") or {}) | set(entry.get("template_values") or [])
+    known = set(entry.get("env") or {})
     if refs - known:
-        out.append("%s: ${%s} is in neither env: nor template_values:" % (key, "}, ${".join(sorted(refs - known))))
+        out.append("%s: ${%s} is not in env:" % (key, "}, ${".join(sorted(refs - known))))
     if known - refs:
         out.append("%s: listed but never used: %s" % (key, ", ".join(sorted(known - refs))))
     return out

@@ -11,7 +11,8 @@ kind:
 
 - **Compose stack** (`docker_stacks`): deployed from this file (`roles/docker_stacks`).
 - **unRAID stack** (`unraid_host`): a record only. unRAID's Docker page creates and updates these containers; editing the
-  file changes nothing that runs. The weekly check compares the two.
+  file changes nothing that runs. The weekly check compares the two, the values of the settings included (by fingerprint,
+  so no password leaves the machine). A password changed on the Docker page is changed in the vault too.
 
 After every edit run `python3 scripts/gen_definitions.py`. It joins the files into `../generated/`, which the playbooks
 read. CI fails when that is forgotten, when a container or app is in two files, or when no machine runs a stack.
@@ -54,7 +55,6 @@ read. CI fails when that is forgotten, when a container or app is in two files, 
 | `proxy` | Its web address when the labels below are not enough (several locations, headers, another upstream). `templates/swag/swag_site.conf.j2` reads every key |
 | `guacamole` | Its entry in Guacamole: `name`, `group` (`SSH` or `Desktops`, `vars/configs/apps/guacamole.yaml`), `protocol` (`ssh` or `vnc`), `port`, `command`, `user_groups` (none: admins only) |
 | `fetch_files` | Files the image lacks: `url` (a fixed release), `dest`, `checksum` (`sha256:<hex>`; a changed file fails the deploy) |
-| `template_values` | unRAID only: `${VARS}` whose value is only in unRAID's own template. They need an `env:` entry before Compose can run the container |
 
 ### compose:
 

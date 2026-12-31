@@ -92,6 +92,9 @@ def test_add_alias_generate_delete(vault):
     value = yaml.safe_load(text)['vault_db_password']
     assert rc == 0 and len(value) == 32 and value not in out
 
+    rc, _, text = vault('vault_app_password', '--empty')
+    assert rc == 0 and yaml.safe_load(text)['vault_app_password'] == ''
+
     rc, _, text = vault('vault_ssh_key', '--delete')
     assert rc == 0 and 'line one' not in text and 'vault_ssh_key' not in yaml.safe_load(text)
     rc, _, text = vault('vault_last_key', '--delete')

@@ -7,7 +7,8 @@ containers:
   jellyfin:
     image: "lscr.io/linuxserver/jellyfin"
     tag: "latest"
-    template_values: [JELLYFIN_PUBLISHED_SERVER_URL]
+    env:
+      JELLYFIN_PUBLISHED_SERVER_URL: "https://video.{{ vault_domain_ext }}"
     compose:
       base: baseuid
       network_mode: host
@@ -39,10 +40,16 @@ containers:
         - "/mnt/user/Video:/video"
   metube:
     # PUID / PGID / UMASK are the image's own defaults (1000/1000/022), so it takes baseenv, not baseuid.
-    # YTDL_OPTIONS carries a Semaphore API token (vault_semaphore_download_trigger_token): never copy it here.
+    # YTDL_OPTIONS: MeTube downloads nothing itself. For each video it starts the job "Download Videos" (47) in Semaphore.
     image: "alexta69/metube"
     tag: "latest"
-    template_values: [METUBE_YTDL_OPTIONS]
+    env:
+      METUBE_YTDL_OPTIONS: >-
+        {"skip_download": true, "writedesktoplink": true, "paths": {"home": "/downloads/.on_demand/"}, "postprocessors":
+        [{"key": "Exec", "when": "after_video", "exec_cmd": "python3 /configs/scripts/build_capture_message.py 47 1
+        %(title)q %(uploader)q | curl -sf --connect-timeout 8 --max-time 25 --retry 3 --retry-delay 5 -X POST
+        -H 'Authorization: Bearer {{ vault_semaphore_download_trigger_token }}' -H 'Content-Type: application/json' -d @-
+        {{ vault_semaphore_host_url }}/api/project/1/tasks #%(id)q"}]}
     compose:
       base: baseenv
       network_mode: bridge

@@ -5,6 +5,7 @@
   scripts/set_vault_key.py KEY --generate [LEN]   replace it with a random value (default 32 letters and digits)
   scripts/set_vault_key.py KEY --new [--after K]  add a key (at the end, or right after key K)
   scripts/set_vault_key.py KEY --alias OTHER      make it "{{ OTHER }}", so one secret is stored once
+  scripts/set_vault_key.py KEY --empty            an app setting that is there but holds nothing
   scripts/set_vault_key.py KEY --delete
   scripts/set_vault_key.py --equal                list the keys that hold the same value
 
@@ -211,6 +212,8 @@ def run(args):
             if args.alias == key or args.alias not in data:
                 raise Refused(f"--alias {args.alias}: not another key in the vault")
             value = f"{{{{ {args.alias} }}}}"
+        elif args.empty:
+            value = ""
         elif args.generate is not None:
             if args.generate < MIN_GENERATED:
                 raise Refused(f"--generate needs at least {MIN_GENERATED} characters")
@@ -246,6 +249,7 @@ def main(argv=None):
     how = ap.add_mutually_exclusive_group()
     how.add_argument("--generate", type=int, nargs="?", const=32, metavar="LEN")
     how.add_argument("--alias", metavar="OTHER")
+    how.add_argument("--empty", action="store_true")
     how.add_argument("--delete", action="store_true")
     how.add_argument("--equal", action="store_true")
     ap.add_argument("--new", action="store_true", help="add the key instead of replacing it")

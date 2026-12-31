@@ -13,6 +13,8 @@ import hashlib
 import json
 import re
 
+import yaml
+
 
 def container_name(key, entry):
     """The live container name, by the rule compose.j2 uses."""
@@ -62,6 +64,7 @@ def with_unraid_containers(resolved_model, containers):
 
 BASE_ENV = {'baseenv': ['TZ'], 'baseuid': ['TZ', 'PUID', 'PGID', 'UMASK']}   # what compose.j2's anchors add
 # Added by unRAID itself: HOST_* always, and the template's port settings on host and custom networks.
+ENV_VAR = re.compile(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}')
 UNRAID_ENV = re.compile(r'^(HOST_(OS|HOSTNAME|CONTAINERNAME)|(TCP|UDP)_PORT_\d+)$')
 
 
@@ -81,6 +84,26 @@ def _port(text):
     return '%s/%s' % (ports, proto or 'tcp')
 
 
+def fingerprint(name, value):
+    """As files/unraid/unraid_containers.py: enough to see that a value changed, too short to work it out from."""
+    return hashlib.sha256(('%s=%s' % (name, value)).encode()).hexdigest()[:8]
+
+
+def _env_values(entry):
+    """{setting: its value as Compose would pass it} for the entry's own settings. One that uses a stack global
+    (${TZ}) is left out: its value is not in the entry."""
+    env, out = entry.get('env') or {}, {}
+    for name, text in (entry['compose'].get('environment') or {}).items():
+        refs = ENV_VAR.findall(str(text))
+        if set(refs) - set(env):
+            continue
+        # compose.j2 writes the text as it is, so the quotes in '"true"' are YAML's and not part of the value.
+        parsed = yaml.safe_load(str(text))
+        value = parsed if isinstance(parsed, str) else str(text) if parsed is not None else ''
+        out[name] = ENV_VAR.sub(lambda m: str(env[m.group(1)]), value)
+    return out
+
+
 def _wanted(entry, stacks):
     """The catalog entry in the shape files/unraid/unraid_containers.py reports."""
     compose = entry['compose']
@@ -92,6 +115,7 @@ def _wanted(entry, stacks):
         'ports': {_port(p) for p in compose.get('ports') or []},
         'binds': {_bind(b) for b in compose.get('volumes') or []},
         'env': set(BASE_ENV.get(compose.get('base'), [])) | set(compose.get('environment') or {}),
+        'env_values': {n: fingerprint(n, v) for n, v in _env_values(entry).items()},
         'devices': {str(d).split(':')[0] for d in compose.get('devices') or []},
         'privileged': bool(compose.get('privileged')),
         'command_sha256': hashlib.sha256(json.dumps(command).encode()).hexdigest() if command else None,
@@ -127,6 +151,8 @@ def unraid_catalog_drift(live, stacks_of_host, containers, stacks):
             out += ['%s: %s %s is missing on the host' % (name, label, x) for x in sorted(w[field] - live_set)]
             out += ['%s: %s %s is not in the catalog' % (name, label, x)
                     for x in sorted((live_set if extra is None else extra) - w[field])]
+        out += ['%s: setting %s has another value than the catalog' % (name, n) for n, v in sorted(w['env_values'].items())
+                if h['env_values'].get(n, v) != v]
         if h['command_sha256'] != w['command_sha256']:
             out.append('%s: the start command differs' % name)
     return out

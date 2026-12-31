@@ -7,7 +7,9 @@ containers:
   immich:
     image: "ghcr.io/immich-app/immich-server"
     tag: "v4"
-    template_values: [IMMICH_DB_USERNAME, IMMICH_DB_PASSWORD, IMMICH_REDIS_PASSWORD]
+    env:
+      IMMICH_DB_PASSWORD: "{{ vault_db_secondary_postgres_password }}"
+      REDIS_PASSWORD: "{{ vault_redis_password }}"
     compose:
       base: baseenv
       network_mode: bridge
@@ -19,11 +21,11 @@ containers:
         DB_HOSTNAME: "10.10.10.17"
         DB_PORT: "5433"
         DB_DATABASE_NAME: immich
-        DB_USERNAME: "${IMMICH_DB_USERNAME}"
+        DB_USERNAME: postgres
         DB_PASSWORD: "${IMMICH_DB_PASSWORD}"
         REDIS_HOSTNAME: "10.10.10.17"
         REDIS_PORT: "6379"
-        REDIS_PASSWORD: "${IMMICH_REDIS_PASSWORD}"
+        REDIS_PASSWORD: "${REDIS_PASSWORD}"
         IMMICH_CONFIG_MACHINE_LEARNING_URLS: "http://10.10.10.17:3003"
       volumes:
         - "/mnt/cache/appdata/immich:/config"
@@ -32,7 +34,9 @@ containers:
   immich_machine_learning:
     image: "ghcr.io/immich-app/immich-machine-learning"
     tag: "v4"
-    template_values: [IMMICH_DB_USERNAME, IMMICH_DB_PASSWORD, IMMICH_REDIS_PASSWORD]
+    env:
+      IMMICH_DB_PASSWORD: "{{ vault_db_secondary_postgres_password }}"
+      REDIS_PASSWORD: "{{ vault_redis_password }}"
     compose:
       base: baseenv
       network_mode: bridge
@@ -46,17 +50,18 @@ containers:
         DB_HOSTNAME: "10.10.10.17"
         DB_PORT: "5433"
         DB_DATABASE_NAME: immich
-        DB_USERNAME: "${IMMICH_DB_USERNAME}"
+        DB_USERNAME: postgres
         DB_PASSWORD: "${IMMICH_DB_PASSWORD}"
         REDIS_HOSTNAME: "10.10.10.17"
         REDIS_PORT: "6379"
-        REDIS_PASSWORD: "${IMMICH_REDIS_PASSWORD}"
+        REDIS_PASSWORD: "${REDIS_PASSWORD}"
       volumes:
         - "/mnt/cache/appdata/immich/model-cache:/cache"
   postgres_immich:
     image: "ghcr.io/immich-app/postgres"
     tag: "16-vectorchord1.5.0"
-    template_values: [POSTGRES_IMMICH_DB, POSTGRES_IMMICH_USER, POSTGRES_IMMICH_PASSWORD]
+    env:
+      IMMICH_DB_PASSWORD: "{{ vault_db_secondary_postgres_password }}"
     compose:
       base: baseenv
       network_mode: bridge
@@ -65,15 +70,16 @@ containers:
         homelab.backup.paths: "/mnt/user/appdata/PostgreSQL_Immich"
         homelab.presence: "false"
       environment:
-        POSTGRES_DB: "${POSTGRES_IMMICH_DB}"
-        POSTGRES_USER: "${POSTGRES_IMMICH_USER}"
-        POSTGRES_PASSWORD: "${POSTGRES_IMMICH_PASSWORD}"
+        POSTGRES_DB: immich
+        POSTGRES_USER: postgres
+        POSTGRES_PASSWORD: "${IMMICH_DB_PASSWORD}"
       volumes:
         - "${APPSDIR}/PostgreSQL_Immich:/var/lib/postgresql/data"
   redis:
     image: "bitnami/redis"
     tag: "latest"
-    template_values: [REDIS_PASSWORD, REDIS_EXTRA_FLAGS]
+    env:
+      REDIS_PASSWORD: "{{ vault_redis_password }}"
     compose:
       base: baseenv
       network_mode: bridge
@@ -84,7 +90,7 @@ containers:
       environment:
         ALLOW_EMPTY_PASSWORD: '"no"'  # quoted in the rendered file: a bare no is a YAML boolean
         REDIS_PASSWORD: "${REDIS_PASSWORD}"
-        REDIS_EXTRA_FLAGS: "${REDIS_EXTRA_FLAGS}"
+        REDIS_EXTRA_FLAGS: "--auto-aof-rewrite-percentage 100 --auto-aof-rewrite-min-size 64mb"
       volumes:
         - "${APPSDIR}/redis:/bitnami/redis"
 
