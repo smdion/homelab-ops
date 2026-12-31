@@ -85,6 +85,14 @@ def test_nothing_to_change(tmp_path):
     assert done['calls'] == [] and done['detail'] == 'nothing had to change'
 
 
+def test_an_app_that_reads_its_files_itself_is_not_restarted(tmp_path):
+    file = {'src': 'one.conf.j2', 'dest': str(tmp_path / 'live/one.conf'), 'mode': '0644'}
+    done = run(tmp_path, more=lambda _: {'files': [file], 'services': []})
+    assert done['rc'] == 0, done['out']
+    assert done['live']['one.conf'] == NEW['one.conf'] and done['calls'] == []
+    assert done['detail'] == 'one.conf changed'
+
+
 def test_check_mode_writes_and_runs_nothing(tmp_path):
     done = run(tmp_path, check=True)
     assert done['rc'] == 0, done['out']
@@ -244,11 +252,14 @@ def test_every_app_is_complete_and_named_in_the_header():
     apps = [app for app, _ in configs()]
     assert sorted(set(re.findall(r'\w+', header)) - {'or'}) == apps
     jobs = yaml.safe_load((ROOT / 'vars/configs/semaphore_templates.yaml').read_text())['semaphore_templates']
-    job, = [job for job in jobs if job['playbook'] == 'deploy_app_config.yaml']
-    assert sorted(choice['value'] for choice in job['survey'][0]['values']) == apps
+    offered = []
+    for job in (job for job in jobs if job['playbook'] == 'deploy_app_config.yaml'):
+        offered += ([choice['value'] for choice in job['survey'][0]['values']] if 'survey' in job
+                    else re.findall(r'app=(\w+)', job['arguments']))        # a job of its own, for its schedule
+    assert sorted(offered) == apps
     for app, config in configs():
         names = [service['name'] for service in config['services']]
-        assert {f['service'] for f in config['files']} == set(names), app
+        assert {f['service'] for f in config['files'] if 'service' in f} == set(names), app
         assert {o['service'] for o in config.get('owned', [])} <= set(names), app
         for service in config['services']:
             assert {'test', 'apply'} <= set(service) or 'steps' in service, (app, service['name'])
