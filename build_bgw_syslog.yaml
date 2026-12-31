@@ -4,22 +4,18 @@
 # Build the BGW syslog collector — LXC CT bgw_ct_vmid (bgw-syslog) on standalone PVE node sentinel.
 # The CT is dual-homed: eth0 on vmbr0 (management) and eth1 on vmbr_bgw, a host bridge over a
 # USB NIC cabled to the AT&T BGW's LAN side. It captures the BGW's firewall syslog (/var/log/bgw/).
-# udmp-monitor (an SSH poller of UDMP WAN/WireGuard stats) was retired 2026-12-25 (owner): the build stops and
-# removes it; its old CSVs stay in /var/log/udmp/ and in the CT's PBS backups.
 #
 # The CT is a managed host like the VMs:
 #   Play 1 (sentinel)  host bridge, the CT (create, pinned MACs, nesting, start), its weekly PBS backup job (created
 #                      only when missing: host_definitions.bgw_syslog.backup), its Proxmox firewall (bgw_ct_firewall:
 #                      inbound DROP except SSH/ICMP from the management LAN, Beszel from the hub, syslog from the
-#                      BGW; node firewall kept off, datacenter switch on), and the bootstrap that needs
-#                      `pct exec` because nothing else can reach a fresh CT: sudo, the ansible user with the vault
-#                      SSH key, passwordless sudo
-#   Play 2 (the CT)    over SSH as ansible, like any host: the base role's ssh entry point (incl. the CrowdSec SSH
-#                      log forward), packages, the unattended-upgrades policy (base role, updates: never reboots,
-#                      update_systems owns reboots), rsyslog files (and the udmp-monitor removal), the Beszel agent
-#                      (beszel_agent role), health check. On a first bootstrap (CT created, or the ansible
-#                      user created, by this run) it also upgrades every package and reboots the CT if needed, as
-#                      bootstrap_vm does for a new VM; -e bootstrap_upgrade=true forces that on a re-run.
+#                      BGW; node firewall kept off, datacenter switch on), and the first login (`pct exec`, because
+#                      nothing else can reach a fresh CT)
+#   Play 2 (the CT)    over SSH as ansible, like any host: the base role (packages, update policy that never reboots,
+#                      user, SSH, logs), the collector, the Beszel agent, health check. On a first bootstrap (CT
+#                      created, or the ansible user created, by this run) it also upgrades every package and reboots
+#                      the CT if needed, as bootstrap_vm does for a new VM; -e bootstrap_upgrade=true forces that on a
+#                      re-run.
 #   Play 3 (localhost) tasks/vm/post_build.yaml: Beszel + Dozzle, the UniFi client record and SSH known_hosts
 # Afterwards update_systems (Wednesday, ubuntu:debian), maintain_health and maintain_hosts_sync reach it as a normal
 # inventory host (`debian` group).
@@ -52,7 +48,6 @@
   vars_files:
     - vars/configs/jobs/bgw_syslog.yaml
   vars:
-    _stage: /root/bgw-syslog-staging
     # tasks/pve/lxc_firewall.yaml inputs
     _fw_vmid: "{{ bgw_ct_vmid }}"
     _fw_node: "{{ host_definitions.bgw_syslog.lxc.node }}"
@@ -60,26 +55,20 @@
     _fw_nets: { net0: "{{ bgw_ct_net0 }}", net1: "{{ bgw_ct_net1 }}" }
     _fw_stage: /root/bgw-syslog-firewall
     _parked: "{{ host_definitions.bgw_syslog.parked | default(false) | bool }}"
-    _net0: "{{ bgw_ct_net0 }}"
-    _net1: "{{ bgw_ct_net1 }}"
-    # Only what SSH management needs; everything else is installed over SSH in Play 2
-    _ct_bootstrap_packages: [openssh-server, sudo, python3]
-    # Bootstrap files pushed with pct push (name = staged filename)
-    _ct_bootstrap_files:
-      - { name: authorized_keys, dest: /home/ansible/.ssh/authorized_keys, mode: "0600" }
-      - { name: sudoers_ansible, dest: /etc/sudoers.d/ansible, mode: "0440" }
 
   tasks:
+    - name: Check whether the CT exists and runs
+      ansible.builtin.command: pct status {{ bgw_ct_vmid }}
+      register: _ct
+      changed_when: false
+      failed_when: _parked | bool and _ct.rc != 0   # it may not exist yet, but a parked one does
+      check_mode: false
+
     # A parked CT is stopped on purpose and the full build would start it, so a parked run stops after the firewall.
     # Parked: only the CT firewall is applied (it works on a stopped CT); nothing that would start the CT runs.
     - name: Parked — apply only the CT firewall, never start the CT
       when: _parked | bool
       block:
-        - name: Check the CT exists
-          ansible.builtin.command: pct status {{ bgw_ct_vmid }}
-          changed_when: false
-          check_mode: false
-
         - name: Apply the CT firewall (parked)
           ansible.builtin.include_tasks: tasks/pve/lxc_firewall.yaml
 
@@ -95,60 +84,12 @@
 
     # On demand (inventory group on_demand): the build starts the CT below; Play 3 stops it again in always: unless it
     # was already running now. Recorded before anything here can start it.
-    - name: Record whether the CT is running before the build (on-demand hosts)
-      ansible.builtin.shell: pct status {{ bgw_ct_vmid }} 2>/dev/null | grep -q running && echo running || echo stopped
-      register: _bgw_pre_status
-      changed_when: false
-      check_mode: false
-
     - name: Remember the CT's state before the build
       ansible.builtin.set_fact:
-        _bgw_ct_was_running: "{{ _bgw_pre_status.stdout | trim == 'running' }}"
+        _bgw_ct_was_running: "{{ 'running' in _ct.stdout }}"
 
-    # === Host bridge onto the BGW LAN side ===
-    - name: Check the BGW USB NIC is present
-      ansible.builtin.stat:
-        path: "/sys/class/net/{{ bgw_bridge_port }}"
-      register: _nic
-
-    - name: Assert the BGW USB NIC is present
-      ansible.builtin.assert:
-        that: _nic.stat.exists
-        fail_msg: >-
-          {{ bgw_bridge_port }} not found on {{ inventory_hostname }} — plug in the USB NIC
-          cabled to the BGW (or update bgw_bridge_port in vars/configs/jobs/bgw_syslog.yaml).
-        quiet: true
-
-    - name: Ensure /etc/network/interfaces sources interfaces.d
-      ansible.builtin.lineinfile:
-        path: /etc/network/interfaces
-        line: "source /etc/network/interfaces.d/*"
-
-    - name: Template BGW bridge config
-      ansible.builtin.template:
-        src: templates/bgw_syslog/vmbr_bgw.interfaces.j2
-        dest: "/etc/network/interfaces.d/{{ bgw_bridge }}"
-        mode: "0644"
-      register: _bridge_cfg
-
-    # ifupdown2 applies only the diff — vmbr0 is left alone (same as the PVE GUI "Apply")
-    - name: Apply network config
-      ansible.builtin.command: ifreload -a
-      when: _bridge_cfg.changed  # noqa: no-handler must run right away, before the next task; a handler would defer it
-
-    - name: Verify the USB NIC is a member of the BGW bridge
-      ansible.builtin.stat:
-        path: "/sys/class/net/{{ bgw_bridge }}/brif/{{ bgw_bridge_port }}"
-      register: _brif
-      failed_when: not _brif.stat.exists and not ansible_check_mode
-
-    # === CT ===
-    - name: Check whether the CT exists
-      ansible.builtin.command: pct status {{ bgw_ct_vmid }}
-      register: _ct
-      changed_when: false
-      failed_when: false  # pre-flight probe — CT may not exist yet
-      check_mode: false
+    - name: Set up the host bridge onto the BGW LAN side
+      ansible.builtin.include_tasks: tasks/network/bgw_bridge.yaml
 
     - name: Say what a real run would do with the CT
       ansible.builtin.debug:
@@ -162,184 +103,18 @@
       ansible.builtin.meta: end_play
       when: ansible_check_mode and not (_bgw_ct_was_running | bool)
 
-    - name: Ensure the CT template is downloaded
-      ansible.builtin.shell: |
-        set -o pipefail
-        pveam list local | grep -q '{{ bgw_ct_template }}' && echo present && exit 0
-        pveam update >/dev/null
-        pveam download local {{ bgw_ct_template }} >/dev/null && echo downloaded
-      args:
-        executable: /bin/bash
-      register: _tmpl
-      changed_when: "'downloaded' in _tmpl.stdout"
-      when: _ct.rc != 0
+    - name: Create and start the CT
+      ansible.builtin.include_tasks: tasks/pve/lxc_create.yaml
 
-    - name: Create the CT
-      ansible.builtin.command: >-
-        pct create {{ bgw_ct_vmid }} local:vztmpl/{{ bgw_ct_template }}
-        --hostname {{ bgw_ct_hostname }}
-        --unprivileged 1 --onboot {{ bgw_ct_config.onboot }} --features nesting=1
-        --cores {{ bgw_ct_cores }} --memory {{ bgw_ct_memory_mb }} --swap {{ bgw_ct_swap_mb }}
-        --rootfs {{ bgw_ct_rootfs }}
-        --net0 {{ _net0 }}
-        --net1 {{ _net1 }}
-        --nameserver {{ bgw_ct_nameserver }}
-        --description "BGW syslog collector - managed by build_bgw_syslog.yaml"
-      when: _ct.rc != 0
+    - name: Give the CT its backup job
+      ansible.builtin.include_tasks: tasks/pve/lxc_backup_job.yaml
 
-    # The BGW and UniFi know the CT by MAC — converge an existing CT onto the pinned MACs
-    - name: Ensure CT NICs carry the pinned MACs
-      ansible.builtin.shell: |
-        cfg=$(pct config {{ bgw_ct_vmid }})
-        out=ok
-        echo "$cfg" | grep -qi '^net0:.*hwaddr={{ bgw_ct_mgmt_mac }}' || { pct set {{ bgw_ct_vmid }} --net0 {{ _net0 }} && out=set; }
-        echo "$cfg" | grep -qi '^net1:.*hwaddr={{ bgw_ct_bgw_mac }}' || { pct set {{ bgw_ct_vmid }} --net1 {{ _net1 }} && out=set; }
-        echo $out
-      register: _macs
-      changed_when: "'set' in _macs.stdout"
-
-    # systemd 252+ (Debian 12) in an unprivileged CT needs nesting (PVE default for new CTs)
-    - name: Ensure CT nesting is enabled
-      ansible.builtin.shell: |
-        pct config {{ bgw_ct_vmid }} | grep -q '^features:.*nesting=1' && echo ok && exit 0
-        pct set {{ bgw_ct_vmid }} --features nesting=1 && echo set
-      register: _nesting
-      changed_when: "'set' in _nesting.stdout"
-
-    - name: Start the CT if it is not running
-      ansible.builtin.shell: |
-        pct status {{ bgw_ct_vmid }} | grep -q running && echo running && exit 0
-        pct start {{ bgw_ct_vmid }} && echo started
-      register: _start
-      changed_when: "'started' in _start.stdout"
-
-    - name: Reboot the CT to apply nesting
-      ansible.builtin.command: pct reboot {{ bgw_ct_vmid }}
-      when:
-        - _nesting.changed
-        - "'started' not in _start.stdout"
-
-    - name: Wait for CT network (DNS resolves)
-      ansible.builtin.command: pct exec {{ bgw_ct_vmid }} -- getent hosts deb.debian.org
-      register: _ct_net
-      until: _ct_net.rc == 0
-      retries: 12
-      delay: 5
-      changed_when: false
-
-    # === Backup: the weekly PBS job the owner set up (host_definitions.bgw_syslog.backup). Created only when no job
-    # covers the CT; an existing job is never changed here (template 148 reports a different one). ===
-    - name: Find the vzdump jobs on the node
-      ansible.builtin.command: pvesh get /cluster/backup --output-format json
-      register: _backup_jobs
-      changed_when: false
-      check_mode: false
-
-    - name: Create the CT's backup job (none covers it)
-      vars:
-        _bk: "{{ (host_definitions.bgw_syslog.backup | default({})).pbs | default({}) }}"
-      ansible.builtin.command: >-
-        pvesh create /cluster/backup --vmid {{ bgw_ct_vmid }} --schedule "{{ _bk.schedule }}" --storage {{ _bk.storage }}
-        --mode snapshot --enabled 1 --notes-template "{{ '{{guestname}}' }}"
-      when:
-        - _bk | length > 0
-        - >-
-          _backup_jobs.stdout | from_json | selectattr('vmid', 'defined')
-          | selectattr('vmid', 'search', '(^|,)' ~ bgw_ct_vmid ~ '(,|$)') | list | length == 0
-
-    # === Proxmox firewall for the CT (bgw_ct_firewall): tasks/pve/lxc_firewall.yaml (node firewall pinned off, NICs
-    # firewall=1, the CT's rules, then the datacenter switch on). Also applied while parked (see the top of this play). ===
+    # Also applied while parked (see the top of this play)
     - name: Apply the CT firewall
       ansible.builtin.include_tasks: tasks/pve/lxc_firewall.yaml
 
-    # === Bootstrap: the one part that needs pct exec (a fresh CT has no user that SSH could log in as) ===
-    - name: Install the packages SSH management needs (openssh-server, sudo, python3)
-      ansible.builtin.shell: |
-        pct exec {{ bgw_ct_vmid }} -- bash -c '
-          missing=""
-          for p in {{ _ct_bootstrap_packages | join(" ") }}; do dpkg -s $p >/dev/null 2>&1 || missing="$missing $p"; done
-          [ -z "$missing" ] && echo none && exit 0
-          export DEBIAN_FRONTEND=noninteractive
-          apt-get update -qq && apt-get install -y -qq $missing >/dev/null && echo "installed:$missing"'
-      register: _boot_apt
-      changed_when: "'installed:' in _boot_apt.stdout"
-
-    # Same user the VMs get from cloud-init: ansible, in the sudo group, key from the vault
-    - name: Create the ansible user in the CT
-      ansible.builtin.shell: |
-        pct exec {{ bgw_ct_vmid }} -- bash -c '
-          id ansible >/dev/null 2>&1 && echo present && exit 0
-          useradd --create-home --shell /bin/bash --comment ansible --groups sudo ansible && echo created'
-      register: _boot_user
-      changed_when: "'created' in _boot_user.stdout"
-
-    - name: Ensure the ansible user has a .ssh directory
-      ansible.builtin.command: >-
-        pct exec {{ bgw_ct_vmid }} -- install -d -m 0700 -o ansible -g ansible /home/ansible/.ssh
-      changed_when: false
-
-    - name: Ensure host staging directory exists
-      ansible.builtin.file:
-        path: "{{ _stage }}"
-        state: directory
-        mode: "0700"
-
-    # The sudoers line matches roles/base/tasks/access.yaml, which rewrites the file with its comment over SSH in Play 2
-    - name: Stage the bootstrap files
-      ansible.builtin.copy:
-        content: "{{ item.content }}"
-        dest: "{{ _stage }}/{{ item.name }}"
-        mode: "0600"
-      loop:
-        - { name: authorized_keys, content: "{{ vault_ansible_user_ssh_pubkey | trim }}\n" }
-        - { name: sudoers_ansible, content: "ansible ALL=(ALL) NOPASSWD: ALL\n" }
-      loop_control:
-        label: "{{ item.name }}"
-
-    - name: Compare the staged bootstrap files with the CT copies
-      ansible.builtin.shell: |
-        set -o pipefail
-        a=$(sha256sum {{ _stage }}/{{ item.name }} | cut -d' ' -f1)
-        b=$(pct exec {{ bgw_ct_vmid }} -- sha256sum {{ item.dest }} 2>/dev/null | cut -d' ' -f1)
-        [ "$a" = "$b" ] && echo same || echo differ
-      args:
-        executable: /bin/bash
-      loop: "{{ _ct_bootstrap_files }}"
-      loop_control:
-        label: "{{ item.dest }}"
-      register: _boot_cmp
-      changed_when: false
-      check_mode: false
-
-    - name: Push the ansible user's authorized key when it differs from the vault key
-      ansible.builtin.command: >-
-        pct push {{ bgw_ct_vmid }} {{ _stage }}/authorized_keys /home/ansible/.ssh/authorized_keys
-        --perms 0600 --user ansible --group ansible
-      when: (_boot_cmp.results | selectattr('item.name', 'equalto', 'authorized_keys') | first).stdout == 'differ'
-
-    # Only when the file is missing: once present, roles/base/tasks/access.yaml owns it (with its comment), so a re-run
-    # does not flip it back and forth
-    - name: Check whether the CT has the ansible sudoers file
-      ansible.builtin.command: pct exec {{ bgw_ct_vmid }} -- test -f /etc/sudoers.d/ansible
-      register: _boot_sudoers
-      changed_when: false
-      failed_when: false  # probe — rc 1 = absent
-      check_mode: false
-
-    - name: Push the ansible sudoers file (first bootstrap)
-      ansible.builtin.command: >-
-        pct push {{ bgw_ct_vmid }} {{ _stage }}/sudoers_ansible /etc/sudoers.d/ansible --perms 0440
-      when: _boot_sudoers.rc != 0
-
-    - name: Ensure sshd is enabled and running in the CT
-      ansible.builtin.command: pct exec {{ bgw_ct_vmid }} -- systemctl enable --now ssh
-      register: _boot_ssh
-      changed_when: "'Created symlink' in _boot_ssh.stderr"
-
-    - name: Remove the staged bootstrap files
-      ansible.builtin.file:
-        path: "{{ _stage }}"
-        state: absent
+    - name: Make the CT reachable over SSH
+      ansible.builtin.include_tasks: tasks/pve/lxc_first_login.yaml
 
     # From here on the CT is reached over SSH like any inventory host (it is in the `debian` group)
     - name: Add the CT to the in-memory inventory
@@ -360,9 +135,6 @@
     - vars/configs/jobs/bgw_syslog.yaml
   vars:
     _bootstrap: "{{ _ct_first_bootstrap | default(false) | bool or bootstrap_upgrade | default(false) | bool }}"
-    _ct_files:
-      - { src: 10-bgw.conf.j2, dest: /etc/rsyslog.d/10-bgw.conf, mode: "0644", service: rsyslog }
-      - { src: bgw.logrotate.j2, dest: /etc/logrotate.d/bgw, mode: "0644", service: "" }
 
   tasks:
     - name: Wait for SSH to the CT
@@ -394,68 +166,8 @@
         update_cache: true
       when: _bootstrap | bool
 
-    # === Collector ===
-    - name: Ensure collector directories exist
-      ansible.builtin.file:
-        path: "{{ item }}"
-        state: directory
-        mode: "0755"
-      loop: [/var/log/bgw]
-
-    - name: Write collector config files
-      ansible.builtin.template:
-        src: "templates/bgw_syslog/{{ item.src }}"
-        dest: "{{ item.dest }}"
-        mode: "{{ item.mode }}"
-        owner: root
-        group: root
-      loop: "{{ _ct_files }}"
-      loop_control:
-        label: "{{ item.dest }}"
-      register: _files
-
-    # udmp-monitor retired 2026-12-25 (owner): it logged in to the UDMP over SSH with a stored password.
-    # Old CSVs in /var/log/udmp stay (the CT backups keep them too); everything that runs or holds the password goes.
-    - name: Stop and disable the retired udmp-monitor
-      ansible.builtin.systemd:
-        name: udmp-monitor
-        state: stopped
-        enabled: false
-      register: _udmp_stop
-      failed_when:
-        - _udmp_stop is failed
-        - "'could not find' not in (_udmp_stop.msg | default('') | lower)"
-
-    - name: Remove the retired udmp-monitor files
-      ansible.builtin.file:
-        path: "{{ item }}"
-        state: absent
-      loop:
-        - /etc/systemd/system/udmp-monitor.service
-        - /opt/udmp-monitor
-        - /etc/cron.d/udmp-cleanup
-      register: _udmp_removed
-
-    - name: Derive services to restart
-      ansible.builtin.set_fact:
-        _restart: "{{ _files.results | selectattr('changed') | map(attribute='item.service') | select | unique | list }}"
-
-    - name: Reload systemd
-      ansible.builtin.systemd:
-        daemon_reload: true
-      when: _udmp_removed.results | selectattr('item', 'match', '/etc/systemd/') | selectattr('changed') | list | length > 0
-
-    - name: Enable and start rsyslog
-      ansible.builtin.systemd:
-        name: rsyslog
-        enabled: true
-        state: started
-
-    - name: Restart services whose files changed
-      ansible.builtin.systemd:
-        name: "{{ item }}"
-        state: restarted
-      loop: "{{ _restart }}"
+    - name: Set up the collector
+      ansible.builtin.include_tasks: tasks/host/bgw_collector.yaml
 
     # Same agent as every other binary host (adopts the one the pct-exec build installed)
     - name: Install the Beszel monitoring agent
@@ -474,41 +186,8 @@
         - _bootstrap | bool
         - _reboot_needed | default(false) | bool
 
-    # === Verify ===
-    - name: Check collector health
-      ansible.builtin.shell: |
-        echo "rsyslog=$(systemctl is-active rsyslog)"
-        echo "beszel=$(systemctl is-active beszel-agent)"
-        echo "udp514=$(ss -uln | grep -c ':514 ')"
-        ping -c2 -W2 -I eth1 {{ bgw_source_ip }} >/dev/null 2>&1 && echo "bgw_reachable=yes" || echo "bgw_reachable=no"
-        echo "bgw_pkts_15s=$(timeout 15 tcpdump -ni eth1 'udp port 514 and src {{ bgw_source_ip }}' 2>/dev/null | wc -l)"
-      register: _health
-      changed_when: false
-      check_mode: false
-
-    - name: Parse collector health
-      ansible.builtin.set_fact:
-        _h: "{{ dict(_health.stdout_lines | select('search', '=') | map('split', '=', 1)) }}"
-
-    - name: Assert collector is healthy
-      ansible.builtin.assert:
-        that:
-          - _h.rsyslog == 'active'
-          - _h.beszel == 'active'
-          - _h.udp514 | int > 0
-          - _h.bgw_reachable == 'yes'
-        fail_msg: "Collector unhealthy: {{ _h }}"
-        quiet: true
-      when: not ansible_check_mode
-
-    - name: Display summary
-      ansible.builtin.debug:
-        msg:
-          - "═══ BGW syslog collector — CT {{ bgw_ct_vmid }} ({{ inventory_hostname }}) ═══"
-          - "Bootstrap:     {{ 'first (upgraded' ~ (', rebooted' if _reboot_needed | default(false) | bool else '') ~ ')' if _bootstrap | bool else 'existing' }}"
-          - "Files changed: {{ _files.results | selectattr('changed') | map(attribute='item.dest') | list | join(', ') or 'none' }}"
-          - "rsyslog={{ _h.rsyslog }} beszel={{ _h.beszel }} BGW reachable={{ _h.bgw_reachable }}"
-          - "BGW syslog packets in 15s: {{ _h.bgw_pkts_15s }}{{ '  ← none: check the BGW syslog target is ' + bgw_ct_bgw_ip.split('/')[0] if _h.bgw_pkts_15s | int == 0 else '' }}"
+    - name: Check that the collector works
+      ansible.builtin.include_tasks: tasks/host/bgw_collector_check.yaml
 
 # ═══════════════════════════════════════════════════════════════════
 # Post-build — Beszel + Dozzle, UniFi client record, SSH known_hosts, inventory check (tasks/vm/post_build.yaml)

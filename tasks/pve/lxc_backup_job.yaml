@@ -1,0 +1,23 @@
+---
+# Give the container its weekly backup job (host_definitions.bgw_syslog.backup), only when no job covers it yet. A job
+# that exists is never changed here: Maintain — VM [Hardware] reports one that differs (build_bgw_syslog.yaml, on the
+# Proxmox node, become).
+
+- name: Find the vzdump jobs on the node
+  ansible.builtin.command: pvesh get /cluster/backup --output-format json
+  register: _backup_jobs
+  changed_when: false
+  check_mode: false
+
+- name: Create the CT's backup job (none covers it)
+  vars:
+    _bk: "{{ (host_definitions.bgw_syslog.backup | default({})).pbs | default({}) }}"
+  ansible.builtin.command: >-
+    pvesh create /cluster/backup --vmid {{ bgw_ct_vmid }} --schedule "{{ _bk.schedule }}" --storage {{ _bk.storage }}
+    --mode snapshot --enabled 1 --notes-template "{{ '{{guestname}}' }}"
+  changed_when: true
+  when:
+    - _bk | length > 0
+    - >-
+      _backup_jobs.stdout | from_json | selectattr('vmid', 'defined')
+      | selectattr('vmid', 'search', '(^|,)' ~ bgw_ct_vmid ~ '(,|$)') | list | length == 0

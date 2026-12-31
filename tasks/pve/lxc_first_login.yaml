@@ -1,0 +1,99 @@
+---
+# Make a container reachable over SSH: a fresh one has no user to log in as, so this goes through `pct exec` on its
+# Proxmox node (build_bgw_syslog.yaml, become). Everything after this is done over SSH, as on any machine.
+#
+# It gets the user that a VM gets from cloud-init: ansible, in the sudo group, with the key from the vault.
+#
+# Expects: bgw_ct_vmid, vault_ansible_user_ssh_pubkey
+# Sets:    _boot_user (changed = this run created the user)
+
+- name: Install the packages SSH management needs (openssh-server, sudo, python3)
+  ansible.builtin.shell: |
+    pct exec {{ bgw_ct_vmid }} -- bash -c '
+      missing=""
+      for p in openssh-server sudo python3; do dpkg -s $p >/dev/null 2>&1 || missing="$missing $p"; done
+      [ -z "$missing" ] && echo none && exit 0
+      export DEBIAN_FRONTEND=noninteractive
+      apt-get update -qq && apt-get install -y -qq $missing >/dev/null && echo "installed:$missing"'
+  register: _boot_apt
+  changed_when: "'installed:' in _boot_apt.stdout"
+
+- name: Create the ansible user in the CT
+  ansible.builtin.shell: |
+    pct exec {{ bgw_ct_vmid }} -- bash -c '
+      id ansible >/dev/null 2>&1 && echo present && exit 0
+      useradd --create-home --shell /bin/bash --comment ansible --groups sudo ansible && echo created'
+  register: _boot_user
+  changed_when: "'created' in _boot_user.stdout"
+
+- name: Ensure the ansible user has a .ssh directory
+  ansible.builtin.command: >-
+    pct exec {{ bgw_ct_vmid }} -- install -d -m 0700 -o ansible -g ansible /home/ansible/.ssh
+  changed_when: false
+
+- name: Put the two login files in the CT
+  vars:
+    _stage: /root/bgw-syslog-staging
+  block:
+    - name: Ensure host staging directory exists
+      ansible.builtin.file:
+        path: "{{ _stage }}"
+        state: directory
+        mode: "0700"
+
+    # The sudoers line matches roles/base/tasks/access.yaml, which rewrites the file with its comment over SSH later
+    - name: Stage the bootstrap files
+      ansible.builtin.copy:
+        content: "{{ item.content }}"
+        dest: "{{ _stage }}/{{ item.name }}"
+        mode: "0600"
+      loop:
+        - { name: authorized_keys, content: "{{ vault_ansible_user_ssh_pubkey | trim }}\n" }
+        - { name: sudoers_ansible, content: "ansible ALL=(ALL) NOPASSWD: ALL\n" }
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Compare the key in the CT with the vault key
+      ansible.builtin.shell: |
+        set -o pipefail
+        a=$(sha256sum {{ _stage }}/authorized_keys | cut -d' ' -f1)
+        b=$(pct exec {{ bgw_ct_vmid }} -- sha256sum /home/ansible/.ssh/authorized_keys 2>/dev/null | cut -d' ' -f1)
+        [ "$a" = "$b" ] && echo same || echo differ
+      args:
+        executable: /bin/bash
+      register: _boot_key
+      changed_when: false
+      check_mode: false
+
+    - name: Push the ansible user's authorized key when it differs from the vault key
+      ansible.builtin.command: >-
+        pct push {{ bgw_ct_vmid }} {{ _stage }}/authorized_keys /home/ansible/.ssh/authorized_keys
+        --perms 0600 --user ansible --group ansible
+      changed_when: true
+      when: _boot_key.stdout == 'differ'
+
+    # Only when the file is missing: once present, roles/base/tasks/access.yaml owns it (with its comment), so a re-run
+    # does not flip it back and forth
+    - name: Check whether the CT has the ansible sudoers file
+      ansible.builtin.command: pct exec {{ bgw_ct_vmid }} -- test -f /etc/sudoers.d/ansible
+      register: _boot_sudoers
+      changed_when: false
+      failed_when: false  # probe — rc 1 = absent
+      check_mode: false
+
+    - name: Push the ansible sudoers file (first bootstrap)
+      ansible.builtin.command: >-
+        pct push {{ bgw_ct_vmid }} {{ _stage }}/sudoers_ansible /etc/sudoers.d/ansible --perms 0440
+      changed_when: true
+      when: _boot_sudoers.rc != 0
+
+  always:
+    - name: Remove the staged bootstrap files
+      ansible.builtin.file:
+        path: "{{ _stage }}"
+        state: absent
+
+- name: Ensure sshd is enabled and running in the CT
+  ansible.builtin.command: pct exec {{ bgw_ct_vmid }} -- systemctl enable --now ssh
+  register: _boot_ssh
+  changed_when: "'Created symlink' in _boot_ssh.stderr"

@@ -1,0 +1,42 @@
+---
+# The host bridge over the USB network card that is cabled to the BGW (build_bgw_syslog.yaml, on the Proxmox node,
+# become). Stops with the reason when the card is not plugged in.
+#
+# Expects: bgw_bridge, bgw_bridge_port, bgw_bridge_host_ip (vars/configs/jobs/bgw_syslog.yaml)
+
+- name: Check the BGW USB NIC is present
+  ansible.builtin.stat:
+    path: "/sys/class/net/{{ bgw_bridge_port }}"
+  register: _nic
+
+- name: Assert the BGW USB NIC is present
+  ansible.builtin.assert:
+    that: _nic.stat.exists
+    fail_msg: >-
+      {{ bgw_bridge_port }} not found on {{ inventory_hostname }} — plug in the USB NIC
+      cabled to the BGW (or update bgw_bridge_port in vars/configs/jobs/bgw_syslog.yaml).
+    quiet: true
+
+- name: Ensure /etc/network/interfaces sources interfaces.d
+  ansible.builtin.lineinfile:
+    path: /etc/network/interfaces
+    line: "source /etc/network/interfaces.d/*"
+
+- name: Template BGW bridge config
+  ansible.builtin.template:
+    src: templates/bgw_syslog/vmbr_bgw.interfaces.j2
+    dest: "/etc/network/interfaces.d/{{ bgw_bridge }}"
+    mode: "0644"
+  register: _bridge_cfg
+
+# ifupdown2 applies only the diff — vmbr0 is left alone (same as the PVE GUI "Apply")
+- name: Apply network config
+  ansible.builtin.command: ifreload -a
+  changed_when: true
+  when: _bridge_cfg.changed  # noqa: no-handler must run right away, before the next task; a handler would defer it
+
+- name: Verify the USB NIC is a member of the BGW bridge
+  ansible.builtin.stat:
+    path: "/sys/class/net/{{ bgw_bridge }}/brif/{{ bgw_bridge_port }}"
+  register: _brif
+  failed_when: not _brif.stat.exists and not ansible_check_mode
