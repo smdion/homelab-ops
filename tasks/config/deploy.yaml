@@ -6,8 +6,8 @@
 # come back counts as a failure. Check mode shows what would change and writes nothing.
 #
 # app_config (vars/configs/<app>.yaml, read by deploy_app_config.yaml):
-#   files      what to write: src (under templates/), dest, mode, service (the one to restart for it; none when the app
-#              reads the file again by itself); optional owner, group; name (for the report, else the file's own);
+#   files      what to write: src (under templates/), dest, mode, service (the one to restart for it, or a list; none when
+#              the app reads the file again by itself); optional owner, group; name (for the report, else the file's own);
 #              secret: true keeps its content out of the output
 #   services   in the order they restart: name, and commands on the host: test, apply (make the new config live) and, after
 #              a restart, ready (succeeds once it is back). Instead of apply: steps, a task file
@@ -22,6 +22,7 @@
 #   before     a task file that fails when the app is not ready for the config, and works out what the templates need;
 #              it also runs in check mode
 #   after      a task file that checks the running app, on every run; it may set _config_note for the report
+#   cleanup    a task file that runs last, also after a failure and in check mode
 #
 # Sets for the caller: maintenance_failed, _config_detail (what happened, for the alert and the log).
 
@@ -135,9 +136,9 @@
         _config_services: >-
           {{ app_config.services | selectattr('name', 'in',
              ((_config_files.results + _config_lines.results) | selectattr('changed')
-              | map(attribute='item.service', default='') | list)
+              | map(attribute='item.service', default='') | flatten)
              + (app_config.owned | default([]) | selectattr('path', 'in', _config_leftovers | map('dirname') | list)
-                | map(attribute='service') | list)) | list }}
+                | map(attribute='service', default='') | list)) | list }}
       vars:
         _written: >-
           {%- set names = [] -%}
@@ -222,3 +223,8 @@
               {{ _config_detail }} | THE UNDO FAILED TOO, put the files back by hand from {{ _cfg_backup_root }}:
               {{ ansible_failed_result.stderr | default(ansible_failed_result.msg, true) | default('no message')
                  | trim | truncate(300) }}
+
+  always:
+    - name: Clean up
+      ansible.builtin.include_tasks: "{{ app_config.cleanup }}"
+      when: app_config.cleanup is defined

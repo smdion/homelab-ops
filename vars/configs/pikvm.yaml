@@ -1,0 +1,61 @@
+---
+# PiKVM's settings, written by deploy_app_config.yaml with app=pikvm from vars/definitions/pikvm_definitions.yaml: sources,
+# power buttons, their scripts, the VNC server. Its other jobs read group_vars/pikvm.yaml.
+#
+# A change restarts kvmd: open PiKVM sessions drop for a few seconds; the connected machines notice nothing.
+#
+# The VNC port has no login (PiKVM asks for none while its own login is off), so systemd lets only
+# pikvm_definitions.vnc.allowed_hosts reach it. The run proves that: the port must not answer to this controller.
+#
+# Not covered: passwords, certificates, network and sudo rules on the device (/etc/kvmd is in its weekly backup).
+
+pikvm_script_dir: /opt/cmd   # only these scripts are in it
+pikvm_override_file: /etc/kvmd/override.yaml
+pikvm_vnc_access_file: /etc/systemd/system/kvmd-vnc.service.d/allowed-hosts.conf
+
+app_config:
+  title: "PiKVM Config"
+  log_type: "Appliances"
+  hosts: pikvm
+  before: tasks/config/pikvm_before.yaml
+  folders:
+    - {path: "{{ pikvm_script_dir }}", mode: "0755", owner: root, group: root}
+    - {path: "{{ pikvm_vnc_access_file | dirname }}", mode: "0755", owner: root, group: root}
+  files:
+    - {src: pikvm/select_source.j2, dest: "{{ pikvm_script_dir }}/select_source", mode: "0755", owner: root, group: root}
+    - {src: pikvm/outlet.j2, dest: "{{ pikvm_script_dir }}/outlet", mode: "0755", owner: root, group: root}
+    - src: pikvm/ha_header.j2   # the Home Assistant login of that script
+      dest: "{{ pikvm_script_dir }}/ha_header"
+      mode: "0640"
+      owner: root
+      group: kvmd
+      secret: true
+    - src: pikvm/override.yaml.j2
+      name: sources and buttons
+      dest: "{{ pikvm_override_file }}"
+      mode: "0644"
+      owner: root
+      group: root
+      service: [PiKVM, VNC server]
+    - src: pikvm/vnc-allowed-hosts.conf.j2
+      name: hosts allowed on the VNC port
+      dest: "{{ pikvm_vnc_access_file }}"
+      mode: "0644"
+      owner: root
+      group: root
+      service: VNC server
+  owned:
+    - {path: "{{ pikvm_script_dir }}", pattern: "*"}
+  services:
+    - name: PiKVM
+      test: "kvmd --override-config {{ pikvm_override_file }} --dump-config"
+      apply: systemctl restart kvmd
+      ready: curl -sS -f -m 10 --unix-socket /run/kvmd/kvmd.sock http://localhost/gpio
+    - name: VNC server
+      # Never without its access rule (a failed first run puts back that there was none): the port would be open to everyone
+      apply: >-
+        if [ -f {{ pikvm_vnc_access_file }} ]; then systemctl daemon-reload && systemctl restart kvmd-vnc;
+        else systemctl disable --now kvmd-vnc; echo "switched off, it has no access rule" >&2; false; fi
+      ready: "timeout 5 bash -c '</dev/tcp/127.0.0.1/{{ pikvm_definitions.vnc.port }}'"
+  after: tasks/config/pikvm_check.yaml
+  cleanup: tasks/config/pikvm_cleanup.yaml

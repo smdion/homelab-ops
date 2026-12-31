@@ -196,8 +196,10 @@ def test_platforms_have_their_settings_in_group_vars(inventory):
             seen = [hostvars[host].get(k) for k in keys]     # the line of group_vars/all: not set for this group
             assert tuple(None if v == '{{ platform_job.%s }}' % k else v for k, v in zip(keys, seen)) == expected, (group, host)
             assert hostvars[host]['backup_type'] == ('Servers' if group == 'amp' else 'Appliances'), host
-            # a file would win over group_vars, so the same setting would live in two places
-            assert not (ROOT / 'vars/configs' / f"{hostvars[host]['platform_config']}.yaml").exists()
+            # its jobs load a file of that name too (PiKVM's app config), and it wins over group_vars: no setting in both
+            path = ROOT / 'vars/configs' / f"{hostvars[host]['platform_config']}.yaml"
+            settings = yaml.safe_load(path.read_text()) if path.exists() else {}
+            assert not settings.keys() & hostvars[host].keys(), path.name
     known = {h for group in want for h in inventory[group]['hosts']}
     assert {h for h, v in hostvars.items() if 'platform_config' in v} == known
 

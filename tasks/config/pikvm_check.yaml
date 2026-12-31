@@ -1,0 +1,53 @@
+---
+# What PiKVM does on the config it has: every source has its button, the VNC server runs, and only the allowed hosts reach
+# it. Runs every time, so a change made by hand on the device is found too.
+
+- name: Check that every source button is there
+  ansible.builtin.command:
+    argv: [curl, -sS, -f, -m, "10", --unix-socket, /run/kvmd/kvmd.sock, "http://localhost/gpio"]
+  register: _pikvm_gpio
+  changed_when: false
+  retries: 12
+  delay: 5
+  until: >-
+    _pikvm_gpio.rc == 0 and
+    pikvm_definitions.sources | map(attribute='key') | map('regex_replace', '$', '_button')
+    | difference((_pikvm_gpio.stdout | from_json).result.model.scheme.outputs | list) | length == 0
+
+- name: Keep the VNC server running, now and at boot
+  ansible.builtin.systemd:
+    name: kvmd-vnc
+    enabled: true
+    state: started
+
+- name: Check who reaches the VNC server
+  block:
+    - name: Check that it answers on the device
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ pikvm_definitions.vnc.port }}"
+        timeout: 30
+
+    - name: Check that it does not answer to a host that is not allowed (this controller)
+      ansible.builtin.wait_for:
+        host: "{{ host_ips.pikvm }}"
+        port: "{{ pikvm_definitions.vnc.port }}"
+        timeout: 5
+      delegate_to: localhost
+      connection: local
+      become: false
+      register: _pikvm_vnc_open
+      failed_when: "'Timeout when waiting' not in _pikvm_vnc_open.msg | default('')"
+
+  rescue:
+    - name: Switch the VNC server off
+      ansible.builtin.systemd:
+        name: kvmd-vnc
+        enabled: false
+        state: stopped
+
+    - name: Say so
+      ansible.builtin.fail:
+        msg: >-
+          The VNC server is switched off: {{ 'it answers a host that is not allowed' if _pikvm_vnc_open is defined
+          else 'it does not answer on the device' }}. Its access rule is {{ pikvm_vnc_access_file }}.

@@ -187,6 +187,24 @@ def test_a_failing_own_step(tmp_path, fails, live, calls, back):
     assert ('the previous files are back' in done['detail']) == back
 
 
+@pytest.mark.parametrize('fails', [[], ['before two'], ['after two']])
+def test_the_clean_up_always_runs_last(tmp_path, fails):
+    def more(folder):
+        path = folder / 'cleanup.yaml'
+        path.write_text(yaml.safe_dump([{'ansible.builtin.command': 'docker cleanup'}]))
+        return dict(own_tasks(folder), cleanup=str(path))
+    done = run(tmp_path, fails=fails, more=more)
+    assert (done['rc'] == 0) == (not fails), done['out']
+    assert done['calls'][-1] == 'cleanup' and done['calls'].count('cleanup') == 1
+
+
+def test_one_file_can_restart_two_services(tmp_path):
+    file = {'src': 'one.conf.j2', 'dest': str(tmp_path / 'live/one.conf'), 'mode': '0644', 'service': ['one', 'two']}
+    done = run(tmp_path, more=lambda _: {'files': [file]})
+    assert done['rc'] == 0, done['out']
+    assert done['calls'] == ['test one', 'test two', 'restart one', 'ready one', 'reload two']
+
+
 @pytest.mark.parametrize('fails', [[], ['after two']])
 def test_assets_are_copied_and_undone_like_the_files(tmp_path, fails):
     source, target = tmp_path / 'assets', tmp_path / 'www'
@@ -259,13 +277,15 @@ def test_every_app_is_complete_and_named_in_the_header():
     assert sorted(offered) == apps
     for app, config in configs():
         names = [service['name'] for service in config['services']]
-        assert {f['service'] for f in config['files'] if 'service' in f} == set(names), app
-        assert {o['service'] for o in config.get('owned', [])} <= set(names), app
+        used = [f['service'] for f in config['files'] if 'service' in f]
+        assert {name for s in used for name in (s if isinstance(s, list) else [s])} == set(names), app
+        assert {o['service'] for o in config.get('owned', []) if 'service' in o} <= set(names), app
         for service in config['services']:
-            assert {'test', 'apply'} <= set(service) or 'steps' in service, (app, service['name'])
+            if service['name'] != 'VNC server':      # systemd reads its one line; PiKVM tests the config they share
+                assert {'test', 'apply'} <= set(service) or 'steps' in service, (app, service['name'])
             assert ('container' in service) == ('restart_container' in service.get('steps', '')), (app, service['name'])
             assert 'restart' not in service.get('apply', '') or 'ready' in service, (app, service['name'])
-        own = [config.get('before'), config.get('after'), *(s.get('steps') for s in config['services'])]
+        own = [config.get('before'), config.get('after'), config.get('cleanup'), *(s.get('steps') for s in config['services'])]
         assert all((ROOT / name).is_file() for name in own if name), app
         for file in config['files']:
             assert Path(ROOT / 'templates' / file['src']).is_file(), file['src']
