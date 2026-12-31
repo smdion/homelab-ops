@@ -46,8 +46,8 @@ tests run in three parts next to the other checks, and the final job `checks` pa
    templates, `tests/snapshots/` compares with a recorded result
 3. **shellcheck** on the shell scripts in `scripts/`, `files/` and the dev init scripts
 4. every **`scripts/check_*.py`**: definitions (`check_definitions.py`: `vars/definitions/hosts.yaml` against its
-   schema, and the generated `vm_definitions.yaml`, `host_definitions.yaml` and `derived_definitions.yaml` up to
-   date: edit `hosts.yaml`, then run
+   schema, the stack files in `vars/definitions/stacks/`, and everything in `vars/definitions/generated/` up to
+   date: edit `hosts.yaml` or a stack file, then run
    `python3 scripts/gen_definitions.py`), monitoring hooks, the Semaphore registry and schedule exemptions,
    task include paths, VM identity rules, private IP literals, and that every `${VAR}` a stack's compose uses is defined in
    that stack's `.env` (`check_stack_env_refs.py`: put the value in the container's `env:`), and that **every task

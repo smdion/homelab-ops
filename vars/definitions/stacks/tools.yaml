@@ -1,0 +1,72 @@
+---
+stack:
+  description: "Small tools without data — Cloudflare DDNS, PIA WireGuard config generator, Rickroll"
+  globals: [mem_limit, restart, tz, puid, pgid, umask, appsdir]
+
+containers:
+  cloudflareddns:
+    image: "ghcr.io/hotio/cloudflareddns"
+    tag: "latest"
+    env:
+      DDNS_INTERVAL: "300"
+      DDNS_DETECTION_MODE: "dig-whoami.cloudflare"
+      DDNS_LOG_LEVEL: "1"
+      DDNS_CF_APIKEY: "{{ vault_docker_cloudflare_api_key }}"
+      DDNS_CF_HOSTS: "vpn.{{ vault_domain_ext }}"
+      DDNS_CF_ZONES: "{{ vault_domain_ext }}"
+      DDNS_CF_RECORDTYPES: "A;A"   # env.j2 quotes every value now (B6); was "'A;A'" for the unquoted .env
+      # No IPv6 on this network — disable IPv6 detection so it stops erroring every cycle
+      # ("Detected IPv6 is not valid!"). Only A records are updated anyway.
+      DDNS_UPDATE_IPV6: "false"
+      EMAIL: "{{ vault_docker_email }}"
+    compose:
+      image_var: DDNS
+      base: base
+      labels:
+        homelab.backup.paths: "/opt/cloudflareddns"
+        homelab.test.skip_start: "true"   # D30: never started on a test VM (would update the public DNS record)
+      environment:
+        INTERVAL: "${DDNS_INTERVAL}"
+        DETECTION_MODE: "${DDNS_DETECTION_MODE}"
+        LOG_LEVEL: "${DDNS_LOG_LEVEL}"
+        CF_USER: "${EMAIL}"
+        CF_APIKEY: "${DDNS_CF_APIKEY}"
+        CF_HOSTS: "${DDNS_CF_HOSTS}"
+        CF_ZONES: "${DDNS_CF_ZONES}"
+        CF_RECORDTYPES: "${DDNS_CF_RECORDTYPES}"
+        UPDATE_IPV6: "${DDNS_UPDATE_IPV6}"
+      volumes:
+        - "${APPSDIR}/cloudflareddns:/config"
+  pia_wg_config_generator:
+    # Generates PIA WireGuard configs for Transmission's VPN tunnel, replacing
+    # PrivateVPN — PrivateVPN's port-forward API (connect.pvdatanet.com) returned
+    # unsupported across every server/protocol combo tested (WireGuard and OpenVPN,
+    # NL/SE/NO). PIA has a documented, working port-forward mechanism. No credentials
+    # stored in the container — entered per-session via the web UI, configs
+    # downloaded on demand and applied manually to the router's WireGuard client.
+    image: "spaceinvaderone/pia-wg-config-generator"
+    tag: "latest"
+    dashboard:
+      group: Network
+      name: PIA WG
+      icon: pia.png
+      description: PIA WireGuard config generator
+    compose:
+      base: base
+      ports: ["8292:80"]
+      labels:
+        homelab.proxy.subdomain: "piawg"
+        homelab.proxy.external: "false"
+      healthcheck:
+        # Image has no wget/curl (only python3) — a wget probe always fails and autoheal restart-loops it
+        test: ["CMD", "python3", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:80/', timeout=5)"]
+        interval: "30s"
+        timeout: "10s"
+        retries: 3
+        start_period: "15s"
+  rickroll:
+    image: "modem7/docker-rickroll"
+    tag: "latest"
+    compose:
+      base: baseenv
+      ports: ["7344:8080"]

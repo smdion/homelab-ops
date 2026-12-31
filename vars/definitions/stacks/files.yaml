@@ -1,0 +1,101 @@
+---
+stack:
+  description: "File sharing, documents and client backup (redemption)"
+  network: false
+
+containers:
+  pingvin_share:
+    image: "smp46/pingvin-share-x"
+    tag: "latest"
+    compose:
+      base: baseenv
+      network_mode: bridge
+      ports: ["3000:3000"]
+      labels:
+        homelab.backup.paths: "/mnt/user/appdata/pingvin-share"
+      environment:
+        TRUST_PROXY: '"true"'
+      volumes:
+        - "${APPSDIR}/pingvin-share:/opt/app/backend/data"
+        - "/mnt/user/Public:/opt/app/backend/data/uploads"
+  zipline:
+    image: "ghcr.io/diced/zipline"
+    tag: "latest"
+    template_values: [ZIPLINE_CORE_SECRET, ZIPLINE_DATABASE_URL]
+    compose:
+      container_name: Zipline
+      base: baseenv
+      network_mode: bridge
+      ports: ["8092:3000"]
+      labels:
+        homelab.backup.paths: "/mnt/user/appdata/zipline"
+        homelab.restore.app: "zipline"
+      environment:
+        CORE_SECRET: "${ZIPLINE_CORE_SECRET}"
+        DATABASE_URL: "${ZIPLINE_DATABASE_URL}"
+      volumes:
+        - "${APPSDIR}/zipline/public:/zipline/public"
+        - "${APPSDIR}/zipline/themes:/zipline/themes"
+        - "${APPSDIR}/zipline/uploads:/zipline/uploads"
+  filerun:
+    image: "filerun/filerun"
+    tag: "latest"
+    template_values: [FILERUN_DB_HOST, FILERUN_DB_PASS]
+    compose:
+      container_name: FileRun
+      base: baseenv
+      network_mode: bridge
+      ports: ["7940:80"]
+      labels:
+        homelab.backup.paths: "/mnt/user/appdata/filerun"
+        homelab.restore.app: "filerun"
+      environment:
+        FR_DB_HOST: "${FILERUN_DB_HOST}"
+        FR_DB_PASS: "${FILERUN_DB_PASS}"
+      volumes:
+        - "${APPSDIR}/filerun:/var/www/html"
+        - "/mnt/user/FileRunData:/user-files"
+  onlyoffice_document_server:
+    image: "onlyoffice/documentserver"
+    tag: "latest"
+    template_values: [ONLYOFFICE_IP_FILTER_RULES]
+    compose:
+      container_name: OnlyOfficeDocumentServer
+      base: baseenv
+      network_mode: bridge
+      ports: ["9980:80"]
+      labels:
+        homelab.backup.paths: "/mnt/user/appdata/onlyofficeds"
+      environment:
+        WOPI_ENABLED: '"true"'
+        IP_FILTER_RULES: "${ONLYOFFICE_IP_FILTER_RULES}"
+      volumes:
+        - "${APPSDIR}/onlyofficeds/Data:/var/www/onlyoffice/Data"
+        - "${APPSDIR}/onlyofficeds/fonts:/usr/share/fonts"
+        - "${APPSDIR}/onlyofficeds/logs:/var/log/onlyoffice"
+  binhex_urbackup:
+    image: "ghcr.io/binhex/arch-urbackup"
+    tag: "latest"
+    compose:
+      base: baseuid
+      network_mode: host
+      labels:
+        homelab.backup.paths: "/mnt/user/appdata/binhex-urbackup"
+      volumes:
+        - "/mnt/cache/appdata/binhex-urbackup:/config"
+        - "/mnt/disk1/urBackup:/media"
+
+apps:
+  filerun:
+    # Container is hand-managed on unRAID redemption (licensed image); DB lives on core mariadb
+    db_config: db_primary_mariadb
+    db_host: "{{ vault_db_host_primary }}"
+    db_names: [filerun]
+    containers: [FileRun]   # unRAID container name (case-sensitive; was "filerun", which docker stop never found)
+  zipline:
+    # Container is hand-managed on unRAID redemption (unRAID Apps); DB lives on core postgres.
+    # DB + role created by hand 2026-09-21; role password is vault_zipline_db_password.
+    db_config: db_primary_postgres
+    db_host: "{{ vault_db_host_primary }}"
+    db_names: [zipline]
+    containers: [Zipline]   # unRAID container name (case-sensitive)

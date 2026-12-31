@@ -1,0 +1,51 @@
+---
+stack:
+  description: "Web page for CrowdSec's decisions and alerts"
+  globals: [mem_limit, restart, tz, appsdir]
+
+containers:
+  crowdsec_web_ui:
+    image: "ghcr.io/theduffman85/crowdsec-web-ui"
+    tag: "latest"
+    dashboard:
+      group: Security
+      name: Crowdsec
+      icon: crowdsec.png
+      description: ids
+      widget:
+        type: crowdsec
+        # Widget hits the crowdsec container's own LAPI (core VIP), not crowdsec_web_ui —
+        # crowdsec_web_ui just serves the /security UI that proxies to it.
+        url: "http://{{ vip_definitions.core.vip }}:8080"
+        secrets: [username, password]
+    env:
+      # CONFIG_INSTANCE_* is the current (non-deprecated) scheme — the legacy
+      # CROWDSEC_URL/USER/PASSWORD vars this used to use only apply during the
+      # app's one-time first-boot config.yaml migration (long since done here)
+      # and were logged every start as "deprecated ... can be removed".
+      CSUI_LAPI_URL: "http://{{ host_ips.core }}:8080"
+      CSUI_LAPI_USER: "{{ vault_docker_crowdsec_web_ui_user }}"
+      CSUI_LAPI_PASSWORD: "{{ vault_docker_crowdsec_web_ui_password }}"
+      # CrowdSec's prometheus metrics endpoint (already enabled at level:full on 6060 —
+      # see crowdsec container's ports).
+      CSUI_METRICS_URL: "http://{{ host_ips.core }}:6060/metrics"
+    compose:
+      image_var: CSUI
+      base: base
+      ports: ["3001:3000"]
+      labels:
+        homelab.backup.paths: "/opt/crowdsec-web-ui"
+        homelab.proxy.subdomain: "security"
+      environment:
+        CONFIG_INSTANCE_LAPI_URL: "${CSUI_LAPI_URL}"
+        CONFIG_INSTANCE_LAPI_AUTH_USERNAME: "${CSUI_LAPI_USER}"
+        CONFIG_INSTANCE_LAPI_AUTH_PASSWORD: "${CSUI_LAPI_PASSWORD}"
+        CONFIG_INSTANCE_METRICS_URL: "${CSUI_METRICS_URL}"
+      volumes:
+        - "${APPSDIR}/crowdsec-web-ui:/app/data"
+      healthcheck:
+        test: ["CMD-SHELL", "node -e \"require('http').get('http://localhost:3000/', r => r.statusCode === 200 ? process.exit(0) : process.exit(1)).on('error', () => process.exit(1))\""]
+        interval: "30s"
+        timeout: "10s"
+        retries: 3
+        start_period: "15s"

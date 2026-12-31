@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """The unRAID container catalog is complete and would run as compose (plan PR 20a). Static: no vault, no hosts.
 
-vars/definitions/unraid_container_definitions.yaml records containers that unRAID's dockerman deploys, so no deploy
-ever proves an entry right. This check does what it can without one:
+The stacks an unRAID server runs (vars/definitions/stacks/) record containers that unRAID's dockerman deploys, so no deploy
+ever proves an entry right. This check reads them from vars/definitions/generated/ and does what it can without one:
 
-  1. every stack is known, used by a host (`unraid_host.stacks` in hosts.yaml) and not also a stack_definitions name;
-     no key is also a container_definitions key (the entries move there with unRAID 8)
+  1. every stack is known, used by a host (`unraid_host.stacks` in hosts.yaml), has containers and is not a Compose stack
+     as well; no key is also a Compose container's
   2. every entry has an image, a tag, its appdata paths (homelab.backup.paths, matching its appdata binds) and only
      fields compose.j2 renders
   3. every ${VAR} an entry uses is a stack global, or is listed in its `env:` or `template_values:`, and none is
@@ -47,16 +47,16 @@ ENTRY_FIELDS = {"image", "tag", "stack", "env", "template_values", "compose"}
 def load(root=ROOT):
     def read(rel, key):
         return yaml.safe_load((root / "vars" / "definitions" / rel).read_text())[key]
-    unraid = "unraid_container_definitions.yaml"
+    unraid = "generated/unraid_container_definitions.yaml"
     return {
         "containers": read(unraid, "unraid_container_definitions"),
         "stacks": read(unraid, "unraid_stack_definitions"),
-        "networks": read(unraid, "unraid_docker_networks"),
+        "networks": read("network_definitions.yaml", "unraid_docker_networks"),
         "hosts": {k: h["unraid_host"]["stacks"] for k, h in read("hosts.yaml", "host_model")["hosts"].items()
                   if "unraid_host" in h},
-        "apps": read("app_definitions.yaml", "app_definitions"),
-        "compose_containers": read("container_definitions.yaml", "container_definitions"),
-        "compose_stacks": read("stack_definitions.yaml", "stack_definitions"),
+        "apps": read("generated/app_definitions.yaml", "app_definitions"),
+        "compose_containers": read("generated/container_definitions.yaml", "container_definitions"),
+        "compose_stacks": read("generated/stack_definitions.yaml", "stack_definitions"),
     }
 
 

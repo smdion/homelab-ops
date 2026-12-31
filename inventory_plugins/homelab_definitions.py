@@ -38,7 +38,7 @@ options:
     default: vars/secrets.yaml
   unraid_containers:
     description: The unRAID container catalog, relative to the inventory file. Read when a host has an C(unraid_host) block.
-    default: vars/definitions/unraid_container_definitions.yaml
+    default: vars/definitions/generated/unraid_container_definitions.yaml
 '''
 
 DOMAINS = ('vault_vm_search_domain', 'vault_domain_ext')

@@ -157,8 +157,9 @@ def test_stale_proof_sql_renders_from_the_config():
 
 # ── skip_start (D30) ────────────────────────────────────────────────────────────────────────────────────────────
 
-DEFS = yaml.safe_load((ROOT / 'vars' / 'definitions' / 'container_definitions.yaml').read_text())['container_definitions']
-STACKS = yaml.safe_load((ROOT / 'vars' / 'definitions' / 'stack_definitions.yaml').read_text())['stack_definitions']
+GENERATED = ROOT / 'vars' / 'definitions' / 'generated'
+DEFS = yaml.safe_load((GENERATED / 'container_definitions.yaml').read_text())['container_definitions']
+STACKS = yaml.safe_load((GENERATED / 'stack_definitions.yaml').read_text())['stack_definitions']
 SECRETS = yaml.safe_load((ROOT / 'vars' / 'secrets.yaml.example').read_text())
 
 

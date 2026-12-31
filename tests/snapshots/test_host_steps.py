@@ -40,7 +40,7 @@ def test_a_machine_gets_exactly_the_roles_it_lists():
 
 def test_a_role_taken_off_the_list_is_not_applied():
     def change(tree):
-        definitions = tree / 'vars/definitions/vm_definitions.yaml'
+        definitions = tree / 'vars/definitions/generated/vm_definitions.yaml'
         model = yaml.safe_load(definitions.read_text())
         vm = next(v for v in model['vm_definitions'].values() if v.get('vm_name') == 'sandbox')
         vm['roles'].remove('firewall')
@@ -62,7 +62,7 @@ def test_a_value_a_role_refuses_is_an_error():
 
 def test_a_firewall_rule_that_says_delete_is_removed():
     def change(tree):
-        definitions = tree / 'vars/definitions/vm_definitions.yaml'
+        definitions = tree / 'vars/definitions/generated/vm_definitions.yaml'
         text = definitions.read_text()
         line = '        comment: netboot_proxy TFTP\n'
         assert text.count(line) == 1

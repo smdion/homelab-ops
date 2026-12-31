@@ -1,0 +1,139 @@
+---
+stack:
+  description: "Web entry — SWAG and CrowdSec"
+  globals: [mem_limit, restart, tz, puid, pgid, umask, appsdir]
+
+containers:
+  crowdsec:
+    image: "docker.io/crowdsecurity/crowdsec"
+    tag: "latest"
+    env:
+      CROWDSEC_COLLECTIONS: "crowdsecurity/nginx crowdsecurity/http-cve crowdsecurity/whitelist-good-actors firix/authentik crowdsecurity/wordpress crowdsecurity/sshd"
+      CROWDSEC_CUSTOM_HOSTNAME: "crowdsec"
+      CROWDSEC_LAPI_URL: "http://crowdsec:8080"
+    guacamole:
+      name: Crowdsec
+      group: SSH
+      command: "sudo docker exec -it crowdsec /bin/bash"
+    compose:
+      base: base
+      ports: ["8080:8080", "6060:6060", "514:514/udp"]
+      labels:
+        homelab.backup.paths: "/opt/crowdsec"
+        homelab.restore.app: "crowdsec"
+        homelab.restore.db_config: "db_primary_postgres"
+        homelab.restore.db_names: "crowdsec"
+      environment:
+        COLLECTIONS: "${CROWDSEC_COLLECTIONS}"
+        CUSTOM_HOSTNAME: "${CROWDSEC_CUSTOM_HOSTNAME}"
+      volumes:
+        - "${APPSDIR}/crowdsec/config:/etc/crowdsec"
+        - "${APPSDIR}/crowdsec/data:/var/lib/crowdsec/data"
+        # SWAG nginx logs, read-only — CrowdSec file-acquires /var/log/swag/crowdsec.log
+        # (dedicated combined-format log) instead of reading SWAG's stdout over the socket.
+        - "${APPSDIR}/swag/log/nginx:/var/log/swag:ro"
+        # docker.sock removed: SWAG uses file acquisition and Authentik uses syslog, so
+        # nothing needs docker acquisition. Least-privilege — CrowdSec no longer has the
+        # docker socket (and this also eliminates the docker-events "fatal on failure"
+        # crashloop class entirely).
+      security_opt:
+        - "no-new-privileges=true"
+      healthcheck:
+        test: ["CMD", "cscli", "version"]
+        interval: "30s"
+        timeout: "10s"
+        retries: 3
+        start_period: "60s"
+  swag:
+    image: "lscr.io/linuxserver/swag"
+    tag: "latest"
+    # No homelab.proxy.* label — SWAG doesn't route to itself the normal way. Its own
+    # dashboard (the swag-dashboard mod, port 81) is what the Homepage tile below reads;
+    # keep swagdashboard.conf in swag_unmanaged_keep (vars/configs/swag.yaml).
+    dashboard:
+      group: Web
+      name: SWAG
+      icon: https://raw.githubusercontent.com/linuxserver/docker-templates/master/linuxserver.io/img/linuxserver-ls-logo.png
+      href: "https://swagdashboard.{{ vault_domain_ext }}/"
+      description: "nginx - {{ vault_domain_ext }}"
+      widget:
+        type: swagdashboard
+        url: "https://swagdashboard.{{ vault_domain_ext }}/"
+        fields: ["proxied", "auth", "outdated"]
+    env:
+      SWAG_URL: "{{ vault_domain_ext }}"
+      SWAG_AUTH_ALIAS: "auth.{{ vault_domain_ext }}"
+      SWAG_VALIDATION: "dns"
+      SWAG_SUBDOMAINS: "wildcard"
+      SWAG_ONLY_SUBDOMAINS: "false"
+      SWAG_DNSPLUGIN: "cloudflare"
+      SWAG_EXTRA_DOMAINS: "*.{{ vault_domain_ext_secondary }}"
+      SWAG_STAGING: "false"
+      # Let's Encrypt account email (certbot registration, expiry notices). Until 2026-12-11 compose read ${EMAIL},
+      # which only the stack of cloudflareddns defines, so SWAG ran with a blank EMAIL; scripts/check_stack_env_refs.py
+      # now catches a ${VAR} its stack .env lacks.
+      SWAG_EMAIL: "{{ vault_docker_email }}"
+      SWAG_AUTORELOAD: "true"
+      SWAG_DOCKER_MODS: "linuxserver/mods:swag-dashboard|linuxserver/mods:swag-maxmind|ghcr.io/linuxserver/mods:swag-crowdsec"
+      SWAG_NGINX_LOG_PATH: "/config/log/nginx/access.log"
+      # The GeoIP-to-time-series mod settings were removed 2026-12-01 with that database (the mod had already left
+      # DOCKER_MODS; its logs stopped 2026-02-17).
+      SWAG_DISABLE_F2B: "true"
+      SWAG_CROWDSEC_API_KEY: "{{ vault_docker_crowdsec_api_key }}"
+      # Bouncer in STREAM mode: the bouncer caches the full decision list locally and
+      # refreshes every UPDATE_FREQUENCY seconds, instead of querying LAPI per request
+      # (live mode). Removes ~68ms/request and makes SWAG immune to CrowdSec LAPI blips.
+      # The swag-crowdsec mod injects these into crowdsec-nginx-bouncer.conf on start.
+      SWAG_CROWDSEC_MODE: "stream"
+      SWAG_CROWDSEC_UPDATE_FREQUENCY: "10"
+      MAXMINDDB_LICENSE_KEY: "{{ vault_docker_maxmind_license_key }}"
+      MAXMINDDB_USER_ID: "{{ vault_docker_maxmind_user_id }}"
+    compose:
+      base: base
+      network_aliases: ["${SWAG_AUTH_ALIAS}"]
+      labels:
+        homelab.backup.paths: "/opt/swag"
+        homelab.test.skip_start: "true"   # D30: never started on a test VM (certbot with the real Cloudflare token)
+      ports: ["443:443", "8081:8081", "81:81"]
+      environment:
+        URL: "${SWAG_URL}"
+        VALIDATION: "${SWAG_VALIDATION}"
+        SUBDOMAINS: "${SWAG_SUBDOMAINS}"
+        ONLY_SUBDOMAINS: "${SWAG_ONLY_SUBDOMAINS}"
+        DNSPLUGIN: "${SWAG_DNSPLUGIN}"
+        EMAIL: "${SWAG_EMAIL}"
+        EXTRA_DOMAINS: "${SWAG_EXTRA_DOMAINS}"
+        STAGING: "${SWAG_STAGING}"
+        SWAG_AUTORELOAD: "${SWAG_AUTORELOAD}"
+        DOCKER_MODS: "${SWAG_DOCKER_MODS}"
+        MAXMINDDB_LICENSE_KEY: "${MAXMINDDB_LICENSE_KEY}"
+        MAXMINDDB_USER_ID: "${MAXMINDDB_USER_ID}"
+        NGINX_LOG_PATH: "${SWAG_NGINX_LOG_PATH}"
+        CROWDSEC_API_KEY: "${SWAG_CROWDSEC_API_KEY}"
+        CROWDSEC_LAPI_URL: "${CROWDSEC_LAPI_URL}"
+        CROWDSEC_MODE: "${SWAG_CROWDSEC_MODE}"
+        CROWDSEC_UPDATE_FREQUENCY: "${SWAG_CROWDSEC_UPDATE_FREQUENCY}"
+        DISABLE_F2B: "${SWAG_DISABLE_F2B}"
+      volumes:
+        - "${APPSDIR}/swag:/config"
+      cap_add:
+        - NET_ADMIN
+      # Cap the docker json-file log. nginx access_log also writes /dev/stdout so
+      # CrowdSec can tail `docker logs swag` (docker acquisition); without a cap this
+      # grows unbounded (observed 38MB). Rotation keeps it bounded.
+      logging:
+        driver: json-file
+        options:
+          max-size: "10m"
+          max-file: "3"
+      healthcheck:
+        test: ["CMD-SHELL", "curl -fsk https://localhost:443 || exit 1"]
+        interval: "30s"
+        timeout: "10s"
+        retries: 3
+        start_period: "60s"
+
+apps:
+  crowdsec:
+    db_config: db_primary_postgres
+    db_names: [crowdsec]

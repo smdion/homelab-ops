@@ -1,0 +1,61 @@
+---
+stack:
+  description: "Media servers and MeTube (liberty)"
+  network: br0
+
+containers:
+  jellyfin:
+    image: "lscr.io/linuxserver/jellyfin"
+    tag: "latest"
+    template_values: [JELLYFIN_PUBLISHED_SERVER_URL]
+    compose:
+      base: baseuid
+      network_mode: host
+      devices: ["/dev/dri:/dev/dri"]
+      labels:
+        homelab.backup.paths: "/mnt/user/appdata/jellyfin"
+      environment:
+        JELLYFIN_PublishedServerUrl: "${JELLYFIN_PUBLISHED_SERVER_URL}"
+      volumes:
+        - "/mnt/cache/appdata/jellyfin:/config"
+        - "/mnt/remotes/REDEMPTION.SEANDION_Movies:/data/movies:ro,slave"
+        - "/mnt/remotes/REDEMPTION.SEANDION_TV:/data/tvshows:ro,slave"
+  plex:
+    image: "lscr.io/linuxserver/plex"
+    tag: "latest"
+    compose:
+      base: baseuid
+      static_ip: 10.10.10.19
+      devices: ["/dev/dri:/dev/dri"]
+      labels:
+        homelab.backup.paths: "/mnt/user/appdata/plex"
+      environment:
+        VERSION: docker
+      volumes:
+        - "${APPSDIR}/plex:/config"
+        - "/dev/shm:/transcode"
+        - "/mnt/remotes/REDEMPTION.SEANDION_Movies:/movies:ro,slave"
+        - "/mnt/remotes/REDEMPTION.SEANDION_TV:/tv:ro,slave"
+        - "/mnt/user/Video:/video"
+  metube:
+    # PUID / PGID / UMASK are the image's own defaults (1000/1000/022), so it takes baseenv, not baseuid.
+    # YTDL_OPTIONS carries a Semaphore API token (vault_semaphore_download_trigger_token): never copy it here.
+    image: "alexta69/metube"
+    tag: "latest"
+    template_values: [METUBE_YTDL_OPTIONS]
+    compose:
+      base: baseenv
+      network_mode: bridge
+      ports: ["8081:8081"]
+      devices: ["/dev/dri:/dev/dri"]
+      labels:
+        homelab.backup.paths: "/mnt/user/appdata/youtube-dl"
+      environment:
+        OUTPUT_TEMPLATE: '"%(title)s"'
+        STATE_DIR: /configs/metube
+        YTDL_OPTIONS: "${METUBE_YTDL_OPTIONS}"
+      volumes:
+        - "${APPSDIR}/youtube-dl:/configs"
+        - "${APPSDIR}/youtube-dl/metube:/.cache"
+        - "/mnt/user/Video:/downloads:rw,slave"
+        - "/mnt/user/temp:/tempvideo"

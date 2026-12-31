@@ -140,8 +140,9 @@ def test_what_one_run_could_not_restore(tmp_path):
 
 def test_the_apps_of_a_run_are_those_whose_files_it_backed_up():
     """Every real app with files of its own is on one host of the two weekly backups, or it would never be checked."""
-    defs = {name: yaml.safe_load((ROOT / 'vars/definitions' / ('%s.yaml' % name)).read_text())[name]
-            for name in ('app_definitions', 'db_servers', 'vm_definitions', 'host_definitions')}
+    defs = {name: yaml.safe_load((ROOT / 'vars/definitions' / folder / ('%s.yaml' % name)).read_text())[name]
+            for folder, name in (('generated', 'app_definitions'), ('', 'db_servers'), ('generated', 'vm_definitions'),
+                                 ('generated', 'host_definitions'))}
     hosts = {k: {'stacks': d.get('stacks') or [], 'containers': d.get('unraid_containers') or []}
              for k, d in {**defs['vm_definitions'], **defs['host_definitions']}.items()}
     found = backup.apps_on(defs['app_definitions'], defs['db_servers'], hosts)
@@ -156,7 +157,7 @@ def test_the_apps_of_a_run_are_those_whose_files_it_backed_up():
 
 def plan(app):
     """The plan of a real app, from the real definitions."""
-    apps, containers = (yaml.safe_load((ROOT / 'vars/definitions' / ('%s.yaml' % name)).read_text())[name]
+    apps, containers = (yaml.safe_load((ROOT / 'vars/definitions/generated' / ('%s.yaml' % name)).read_text())[name]
                         for name in ('app_definitions', 'container_definitions'))
     return backup.app_restore_plan(app, apps, containers, '/opt', '/mnt/user/appdata')
 

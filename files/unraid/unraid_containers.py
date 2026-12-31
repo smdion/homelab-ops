@@ -2,7 +2,7 @@
 """unraid_containers: what each container on this unRAID host was created with, without any setting's value.
 
 Run on the host by tasks/monitoring/unraid_catalog_check.yaml (ansible.builtin.script); the controller compares the
-output with vars/definitions/unraid_container_definitions.yaml (filter_plugins/unraid_catalog.py). Read only.
+output with the stack files in vars/definitions/stacks/ (filter_plugins/unraid_catalog.py). Read only.
 
 Environment VALUES never leave the host: many are passwords or tokens, and some hide one inside a longer string
 (MeTube's YTDL_OPTIONS). Only names are printed. A changed start command is printed as a sha256 for the same reason.
