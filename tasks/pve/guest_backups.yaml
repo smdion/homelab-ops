@@ -1,0 +1,51 @@
+---
+# The PBS backups of one guest (VM or CT), over the API of a Proxmox node: list them, or delete the ones listed.
+# Caller: retire_vm.yaml.
+#
+# Expects:
+#   _gb_action    list | delete
+#   _gb_base      API base URL ending in /api2/json
+#   _gb_auth      Authorization header value
+#   _gb_node      a node that is online and has the storages
+#   _gb_vmid      the guest (list)
+#   _gb_storages  names of the PBS storages (list)
+# Sets (list), and reads (delete):
+#   _gb_list      [{storage, volid}]
+
+- name: List the PBS backups of the guest
+  when: _gb_action == 'list'
+  block:
+    - name: Read the backups on each PBS storage
+      ansible.builtin.uri:
+        url: "{{ _gb_base }}/nodes/{{ _gb_node }}/storage/{{ item }}/content?vmid={{ _gb_vmid }}"
+        method: GET
+        headers:
+          Authorization: "{{ _gb_auth }}"
+        validate_certs: false
+      register: _gb_reads
+      check_mode: false
+      loop: "{{ _gb_storages }}"
+      no_log: "{{ _no_log }}"
+
+    - name: Keep where each backup is
+      ansible.builtin.set_fact:
+        _gb_list: >-
+          {%- set out = [] -%}
+          {%- for r in _gb_reads.results -%}
+            {%- for b in r.json.data | default([]) -%}{%- set _ = out.append({'storage': r.item, 'volid': b.volid}) -%}{%- endfor -%}
+          {%- endfor -%}
+          {{ out }}
+
+- name: Delete the PBS backups of the guest
+  ansible.builtin.uri:
+    url: "{{ _gb_base }}/nodes/{{ _gb_node }}/storage/{{ item.storage }}/content/{{ item.volid | urlencode }}"
+    method: DELETE
+    headers:
+      Authorization: "{{ _gb_auth }}"
+    validate_certs: false
+  loop: "{{ _gb_list }}"
+  loop_control:
+    label: "{{ item.volid }}"
+  when: _gb_action == 'delete'
+  changed_when: true
+  no_log: "{{ _no_log }}"

@@ -1,0 +1,79 @@
+---
+# Stop and delete an LXC guest over the API of its node, and take it out of the backup jobs. For a VM: tasks/vm/destroy_vm.yaml.
+# In check mode it only checks that the guest is the right one. Caller: retire_vm.yaml.
+#
+# Expects:
+#   _dc_live    the CT as /cluster/resources lists it now (vmid, node, type, name, status)
+#   _dc_expect  the name it must have
+#   _dc_base    API base URL ending in /api2/json
+#   _dc_auth    Authorization header value
+
+- name: Check that the guest is the CT to delete
+  ansible.builtin.assert:
+    that:
+      - _dc_live.type == 'lxc'
+      - _dc_live.name | default('') == _dc_expect
+    fail_msg: >-
+      Nothing was changed: VMID {{ _dc_live.vmid }} is {{ _dc_live.type }} '{{ _dc_live.name | default('(unnamed)') }}',
+      not the CT '{{ _dc_expect }}'. If it was renamed on purpose, re-run with -e expect_live_name=<its live name>.
+    quiet: true
+
+- name: Delete the CT
+  when: not ansible_check_mode
+  block:
+    # Proxmox refuses to delete a protected CT
+    - name: Clear the protection flag of the CT
+      ansible.builtin.uri:
+        url: "{{ _dc_base }}/nodes/{{ _dc_live.node }}/lxc/{{ _dc_live.vmid }}/config"
+        method: PUT
+        headers:
+          Authorization: "{{ _dc_auth }}"
+        body_format: form-urlencoded
+        body:
+          protection: 0
+        validate_certs: false
+      changed_when: true
+      no_log: "{{ _no_log }}"
+
+    - name: Stop the CT
+      ansible.builtin.uri:
+        url: "{{ _dc_base }}/nodes/{{ _dc_live.node }}/lxc/{{ _dc_live.vmid }}/status/stop"
+        method: POST
+        headers:
+          Authorization: "{{ _dc_auth }}"
+        validate_certs: false
+      register: _dc_stop
+      when: _dc_live.status == 'running'
+      changed_when: true
+      no_log: "{{ _no_log }}"
+
+    - name: Wait until the CT is stopped
+      ansible.builtin.include_tasks: tasks/pve/wait_task.yaml
+      vars:
+        _wt_upid: "{{ _dc_stop.json.data }}"
+        _wt_label: "stop of CT {{ _dc_live.vmid }}"
+        _wt_timeout: 60
+        _wt_base: "{{ _dc_base }}"
+        _wt_auth: "{{ _dc_auth }}"
+      when: _dc_live.status == 'running'
+
+    # purge: also out of the backup jobs
+    - name: Delete the stopped CT
+      ansible.builtin.uri:
+        url: "{{ _dc_base }}/nodes/{{ _dc_live.node }}/lxc/{{ _dc_live.vmid }}?purge=1&destroy-unreferenced-disks=1"
+        method: DELETE
+        headers:
+          Authorization: "{{ _dc_auth }}"
+        validate_certs: false
+      register: _dc_delete
+      changed_when: true
+      no_log: "{{ _no_log }}"
+
+    - name: Wait until the CT is deleted
+      ansible.builtin.include_tasks: tasks/pve/wait_task.yaml
+      vars:
+        _wt_upid: "{{ _dc_delete.json.data }}"
+        _wt_label: "delete of CT {{ _dc_live.vmid }}"
+        _wt_timeout: 120
+        _wt_base: "{{ _dc_base }}"
+        _wt_auth: "{{ _dc_auth }}"
