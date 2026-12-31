@@ -88,7 +88,7 @@ def _hosts_lines_with_only_host():
     """The hosts: of every play that takes only_host, with this file's inventory in place of the real groups."""
     found = [(p.name, play_['hosts']) for p in sorted(ROOT.glob('*.yaml')) if 'only_host' in p.read_text()
              for play_ in yaml.safe_load(p.read_text()) if 'hosts_variable' in play_.get('hosts', '')]
-    assert {name for name, _ in found} == {'update_systems.yaml', 'backup_hosts.yaml'} and len(found) == 4
+    assert {name for name, _ in found} == {'update_systems.yaml', 'backup_hosts.yaml'} and len(found) == 5
     return sorted({hosts.replace(':!parked', ':!empty') for _, hosts in found})
 
 
