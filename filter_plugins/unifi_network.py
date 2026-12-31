@@ -1,6 +1,6 @@
 """UniFi networks: network_definitions.networks against the controller's networkconf (plan Phase 3 PR 18, D7: report).
 
-Used by tasks/network/unifi_network_report.yaml (maintain_unifi.yaml Play 2). Unit-tested in
+Used by tasks/network/unifi_network_report.yaml (maintain_restart.yaml). Unit-tested in
 tests/filter_plugins/test_unifi_network.py. Nothing is ever written to UniFi.
 
 Live shape: GET /proxy/network/api/s/default/rest/networkconf -> {"data": [{name, purpose, vlan, ip_subnet, enabled,

@@ -193,7 +193,7 @@ ansible-playbook verify_backups.yaml -e hosts_variable=databases
 | **Rollback** | `rollback_docker` | `confirm=<name>`, `stack=`, `with_backup=yes` |
 | **Update** | `update_systems` | `hosts_variable`, `config_file` |
 | **Health** | `maintain_health` | — |
-| **Maintenance** | `maintain_cleanup`, `maintain_run_history`, `maintain_pve`, `maintain_unifi`, `maintain_hosts_sync` | `hosts_variable` |
+| **Maintenance** | `maintain_cleanup`, `maintain_run_history`, `maintain_pve`, `maintain_restart`, `maintain_hosts_sync` | `hosts_variable` |
 | **Deploy** | `deploy_stacks`, `deploy_app_config`, `deploy_docs` | `role=`, `stack=` (`deploy_stacks`), `app=` (`deploy_app_config`) |
 | **Build** | `build_ubuntu`, `bootstrap_amp` | `confirm=yes`, `vm_state=` |
 | **DR/Test** | `dr_rebuild`, `rehearse_restore`, `test_backup_restore`, `build_ubuntu` (`role=` runs its restore test) | `role=`, `vm_name=`, `confirm=<vm_name>` |
