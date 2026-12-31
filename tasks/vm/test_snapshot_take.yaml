@@ -1,0 +1,76 @@
+---
+# Take the snapshot that a restore test goes back to: the test VM as it is after its setup, before anything is restored.
+# A snapshot left by an earlier test is deleted first. tasks/vm/test_snapshot_revert.yaml is the other half.
+#
+# Waits until Proxmox has finished each step and fails when it did not: a restore test must not start without it.
+# Real runs only, the callers skip it in a dry run.
+#
+# Expects: _pve (tasks/pve/resolve_pve_api.yaml), _vm (vm_id, vm_name), _vm_actual_node
+
+- name: Get existing Proxmox snapshots for test VM
+  ansible.builtin.uri:
+    url: "{{ _pve.base }}/nodes/{{ _vm_actual_node }}/qemu/{{ _vm.vm_id }}/snapshot"
+    method: GET
+    headers:
+      Authorization: "{{ _pve.auth }}"
+    validate_certs: false
+  no_log: "{{ _no_log }}"
+  register: _vm_snapshots
+  check_mode: false   # a read
+
+- name: Remove the snapshot of an earlier test
+  when: _vm_snapshots.json.data | selectattr('name', 'equalto', 'pre-test-restore') | list | length > 0
+  block:
+    - name: Delete existing pre-test snapshot
+      ansible.builtin.uri:
+        url: "{{ _pve.base }}/nodes/{{ _vm_actual_node }}/qemu/{{ _vm.vm_id }}/snapshot/pre-test-restore"
+        method: DELETE
+        headers:
+          Authorization: "{{ _pve.auth }}"
+        validate_certs: false
+      register: _old_snapshot_delete
+      changed_when: true
+      no_log: "{{ _no_log }}"
+
+    - name: Wait for the snapshot delete task
+      ansible.builtin.include_tasks: tasks/pve/wait_task.yaml
+      vars:
+        _wt_upid: "{{ _old_snapshot_delete.json.data }}"
+        _wt_node: "{{ _vm_actual_node }}"
+        _wt_label: "delete of the old pre-test-restore snapshot of {{ _vm.vm_name }}"
+
+    - name: Wait for VM lock to clear after snapshot delete
+      ansible.builtin.uri:
+        url: "{{ _pve.base }}/nodes/{{ _vm_actual_node }}/qemu/{{ _vm.vm_id }}/status/current"
+        method: GET
+        headers:
+          Authorization: "{{ _pve.auth }}"
+        validate_certs: false
+      register: _vm_lock_status
+      until: _vm_lock_status.json.data.lock is not defined
+      retries: 20
+      delay: 3
+      check_mode: false   # a read
+      no_log: "{{ _no_log }}"
+
+- name: Create pre-test snapshot (post-bootstrap clean state)
+  ansible.builtin.uri:
+    url: "{{ _pve.base }}/nodes/{{ _vm_actual_node }}/qemu/{{ _vm.vm_id }}/snapshot"
+    method: POST
+    headers:
+      Authorization: "{{ _pve.auth }}"
+    body_format: form-urlencoded
+    body:
+      snapname: pre-test-restore
+      vmstate: 0
+    validate_certs: false
+  register: _pretest_snapshot
+  changed_when: true
+  no_log: "{{ _no_log }}"
+
+- name: Wait for the pre-test snapshot task
+  ansible.builtin.include_tasks: tasks/pve/wait_task.yaml
+  vars:
+    _wt_upid: "{{ _pretest_snapshot.json.data }}"
+    _wt_node: "{{ _vm_actual_node }}"
+    _wt_label: "pre-test-restore snapshot of {{ _vm.vm_name }}"
