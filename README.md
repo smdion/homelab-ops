@@ -167,7 +167,7 @@ export ANSIBLE_INVENTORY=inventory.yaml ANSIBLE_VAULT_PASSWORD_FILE=~/.vault_pas
 ansible-playbook backup_hosts.yaml -e hosts_variable=docker_stacks
 
 # Backup databases
-ansible-playbook backup_databases.yaml -e hosts_variable=db_primary_postgres
+ansible-playbook backup_databases.yaml
 
 # Update all Ubuntu hosts
 ansible-playbook update_systems.yaml -e hosts_variable=ubuntu -e config_file=ubuntu_os

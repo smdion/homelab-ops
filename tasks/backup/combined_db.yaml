@@ -1,14 +1,18 @@
 ---
-# Dump every database server's databases (with_databases=yes), report them and write their manifest. The first play of
-# backup_hosts.yaml (on localhost), before any host is backed up: no archive can hold the dumps up or stop them.
+# Dump every database server's databases, report them and write their manifest. Runs on localhost, for:
+#   backup_databases.yaml                          every night
+#   backup_hosts.yaml with with_databases=yes      its first play, before any host is backed up: no archive can hold the
+#                                                  dumps up or stop them
 #
-# Nothing here fails the play, because the play after it would then not back up a single host. The last play of
-# backup_hosts.yaml reads the facts below and fails the run.
+# Nothing here fails the play, because backup_hosts.yaml would then not back up a single host. The caller fails the run at
+# its end when _db_problems is not empty.
 #
 # Expects: db_servers (vars/definitions/db_servers.yaml), config_file, backup_base_dir, ansible_facts.date_time
+# Optional: _db_server_list      the servers to back up (names of db_servers). Default: all
 # Sets: _db_combined_results     one entry per database
 #       _combined_db_failed      a dump failed
 #       _backup_cleanup_failed   the dumps are stored, but a step after them failed (this one says which)
+#       _db_problems             what the run has to fail with, one sentence each; [] = all is well
 #       _log_db_down             the logging database did not answer (log_db_continue, tasks/common/log_db_down.yaml)
 
 - name: Initialize combined DB backup state
@@ -22,7 +26,7 @@
     # unreachable DB host does not stop the others.
     - name: Back up all database servers
       ansible.builtin.include_tasks: tasks/backup/backup_combined_db_group.yaml
-      loop: "{{ db_servers | list }}"
+      loop: "{{ _db_server_list | default(db_servers | list) }}"
       loop_control:
         loop_var: _db_server_name
 
@@ -53,3 +57,11 @@
   ansible.builtin.include_tasks: tasks/backup/write_manifest.yaml
   vars:
     _manifest_rows: "{{ _db_combined_results }}"
+
+- name: Remember what the run has to fail with
+  ansible.builtin.set_fact:
+    _db_problems: >-
+      {{ (['No dump of: ' ~ (_db_combined_results | selectattr('backup_rc', 'ne', 0) | map(attribute='db_name')
+                             | join(', ') or 'any database')] if _combined_db_failed | bool else [])
+         + (['The dumps are stored, but a step after them failed: ' ~ _backup_cleanup_failed]
+            if _backup_cleanup_failed | default('') else []) }}
