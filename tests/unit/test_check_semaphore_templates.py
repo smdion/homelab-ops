@@ -76,6 +76,23 @@ def test_the_name_shows_whether_a_job_has_a_form():
         assert len(chk.form_mark_problems([bad])) == 1, bad
 
 
+def test_a_name_is_verb_target_detail():
+    good = ('Download — Series', 'Renumber — VM ▾', 'Backup — Docker [Appdata + Databases] ▾', 'DR — Rebuild [VM] ▾')
+    assert chk.name_problems([{'name': n} for n in good]) == []
+    for bad in ('Backup Docker', 'Backup - Docker', 'backup — Docker', 'Backup — Docker (Appdata)[x]', 'Backup — [Docker]',
+                'Backup — Docker ▾ [Appdata]', 'Backup — Docker [All]'):
+        assert len(chk.name_problems([{'name': bad}])) == 1, bad
+
+
+def test_two_jobs_for_one_playbook_and_login_need_a_reason():
+    a, b = ({'name': n, 'playbook': 'x.yaml', 'inventory': 'ssh'} for n in ('Update — A', 'Update — B'))
+    assert len(chk.own_job_problems([a, b], {})) == 2
+    assert chk.own_job_problems([a, b], {'Update — A': 'why', 'Update — B': 'why'}) == []
+    assert chk.own_job_problems([a, dict(b, inventory='other')], {}) == []      # another login
+    assert chk.own_job_problems([a, dict(b, playbook='y.yaml')], {}) == []
+    assert chk.own_job_problems([a], {'Update — A': 'why'}) == ['OWN_JOB Update — A: not needed any more, delete it']
+
+
 def test_the_first_word_of_the_name_decides_the_tab():
     import yaml
     reg = yaml.safe_load((ROOT / 'vars' / 'configs' / 'semaphore_templates.yaml').read_text())

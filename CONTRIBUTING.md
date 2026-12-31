@@ -5,7 +5,11 @@ Guidelines for modifying or extending this project.
 ## Code Style
 
 - **File extension:** `.yaml` everywhere (playbooks, vars, tasks, group_vars, requirements)
-- **Shared tasks:** Reusable logic goes in `tasks/<area>/` (backup, common, db, docker, guacamole, health, host, media, monitoring, network, pve, restore, update, vm) — not duplicated across playbooks. Include them by their full `tasks/<area>/<name>.yaml` path. `scripts/check_task_includes.py` (CI) fails on a file left directly in `tasks/`, a bare sibling include, or a path that does not exist
+- **Shared tasks:** Reusable logic goes in `tasks/<area>/` (ansible, backup, common, config, db, docker, guacamole, health, host, media, monitoring, network, pve, restore, update, vm) — not duplicated across playbooks. Include them by their full `tasks/<area>/<name>.yaml` path. `scripts/check_task_includes.py` (CI) fails on a file left directly in `tasks/`, a bare sibling include, or a path that does not exist
+- **Playbooks stay short:** more than ten steps of its own move to a role or a task file, or one header line says why they
+  stay: `# More than ten steps, kept here: <reason>` (`scripts/check_playbook_steps.py`, CI)
+- **One job per action:** two Semaphore jobs for the same playbook and login need a reason in `OWN_JOB`
+  (`scripts/check_semaphore_templates.py`, CI); otherwise it is one job with a form
 - **Roles and inventory plugins:** `roles/<name>/` for host roles with handlers, templates and
   `meta/argument_specs.yaml`; `inventory_plugins/` for the inventory built from `vars/definitions/hosts.yaml`.
   Both are in the CI rails (ruff, ansible-lint, the include check, and the task-parse check below). Shared task files
