@@ -3,9 +3,10 @@
 
 Semaphore templates are IaC: vars/configs/semaphore_templates.yaml is the single source (see the header of that file and
 deploy_semaphore_templates.yaml). Every playbook with a `# Category:` header must appear in it as some template's
-`playbook:`, unless it is listed in EXEMPT with a reason. Also checks the registry itself: unique names, `Verb — Target`
-naming, schedule entries (a paused one, `active: false`, must carry a `paused_reason`), form fields (`survey`; every
-option in a playbook's header has one, or a reason in NO_FIELD), and the project objects (plan PR 21: keys,
+`playbook:`, unless it is listed in EXEMPT with a reason. Also checks the registry itself: unique names, `Verb — Target
+[Detail]` naming, one job per playbook and login (or a reason in OWN_JOB), schedule entries (a paused one,
+`active: false`, must carry a `paused_reason`), form fields (`survey`; every option in a playbook's header has one, or a
+reason in NO_FIELD), and the project objects (plan PR 21: keys,
 repositories, views, inventories, environments): unique names, no field that could hold secret material, every
 environment used, and every reference resolves, including each template's view, inventory and environment.
 
@@ -319,6 +320,52 @@ def form_mark_problems(templates):
     return problems
 
 
+NAME = re.compile(r"[A-Z]\w+ — [^\s\[\]—▾][^\[\]—▾]*( \[[^\[\]▾]+\])?( ▾)?")
+EMPTY_DETAIL = {"all", "combined", "various", "misc", "general"}
+
+
+def name_problems(templates):
+    """A job is `Verb — Target [Detail]`, with the form mark last. A detail that fits every job says nothing."""
+    problems = []
+    for t in templates:
+        detail = re.search(r"\[(.+)\]", t["name"])
+        if not NAME.fullmatch(t["name"]):
+            problems.append(f"{t['name']}: the name must be 'Verb — Target [Detail]' (em-dash; the detail is optional)")
+        elif detail and detail[1].lower() in EMPTY_DETAIL:
+            problems.append(f"{t['name']}: [{detail[1]}] fits every job; say what this one does")
+    return problems
+
+
+# Jobs that run the same playbook with the same login -> why each is a job of its own. One job with a form does the rest.
+# Another login needs no reason here: a Semaphore job has one login. A schedule is no reason by itself: the last run of
+# a job must say how its one task went, so what runs on its own day and can fail on its own has its own job.
+OWN_JOB = {
+    "Backup — AMP [Game Servers]": "its own day; stops the game servers one by one",
+    "Backup — Docker [Appdata + Databases] ▾": "its own day; stops the containers while it copies",
+    "Backup — Servers [Config] ▾": "its own day; files only, stops nothing",
+    "Deploy — App [Config] ▾": "started by hand, with a form",
+    "Deploy — Homepage [Config]": "runs every day: its config is made from the definitions",
+    "Update — AMP [Instances]": "its own day; waits until nobody plays",
+    "Update — Docker [Containers] ▾": "its own day; updates containers, not the machine",
+    "Update — Proxmox [OS] ▾": "may not go down together with the VMs that run on it",
+    "Update — Ubuntu [OS] ▾": "may not go down together with the Proxmox nodes it runs on",
+    "Update — unRAID [Plugins] ▾": "its own time; plugins have their own update command",
+}
+
+
+def own_job_problems(templates, reasons=None):
+    """The same action on other machines is one job with a form. Two jobs for one playbook and one login need a reason."""
+    reasons = OWN_JOB if reasons is None else reasons
+    groups = {}
+    for t in templates:
+        groups.setdefault((t["playbook"], t.get("inventory")), []).append(t["name"])
+    shared = {name for names in groups.values() if len(names) > 1 for name in names}
+    problems = [f"{name}: another job runs the same playbook with the same login. Make it a choice in that job's form, or add "
+                "the reason to OWN_JOB in scripts/check_semaphore_templates.py" for name in sorted(shared - set(reasons))]
+    problems += [f"OWN_JOB {name}: not needed any more, delete it" for name in sorted(set(reasons) - shared)]
+    return problems
+
+
 # The first word of a job's name -> its tab in Semaphore (owner, 2026-12-31)
 VIEW_OF_VERB = {
     "Backup": "Backups", "Update": "Updates", "Maintain": "Maintenance", "Review": "Maintenance", "Download": "Downloads",
@@ -402,8 +449,6 @@ def main():
         if n in names:
             problems.append(f"duplicate template name: {n}")
         names.add(n)
-        if " — " not in n:
-            problems.append(f"{n}: name should be 'Verb — Target [Subtype]' (em-dash)")
         if not os.path.exists(os.path.join(ROOT, t["playbook"])):
             problems.append(f"{n}: playbook {t['playbook']} does not exist")
     covered = {t["playbook"] for t in templates}
@@ -422,6 +467,8 @@ def main():
     problems += typed_machine_lists(templates, {name for names in lists.values() for name in names
                                                  if isinstance(name, str)})   # stacks and containers are dicts
     problems += options_without_a_field(reg, playbook_texts(templates))
+    problems += name_problems(templates)
+    problems += own_job_problems(templates)
     problems += form_mark_problems(templates)
     problems += view_problems(templates)
     problems += rename_problems(templates)
