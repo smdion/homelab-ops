@@ -403,7 +403,9 @@ def test_isolation_check_fails_on_an_untagged_slot(env, vm, ok):
 
 def test_no_template_prefills_confirm():
     reg = yaml.safe_load((ROOT / 'vars' / 'configs' / 'semaphore_templates.yaml').read_text())
-    assert chk.CONFIRM_TARGET_PLAYBOOKS == set(GUARD)
+    # The other three ask only when they delete or set back: tests/tasks/test_vm_state_guards.py
+    assert chk.CONFIRM_TARGET_PLAYBOOKS == set(GUARD) | {'build_ubuntu.yaml', 'bootstrap_amp.yaml',
+                                                         'deploy_semaphore_templates.yaml'}
     assert chk.prefilled_confirm(reg) == []
     for bad in ({'playbook': 'restore_app.yaml', 'arguments': '["-e", "confirm=yes"]'},
                 {'playbook': 'rollback_docker.yaml', 'environment': 'e'},
