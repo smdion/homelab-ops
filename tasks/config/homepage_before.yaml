@@ -1,0 +1,97 @@
+---
+# Build the dashboard's tiles from the definitions (_tiles, for templates/homepage) and stop before anything is written
+# when one is incomplete. Changes no config; the icons the tiles use are downloaded last (homepage_icons.yaml).
+
+# AMP's own registry says which game servers exist. AMP down or the file moved: the dashboard then has no game tiles.
+- name: Read the AMP instance registry
+  ansible.builtin.slurp:
+    src: "{{ hostvars[groups['amp'] | first].amp_home }}/.ampdata/instances.json"
+  register: _amp_registry
+  delegate_to: "{{ homepage_amp_address }}"
+  vars:
+    ansible_user: "{{ vm_user }}"
+  failed_when: false
+  ignore_unreachable: true
+
+- name: Build the tiles
+  ansible.builtin.set_fact:
+    _tiles: >-
+      {{ container_definitions | dashboard_tiles(vm_definitions, host_definitions, vip_definitions, vault_domain_ext,
+         homepage_swag_role, homepage_externals, host_key, _games) }}
+    _uncovered: "{{ container_definitions | dashboard_uncovered(vm_definitions, host_definitions, homepage_swag_role) }}"
+  vars:
+    _games: >-
+      {{ (_amp_registry.content | b64decode | from_json if _amp_registry.content is defined else [])
+         | amp_game_tiles(homepage_amp_address, vault_domain_ext, homepage_amp) }}
+
+- name: Check that every tile is in a known group
+  ansible.builtin.assert:
+    that: _problems | length == 0
+    fail_msg: "Unknown dashboard groups (add to homepage_layout or fix the tile): {{ _problems }}"
+    quiet: true
+  vars:
+    _problems: "{{ _tiles | dashboard_problems(homepage_layout) }}"
+
+- name: Check that every proxied service has a tile or is hidden
+  ansible.builtin.assert:
+    that: _uncovered | length == 0
+    fail_msg: "Add dashboard: {group: ...} or {hide: true} to: {{ _uncovered }}"
+    quiet: true
+
+- name: Check that every widget secret is in the container's definition
+  ansible.builtin.assert:
+    that: _missing | length == 0
+    fail_msg: "Missing from container_definitions homepage (env: + compose.environment:): {{ _missing }}"
+    quiet: true
+  vars:
+    _missing: >-
+      {{ _tiles | homepage_secret_vars
+         | difference(container_definitions.homepage.compose.environment.keys() | list) }}
+
+- name: Read which variables the running container has   # their names only
+  ansible.builtin.command:
+    argv:
+      - docker
+      - inspect
+      - homepage
+      - --format
+      - '{% raw %}{{range .Config.Env}}{{println (index (split . "=") 0)}}{{end}}{% endraw %}'
+  register: _homepage_env
+  changed_when: false
+  check_mode: false
+
+- name: Check that it has every widget secret
+  ansible.builtin.assert:
+    that: _missing | length == 0
+    fail_msg: "The homepage container is missing {{ _missing }}: deploy the homepage stack first."
+    quiet: true
+  vars:
+    _missing: "{{ _tiles | homepage_secret_vars | difference(_homepage_env.stdout_lines) }}"
+
+- name: Check that no tracked file names a domain  # noqa: command-instead-of-module git grep has no module
+  ansible.builtin.command:
+    argv:
+      - git
+      - -C
+      - "{{ playbook_dir }}"
+      - grep
+      - -n
+      - -F
+      - -e
+      - "{{ vault_domain_ext }}"
+      - -e
+      - "{{ vault_domain_ext_secondary }}"
+      - -e
+      - "{{ vault_vm_search_domain }}"
+      - --
+      - .
+      - ':!future'
+  register: _literal_domains
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  failed_when: _literal_domains.rc == 0
+  check_mode: false
+
+- name: Get the icons
+  ansible.builtin.include_tasks: tasks/config/homepage_icons.yaml

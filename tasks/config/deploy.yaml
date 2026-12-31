@@ -6,18 +6,21 @@
 # come back counts as a failure. Check mode shows what would change and writes nothing.
 #
 # app_config (vars/configs/<app>.yaml, read by deploy_app_config.yaml):
-#   files      what to write: src (under templates/), dest, mode, service (the one that reads it); optional owner, group;
-#              name (for the report, else the file's own); secret: true keeps its content out of the output
+#   files      what to write: src (under templates/), dest, mode, service (the one to restart for it; none when the app
+#              reads the file again by itself); optional owner, group; name (for the report, else the file's own);
+#              secret: true keeps its content out of the output
 #   services   in the order they restart: name, and commands on the host: test, apply (make the new config live) and, after
 #              a restart, ready (succeeds once it is back). Instead of apply: steps, a task file
 #   Optional:
+#   quiet      true: no alert when nothing changed, for an app on a schedule (a failure is always sent)
 #   folders    folders to create first: path, mode; optional owner, group
 #   assets     folders copied as they are, for what no template can write (fonts, pictures): name, src, dest, owner, group
 #   lines      lines to keep in a file the app itself owns: dest, regexp (finds the line), line, service; optional
 #              insertbefore or insertafter; state: absent removes it instead
 #   owned      folders where this app alone writes: path, pattern, service. A file there that is not in files is a
 #              leftover and is removed (_config_leftovers: their paths); optional keep: names to leave alone
-#   before     a task file that fails when the app is not ready for the config; it also runs in check mode
+#   before     a task file that fails when the app is not ready for the config, and works out what the templates need;
+#              it also runs in check mode
 #   after      a task file that checks the running app, on every run; it may set _config_note for the report
 #
 # Sets for the caller: maintenance_failed, _config_detail (what happened, for the alert and the log).
@@ -131,7 +134,8 @@
                  ~ (' would be removed' if ansible_check_mode else ' removed')] if _config_leftovers else []) }}
         _config_services: >-
           {{ app_config.services | selectattr('name', 'in',
-             ((_config_files.results + _config_lines.results) | selectattr('changed') | map(attribute='item.service') | list)
+             ((_config_files.results + _config_lines.results) | selectattr('changed')
+              | map(attribute='item.service', default='') | list)
              + (app_config.owned | default([]) | selectattr('path', 'in', _config_leftovers | map('dirname') | list)
                 | map(attribute='service') | list)) | list }}
       vars:

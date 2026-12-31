@@ -14,7 +14,6 @@ INCLUDE = [{'ansible.builtin.include_tasks': 'tasks/docker/wait_container.yaml',
             'vars': {'_wait_container': 'app', '_wait_seconds': 3, '_wait_poll': 1}}]
 CALLERS = {
     'maintain_crowdsec_bouncer.yaml': ['swag'],
-    'deploy_homepage_config.yaml': ['homepage'],
     'tasks/monitoring/dozzle_sync.yaml': ['dozzle'],
     'tasks/config/restart_container.yaml': ['{{ _config_service.container }}'],
 }

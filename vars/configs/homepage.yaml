@@ -1,11 +1,40 @@
 ---
 # Homepage dashboard — everything that isn't per-service metadata.
-# Used by deploy_homepage_config.yaml. Service tiles come from `dashboard:` dicts on
-# container_definitions / host_definitions / vm_definitions (see filter_plugins/service_catalog.py).
+# Written every morning by deploy_app_config.yaml with app=homepage. Service tiles come from `dashboard:` dicts on
+# container_definitions / host_definitions / vm_definitions (see filter_plugins/service_catalog.py); their addresses from
+# the same catalog SWAG uses. No widget secret is written to a file: services.yaml names {{HOMEPAGE_VAR_*}}, which
+# Homepage fills in from its container's environment (vault → .env → compose).
 #
 # Vault vars required:
 #   vault_homepage_title    — dashboard title (contains the internal domain)
 #   vault_unifi_console_id  — UniFi console id in unifi.ui.com links
+
+homepage_dir: /opt/homepage
+homepage_icon_dir: "{{ homepage_dir }}/icons"
+homepage_amp_address: "{{ vm_definitions.amp.vm_ip }}"
+# The host SWAG runs on, for the catalog's same-host upstream rule (vars/configs/swag.yaml)
+homepage_swag_role: "{{ hostvars[groups['stack_proxy'] | first].host_key }}"
+
+app_config:
+  title: "Homepage"
+  log_type: "Local"
+  hosts: stack_homepage   # the host whose definition has the stack (one, tests/static/test_playbook_hosts.py)
+  quiet: true             # runs daily
+  before: tasks/config/homepage_before.yaml
+  folders:
+    - {path: "{{ homepage_dir }}", mode: "0755"}
+  files:   # no service: Homepage reads them again by itself
+    - {src: homepage/services.yaml.j2, dest: "{{ homepage_dir }}/services.yaml", mode: "0644"}
+    - {src: homepage/settings.yaml.j2, dest: "{{ homepage_dir }}/settings.yaml", mode: "0644"}
+    - {src: homepage/widgets.yaml.j2, dest: "{{ homepage_dir }}/widgets.yaml", mode: "0644"}
+    - {src: homepage/bookmarks.yaml.j2, dest: "{{ homepage_dir }}/bookmarks.yaml", mode: "0644"}
+    - {src: homepage/custom.css.j2, dest: "{{ homepage_dir }}/custom.css", mode: "0644"}
+    # Not used here; without them Homepage writes its samples
+    - {src: homepage/docker.yaml.j2, dest: "{{ homepage_dir }}/docker.yaml", mode: "0644"}
+    - {src: homepage/kubernetes.yaml.j2, dest: "{{ homepage_dir }}/kubernetes.yaml", mode: "0644"}
+    - {src: homepage/proxmox.yaml.j2, dest: "{{ homepage_dir }}/proxmox.yaml", mode: "0644"}
+  services: []
+  after: tasks/config/homepage_after.yaml
 
 # --- Group registry --------------------------------------------------------
 # Grouping is by function, not by host. Order here = display order.
@@ -221,7 +250,7 @@ homepage_externals:
 
 # --- AMP game servers -------------------------------------------------------
 # The Games group is built from AMP's own instance registry
-# (~amp/.ampdata/instances.json, read live by deploy_homepage_config.yaml), not from
+# (~amp/.ampdata/instances.json, read live by tasks/config/homepage_before.yaml), not from
 # this repo — instances are created in AMP's UI, so a new game server appears on the
 # dashboard by itself. Only the two maps below need touching.
 homepage_amp:
