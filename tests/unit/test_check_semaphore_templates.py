@@ -89,24 +89,36 @@ def test_unused_environment_fails():
 
 
 def test_the_forms_only_offer_what_exists():
-    """The drop-downs name VMs, machines and database servers a second time: they may not fall behind."""
+    """The machines come from hosts.yaml; the database servers are named a second time and may not fall behind."""
     import yaml
     load = lambda p: yaml.safe_load((ROOT / p).read_text())  # noqa: E731
-    reg = load('vars/configs/semaphore_templates.yaml')
-    forms = {t['playbook']: {f['name']: [v if isinstance(v, str) else v['value'] for v in f.get('values') or []]
-                             for f in t['survey']} for t in reg['semaphore_templates'] if t.get('survey')}
-    assert chk.survey_problems(reg['semaphore_templates']) == []
+    templates = load('vars/configs/semaphore_templates.yaml')['semaphore_templates']
+    lists = chk.form_lists()
+    assert chk.survey_problems(templates, lists) == []
+    machines = {name for names in lists.values() for name in names}
+    assert chk.typed_machine_lists(templates, machines) == []
     vms = load('vars/definitions/vm_definitions.yaml')['vm_definitions']
-    with_stacks = {n for n, v in vms.items() if v.get('stacks')}
     # amp has its own build job; freshjams is not built here
-    assert set(forms['build_ubuntu.yaml']['vm_name']) == set(vms) - {'amp', 'freshjams'}
-    machines = {**vms, **load('vars/definitions/host_definitions.yaml')['host_definitions']}
-    assert set(forms['apply_role.yaml']['role']) == {
-        n for n, m in machines.items() if 'base' in m['roles'] and not m.get('unmanaged')}
-    for playbook in ('build_ubuntu.yaml', 'restore_hosts.yaml', 'dr_rebuild.yaml'):
-        assert set(forms[playbook]['role']) == with_stacks, playbook
-    assert set(forms['restore_databases.yaml']['hosts_variable']) == set(
-        load('vars/definitions/db_servers.yaml')['db_servers'])
+    assert set(lists['build']) == set(vms) - {'amp', 'freshjams'}
+    assert set(lists['stack_vms']) == {n for n, v in vms.items() if v.get('stacks')}
+    everything = {**vms, **load('vars/definitions/host_definitions.yaml')['host_definitions']}
+    assert set(lists['setup']) == {n for n, m in everything.items() if 'base' in m['roles'] and not m.get('unmanaged')}
+    assert set(lists['pve_nodes']) == set(load('vars/definitions/derived_definitions.yaml')['pve_definitions'])
+    servers = set(load('vars/definitions/db_servers.yaml')['db_servers'])
+    offered = {f['name']: {v['value'] for v in f['values']} for t in templates for f in t.get('survey') or []
+               if t['playbook'] in ('restore_databases.yaml', 'backup_databases.yaml') and f.get('type') == 'enum'}
+    assert offered == {'hosts_variable': servers, 'only_server': servers}
+
+
+def test_a_form_takes_its_machines_from_the_generated_lists():
+    field = {'name': 'a', 'title': 'A', 'type': 'enum', 'values': '{{ form_lists.setup }}'}
+    form = [{'name': 'Apply — X ▾', 'survey': [field]}]
+    assert chk.survey_problems(form, {'setup': ['core', 'vps']}) == []
+    assert chk.survey_problems([{'name': 'Apply — X ▾', 'survey': [dict(field, default='gone')]}], {'setup': ['core']})
+    assert len(chk.survey_problems(form, {'build': ['core']})) == 1
+    assert len(chk.survey_problems([{'name': 'Apply — X ▾', 'survey': [dict(field, values='core')]}], {'setup': ['core']})) == 1
+    typed = [{'name': 'Apply — X ▾', 'survey': [dict(field, values=['core', 'other'])]}]
+    assert len(chk.typed_machine_lists(typed, {'core'})) == 1 and chk.typed_machine_lists(form, {'core'}) == []
 
 
 # ── project objects (plan PR 21) ─────────────────────────────────────────────────────────────────────────────────

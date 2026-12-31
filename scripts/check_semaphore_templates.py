@@ -13,6 +13,7 @@ Usage: python3 scripts/check_semaphore_templates.py     (exit 1 with a list when
 """
 import glob
 import os
+import re
 import sys
 
 import yaml
@@ -109,8 +110,6 @@ def unscheduled_not_exempt(templates):
     """Offline twin of maintain_health CHECK 28 (tasks/health/28_schedule_coverage.yaml): a template with no
     `schedule:` must be exempt in its playbook, by the whole-playbook marker (`# Schedule: none`) or by a
     `# Schedule-exempt: <text>` line whose text appears in the template name. Otherwise the health run alerts."""
-    import re
-
     with open(os.path.join(ROOT, "group_vars", "all", "40_health.yaml")) as f:
         cfg = yaml.safe_load(f)
     marker, pattern = cfg["schedule_exempt_marker"], cfg["schedule_exempt_pattern"]
@@ -169,13 +168,28 @@ def prefilled_confirm(reg):
 
 
 SURVEY_KEYS = {"name", "title", "description", "type", "required", "values", "default"}
+FORM_LIST = re.compile(r"\{\{ form_lists\.(\w+) \}\}")
 
 
-def survey_problems(templates):
+def form_lists():
+    """The generated machine lists (scripts/gen_definitions.py). Ansible fills them in when the sync reads the registry."""
+    with open(os.path.join(ROOT, "vars", "definitions", "derived_definitions.yaml")) as f:
+        return yaml.safe_load(f)["form_lists"]
+
+
+def typed_machine_lists(templates, machines):
+    """A drop-down of machines that is typed in the registry falls behind when a machine is added or renamed."""
+    return [f"{t['name']}: form field {f.get('name')!r}: these are machines, take the list from form_lists"
+            for t in templates for f in t.get("survey") or []
+            if isinstance(f.get("values"), list) and any(isinstance(v, str) and v in machines for v in f["values"])]
+
+
+def survey_problems(templates, lists=None):
     """A template's `survey` is the form Semaphore shows before a run; each field becomes an extra var. Checked here
     because Semaphore refuses a bad one only when the deploy template writes it: closed keys, unique names, a known
     type, choices (text only, YAML turns a bare yes/no into a boolean) exactly on an enum, a default that is one of
-    them. A scheduled run fills in no form, so its template may not have a required field without a default."""
+    them. A scheduled run fills in no form, so its template may not have a required field without a default.
+    lists: form_lists, for the fields that take their choices from there."""
     problems = []
     for t in templates:
         seen = set()
@@ -191,8 +205,14 @@ def survey_problems(templates):
             seen.add(f.get("name"))
             if f.get("type", "") not in ("", "int", "enum"):
                 problems.append(f"{where}: type {f['type']!r} is not int or enum (leave it out for text)")
-            choices = [v if isinstance(v, str) else v.get("value") if isinstance(v, dict) else None
-                       for v in f.get("values") or []]
+            values = f.get("values") or []
+            if isinstance(values, str):
+                generated = FORM_LIST.fullmatch(values)
+                values = (lists or {}).get(generated[1]) if generated else None
+                if not values:
+                    problems.append(f"{where}: values {f['values']!r} is not a list in form_lists")
+                    continue
+            choices = [v if isinstance(v, str) else v.get("value") if isinstance(v, dict) else None for v in values]
             if (f.get("type") == "enum") != bool(choices):
                 problems.append(f"{where}: values belong to type enum, and an enum needs them")
             if any(not isinstance(c, str) or not c for c in choices):
@@ -294,7 +314,9 @@ def main():
     problems += schedule_problems(templates)
     problems += production_dr_scheduled(templates)
     problems += prefilled_confirm(reg)
-    problems += survey_problems(templates)
+    lists = form_lists()
+    problems += survey_problems(templates, lists)
+    problems += typed_machine_lists(templates, {name for names in lists.values() for name in names})
     problems += form_mark_problems(templates)
     problems += rename_problems(templates)
     problems += object_problems(reg)

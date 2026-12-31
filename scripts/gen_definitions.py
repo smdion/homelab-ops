@@ -40,7 +40,7 @@ OUTPUTS = {
     'vars/definitions/derived_definitions.yaml': [
         'pve_definitions', 'vip_definitions', 'docker_test_vip_offsets', 'ha_resources', 'pve_pool_exclude_vmids',
         'host_ips', 'backup_exclude_containers', 'update_exclude_containers', 'unraid_host_stacks',
-        'unraid_host_user_scripts',
+        'unraid_host_user_scripts', 'form_lists',
     ],
 }
 HEADER = """---
