@@ -30,6 +30,7 @@
       Authorization: "{{ _pve.auth }}"
     validate_certs: false
   register: _cluster_vms
+  check_mode: false
   no_log: "{{ _no_log }}"
 
 - name: Set VM existence and node facts
@@ -53,9 +54,20 @@
     _gi_resources: "{{ _cluster_vms.json.data }}"
   when: _vm_exists | bool
 
+# Not added to the inventory either: the caller's plays for the VM then match nothing and are skipped
+- name: Say which VM a real run would use
+  ansible.builtin.debug:
+    msg: >-
+      Dry run, no VM was touched. A real run would
+      {{ 'build' if not (_vm_exists | bool) else 'start and use' if _vm_cluster_status == 'stopped' else 'use' }}
+      VM {{ _vm.vm_id }} ({{ _vm.vm_name }}) on {{ _vm_actual_node }}.
+  when: ansible_check_mode
+
 - name: Provision VM on Proxmox
   ansible.builtin.include_tasks: tasks/vm/provision_vm.yaml
-  when: not _vm_exists
+  when:
+    - not _vm_exists
+    - not ansible_check_mode
 
 - name: Add existing VM to inventory
   ansible.builtin.add_host:
@@ -64,7 +76,9 @@
     ansible_user: "{{ vm_user }}"
     groups: "{{ _provision_target_group | default('test_target') }}"
     _needs_bootstrap: false
-  when: _vm_exists
+  when:
+    - _vm_exists
+    - not ansible_check_mode
 
 - name: Start existing VM if stopped
   ansible.builtin.uri:

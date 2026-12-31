@@ -110,7 +110,6 @@
     - name: Collect verified backup paths for the age check
       ansible.builtin.set_fact:
         _verify_paths: "{{ _verify_archives | default([]) | map(attribute='stdout') | select | list }}"
-      when: not ansible_check_mode
 
     - name: Find backups older than the age limit — days {{ verify_max_age_days | default(8) }}
       ansible.builtin.command:
@@ -120,9 +119,16 @@
       become: false
       changed_when: false
       check_mode: false
-      when:
-        - not ansible_check_mode
-        - _verify_paths | length > 0
+      when: _verify_paths | length > 0
+
+    - name: Say what a real run would test
+      ansible.builtin.debug:
+        msg: >-
+          Dry run, nothing was unpacked or restored. A real run would test
+          {{ _verify_paths | map('basename') | join(', ') or 'nothing: no backup was found' }}{{
+             '. Older than ' ~ (verify_max_age_days | default(8)) ~ ' days, so it would fail on: '
+             ~ (_verify_stale.stdout_lines | map('basename') | join(', ')) if _verify_stale.stdout_lines | default([]) else '' }}
+      when: ansible_check_mode
 
     - name: Mark stale backups as failed
       ansible.builtin.set_fact:

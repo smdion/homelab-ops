@@ -120,6 +120,22 @@
           loop_control:
             label: "{{ item.path }}"
 
+        # Everything below needs the Synology switched on and its share mounted, which a dry run does not do. Ends the play
+        # with nothing to clean up: no mount, no alert, no rows.
+        - name: Say what a real run would do next
+          ansible.builtin.debug:
+            msg: >-
+              Dry run, nothing was changed. {{ _prune_files | length }} old files would be deleted here (listed above). The Synology
+              {{ 'is on already' if _ping_result.rc == 0 else 'would be switched on' }}, then get a copy of
+              {{ backup_definitions.shares | join(', ') }}{{ '' if skip_vm_images | default(false) | bool else ' and of the VM images' }},
+              a part of it would be read back and compared, and it would
+              {{ 'stay on' if synology_skip_shutdown | default(false) | bool else 'be switched off' }}.
+          when: ansible_check_mode
+
+        - name: Stop here in a dry run
+          ansible.builtin.meta: end_play
+          when: ansible_check_mode
+
         - name: Wait for boot
           ansible.builtin.wait_for:
             timeout: "{{ synology_boot_timeout }}"

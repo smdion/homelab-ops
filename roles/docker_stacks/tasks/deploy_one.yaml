@@ -4,7 +4,7 @@
 # tasks/restore/restore_app_step.yaml) call it directly with include_role tasks_from: deploy_one.
 # Expects _current_stack (string). Optional: _test_mode (test VM: docker-compose.test.j2 override, skip_start
 # profiles in compose.j2), _unmanaged_override_auto_move (restores). docker_stacks_stage_only / docker_stacks_pull_only
-# default to the dry_run / pull_only extra vars (defaults/main.yaml).
+# default to the pull_only extra var (defaults/main.yaml).
 #
 # Atomic deploy: renders .env, compose and the compose override to *.new staging files, validates them together,
 # then moves them into place only on success. Originals are preserved on validation failure.
@@ -15,12 +15,14 @@
 # remove_unmanaged_override=yes — move a live docker-compose.override.yaml that the repo does not render aside to
 #   docker-compose.override.yaml.unmanaged-<date> instead of failing (roles/docker_stacks/tasks/guard_unmanaged_override.yaml)
 #
-# dry_run=true (Docker Stacks [Validate]) and pull_only=yes are stage-only: everything is rendered into a private
+# Stage-only (a dry run of deploy_stacks.yaml or apply_role.yaml, and pull_only=yes): everything is rendered into a private
 # temp dir on the host, validated there (relative paths resolved against the live stack dir), compared with the live
 # config (which services would be added, removed or recreated), and the temp dir is deleted. Nothing in the live
 # stack dir changes: no mv, no custom-cont-init.d sync, no override, no bind-dir mkdir/chown, no git clone, no copied
 # or fetched files, no docker compose up. pull_only=yes also pulls the images the staged config names, so a later
 # deploy starts faster; that only fills the image cache.
+# In check mode the staging steps run for real when stage-only is on: they touch the temp dir alone. When it is off (a restore)
+# the same steps would write next to the live files, so there they stay simulated: hence the check_mode of the templates.
 
 - name: "Resolve deploy mode — {{ _current_stack }}"
   ansible.builtin.set_fact:
@@ -73,6 +75,7 @@
             group: root
             mode: "0600"
           changed_when: false  # a staging file; "Activate validated config" says whether the live one changed
+          check_mode: "{{ ansible_check_mode and not (docker_stacks_stage_only | bool) }}"
           no_log: "{{ _no_log }}"
       rescue:
         - ansible.builtin.fail:
@@ -110,6 +113,7 @@
         group: root
         mode: "0644"
       changed_when: false  # a staging file
+      check_mode: "{{ ansible_check_mode and not (docker_stacks_stage_only | bool) }}"
 
     - name: "Check for docker-compose.override.j2 — {{ _current_stack }}"
       ansible.builtin.stat:
@@ -137,6 +141,7 @@
         group: root
         mode: "0644"
       changed_when: false  # a staging file
+      check_mode: "{{ ansible_check_mode and not (docker_stacks_stage_only | bool) }}"
       when:
         - _test_mode | default(false) | bool
         - _docker_stacks_test_override_j2.stat.exists | default(false)
@@ -150,6 +155,7 @@
         group: root
         mode: "0644"
       changed_when: false  # a staging file
+      check_mode: "{{ ansible_check_mode and not (docker_stacks_stage_only | bool) }}"
       when:
         - _docker_stacks_override_j2.stat.exists
         - not (_test_mode | default(false) | bool and _docker_stacks_test_override_j2.stat.exists | default(false))
@@ -176,11 +182,12 @@
         cmd: "docker compose {{ _docker_stacks_compose_args }} config --quiet"
         chdir: "{{ _docker_stacks_stage_dir }}"
       changed_when: false
-      when: not ansible_check_mode
+      check_mode: false
+      when: not ansible_check_mode or (docker_stacks_stage_only | bool)
 
     - name: "Find the containers that move here from another stack — {{ _current_stack }}"
       ansible.builtin.include_tasks: find_moved.yaml
-      when: not ansible_check_mode
+      when: not ansible_check_mode or (docker_stacks_stage_only | bool)
 
     # Stage-only report: which services the staged config adds, removes or changes against the live one (a changed
     # service is one docker compose up would recreate). Both renders hold interpolated secrets: no_log.
@@ -193,10 +200,9 @@
         chdir: "{{ _docker_stacks_stage_dir }}"
       register: _docker_stacks_staged_cfg
       changed_when: false
+      check_mode: false
       no_log: "{{ _no_log }}"
-      when:
-        - docker_stacks_stage_only | bool
-        - not ansible_check_mode
+      when: docker_stacks_stage_only | bool
 
     - name: "Render the live config (stage-only) — {{ _current_stack }}"
       become: true
@@ -206,10 +212,10 @@
       register: _docker_stacks_live_cfg
       changed_when: false
       failed_when: false  # a stack never deployed has no live config; every staged service then counts as added
+      check_mode: false
       no_log: "{{ _no_log }}"
       when:
         - docker_stacks_stage_only | bool
-        - not ansible_check_mode
         - _docker_stacks_dir_stat.stat.exists | default(false)
 
     - name: "Compare staged and live services (stage-only) — {{ _current_stack }}"
@@ -229,9 +235,7 @@
             {%- endfor -%}
             {{ out | sort }}
       no_log: "{{ _no_log }}"
-      when:
-        - docker_stacks_stage_only | bool
-        - not ansible_check_mode
+      when: docker_stacks_stage_only | bool
 
     - name: "Report what a deploy would change (stage-only) — {{ _current_stack }}"
       ansible.builtin.debug:
@@ -282,7 +286,7 @@
         - docker_stacks_stage_only | bool
         - _docker_stacks_tmp.path is defined
 
-# ─── Live changes from here on: never in a stage-only run (dry_run / pull_only) ───
+# ─── Live changes from here on: never in a stage-only run (a dry run, pull_only) ───
 
 # custom-cont-init.d = LSIO init scripts, custom-services.d = LSIO s6 services. Root-owned: LSIO warns otherwise.
 - name: "Sync LSIO custom script directories — {{ _current_stack }}"
