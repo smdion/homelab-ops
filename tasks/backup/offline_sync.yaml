@@ -1,0 +1,144 @@
+---
+# Copy the shares to the Synology: mount its share, sync every folder, read a part of the copy back, unmount
+# (backup_offline.yaml, on the unRAID host, while the Synology is on).
+#
+# A folder that fails does not stop the others. When a step here fails, the caller unmounts and goes on to its report.
+#
+# Expects: _nfs_path; backup_definitions (shares, exclude, src_base_path); vars/configs/jobs/synology.yaml
+# Sets:    _mount_result: the caller unmounts after a failure only when this succeeded
+#          _sync_results: rsync's result for each folder
+#          _copy_check: what files/backup/compare_copy.py answered; judged in tasks/backup/offline_report.yaml
+#          sync_failed: true when a folder was not copied
+
+- name: Mount NFS share
+  become: true
+  ansible.builtin.shell: /usr/local/sbin/rc.unassigned mount {{ _nfs_path }}
+  register: _mount_result
+  changed_when: true
+
+- name: Wait for mount to settle
+  ansible.builtin.pause:
+    seconds: "{{ synology_mount_settle }}"
+
+- name: Discover mount point
+  ansible.builtin.command:
+    argv: [awk, -v, "share={{ _nfs_path }}", 'index($0, share) { print $2; exit }', /proc/mounts]
+  register: _mount_point_raw
+  changed_when: false
+  retries: 3
+  delay: 5
+  until: _mount_point_raw.stdout | trim | length > 0
+
+- name: Assert mount point found
+  ansible.builtin.assert:
+    that: _mount_point_raw.stdout | trim | length > 0
+    fail_msg: "NFS share {{ _nfs_path }} mounted but mount point not found in /proc/mounts"
+
+- name: Set mount point fact
+  ansible.builtin.set_fact:
+    _mount_point: "{{ _mount_point_raw.stdout | trim }}"
+
+- name: Note when the sync starts (the copy check skips files changed after this)
+  ansible.builtin.command: date +%s
+  register: _sync_started
+  changed_when: false
+
+# Guard first: a share whose source has no files, or far fewer than the offline copy, is not synced (exit 3, reported as
+# a failed share). Then rsync without losing anything on the offline side: files the sync deletes or overwrites move to
+# <mount>/deleted/<date>/<share>/ (--backup-dir), pruned after synology_deleted_retention_days by a task below.
+- name: Rsync share to Synology  # noqa: command-instead-of-module local rsync into the NFS mount; synchronize is for host-to-host
+  become: true
+  ansible.builtin.shell: |
+    src="{{ backup_definitions.src_base_path }}{{ item }}/"
+    dest="{{ _mount_point }}/{{ item }}/"
+    src_n=$(find "$src" -type f 2>/dev/null | wc -l)
+    dest_n=0
+    if [ -d "$dest" ]; then dest_n=$(find "$dest" -type f | wc -l); fi
+    echo "files: source=$src_n offline=$dest_n"
+    if [ "$src_n" -eq 0 ]; then
+      echo "GUARD: source $src has no files (offline copy has $dest_n); not syncing {{ item }}"
+      exit 3
+    fi
+    if [ "$dest_n" -gt 0 ] && [ $((src_n * 100)) -lt $((dest_n * {{ ((synology_sync_min_ratio | default(0.5) | float) * 100) | int }})) ]; then
+      echo "GUARD: source has $src_n files, under {{ synology_sync_min_ratio | default(0.5) }} x the $dest_n on the offline copy; not syncing {{ item }}"
+      exit 3
+    fi
+    rsync -a --stats {% for e in backup_definitions.exclude | default([]) if e.startswith(item ~ '/') %}--exclude='/{{ e[(item | length) + 1:] }}/' {% endfor %}"$src" "$dest" --delete-after --backup --backup-dir="{{ _mount_point }}/deleted/{{ ansible_facts.date_time.date }}/{{ item }}" 2>&1
+  loop: "{{ backup_definitions.shares }}"
+  register: _rsync_results
+  changed_when: true
+  ignore_errors: true  # best-effort — individual share sync may fail; others continue
+  loop_control:
+    label: "{{ item }}"
+
+- name: Collect sync results
+  ansible.builtin.set_fact:
+    _sync_results: "{{ _rsync_results.results }}"
+
+- name: Prune the offline deleted/ area — days kept {{ synology_deleted_retention_days | default(90) }}
+  become: true
+  ansible.builtin.shell: |
+    base="{{ _mount_point }}/deleted"
+    [ -d "$base" ] || exit 0
+    cutoff=$(date -d "-{{ synology_deleted_retention_days | default(90) | int }} days" +%Y-%m-%d)
+    for d in "$base"/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]; do
+      [ -d "$d" ] || continue
+      name=$(basename "$d")
+      if [[ "$name" < "$cutoff" ]]; then
+        echo "removing $d"
+        rm -rf -- "$d"
+      fi
+    done
+  args:
+    executable: /bin/bash
+  register: _deleted_prune
+  changed_when: "'removing' in _deleted_prune.stdout"
+  when: not ansible_check_mode
+
+- name: Flush writes to disk
+  ansible.builtin.command: sync
+  changed_when: false
+
+- name: Wait for writes to settle
+  ansible.builtin.pause:
+    seconds: "{{ synology_post_sync_delay }}"
+
+# Only the shares that synced. Judged in the report, so a bad copy never keeps the share mounted or the Synology on.
+- name: Read a part of the offline copy back and compare it with the source
+  become: true
+  ansible.builtin.command:
+    argv:
+      - python3
+      - '-'
+      - "{{ _compare_args | to_json }}"
+    stdin: "{{ lookup('ansible.builtin.file', 'files/backup/compare_copy.py') }}"
+  vars:
+    _compare_args:
+      source_base: "{{ backup_definitions.src_base_path }}"
+      copy_base: "{{ _mount_point }}"
+      shares: "{{ _sync_results | selectattr('rc', 'eq', 0) | map(attribute='item') | list }}"
+      exclude: "{{ backup_definitions.exclude | default([]) }}"
+      part: "{{ (_sync_started.stdout | int // 604800) % (synology_check_parts | int) }}"
+      parts: "{{ synology_check_parts | int }}"
+      since: "{{ _sync_started.stdout | int }}"
+      seconds: "{{ synology_check_seconds | int }}"
+  register: _copy_check
+  changed_when: false
+  failed_when: false  # judged in tasks/backup/offline_report.yaml
+  when: not ansible_check_mode
+
+- name: Unmount NFS share
+  become: true
+  ansible.builtin.shell: |
+    n={{ umount_timeout }}
+    while ! /usr/local/sbin/rc.unassigned umount {{ _nfs_path }}; do
+      if [ "$n" -eq 0 ]; then exit 1; fi
+      n=$((n - 1))
+      sleep {{ synology_umount_retry_delay }}
+    done
+  register: _umount_result
+  changed_when: true
+
+- name: Set sync_failed if any share failed
+  ansible.builtin.set_fact:
+    sync_failed: "{{ _sync_results | selectattr('rc', 'ne', 0) | list | length > 0 }}"

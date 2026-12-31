@@ -133,7 +133,7 @@ def test_proof_operations_match_what_the_playbooks_write():
         'test_restore': 'build_ubuntu.yaml',
         'backup_restore_test': 'test_backup_restore.yaml',
         'offsite_verify': 'verify_offsite.yaml',
-        'offline_verify': 'backup_offline.yaml',
+        'offline_verify': 'tasks/backup/offline_report.yaml',
     }
     assert sorted(OPS) == sorted(writes)
     for op, pb in writes.items():

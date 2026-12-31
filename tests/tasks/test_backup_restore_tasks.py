@@ -831,7 +831,7 @@ RETENTION_TASKS = ['Find all backup files (ranks each backup by age)',
 
 
 def test_offline_retention_keeps_newest_per_backup(env, tmp_path):
-    """A scratch Backup share with mixed ages: the real find + filter + delete tasks of backup_offline.yaml."""
+    """A scratch Backup share with mixed ages: the real find + filter + delete tasks of the offline backup."""
     share = tmp_path / 'Backup'
     now = time.time()
     weekly = list(range(0, 70, 7))                      # 0, 7, ..., 63 days old
@@ -854,7 +854,7 @@ def test_offline_retention_keeps_newest_per_backup(env, tmp_path):
             p = share / d / (prefix + time.strftime('%Y-%m-%d_%H%M%S', time.gmtime(mtime)) + suffix)
             p.write_text('x')
             os.utime(p, (mtime, mtime))
-    tasks = [playbook_task('backup_offline.yaml', n) for n in RETENTION_TASKS]
+    tasks = [playbook_task('tasks/backup/offline_retention.yaml', n) for n in RETENTION_TASKS]
     rc, out = env.run(tasks, play_vars={'synology_backup_path': str(share), 'synology_cleanup_age': '31d',
                                         'synology_keep_newest': 4})
     assert rc == 0, out
@@ -880,7 +880,7 @@ def _rsync(env, tmp_path, src_files, dest_files):
         (src_base / 'Data' / f).write_text('new ' + f)
     for f in dest_files:
         (mount / 'Data' / f).write_text('old ' + f)
-    task = playbook_task('backup_offline.yaml', 'Rsync share to Synology')
+    task = playbook_task('tasks/backup/offline_sync.yaml', 'Rsync share to Synology')
     task.pop('loop', None)
     task['loop'] = ['Data']
     tasks = [task, debug('RCS={{ _rsync_results.results | map(attribute="rc") | list }}')]
@@ -914,7 +914,7 @@ def test_offline_deleted_area_pruned_by_age(env, tmp_path):
     mount = tmp_path / 'mnt'
     for name in ('2020-01-01', '2099-01-01'):
         (mount / 'deleted' / name / 'Data').mkdir(parents=True)
-    task = playbook_task('backup_offline.yaml',
+    task = playbook_task('tasks/backup/offline_sync.yaml',
                          'Prune the offline deleted/ area — days kept {{ synology_deleted_retention_days | default(90) }}')
     rc, out = env.run([task], play_vars={'_mount_point': str(mount), 'synology_deleted_retention_days': 90})
     assert rc == 0, out
@@ -922,7 +922,7 @@ def test_offline_deleted_area_pruned_by_age(env, tmp_path):
 
 
 def test_offline_shutdown_check_does_not_skip_always():
-    task = playbook_task('backup_offline.yaml', 'Verify Synology has shut down')
+    task = playbook_task('tasks/backup/synology_off.yaml', 'Verify Synology has shut down')
     assert task['failed_when'] is False
     assert playbook_task('backup_offline.yaml', 'Fail play if the Synology did not shut down')
 
