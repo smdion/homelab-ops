@@ -221,6 +221,7 @@ def test_each_host_gets_its_kind(env, groups, play_vars, ran):   # noqa: F811
         return t
     config['block'] = [shown(t) for t in config['block'] if 'ansible.builtin.include_tasks' in t]
     rc, out = env.run([state, shown(db), config],
-                      play_vars=dict({'host_stacks': ['a'], 'stacks_base_path': '/opt/stacks'}, **play_vars))
+                      play_vars=dict({'host_stacks': ['a'], 'stacks_base_path': '/opt/stacks', 'backup_name': 'Any',
+                                      'db_container_name': 'server'}, **play_vars))
     assert rc == 0, out
     assert [line.split('KIND=')[1].split('.')[0] for line in out.splitlines() if 'KIND=' in line] == ran, out
