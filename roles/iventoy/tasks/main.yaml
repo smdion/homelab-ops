@@ -1,0 +1,91 @@
+---
+# iventoy role: boots ISO files over the network. In the netboot.xyz menu: "Custom URL Menu" -> "Boot an ISO (iVentoy)".
+# Caller: tasks/vm/bootstrap_vm.yaml. Inputs: meta/argument_specs.yaml.
+#
+# iVentoy never answers DHCP: iventoy-configure forces External mode at every start, starts the PXE service when there are
+# ISOs, and fails the unit otherwise. So a unit that started is one that serves. The DHCP server stays the only one, and
+# netboot_proxy (container_definitions.yaml) answers iVentoy's BIOS loader.
+#
+# ISOs: upload them in the web UI, or copy them to <iventoy_dir>/iso and restart the unit, which reads the folder at start.
+
+- name: Create the iVentoy folders
+  become: true
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - "{{ iventoy_dir }}"
+    - "{{ iventoy_dir }}/iso"
+    - /opt/iventoy-dist
+
+- name: Download the pinned iVentoy release
+  become: true
+  ansible.builtin.get_url:
+    url: "{{ iventoy_url }}"
+    dest: "/opt/iventoy-dist/iventoy-{{ iventoy_version }}.tar.gz"
+    checksum: "sha256:{{ iventoy_sha256 }}"
+    mode: "0644"
+
+# Over the existing folder: data/config.dat and iso/ are not in the archive, so the settings and the ISOs survive an
+# upgrade. Only when the version changes.
+- name: Unpack iVentoy
+  become: true
+  ansible.builtin.unarchive:
+    src: "/opt/iventoy-dist/iventoy-{{ iventoy_version }}.tar.gz"
+    dest: "{{ iventoy_dir }}"
+    remote_src: true
+    extra_opts: ["--strip-components=1"]
+    creates: "{{ iventoy_dir }}/.installed-{{ iventoy_version }}"
+  register: _iventoy_release
+
+- name: Record the installed iVentoy version
+  become: true
+  ansible.builtin.copy:
+    content: "{{ iventoy_version }}\n"
+    dest: "{{ iventoy_dir }}/.installed-{{ iventoy_version }}"
+    mode: "0644"
+
+- name: Install the script that sets iVentoy up at every start
+  become: true
+  ansible.builtin.template:
+    src: iventoy-configure.sh.j2
+    dest: /usr/local/sbin/iventoy-configure
+    mode: "0755"
+  register: _iventoy_script
+
+- name: Install the iVentoy unit
+  become: true
+  ansible.builtin.template:
+    src: iventoy.service.j2
+    dest: /etc/systemd/system/iventoy.service
+    mode: "0644"
+  register: _iventoy_unit
+
+# Failed starts can leave systemd refusing the next one.
+- name: Clear a failed state of the iVentoy unit
+  become: true
+  ansible.builtin.command: systemctl reset-failed iventoy
+  changed_when: false
+  failed_when: false
+
+- name: Enable iVentoy, and restart it on a change
+  become: true
+  ansible.builtin.systemd:
+    name: iventoy
+    enabled: true
+    state: "{{ 'restarted' if _iventoy_release.changed or _iventoy_script.changed or _iventoy_unit.changed else 'started' }}"
+    daemon_reload: "{{ _iventoy_unit is changed }}"
+
+- name: Add iVentoy to the netboot.xyz menu
+  become: true
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "{{ iventoy_netboot_menus_dir }}/{{ item }}"
+    owner: "{{ iventoy_netboot_owner.split(':')[0] }}"
+    group: "{{ iventoy_netboot_owner.split(':')[1] }}"
+    mode: "0644"   # readable for all: netboot_proxy serves these over TFTP as nobody
+  loop:
+    - local-vars.ipxe
+    - custom.ipxe
+  delegate_to: "{{ iventoy_netboot_host }}"

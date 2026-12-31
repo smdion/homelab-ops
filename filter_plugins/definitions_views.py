@@ -47,9 +47,9 @@ import copy
 
 ROLE_ORDER = [
     'pve_guest', 'pve_lxc', 'pve_hardware', 'pve_node', 'base', 'firewall', 'docker_host', 'nfs', 'vip',
-    'crowdsec_bouncer', 'node_runtime', 'postgres_test', 'docker_stacks', 'unraid_host',
+    'crowdsec_bouncer', 'node_runtime', 'postgres_test', 'docker_stacks', 'iventoy', 'unraid_host',
 ]
-ROLE_BLOCKS = [r for r in ROLE_ORDER if r != 'docker_host']   # docker_host has no settings yet
+ROLE_BLOCKS = [r for r in ROLE_ORDER if r not in ('docker_host', 'iventoy')]   # these two have no settings
 REGISTRATIONS = ['beszel', 'dozzle', 'guacamole', 'unifi', 'proxy', 'backup']
 PAGE_ALERTS = {'cpu': 'CPU', 'memory': 'Memory', 'disk': 'Disk'}   # thresholds.<kind>.page -> beszel.alerts.<name>
 
