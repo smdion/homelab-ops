@@ -1,0 +1,24 @@
+---
+# Prove that AMP knows every restored game server, on a copy that must not run (a test VM): AMP lists them, and none is
+# started. Included by tasks/restore/amp_new_machine.yaml (become).
+#
+# Expects: _amp_restored (names), amp_user
+
+- name: Ask AMP for its game servers
+  ansible.builtin.command:
+    argv: [runuser, -l, "{{ amp_user }}", -c, "ampinstmgr list"]
+  register: _amp_list
+  changed_when: false
+
+- name: Check that every game server is listed and none runs
+  ansible.builtin.assert:
+    that:
+      - _missing | length == 0
+      - _running | length == 0
+    fail_msg: >-
+      {{ 'AMP does not list ' ~ _missing | join(', ') if _missing else 'a game server of the copy runs, which must not happen on a test VM' }}
+    success_msg: "AMP lists {{ _listed | join(', ') }}; none of them runs"
+  vars:
+    _listed: "{{ _amp_list.stdout | regex_findall('(?m)^Instance Name +\\S +(\\S+)') }}"
+    _running: "{{ _amp_list.stdout | regex_findall('(?m)^Running +\\S +(Yes)') }}"
+    _missing: "{{ _amp_restored | difference(_listed) }}"

@@ -431,9 +431,8 @@ def test_the_password_reset_accepts_a_database_that_is_right_already(tmp_path, a
 
 def test_no_template_prefills_confirm():
     reg = yaml.safe_load((ROOT / 'vars' / 'configs' / 'semaphore_templates.yaml').read_text())
-    # The other three ask only when they delete or set back: tests/tasks/test_vm_state_guards.py
-    assert chk.CONFIRM_TARGET_PLAYBOOKS == set(GUARD) | {'build_ubuntu.yaml', 'bootstrap_amp.yaml',
-                                                         'deploy_semaphore_templates.yaml'}
+    # The other two ask only when they delete or set back: tests/tasks/test_vm_state_guards.py
+    assert chk.CONFIRM_TARGET_PLAYBOOKS == set(GUARD) | {'build_ubuntu.yaml', 'deploy_semaphore_templates.yaml'}
     assert chk.prefilled_confirm(reg) == []
     for bad in ({'playbook': 'restore_app.yaml', 'arguments': '["-e", "confirm=yes"]'},
                 {'playbook': 'rollback_docker.yaml', 'environment': 'e'},

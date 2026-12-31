@@ -99,7 +99,7 @@ STOPS = [p.name for p in sorted(ROOT.glob('*.yaml'))
 
 
 def test_the_playbooks_that_stop_early_are_found():
-    assert {'backup_offline.yaml', 'bootstrap_amp.yaml', 'build_pve.yaml', 'retire_vm.yaml'} <= set(STOPS)
+    assert {'backup_offline.yaml', 'build_ubuntu.yaml','build_pve.yaml', 'retire_vm.yaml'} <= set(STOPS)
 
 
 @pytest.mark.parametrize('name', STOPS)

@@ -195,7 +195,7 @@ ansible-playbook verify_backups.yaml -e hosts_variable=databases
 | **Health** | `maintain_health` | — |
 | **Maintenance** | `maintain_cleanup`, `maintain_run_history`, `maintain_pve`, `maintain_restart`, `maintain_hosts_sync` | `hosts_variable` |
 | **Deploy** | `deploy_stacks`, `deploy_app_config`, `deploy_docs` | `role=`, `stack=` (`deploy_stacks`), `app=` (`deploy_app_config`) |
-| **Build** | `build_ubuntu`, `bootstrap_amp` | `confirm=yes`, `vm_state=` |
+| **Build** | `build_ubuntu` | `vm_name=`, `vm_state=`, `amp_restore=` |
 | **DR/Test** | `dr_rebuild`, `rehearse_restore`, `test_backup_restore`, `build_ubuntu` (`role=` runs its restore test) | `role=`, `vm_name=`, `confirm=<vm_name>` |
 | **Setup** | `setup_ansible_user`, `setup_test_network` | One-time, platform-specific |
 | **Utility** | `review_pve`, `cleanup_test_vms`, `reip_vmid` | `confirm=yes` |

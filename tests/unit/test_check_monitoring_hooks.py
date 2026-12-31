@@ -26,7 +26,7 @@ def repo(tmp_path):
 
 def test_the_repo_itself_is_fine():
     found, count = check.problems()
-    assert found == [] and count > 12
+    assert found == [] and count > 10
 
 
 def test_every_settings_only_playbook_exists():

@@ -48,9 +48,9 @@ import copy
 
 ROLE_ORDER = [
     'pve_guest', 'pve_lxc', 'pve_hardware', 'pve_node', 'base', 'firewall', 'docker_host', 'nfs', 'vip',
-    'crowdsec_bouncer', 'node_runtime', 'postgres_test', 'docker_stacks', 'iventoy', 'unraid_host',
+    'crowdsec_bouncer', 'node_runtime', 'postgres_test', 'docker_stacks', 'iventoy', 'amp', 'unraid_host',
 ]
-ROLE_BLOCKS = [r for r in ROLE_ORDER if r not in ('docker_host', 'iventoy')]   # these two have no settings
+ROLE_BLOCKS = [r for r in ROLE_ORDER if r not in ('docker_host', 'iventoy', 'amp')]   # these have no settings
 REGISTRATIONS = ['beszel', 'dozzle', 'guacamole', 'unifi', 'proxy', 'backup']
 # What a profile may hold. Not a machine's own name, addresses, state, or its proxy, Guacamole and UniFi entries.
 PROFILE_FIELDS = ['domain', 'platform', 'inventory', 'groups', 'roles', 'thresholds', *ROLE_BLOCKS,
@@ -199,15 +199,13 @@ def _ha_block(e):
     return None
 
 
-# Guests with a build playbook of their own (bootstrap_amp.yaml), so not offered by Build — Ubuntu [VM]
-OWN_BUILD_JOB = ('amp',)
-
-
 def form_lists(hosts):
     """The machines each kind of job can be started for, in the order of hosts.yaml:
       setup       Apply — Host: what the host setup applies to, without the hosts IaC leaves alone (unmanaged)
       build       Build — Ubuntu [VM]: every VM with the base role; unmanaged ones too, those are built when wanted
-      stack_vms   the VMs with Docker stacks (a restore test, a rebuild, all stacks of a machine)
+      restore_tests  whose backups Build — Ubuntu [VM] can test on a test VM: the VMs with Docker stacks or AMP
+      amp_hosts   whose game servers a new AMP can take over (restore_host, a host name)
+      stack_vms   the VMs with Docker stacks (a rebuild, all stacks of a machine)
       stack_hosts every machine with Docker stacks, the VPS too
       pve_nodes   Build — Proxmox [Node]
       image_vms   the VMs with a nightly image on the backup server (Restore — VM [Image])
@@ -237,7 +235,9 @@ def form_lists(hosts):
         'config_hosts': in_groups('pve', 'pve_standalone', 'pbs', 'unraid'),
         'restore_hosts': in_groups('docker_stacks', 'docker_run', 'amp', 'pve', 'pve_standalone', 'pbs', 'unraid'),
         'setup': pick('base', also=lambda k, e: not e.get('unmanaged')),
-        'build': pick('base', 'pve_guest', also=lambda k, e: k not in OWN_BUILD_JOB),
+        'build': pick('base', 'pve_guest'),
+        'restore_tests': pick('docker_stacks', 'pve_guest') + pick('amp', 'pve_guest'),
+        'amp_hosts': in_groups('amp'),
         'stack_vms': pick('docker_stacks', 'pve_guest'),
         'stack_hosts': pick('docker_stacks'),
         'pve_nodes': pick('pve_node'),

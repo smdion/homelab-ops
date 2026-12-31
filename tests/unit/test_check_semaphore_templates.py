@@ -187,9 +187,10 @@ def test_the_forms_only_offer_what_exists():
     assert offered == {c for names in derived['unraid_update_containers'].values() for c in names}
     assert 'sonarr' in offered and not offered & set(derived['update_exclude_containers'])
     vms = load('vars/definitions/generated/vm_definitions.yaml')['vm_definitions']
-    # amp has its own build job; freshjams is not built here
-    assert set(lists['build']) == set(vms) - {'amp', 'freshjams'}
+    assert set(lists['build']) == set(vms) - {'freshjams'}    # not built here
     assert set(lists['stack_vms']) == {n for n, v in vms.items() if v.get('stacks')}
+    assert set(lists['restore_tests']) == set(lists['stack_vms']) | {n for n, v in vms.items() if 'amp' in v['roles']}
+    assert 'amp' in lists['restore_tests'] and lists['amp_hosts'] == ['amp']
     everything = {**vms, **load('vars/definitions/generated/host_definitions.yaml')['host_definitions']}
     assert set(lists['setup']) == {n for n, m in everything.items() if 'base' in m['roles'] and not m.get('unmanaged')}
     assert set(lists['pve_nodes']) == set(load('vars/definitions/generated/derived_definitions.yaml')['pve_definitions'])

@@ -20,7 +20,7 @@ PLAY = "_sync_monitoring.yaml"
 # tasks/vm/post_build.yaml runs the hook as its first step, so a playbook ending with it is hooked too.
 POST_BUILD = "tasks/vm/post_build.yaml"
 GLOBS = ["build_*.yaml", "deploy_*.yaml"]
-EXTRA = ["bootstrap_amp", "apply_role", "dr_rebuild", "reip_vmid", "retire_vm", "cleanup_test_vms",
+EXTRA = ["apply_role", "dr_rebuild", "reip_vmid", "retire_vm", "cleanup_test_vms",
          "restore_hosts", "restore_app", "restore_databases"]
 # These push settings to something that already runs. They cannot add or remove a host or a container host, so the sync
 # had nothing to do there (owner decision 2026-12-29). The daily maintain_hosts_sync.yaml and health CHECK 32 / 33 stay.

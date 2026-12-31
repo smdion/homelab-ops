@@ -1,8 +1,8 @@
 ---
-# First start of the restored game servers on a new machine: bring them to the installed AMP version, give each its
-# licence, start them all, and wait until the web panel answers. Included by bootstrap_amp.yaml (become).
+# First start of AMP on a new machine: bring the game servers to the installed AMP version, give each its licence, start
+# them all, and wait until the web page answers. Included by tasks/restore/amp_new_machine.yaml (become).
 #
-# Expects: _amp_restored  names of the game servers that were restored
+# Expects: _amp_restored  names of the game servers that were restored ([] = an empty AMP)
 #          vault_amp_licence_key (optional): without it the licence stays a step by hand
 
 - name: Upgrade all AMP instances to current version
@@ -16,7 +16,7 @@
 - name: Skip license reactivation (no key provided)
   ansible.builtin.debug:
     msg: "No vault_amp_licence_key provided — skipping license reactivation. Run manually with: ampinstmgr reactivateall"
-  when: vault_amp_licence_key is not defined
+  when: vault_amp_licence_key is not defined and _amp_restored | length > 0
 
 # runuser, not sudo su: sudo writes its whole command line, the licence key included, to the system log
 - name: Reactivate license for each instance
@@ -34,8 +34,27 @@
   changed_when: false
   failed_when: false  # best-effort — stale tmux sessions may not exist
 
+# Its start also starts every game server that is set to start with the machine
+- name: Start the AMP service, now and with the machine
+  ansible.builtin.service:
+    name: ampinstmgr
+    state: restarted
+    enabled: true
+
+# amptasks is there with some AMP versions only
+- name: Start AMP's own timers (the ports of its game servers, waiting tasks)
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    state: started
+    enabled: true
+  loop: [ampfirewall.timer, amptasks.timer]
+  register: _amp_timers
+  failed_when: _amp_timers is failed and 'Could not find the requested service' not in _amp_timers.msg
+
 - name: Start all AMP instances
   ansible.builtin.shell: sudo su -l {{ amp_user }} -c 'ampinstmgr startall'
+  args:
+    executable: /bin/bash
   async: 300
   poll: 10
   changed_when: true
