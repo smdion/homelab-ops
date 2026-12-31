@@ -318,6 +318,28 @@ def form_mark_problems(templates):
     return problems
 
 
+# The first word of a job's name -> its tab in Semaphore (owner, 2026-12-31)
+VIEW_OF_VERB = {
+    "Backup": "Backups", "Update": "Updates", "Maintain": "Maintenance", "Review": "Maintenance", "Download": "Downloads",
+    "Verify": "Verify", "Restore": "Restore", "Rollback": "Restore", "Test": "Restore", "DR": "Restore", "Deploy": "Deploy",
+    "Build": "Machines", "Setup": "Machines", "Apply": "Machines", "Renumber": "Machines", "Retire": "Machines",
+}
+
+
+def view_problems(templates):
+    """Jobs that do the same kind of thing are in the same tab, so a job is found by what it does."""
+    problems = []
+    for t in templates:
+        verb = t["name"].split(" — ")[0]
+        view = VIEW_OF_VERB.get(verb)
+        if view is None:
+            problems.append(f"{t['name']}: {verb!r} is not in VIEW_OF_VERB (scripts/check_semaphore_templates.py); use a verb "
+                            "that is, or add it with its tab")
+        elif t.get("view") != view:
+            problems.append(f"{t['name']}: a job named {verb!r} belongs in the tab {view}, not {t.get('view')}")
+    return problems
+
+
 def rename_problems(templates):
     """`renamed_from` is the old name of a template. Two entries with the same one, or one that is still in use, would
     leave it open which template keeps the number and the run history."""
@@ -400,6 +422,7 @@ def main():
                                                  if isinstance(name, str)})   # stacks and containers are dicts
     problems += options_without_a_field(reg, playbook_texts(templates))
     problems += form_mark_problems(templates)
+    problems += view_problems(templates)
     problems += rename_problems(templates)
     problems += object_problems(reg)
     problems += unused_environments(reg)
