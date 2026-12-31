@@ -132,12 +132,13 @@ def own_tasks(tmp_path):
     """An app with a folder it owns, its own steps instead of a restart, and a check before and after."""
     return {'before': str(tmp_path / 'before.yaml'), 'after': str(tmp_path / 'after.yaml'),
             'folders': [{'path': str(tmp_path / 'live/sub'), 'mode': '0755'}],
-            'owned': [{'path': str(tmp_path / 'live'), 'pattern': '*.conf', 'service': 'two'}],
+            'owned': [{'path': str(tmp_path / 'live'), 'pattern': '*.conf', 'keep': ['kept.conf'], 'service': 'two'}],
             'services': [{'name': 'one', 'test': 'docker test one', 'apply': 'docker restart one'},
                          {'name': 'two', 'steps': str(tmp_path / 'steps.yaml')}]}
 
 
-CURRENT = dict(NEW, **{'left.conf': 'old left\n', 'hand.sample': 'not ours\n'})
+OTHERS = {'hand.sample': 'not ours\n', 'kept.conf': 'left alone\n'}
+CURRENT = dict(NEW, **OTHERS, **{'left.conf': 'old left\n'})
 
 
 def files(done):
@@ -147,7 +148,7 @@ def files(done):
 def test_a_leftover_is_removed_and_its_service_told(tmp_path):
     done = run(tmp_path, live=CURRENT, more=own_tasks)
     assert done['rc'] == 0, done['out']
-    assert files(done) == dict(NEW, **{'hand.sample': 'not ours\n'}) and (tmp_path / 'live/sub').is_dir()
+    assert files(done) == dict(NEW, **OTHERS) and (tmp_path / 'live/sub').is_dir()
     assert done['calls'] == ['before two', 'steps two', 'after two']
     assert done['detail'] == 'left.conf removed, two running on it'
 
@@ -178,11 +179,31 @@ def test_a_failing_own_step(tmp_path, fails, live, calls, back):
     assert ('the previous files are back' in done['detail']) == back
 
 
+@pytest.mark.parametrize('fails', [[], ['after two']])
+def test_assets_are_copied_and_undone_like_the_files(tmp_path, fails):
+    source, target = tmp_path / 'assets', tmp_path / 'www'
+    (source / 'fonts').mkdir(parents=True)
+    (source / 'fonts/a.woff2').write_bytes(b'\xff{{ not jinja')
+    target.mkdir()
+    (target / 'page.html').write_text('old page\n')
+    asset = {'name': 'page', 'src': f'{source}/', 'dest': str(target), 'owner': str(os.getuid()), 'group': str(os.getgid())}
+    done = run(tmp_path, live=NEW, fails=fails, more=lambda p: dict(own_tasks(p), assets=[asset]))
+    assert (done['rc'] == 0) == (not fails), done['out']
+    assert (target / 'page.html').read_text() == 'old page\n'
+    assert (target / 'fonts/a.woff2').exists() == (not fails)
+    assert fails or done['detail'] == 'page changed'                # served as they are: nothing restarts
+    assert done['calls'] == ['before two', 'after two']
+
+
 def configs():
     for path in sorted((ROOT / 'vars/configs').glob('*.yaml')):
         data = yaml.safe_load(path.read_text())
         if isinstance(data, dict) and 'app_config' in data:
-            yield path.stem, data['app_config']
+            config = data['app_config']
+            if isinstance(config['files'], str):      # an expression over lists in the same file: check what is written out
+                config['files'] = [f for value in data.values() if isinstance(value, list)
+                                   for f in value if isinstance(f, dict) and {'src', 'dest'} <= set(f)]
+            yield path.stem, config
 
 
 def test_every_app_is_complete_and_named_in_the_header():

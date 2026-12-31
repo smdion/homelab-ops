@@ -11,7 +11,7 @@
    A member `env:` key or an `env_extra` line that redefines one of the stack's globals (TZ, PUID, ...) is
    flagged too: the .env would carry the key twice, and which copy compose takes is not something to rely on.
 
-2. One proxy name used by two catalog entries. deploy_swag_configs.yaml writes each entry to
+2. One proxy name used by two catalog entries. deploy_app_config.yaml (app=swag) writes each entry to
    <subdomain>.conf, so a second entry with the same subdomain overwrites the first file (cleanuparr did this
    with its labels and its proxy: block until homelab.proxy.complex was set, #21); an alias equal to another
    entry's subdomain or alias is a duplicate nginx server_name. The entries come from

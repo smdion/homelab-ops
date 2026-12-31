@@ -11,9 +11,10 @@
 #   services   in the order they restart: name, and commands on the host: test, apply (make the new config live) and, after
 #              a restart, ready (succeeds once it is back). Instead of apply: steps, a task file
 #   Optional:
-#   folders    folders to create first: path, mode
+#   folders    folders to create first: path, mode; optional owner, group
+#   assets     folders copied as they are, for what no template can write (fonts, pictures): name, src, dest, owner, group
 #   owned      folders where this app alone writes: path, pattern, service. A file there that is not in files is a
-#              leftover and is removed (_config_leftovers: their paths)
+#              leftover and is removed (_config_leftovers: their paths); optional keep: names to leave alone
 #   before     a task file that fails when the app is not ready for the config; it also runs in check mode
 #   after      a task file that checks the running app, on every run; it may set _config_note for the report
 #
@@ -29,7 +30,9 @@
 - name: Deploy the config
   become: true
   vars:
-    _cfg_backup_paths: "{{ app_config.files | map(attribute='dest') | list + _config_leftovers }}"
+    _cfg_backup_paths: >-
+      {{ app_config.assets | default([]) | map(attribute='dest') | list + app_config.files | map(attribute='dest') | list
+         + _config_leftovers }}
   block:
     - name: Check that the app is ready for it
       ansible.builtin.include_tasks: "{{ app_config.before }}"
@@ -39,6 +42,7 @@
       ansible.builtin.find:
         paths: "{{ item.path }}"
         patterns: "{{ item.pattern }}"
+        excludes: "{{ item.keep | default(omit) }}"
       loop: "{{ app_config.owned | default([]) }}"
       loop_control:
         label: "{{ item.path }}"
@@ -64,10 +68,25 @@
       ansible.builtin.file:
         path: "{{ item.path }}"
         state: directory
+        owner: "{{ item.owner | default(omit) }}"
+        group: "{{ item.group | default(omit) }}"
         mode: "{{ item.mode }}"
       loop: "{{ app_config.folders | default([]) }}"
       loop_control:
         label: "{{ item.path }}"
+
+    - name: Copy the assets
+      ansible.builtin.copy:
+        src: "{{ item.src }}"
+        dest: "{{ item.dest }}/"
+        owner: "{{ item.owner }}"
+        group: "{{ item.group }}"
+        mode: "0644"
+        directory_mode: "0755"
+      loop: "{{ app_config.assets | default([]) }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: _config_assets
 
     - name: Write the files
       ansible.builtin.template:
@@ -102,7 +121,7 @@
       vars:
         _written: >-
           {%- set names = [] -%}
-          {%- for file in _config_files.results if file.changed -%}
+          {%- for file in _config_assets.results + _config_files.results if file.changed -%}
           {%- set _ = names.append(file.item.name | default(file.item.dest | basename)) -%}
           {%- endfor -%}
           {{ names }}

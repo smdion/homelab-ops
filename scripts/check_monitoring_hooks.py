@@ -25,7 +25,7 @@ EXTRA = ["bootstrap_amp", "apply_role", "dr_rebuild", "reip_vmid", "retire_vm", 
 # These push settings to something that already runs. They cannot add or remove a host or a container host, so the sync
 # had nothing to do there (owner decision 2026-12-29). The weekly maintain_monitoring.yaml and health CHECK 32 / 33 stay.
 CONFIG_ONLY = ["deploy_app_config", "deploy_crowdsec_configs", "deploy_docs", "deploy_homepage_config",
-               "deploy_pikvm_config", "deploy_semaphore_templates", "deploy_swag_configs", "deploy_unraid_user_scripts"]
+               "deploy_pikvm_config", "deploy_semaphore_templates", "deploy_unraid_user_scripts"]
 
 
 def _uses(text, path):
