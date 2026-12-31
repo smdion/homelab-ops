@@ -5,6 +5,7 @@ New logic (no Jinja program to compare with). The inputs are shaped like the rea
 """
 
 import json
+import re
 
 import pytest
 import runner_deps as rd
@@ -85,21 +86,16 @@ def test_repo_pins_are_exact():
     assert plan['pinned']['collections'] >= 5 and plan['pinned']['pip'] >= 5
 
 
-def test_ansible_mysql_stays_below_6():
-    """ansible.mysql 6.0.0 drops MariaDB, which every DB task here uses: bump to 6.x only after the ansible.mariadb move.
+def test_ansible_mysql_stays_gone():
+    """ansible.mysql drops MariaDB in 6.0.0 and every DB task here talks to MariaDB: use ansible.mariadb.
 
-    Until then the 5.x collection warns "MariaDB has been detected: its support will be dropped in 6.0.0" in every
-    run that touches MariaDB; Maintain — Ansible [Health] CHECK 1 lists it as actionable on purpose.
+    The pin alone is not enough: the Semaphore image bundles its own ansible.mysql, so a task that names it would run.
     """
     req = yaml.safe_load((ROOT / 'galaxy-requirements.yaml').read_text())
-    pins = rd.runner_collection_pins(req)
-    if 'ansible.mysql' not in pins:
-        return   # the move to ansible.mariadb is done; nothing left to guard
-    major = int(str(pins['ansible.mysql']).split('.')[0])
-    assert major < 6, (
-        'galaxy-requirements.yaml pins ansible.mysql %s: 6.0.0 drops MariaDB support, and every DB task here talks '
-        'to MariaDB. Move those tasks to the ansible.mariadb collection first, then remove ansible.mysql.'
-        % pins['ansible.mysql'])
+    assert 'ansible.mysql' not in rd.runner_collection_pins(req)
+    used = [str(p.relative_to(ROOT)) for d in ('', 'tasks/**/', 'roles/**/') for p in ROOT.glob(d + '*.yaml')
+            if re.search(r'^\s*(- )?(ansible|community)\.mysql\.\w+:', p.read_text(), re.M)]
+    assert used == []
 
 
 def test_no_semaphore_auto_install_file():
