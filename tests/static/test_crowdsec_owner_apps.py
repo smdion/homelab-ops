@@ -118,12 +118,9 @@ def test_home_assistant_app_user_agent():
 
 def test_deploy_writes_host_first_log_format():
     """The whitelist needs evt.Meta.target_fqdn: crowdsec.log must be written with $host first."""
-    play = yaml.safe_load((ROOT / 'deploy_crowdsec_configs.yaml').read_text())
-    tasks = [t for p in play for blk in (p.get('tasks') or []) for t in (blk.get('block') or [blk])]
-    byname = {t.get('name'): t for t in tasks}
-    fmt = byname['SWAG nginx.conf — ensure the crowdsec log_format exists']['ansible.builtin.lineinfile']
+    config = yaml.safe_load((ROOT / 'vars/configs/crowdsec.yaml').read_text())
+    fmt, log, _ = config['crowdsec_engine_lines']
     assert "'$host $remote_addr - $remote_user [$time_local] " in fmt['line']
-    log = byname['SWAG nginx.conf — ensure dedicated CrowdSec file access_log exists (crowdsec format)']
-    assert log['ansible.builtin.lineinfile']['line'].strip() == 'access_log /config/log/nginx/crowdsec.log crowdsec;'
-    render_task = byname['Render CrowdSec config templates']
-    assert {'src': 'owner-apps-whitelist.yaml.j2', 'dest': 'parsers/s02-enrich/homelab-owner-apps.yaml'} in render_task['loop']
+    assert log['line'].strip() == 'access_log /config/log/nginx/crowdsec.log crowdsec;'
+    written = {f['src']: f['dest'] for f in config['crowdsec_engine_files']}
+    assert written['crowdsec/owner-apps-whitelist.yaml.j2'].endswith('/parsers/s02-enrich/homelab-owner-apps.yaml')

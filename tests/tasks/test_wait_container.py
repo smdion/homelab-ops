@@ -16,7 +16,7 @@ CALLERS = {
     'maintain_crowdsec_bouncer.yaml': ['swag'],
     'deploy_homepage_config.yaml': ['homepage'],
     'tasks/monitoring/dozzle_sync.yaml': ['dozzle'],
-    'deploy_crowdsec_configs.yaml': ['crowdsec', '{{ crowdsec.vps_agent.container }}'],
+    'tasks/config/restart_container.yaml': ['{{ _config_service.container }}'],
 }
 
 
@@ -60,6 +60,7 @@ def _tasks(node):
 @pytest.mark.parametrize('path', CALLERS)
 def test_callers_wait_for_what_they_restart(path):
     waits = [t['vars']['_wait_container'] for t in _tasks(yaml.safe_load((Path(ROOT) / path).read_text()))
-             if (t.get('ansible.builtin.include_tasks') or {}) and isinstance(t['ansible.builtin.include_tasks'], dict)
-             and t['ansible.builtin.include_tasks'].get('file') == 'tasks/docker/wait_container.yaml']
+             if t.get('ansible.builtin.include_tasks') == 'tasks/docker/wait_container.yaml'
+             or (isinstance(t.get('ansible.builtin.include_tasks'), dict)
+                 and t['ansible.builtin.include_tasks'].get('file') == 'tasks/docker/wait_container.yaml')]
     assert waits == CALLERS[path]

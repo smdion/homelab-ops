@@ -1,0 +1,150 @@
+---
+# CrowdSec's config files, written by deploy_app_config.yaml with app=crowdsec from vars/definitions/crowdsec_definitions.yaml.
+#
+# Two machines, one after the other; each saves, tests and undoes its own files. A failure on the first leaves the second
+# as it was.
+#   stack_proxy             the CrowdSec engine, and SWAG, which writes the log it reads and refuses who it bans
+#   role_crowdsec_bouncer   the VPS: the firewall bouncer, and an agent that reads the edge proxy's logs. Before its first
+#                           run the agent needs its login on the engine (cscli machines add) and its container (vpn stack)
+#
+# These files are only written here. What the containers get as environment (MODE, UPDATE_FREQUENCY, the keys) is in
+# container_definitions.yaml and comes with a stack deploy, which does not write these files.
+
+crowdsec_engine_here: "{{ inventory_hostname in groups['stack_proxy'] }}"
+crowdsec_dir: /opt/crowdsec/config                       # the container's /etc/crowdsec
+crowdsec_agent_dir: "{{ crowdsec.vps_agent.config_dir }}"
+crowdsec_swag_log: /opt/swag/log/nginx/crowdsec.log      # SWAG's /config/log/nginx/crowdsec.log
+crowdsec_swag_nginx_conf: /opt/swag/nginx/nginx.conf
+
+# CrowdSec runs as root in its container; the files with a secret in them are for root alone.
+crowdsec_engine_files:
+  - {src: crowdsec/acquis.yaml.j2, dest: "{{ crowdsec_dir }}/acquis.yaml", owner: root, group: root, mode: "0644", service: CrowdSec}
+  - {src: crowdsec/profiles.yaml.j2, dest: "{{ crowdsec_dir }}/profiles.yaml", owner: root, group: root, mode: "0644", service: CrowdSec}
+  - src: crowdsec/discord.yaml.j2   # the webhook
+    dest: "{{ crowdsec_dir }}/notifications/discord.yaml"
+    owner: root
+    group: root
+    mode: "0600"
+    secret: true
+    service: CrowdSec
+  - src: crowdsec/config.yaml.local.j2   # the database password
+    dest: "{{ crowdsec_dir }}/config.yaml.local"
+    owner: root
+    group: root
+    mode: "0600"
+    secret: true
+    service: CrowdSec
+  - src: crowdsec/mywhitelists.yaml.j2
+    dest: "{{ crowdsec_dir }}/parsers/s02-enrich/mywhitelists.yaml"
+    owner: root
+    group: root
+    mode: "0644"
+    secret: true   # the addresses come from the vault
+    service: CrowdSec
+  - src: crowdsec/owner-apps-whitelist.yaml.j2
+    dest: "{{ crowdsec_dir }}/parsers/s02-enrich/homelab-owner-apps.yaml"
+    owner: root
+    group: root
+    mode: "0644"
+    service: CrowdSec
+  - src: crowdsec/http-wp-files.yaml.j2
+    dest: "{{ crowdsec_dir }}/scenarios/http-wp-files.yaml"
+    owner: root
+    group: root
+    mode: "0644"
+    service: CrowdSec
+  - src: crowdsec/http-wp-message.yaml.j2
+    dest: "{{ crowdsec_dir }}/scenarios/http-wp-message.yaml"
+    owner: root
+    group: root
+    mode: "0644"
+    service: CrowdSec
+  - src: crowdsec/crowdsec-nginx-bouncer.conf.j2   # the bouncer's key; SWAG reads it as root or as its owner
+    dest: /opt/swag/crowdsec/crowdsec-nginx-bouncer.conf
+    owner: "911"
+    group: "911"
+    mode: "0600"
+    secret: true
+    service: SWAG
+
+# SWAG's own nginx.conf, of which only these lines are ours. They hang on its default access_log line, so they come back
+# when SWAG resets the file. CrowdSec needs the host name first ($host): the whitelist of the owner's apps goes by it.
+crowdsec_engine_lines:
+  - dest: "{{ crowdsec_swag_nginx_conf }}"
+    regexp: '^\s*log_format crowdsec '
+    line: >-
+      {{ "    log_format crowdsec '$host $remote_addr - $remote_user [$time_local] "
+         ~ '"$request" $status $body_bytes_sent "$http_referer" "$http_user_agent"' ~ "';" }}
+    insertbefore: '^\s*access_log /config/log/nginx/access\.log;\s*$'
+    service: SWAG
+  - dest: "{{ crowdsec_swag_nginx_conf }}"
+    regexp: '^\s*access_log /config/log/nginx/crowdsec\.log'
+    line: '    access_log /config/log/nginx/crowdsec.log crowdsec;'
+    insertafter: '^\s*access_log /config/log/nginx/access\.log;\s*$'
+    service: SWAG
+  - dest: "{{ crowdsec_swag_nginx_conf }}"   # every request once more, in the container's own log
+    regexp: '^\s*access_log /dev/stdout;\s*$'
+    state: absent
+    service: SWAG
+
+crowdsec_bouncer_files:
+  - src: crowdsec/firewall-bouncer.yaml.j2   # the bouncer's key
+    dest: /etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml
+    owner: root
+    group: root
+    mode: "0600"
+    secret: true
+    service: Firewall bouncer
+
+crowdsec_agent_files:
+  - src: crowdsec/acquis.yaml.j2
+    dest: "{{ crowdsec_agent_dir }}/acquis.yaml"
+    owner: root
+    group: root
+    mode: "0644"
+    acquisitions: "{{ crowdsec.vps_agent.acquisitions }}"
+    service: CrowdSec agent
+  - src: crowdsec/mywhitelists.yaml.j2
+    dest: "{{ crowdsec_agent_dir }}/parsers/s02-enrich/mywhitelists.yaml"
+    owner: root
+    group: root
+    mode: "0644"
+    secret: true
+    service: CrowdSec agent
+  - {src: crowdsec/simulation.yaml.j2, dest: "{{ crowdsec_agent_dir }}/simulation.yaml", owner: root, group: root, mode: "0644", service: CrowdSec agent}
+
+app_config:
+  title: "CrowdSec"
+  log_type: "Local"
+  hosts: stack_proxy,role_crowdsec_bouncer
+  before: tasks/config/crowdsec_before.yaml
+  folders: >-
+    {%- set wanted = [crowdsec_dir ~ '/notifications', crowdsec_dir ~ '/parsers/s02-enrich', crowdsec_dir ~ '/scenarios']
+                     if crowdsec_engine_here else
+                     ['/etc/crowdsec/bouncers'] + ([crowdsec_agent_dir ~ '/parsers/s02-enrich'] if crowdsec.vps_agent.enabled else []) -%}
+    {%- set out = [] -%}
+    {%- for path in wanted -%}
+    {%- set _ = out.append({'path': path, 'owner': 'root', 'group': 'root', 'mode': '0755'}) -%}
+    {%- endfor -%}
+    {{ out }}
+  files: >-
+    {{ crowdsec_engine_files if crowdsec_engine_here
+       else crowdsec_bouncer_files + (crowdsec_agent_files if crowdsec.vps_agent.enabled else []) }}
+  lines: "{{ crowdsec_engine_lines if crowdsec_engine_here else [] }}"
+  services:
+    # SWAG first: it opens the log, and its bouncer lets everyone in while CrowdSec restarts
+    - name: SWAG
+      test: docker exec swag nginx -t
+      apply: docker exec swag nginx -s reload
+    - name: CrowdSec
+      test: docker exec crowdsec crowdsec -t
+      steps: tasks/config/restart_container.yaml
+      container: crowdsec
+    - name: Firewall bouncer
+      test: crowdsec-firewall-bouncer -c /etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml -t
+      apply: systemctl restart crowdsec-firewall-bouncer
+      ready: systemctl is-active crowdsec-firewall-bouncer
+    - name: CrowdSec agent
+      test: "docker exec {{ crowdsec.vps_agent.container }} crowdsec -t"
+      steps: tasks/config/restart_container.yaml
+      container: "{{ crowdsec.vps_agent.container }}"
