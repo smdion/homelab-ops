@@ -1,35 +1,27 @@
-"""deploy_pikvm_config.yaml: its own file tasks, run by ansible-playbook into a scratch folder, and what the scripts do."""
+"""vars/configs/pikvm.yaml: its files, written by ansible-playbook into a scratch folder, and what the scripts do."""
 import json
 import subprocess
 
 import pytest
 import yaml
-from test_backup_restore_tasks import ROOT, Env, debug, playbook_task
+from test_backup_restore_tasks import ROOT, Env, debug
 
-PLAYBOOK = 'deploy_pikvm_config.yaml'
-FILE_TASKS = ['Install the script that selects a source on the second switch', 'Install the script that switches outlets',
-              'Install the Home Assistant login of that script', 'Install override.yaml',
-              'Let only the allowed hosts reach the VNC server']
+CONFIG = yaml.safe_load((ROOT / 'vars/configs/pikvm.yaml').read_text())['app_config']
+CHECKS = yaml.safe_load((ROOT / 'tasks/config/pikvm_check.yaml').read_text())
 
 
 @pytest.fixture(scope='module')
 def installed(tmp_path_factory):
-    """The folder the playbook's tasks wrote to."""
+    """The folder with the files of the config."""
     tmp = tmp_path_factory.mktemp('pikvm')
-    tasks = []
-    for name in FILE_TASKS:
-        task = playbook_task(PLAYBOOK, name)
-        module = next(k for k in task if k in ('ansible.builtin.copy', 'ansible.builtin.template'))
-        args = {k: v for k, v in task[module].items() if k not in ('owner', 'group')}
-        if 'src' in args:
-            args['src'] = str(ROOT / args['src'])
-        tasks.append(dict(task, **{module: args}))
+    tasks = [{'ansible.builtin.template': {'src': str(ROOT / 'templates' / file['src']), 'dest': file['dest'],
+                                           'mode': file['mode']}} for file in CONFIG['files']]
     definitions = {}
     for name in ('pikvm_definitions', 'derived_definitions'):
         definitions.update(yaml.safe_load((ROOT / 'vars/definitions' / (name + '.yaml')).read_text()))
     code, out = Env(tmp).run(tasks, dict(
         {k: definitions[k] for k in ('pikvm_definitions', 'pve_definitions', 'host_ips')}, pikvm_script_dir=str(tmp),
-        _pikvm_override=str(tmp / 'override.yaml'), _pikvm_vnc_dropin=str(tmp / 'allowed-hosts.conf'),
+        pikvm_override_file=str(tmp / 'override.yaml'), pikvm_vnc_access_file=str(tmp / 'allowed-hosts.conf'),
         vault_ha_url='http://ha.example', vault_ha_bearer_token='t0ken'))
     assert code == 0, out
     return tmp, definitions['host_ips']
@@ -47,19 +39,34 @@ def test_only_the_allowed_hosts_reach_the_vnc_port(installed):
     assert lines[-3:] == ['[Service]', 'IPAddressDeny=any', 'IPAddressAllow=localhost ' + installed[1]['apps']]
 
 
-@pytest.mark.parametrize('changed, text', [
-    ((), 'nothing had to change'), (('conf', 'old'), 'sources and buttons, old scripts removed'), (('header',), 'scripts')])
-def test_the_alert_says_what_changed(tmp_path, changed, text):
-    results = {'_pikvm_' + n: {'changed': n in changed} for n in ('conf', 'select', 'outlet', 'header', 'vnc_access', 'old')}
-    code, out = Env(tmp_path).run([playbook_task(PLAYBOOK, 'Record what changed'), debug('<{{ _deploy_detail }}>')], results)
-    assert code == 0 and '<%s>' % text in out, out
+@pytest.mark.parametrize('rule', [True, False])
+def test_the_vnc_server_only_runs_with_its_access_rule(tmp_path, rule):
+    """An undo of a first run takes the rule away again: the port has no login, so the server goes off with it."""
+    path = tmp_path / 'allowed-hosts.conf'
+    if rule:
+        path.write_text('[Service]\n')
+    stub = tmp_path / 'systemctl'
+    stub.write_text('#!/bin/sh\necho "$*" >> %s/calls\n' % tmp_path)
+    stub.chmod(0o755)
+    service = next(s for s in CONFIG['services'] if s['name'] == 'VNC server')
+    done = subprocess.run(['/bin/sh', '-c', service['apply'].replace('{{ pikvm_vnc_access_file }}', str(path))],
+                          env={'PATH': '%s:/usr/bin:/bin' % tmp_path}, capture_output=True, text=True, check=False)
+    calls = (tmp_path / 'calls').read_text().splitlines()
+    assert (done.returncode, calls) == ((0, ['daemon-reload', 'restart kvmd-vnc']) if rule
+                                        else (1, ['disable --now kvmd-vnc']))
+
+
+def test_a_new_source_config_restarts_both_services():
+    files = {f['dest']: f.get('service') for f in CONFIG['files']}
+    assert files['{{ pikvm_override_file }}'] == [s['name'] for s in CONFIG['services']]
+    assert files['{{ pikvm_vnc_access_file }}'] == 'VNC server'
 
 
 @pytest.mark.parametrize('buttons, found', [(['nas_button', 'ch0_button'], True), (['ch0_button'], False)])
 def test_a_missing_source_button_is_noticed(tmp_path, buttons, found):
     """The answer of PiKVM's /gpio (kvmd 4.246): result.model.scheme.outputs has a key per button."""
     answer = {'ok': True, 'result': {'model': {'scheme': {'outputs': {b: {} for b in buttons}}}, 'state': {}}}
-    until = playbook_task(PLAYBOOK, 'Check that every source button is there')['until']
+    until = next(task for task in CHECKS if task['name'] == 'Check that every source button is there')['until']
     code, out = Env(tmp_path).run([debug('found={{ %s }}' % until)], {
         '_pikvm_gpio': {'rc': 0, 'stdout': json.dumps(answer)}, 'pikvm_definitions': {'sources': [{'key': 'nas'}]}})
     assert code == 0 and 'found=%s' % found in out, out
