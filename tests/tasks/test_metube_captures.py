@@ -51,6 +51,16 @@ def test_a_capture_ends_up_on_the_list(box):
     assert os.listdir(box.dir / 'captures') == ['notes.txt']
 
 
+def test_a_title_that_starts_with_a_dot_is_not_skipped(box):
+    """A video titled "." waited in the folder for a month: '*.desktop' leaves out names that start with a dot."""
+    _capture(box, '..desktop', 'https://example.com/2')
+    _capture(box, '.hack.desktop', 'https://example.com/3')
+    assert len(box('Count the captures a dry run leaves waiting').splitlines()) == 2
+    assert box('Process bookmarklet captures into batch file') == 'processed 2 url(s) from 2 capture(s)'
+    assert sorted((box.dir / 'list').read_text().split()[1:]) == ['https://example.com/2', 'https://example.com/3']
+    assert os.listdir(box.dir / 'captures') == []
+
+
 def test_nothing_waiting_starts_nothing(box):
     assert box('Process bookmarklet captures into batch file') == 'no_captures'
     assert (box.dir / 'list').read_text() == 'https://example.com/old\n'
