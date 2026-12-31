@@ -154,9 +154,10 @@ def test_only_this_machine_offers_exactly_the_machines_of_the_job():
     import yaml
     sys.path.insert(0, str(ROOT / 'filter_plugins'))
     import inventory_model as im
+    from definitions_views import resolve_profiles
     registry = yaml.safe_load((ROOT / 'vars/configs/semaphore_templates.yaml').read_text())
     model = yaml.safe_load((ROOT / 'vars/definitions/hosts.yaml').read_text())['host_model']
-    groups = im.flat_groups(im.build_inventory(model, 'lan', 'example'))
+    groups = im.flat_groups(im.build_inventory(resolve_profiles(model), 'lan', 'example'))
     env = {e['name']: e['json'] for e in registry['semaphore_environments']}
     lists, checked = chk.form_lists(), []
     for t in registry['semaphore_templates']:

@@ -125,11 +125,34 @@ def test_proxy_upstream_ip_from_host_ip():
 
 def test_runner_profile_reaches_vm_definitions():
     vm = yaml.safe_load((ROOT / 'vars/definitions/vm_definitions.yaml').read_text())['vm_definitions']
-    hosts = yaml.safe_load((ROOT / 'vars/definitions/hosts.yaml').read_text())['host_model']['hosts']
-    runners = [k for k, e in hosts.items() if 'ledgr_runners' in (e.get('groups') or [])]
+    runners = {k: e for k, e in dv.resolve_profiles(gen.load_model(ROOT))['hosts'].items()
+               if 'ledgr_runners' in (e.get('groups') or [])}
     assert len(runners) == 4
     for k in runners:
         assert vm[k]['vm_cores'] == 8 and vm[k]['node_version'] == '{{ ledgr_node_version }}'
+        assert 'postgres_test' in vm[k]['roles'] and vm[k]['backup']['none']
+        assert vm[k]['beszel']['agent'] == 'binary' and vm[k]['beszel']['name'].startswith('Ledgr-Test')
+
+
+def test_a_profile_shares_the_roles_groups_and_registrations():
+    m = {'profiles': {'p': {'platform': 'pve_vm', 'groups': ['g'], 'roles': ['pve_guest', 'base'],
+                            'beszel': {'agent': 'binary'}, 'backup': {'none': 'shared'}}},
+         'hosts': {'a': {'profile': 'p', 'hostname': 'a', 'beszel': {'name': 'A'}},
+                   'b': {'profile': 'p', 'hostname': 'b', 'roles': ['pve_guest'], 'backup': {'none': 'own'}}}}
+    hosts = dv.resolve_profiles(m)['hosts']
+    assert hosts['a'] == {'hostname': 'a', 'platform': 'pve_vm', 'groups': ['g'], 'roles': ['pve_guest', 'base'],
+                          'beszel': {'agent': 'binary', 'name': 'A'}, 'backup': {'none': 'shared'}}
+    assert hosts['b']['roles'] == ['pve_guest'] and hosts['b']['backup'] == {'none': 'own'}
+    hosts['a']['groups'].append('x')
+    assert hosts['b']['groups'] == ['g'], 'each host gets its own copy'
+
+
+@pytest.mark.parametrize('field', ['hostname', 'ip', 'mac', 'proxy'])
+def test_a_profile_cannot_share_what_is_one_machines_own(monkeypatch, model, field):
+    changed = copy.deepcopy(model)
+    changed['profiles']['ledgr_runner'][field] = 'x'
+    monkeypatch.setattr(check.gen, 'load_model', lambda root: changed)
+    assert any("profile ledgr_runner: ['%s'] cannot be shared" % field in p for p in check.run(ROOT)[0])
 
 
 # ── thresholds (plan O3): page -> beszel.alerts here, the health_* half in test_inventory_model.py ─────────────────

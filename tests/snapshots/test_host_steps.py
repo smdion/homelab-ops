@@ -10,9 +10,10 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / 'scripts'))
+sys.path[:0] = [str(ROOT / 'scripts'), str(ROOT / 'filter_plugins')]
 
 import gen_host_steps as steps  # noqa: E402  (after the path insert)
+from definitions_views import resolve_profiles  # noqa: E402
 
 
 def test_every_machine_can_be_set_up_and_the_lists_are_current():
@@ -28,7 +29,7 @@ def test_a_machine_gets_exactly_the_roles_it_lists():
     marks = {'base': 'dest=/etc/apt/apt.conf.d/52homelab-unattended-upgrades',
              'firewall': 'community.general.ufw default=deny direction=incoming',
              'docker_host': 'systemd enabled=true name=docker '}
-    hosts = yaml.safe_load((ROOT / 'vars/definitions/hosts.yaml').read_text())['host_model']['hosts']
+    hosts = resolve_profiles(yaml.safe_load((ROOT / 'vars/definitions/hosts.yaml').read_text())['host_model'])['hosts']
     listed = {h['hostname'].split('.')[0]: set(h['roles']) for h in hosts.values() if 'hostname' in h}
     lists = {p.stem: p.read_text() for p in (ROOT / steps.LISTS).glob('*.txt')}
     assert len(lists) > 10

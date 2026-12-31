@@ -6,7 +6,7 @@ source; scripts/gen_definitions.py writes vm_definitions.yaml, host_definitions.
 it. This check:
 
   1. applies the profiles, then validates every host against scripts/schemas/host_model_v2.schema.json (roles <->
-     settings blocks, field types); profiles may only hold role settings blocks
+     settings blocks, field types); a profile may not hold what is one machine's own (definitions_views.PROFILE_FIELDS)
   2. fails when a generated file differs from what gen_definitions.py would write now (edit hosts.yaml, not them)
   3. checks the derived views the schema cannot: VRRP router ids and instances are unique, every vip block has a
      test offset, every ha block's guest has a vmid and no vmid is HA twice, and no hand-kept copy of a derived
@@ -88,9 +88,9 @@ def run(root=ROOT):
     model = gen.load_model(root)
 
     for name, profile in (model.get('profiles') or {}).items():
-        extra = sorted(set(profile) - set(dv.ROLE_BLOCKS) - {'thresholds'})
+        extra = sorted(set(profile) - set(dv.PROFILE_FIELDS))
         if extra:
-            problems.append('profile %s: only role settings blocks and thresholds allowed, found %s' % (name, extra))
+            problems.append('profile %s: %s cannot be shared, only %s' % (name, extra, ', '.join(dv.PROFILE_FIELDS)))
     try:
         resolved = dv.resolve_profiles(model)
     except ValueError as e:

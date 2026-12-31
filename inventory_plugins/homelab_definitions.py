@@ -64,8 +64,7 @@ def _trusted(value):
 
 def _own_entries(model, catalog):
     """{key in hosts.yaml: its host_* variables}, from the same views scripts/gen_definitions.py writes to files."""
-    resolved = _code('definitions_views').resolve_profiles(model)
-    views = _code('definitions_views').definitions_views(_code('unraid_catalog').with_unraid_containers(resolved, catalog))
+    views = _code('definitions_views').definitions_views(_code('unraid_catalog').with_unraid_containers(model, catalog))
     return {key: _trusted({'host_key': key, 'host_definition': entry, 'host_stacks': entry.get('stacks') or [],
                            'host_vip': views['vip_definitions'].get(key) or {}})
             for key, entry in views['all_definitions'].items()}
@@ -89,9 +88,10 @@ class InventoryModule(BaseInventoryPlugin):
         model = (loader.load_from_file(os.path.join(base, self.get_option('definitions')), trusted_as_template=True)
                  or {}).get('host_model')
         try:
+            model = _code('definitions_views').resolve_profiles(model)
             built = _code('inventory_model').build_inventory(model, *(str(secrets[name]) for name in DOMAINS))
             catalog = {}
-            if any('unraid_host' in entry for entry in ((model or {}).get('hosts') or {}).values()):
+            if any('unraid_host' in entry for entry in (model.get('hosts') or {}).values()):
                 catalog = loader.load_from_file(os.path.join(base, self.get_option('unraid_containers')),
                                                 trusted_as_template=True)['unraid_container_definitions']
             entries = _own_entries(model, catalog)

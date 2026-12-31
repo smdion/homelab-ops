@@ -7,7 +7,8 @@ Rules:
   * a host is in the inventory when its entry lists `groups`; unmanaged hosts and hosts without `groups` are not;
   * its inventory name is its FQDN: `fqdn` if set, else hostname + "." + the domain (local or ext);
   * `inventory: {ansible_host: true}` sets ansible_host to the host's `ip`;
-  * `thresholds:` (the host's, else its profile's, per kind) sets the health_* variables of HEALTH_THRESHOLDS, which
+  * a host's profile counts as its own fields;
+  * `thresholds:` sets the health_* variables of HEALTH_THRESHOLDS, which
     outrank the defaults in group_vars/all/40_health.yaml;
   * every role in `roles:` also puts the host in a `role_<role>` group (D12: the legacy names stay as aliases);
   * every stack in `docker_stacks.stacks` puts the host in a `stack_<name>` group;
@@ -41,10 +42,13 @@ def build_inventory(host_model, domain_local, domain_ext, role_groups=True):
     """{'hosts': {name: vars}, 'groups': {group: [hosts]}, 'children': {group: [groups]}, 'keys': {name: key in
     hosts.yaml}} from the host model.
 
-    `host_model` is the dict under `host_model:` (profiles may still be in it; the only inventory
-    data they hold is `thresholds`).
+    `host_model` is the dict under `host_model:` with its profiles applied (definitions_views.resolve_profiles). One that
+    still has them is refused: a host that gets its groups from a profile would be missing without a word.
     """
     model = host_model or {}
+    left = [key for key, e in (model.get('hosts') or {}).items() if 'profile' in e]
+    if left:
+        raise ValueError('apply the profiles first (resolve_profiles): %s' % ', '.join(left))
     inv_cfg = model.get('inventory') or {}
     hosts, groups = {}, {}
 
@@ -63,8 +67,7 @@ def build_inventory(host_model, domain_local, domain_ext, role_groups=True):
             if not e.get('ip'):
                 raise ValueError('host %s: inventory.ansible_host is true but it has no ip' % key)
             hvars['ansible_host'] = e['ip']
-        shared = ((model.get('profiles') or {}).get(e.get('profile')) or {}).get('thresholds') or {}
-        for kind, levels in {**shared, **(e.get('thresholds') or {})}.items():
+        for kind, levels in (e.get('thresholds') or {}).items():
             hvars.update({HEALTH_THRESHOLDS[(kind, level)]: value for level, value in levels.items()
                           if (kind, level) in HEALTH_THRESHOLDS})
         hosts[name] = hvars

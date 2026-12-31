@@ -111,5 +111,7 @@ def repo_vars(repo_vars_cached):
 def real_groups():
     """The ``groups`` of the real inventory, with placeholder domains."""
     import inventory_model
-    inv = inventory_model.build_inventory(_load('vars/definitions/hosts.yaml')['host_model'], 'lan', 'example')
+    from definitions_views import resolve_profiles
+    model = resolve_profiles(_load('vars/definitions/hosts.yaml')['host_model'])
+    inv = inventory_model.build_inventory(model, 'lan', 'example')
     return {**inventory_model.flat_groups(inv), 'all': sorted(inv['hosts'])}
