@@ -31,7 +31,7 @@ def scope_miss(play_hosts, hostvars, docker_hosts, stack=None, role=None):
     elsewhere = [h for h in docker_hosts if has(h)]
     if elsewhere:
         return ('Nothing was done: %s belongs to %s, and this run leaves that machine out. It covers: %s.'
-                % (chosen, _short(elsewhere), _short(play_hosts)))
+                % (chosen, _short(elsewhere), _short(play_hosts) or 'no machine with Docker stacks'))
     known = sorted({name for h in docker_hosts for name in
                     ((hostvars[h].get('host_stacks') or []) if role is None else [hostvars[h].get('host_key')]) if name})
     return ('Nothing was done: no machine has %s. There %s: %s.'

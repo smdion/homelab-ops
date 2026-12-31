@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 _spec = importlib.util.spec_from_file_location('scope', ROOT / 'filter_plugins/scope.py')
@@ -81,6 +82,30 @@ def test_a_run_without_its_target_fails(tmp_path, plays, args, says):
 def test_other_runs_stay_as_they_are(tmp_path, plays, args):
     code, out = run(tmp_path, plays, *args)
     assert code == 0 and 'No machine matches' not in out, out
+
+
+def _hosts_lines_with_only_host():
+    """The hosts: of every play that takes only_host, with this file's inventory in place of the real groups."""
+    found = [(p.name, play_['hosts']) for p in sorted(ROOT.glob('*.yaml')) if 'only_host' in p.read_text()
+             for play_ in yaml.safe_load(p.read_text()) if 'hosts_variable' in play_.get('hosts', '')]
+    assert {name for name, _ in found} == {'update_systems.yaml', 'backup_hosts.yaml'} and len(found) == 4
+    return sorted({hosts.replace(':!parked', ':!empty') for _, hosts in found})
+
+
+@pytest.mark.parametrize('hosts', _hosts_lines_with_only_host())
+@pytest.mark.parametrize('chosen, worked', [
+    (None, ['one', 'two', 'dev', 'nas', 'nas2']),
+    ('two', ['two']),
+    ('nas', ['nas']),            # not nas2, whose name starts the same
+    ('spare', []),               # a machine, but not one of this job
+    ('', []),                    # a field that was filled in and cleared again
+])
+def test_only_this_machine(tmp_path, hosts, chosen, worked):
+    works = play(hosts, tasks=[{'name': 'Work', 'ansible.builtin.debug': {'msg': 'worked on {{ host_key }}.'}}])
+    args = [] if chosen is None else ['-e', 'only_host=' + chosen]
+    code, out = run(tmp_path, [LOCAL, works], '-e', 'hosts_variable=docker_stacks:docker_run', *args)
+    assert [h for h in ('one', 'two', 'dev', 'nas', 'nas2') if 'worked on %s.' % h in out] == worked, out
+    assert (code == 0) == bool(worked) and ('No machine matches' in out) != bool(worked), out
 
 
 def test_a_failed_run_keeps_its_own_error(tmp_path):
@@ -169,6 +194,7 @@ def test_the_docker_update_keeps_only_the_hosts_with_the_choice(tmp_path, args, 
 @pytest.mark.parametrize('args, says', [
     (['-e', 'stack=wbe'], "no machine has stack 'wbe'"),
     (['-e', 'stack=code', '--limit', 'all:!dev*'], "stack 'code' belongs to dev, and this run leaves that machine out"),
+    (['-e', 'stack=code', '--limit', 'nas*'], 'It covers: no machine with Docker stacks.'),
     (['-e', 'unraid_container=semaphore'], "no unRAID server has a container 'semaphore' that this job may update"),
     (['-e', 'unraid_container=sonarr', '--limit', 'all:!nas.*'], "container 'sonarr' runs on nas, and this run leaves"),
     (['-e', 'stack=web', '-e', 'unraid_container=typo'], "no unRAID server has a container 'typo'"),
