@@ -108,8 +108,6 @@ for platforms you don't have are automatically skipped.
 | `failed_maintenance` | localhost | Failed maintenance runs since last check. Alerts only for those still open, like `semaphore_tasks` |
 | `stale_maintenance` | localhost | Inventory hosts with no maintenance in 8+ days |
 | `mariadb_health` | localhost | Connection count + crashed tables |
-| `wan_connectivity` | localhost | Outbound internet check |
-| `appliance_reachable` | localhost | TCP connectivity to network appliances (PiKVM, UDMP, UNVR). Since plan O5 (#198) the targets are core's Beszel `tcp 443` monitors and the hub pages; this check only records the row for Needs Attention. Delete it on or after 2027-01-22 (30 days of parity) |
 | `schedule_coverage` | localhost | Templates missing active Semaphore schedules |
 | `unifi_device_health` | localhost | UniFi device status (disconnected/upgradable) via API |
 | `beszel_monitoring` | localhost | Beszel hub vs the definitions: missing / orphaned / renamed systems, alerts, long-down systems, far-behind agents |
@@ -195,7 +193,7 @@ ansible-playbook verify_backups.yaml -e hosts_variable=databases
 | **Rollback** | `rollback_docker` | `confirm=<name>`, `stack=`, `with_backup=yes` |
 | **Update** | `update_systems` | `hosts_variable`, `config_file` |
 | **Health** | `maintain_health` | — |
-| **Maintenance** | `maintain_cleanup`, `maintain_run_history`, `maintain_pve`, `maintain_unifi`, `maintain_hosts_sync` | `hosts_variable` |
+| **Maintenance** | `maintain_cleanup`, `maintain_run_history`, `maintain_pve`, `maintain_restart`, `maintain_hosts_sync` | `hosts_variable` |
 | **Deploy** | `deploy_stacks`, `deploy_app_config`, `deploy_docs` | `role=`, `stack=` (`deploy_stacks`), `app=` (`deploy_app_config`) |
 | **Build** | `build_ubuntu`, `bootstrap_amp` | `confirm=yes`, `vm_state=` |
 | **DR/Test** | `dr_rebuild`, `rehearse_restore`, `test_backup_restore`, `build_ubuntu` (`role=` runs its restore test) | `role=`, `vm_name=`, `confirm=<vm_name>` |

@@ -32,7 +32,7 @@ def _plan(row, previous, host=CTRL):
 # ── health_items: one case per item rule, in the format each check writes ──────
 
 @pytest.mark.parametrize('check,detail,want', [
-    ('appliance_reachable', 'pikvm.lan, udmp.lan', ['pikvm.lan', 'udmp.lan']),
+    ('unifi_device_health', 'pikvm.lan, udmp.lan', ['pikvm.lan', 'udmp.lan']),
     ('stale_backup', 'a.lan — 9d ago (2026-11-30 UTC) | b.lan — 4d ago (2026-12-05 UTC)', ['a.lan', 'b.lan']),
     ('pbs_backup_age', 'core (400) — 40h old, limit 36h | dev (402) — no snapshot', ['core (400)', 'dev (402)']),
     ('schedule_coverage', 'Deploy — Docs [Site], Backup — Hosts [All]', ['Backup — Hosts [All]', 'Deploy — Docs [Site]']),
@@ -110,19 +110,19 @@ def test_health_items_no_rule():
 
 @pytest.mark.parametrize('row,previous,action,new', [
     # first run / lookup failed: everything that is not ok alerts (no "new" list: all of it is new)
-    (_row('appliance_reachable', 'critical', 'a'), [], 'alert', []),
-    (_row('appliance_reachable', 'critical', 'a'), None, 'alert', []),
+    (_row('unifi_device_health', 'critical', 'a'), [], 'alert', []),
+    (_row('unifi_device_health', 'critical', 'a'), None, 'alert', []),
     # ok was the last state (no open row): alert
-    (_row('appliance_reachable', 'critical', 'a'), [_prev('stale_backup', 'warning', 'a')], 'alert', []),
+    (_row('unifi_device_health', 'critical', 'a'), [_prev('stale_backup', 'warning', 'a')], 'alert', []),
     # same items: quiet
-    (_row('appliance_reachable', 'critical', 'a, b'), [_prev('appliance_reachable', 'critical', 'b, a')], 'open', []),
+    (_row('unifi_device_health', 'critical', 'a, b'), [_prev('unifi_device_health', 'critical', 'b, a')], 'open', []),
     # a new item next to the old ones
-    (_row('appliance_reachable', 'critical', 'a, b'), [_prev('appliance_reachable', 'critical', 'a')], 'alert', ['b']),
+    (_row('unifi_device_health', 'critical', 'a, b'), [_prev('unifi_device_health', 'critical', 'a')], 'alert', ['b']),
     # swapped: A recovered, B went down, still "1 unreachable" -> alert for B
-    (_row('appliance_reachable', 'critical', 'b', '1 unreachable'),
-     [_prev('appliance_reachable', 'critical', 'a', value='1 unreachable')], 'alert', ['b']),
+    (_row('unifi_device_health', 'critical', 'b', '1 unreachable'),
+     [_prev('unifi_device_health', 'critical', 'a', value='1 unreachable')], 'alert', ['b']),
     # an item removed (the rest unchanged): quiet (recovery is report_recoveries' job when the check is ok)
-    (_row('appliance_reachable', 'critical', 'a'), [_prev('appliance_reachable', 'critical', 'a, b')], 'open', []),
+    (_row('unifi_device_health', 'critical', 'a'), [_prev('unifi_device_health', 'critical', 'a, b')], 'open', []),
     # status escalation with the same items: alert
     (_row('ssl_cert', 'critical', 'one 3d'), [_prev('ssl_cert', 'warning', 'one 12d')], 'alert', []),
     # status lowered, same items: quiet
@@ -130,7 +130,7 @@ def test_health_items_no_rule():
     # the age in an item is not its identity
     (_row('ssl_cert', 'warning', 'one 11d'), [_prev('ssl_cert', 'warning', 'one 12d')], 'open', []),
     # ok now: never an alert (recovery handled elsewhere)
-    (_row('appliance_reachable', 'ok', ''), [_prev('appliance_reachable', 'critical', 'a')], 'ok', []),
+    (_row('unifi_device_health', 'ok', ''), [_prev('unifi_device_health', 'critical', 'a')], 'ok', []),
     # numeric checks keep the status key
     (_row('disk_space', 'warning', '85.2% used'), [_prev('disk_space', 'warning', '84.9% used')], 'open', []),
     (_row('disk_space', 'critical', '95% used'), [_prev('disk_space', 'warning', '84.9% used')], 'alert', []),
@@ -138,10 +138,10 @@ def test_health_items_no_rule():
     # a previous row without a detail (NULL): everything is new
     (_row('known_hosts', 'critical', 'radarr'), [_prev('known_hosts', 'critical', None)], 'alert', ['radarr']),
     # another host's state is not used
-    (_row('appliance_reachable', 'critical', 'a'), [_prev('appliance_reachable', 'critical', 'a', host='x.lan')],
+    (_row('unifi_device_health', 'critical', 'a'), [_prev('unifi_device_health', 'critical', 'a', host='x.lan')],
      'alert', []),
     # a previous ok row (not in the query, but if it were) does not count as open
-    (_row('appliance_reachable', 'critical', 'a'), [_prev('appliance_reachable', 'ok', 'a')], 'alert', []),
+    (_row('unifi_device_health', 'critical', 'a'), [_prev('unifi_device_health', 'ok', 'a')], 'alert', []),
     # count findings: more is new, fewer is not
     (_row('beszel_monitoring', 'check_warning', 'Alerts to fix: 3'),
      [_prev('beszel_monitoring', 'check_warning', 'Alerts to fix: 2')], 'alert', ['Alerts to fix: 3']),
@@ -199,7 +199,6 @@ def test_health_alert_plan_keeps_order_and_host():
 ALERT = 'tasks/health/alert_on_change.yaml'     # the shared ending
 PLAY1 = {
     'tasks/health/02_stale_backups.yaml': 'stale_backup',
-    'tasks/health/08_appliance_reachability.yaml': 'appliance_reachable',
     'tasks/health/28_schedule_coverage.yaml': 'schedule_coverage',
     'tasks/health/29_unifi_device_health.yaml': 'unifi_device_health',
     'tasks/health/32_beszel_drift.yaml': 'beszel_monitoring',
@@ -410,9 +409,7 @@ def test_owner_map_has_the_owner_decisions():
     assert OWNERS['docker_health'] == {'unhealthy': 'beszel'}
     assert OWNERS['oom_kills'] == {'cgroup': 'dozzle'}                       # D21
     assert OWNERS['unraid_array'] == 'unraid' and OWNERS['smart_health'] == 'unraid'   # D20
-    assert OWNERS['wan_connectivity'] == 'beszel_hub'
-    assert OWNERS['appliance_reachable'] == 'beszel_hub'                     # O5
-    known = {'beszel', 'dozzle', 'unraid', 'beszel_hub'}
+    known = {'beszel', 'dozzle', 'unraid'}
     for owner in OWNERS.values():
         assert (set(owner.values()) if isinstance(owner, dict) else {owner}) <= known
 
@@ -464,9 +461,10 @@ def test_unraid_native_owns_array_and_smart_d20():
 
 
 def test_owned_checks_and_unknown_owner():
-    ctx = {'beszel': ['h1'], 'beszel_hub': '*'}
+    ctx = {'beszel': ['h1']}
     owned = health.health_owned_checks('h1.lan', OWNERS, ctx)
-    assert {'disk_space', 'memory', 'cpu_load', 'wan_connectivity', 'appliance_reachable'} <= set(owned)
+    assert {'disk_space', 'memory', 'cpu_load'} <= set(owned)
+    assert health.health_owned_checks('h2.lan', {'memory': 'everywhere'}, {'everywhere': '*'}) == ['memory']
     assert 'docker_health' not in owned                       # owned only in part: recoveries still report it
     # an owner the context does not know never silences health
     assert health.health_paged_issues([_row('disk_space', 'warning', '85%')], 'h1.lan', {'disk_space': 'nobody'},
@@ -488,33 +486,26 @@ def test_recoveries_call_site_skips_owned():
     task = next(t for t in _tasks('tasks/health/report_recoveries.yaml')
                 if t.get('name') == 'Find what recovered since the last run')
     expr = task['ansible.builtin.set_fact']['_recovered']
-    variables = {'_prev_open': ['h1.lan|disk_space|warning', 'h1.lan|docker_health|critical',
-                                'controller.lan|appliance_reachable|critical'],
+    variables = {'_prev_open': ['h1.lan|disk_space|warning', 'h1.lan|docker_health|critical'],
                  '_all_results': [dict(_row('disk_space', 'ok', ''), hostname='h1.lan'),
-                                  dict(_row('docker_health', 'ok', ''), hostname='h1.lan'),
-                                  dict(_row('appliance_reachable', 'ok', ''), hostname='controller.lan')],
+                                  dict(_row('docker_health', 'ok', ''), hostname='h1.lan')],
                  'health_alert_owners': OWNERS,
-                 '_alert_owner_ctx': {'beszel': ['h1'], 'beszel_hub': '*'}}
+                 '_alert_owner_ctx': {'beszel': ['h1']}}
     assert as_data(render(expr, variables)) == ['h1 · docker health']
 
 
-def test_appliance_check_reads_beszel_monitors():
-    """O5: CHECK 8's targets are the core tcp 443 monitors (defined once), and it doesn't page while owned."""
+def test_beszel_watches_the_internet_and_the_appliances():
+    """No health check looks at these (CHECK 7 and 8 are gone), so Beszel's monitors on core must."""
     beszel = yaml.safe_load((ROOT / 'group_vars/all/50_beszel.yaml').read_text())
-    hc = yaml.safe_load((ROOT / 'group_vars/all/40_health.yaml').read_text())
-    targets = as_data(render(hc['appliance_check_hosts'], {'beszel_network_monitors': beszel['beszel_network_monitors']}))
-    # (the YAML strings stay unrendered here; Ansible renders vault_domain_local where they are used)
-    assert targets == ['udmp.{{ vault_domain_local }}', 'unvr.{{ vault_domain_local }}',
-                       'pikvm.{{ vault_domain_local }}']
-    notify = next(t for t in _tasks('tasks/health/08_appliance_reachability.yaml')
-                  if t.get('name') == 'Send alert for unreachable appliances')
-    assert as_data(render('{{ ' + notify['when'] + ' }}', {'controller_fqdn': CTRL, 'health_alert_owners': OWNERS,
-                                                    '_alert_owner_ctx': {'beszel_hub': '*'}})) is False
+    core = beszel['beszel_network_monitors']['core']
+    assert '1.1.1.1' in [m['target'] for m in core if m['protocol'] == 'icmp']
+    assert [m['target'] for m in core if m.get('port') == 443] == [
+        'udmp.{{ vault_domain_local }}', 'unvr.{{ vault_domain_local }}', 'pikvm.{{ vault_domain_local }}']
 
 
 def test_round_trip_play1_rows():
     """Runs against the rows the previous run wrote: swap A for B, then nothing new, then B and C."""
-    check = 'appliance_reachable'
+    check = 'unifi_device_health'
     expr = call_site(ALERT, '_hc', 'health_alert_plan')
 
     def run(unreachable, prev):
