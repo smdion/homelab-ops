@@ -177,12 +177,12 @@ UPS = [
 ]
 
 PROBES = {
-    '26_ups.yaml': ('Ask the UPS service for its state', 'ups', UPS),
-    '15_smart_health.yaml': ('Check SMART health on all checkable disks', 'smart_health', SMART),
-    '24_zfs_pool.yaml': ('Check ZFS pool health status', 'zfs_pool', ZFS),
-    '25_btrfs_health.yaml': ('Check BTRFS device error counters', 'btrfs_health', BTRFS),
-    '12_journal_errors.yaml': ('Count unique journal errors since last check', 'journal_errors', JOURNAL),
-    '13_oom_kills.yaml': ('Count OOM kill events since last check', 'oom_kills', OOM),
+    'ups.yaml': ('Ask the UPS service for its state', 'ups', UPS),
+    'smart_health.yaml': ('Check SMART health on all checkable disks', 'smart_health', SMART),
+    'zfs_pool.yaml': ('Check ZFS pool health status', 'zfs_pool', ZFS),
+    'btrfs_health.yaml': ('Check BTRFS device error counters', 'btrfs_health', BTRFS),
+    'journal_errors.yaml': ('Count unique journal errors since last check', 'journal_errors', JOURNAL),
+    'oom_kills.yaml': ('Count OOM kill events since last check', 'oom_kills', OOM),
 }
 LAST_CHECK = '2026-12-09 10:00:00'
 
@@ -296,7 +296,7 @@ def test_probe_task_records_the_right_row(tmp_path, bin_dirs, filename):
                ANSIBLE_NOCOLOR='1', ANSIBLE_RETRY_FILES_ENABLED='false')
     env.pop('ANSIBLE_CONFIG', None)
     inventory = tmp_path / 'hosts'
-    inventory.write_text('[unraid]\nlocalhost\n' if filename == '26_ups.yaml' else 'localhost\n')
+    inventory.write_text('[unraid]\nlocalhost\n' if filename == 'ups.yaml' else 'localhost\n')
     proc = subprocess.run([playbook_bin, '-i', str(inventory), str(playbook)], cwd=tmp_path, env=env,
                           capture_output=True, text=True, timeout=300, check=False)
     out = proc.stdout + proc.stderr
@@ -327,7 +327,7 @@ def _play2():
 
 def test_play2_has_a_task_timeout_and_the_image_check_its_own():
     assert _play2()['timeout'] == 120
-    task = _find_task(yaml.safe_load((HEALTH / '14b_docker_image_updates.yaml').read_text()), 'Run image-update check')
+    task = _find_task(yaml.safe_load((HEALTH / 'docker_image_updates.yaml').read_text()), 'Run image-update check')
     assert task['timeout'] > 120
 
 
@@ -348,8 +348,8 @@ def test_hung_probe_records_check_error_and_the_run_continues(tmp_path, bin_dirs
                  'health_journal_errors_max': 5},
         'tasks': [
             {'name': 'Reset', 'ansible.builtin.set_fact': {'host_health_issues': [], 'last_check': LAST_CHECK}},
-            {'name': 'Journal', 'ansible.builtin.include_tasks': str(HEALTH / '12_journal_errors.yaml')},
-            {'name': 'ZFS', 'ansible.builtin.include_tasks': str(HEALTH / '24_zfs_pool.yaml')},
+            {'name': 'Journal', 'ansible.builtin.include_tasks': str(HEALTH / 'journal_errors.yaml')},
+            {'name': 'ZFS', 'ansible.builtin.include_tasks': str(HEALTH / 'zfs_pool.yaml')},
             {'name': 'Save', 'ansible.builtin.copy': {
                 'content': '{{ host_health_issues | to_json }}', 'dest': str(tmp_path / 'rows.json')}},
         ],

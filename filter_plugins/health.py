@@ -40,7 +40,7 @@ from datetime import datetime, timezone
 # Status order: a higher rank is worse. Unknown non-ok statuses rank as a warning.
 _RANK = {'ok': 0, 'check_warning': 1, 'warning': 1, 'critical': 2}
 
-# The top-level findings of CHECK 34 (tasks/health/34_semaphore_templates.yaml). Some of them join their own list
+# The top-level findings of CHECK 34 (tasks/health/semaphore_templates.yaml). Some of them join their own list
 # with '; ' (the same separator as the findings), so a segment that starts with none of these labels belongs to the
 # label before it.
 _SEMAPHORE_LABELS = (

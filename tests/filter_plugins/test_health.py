@@ -198,14 +198,14 @@ def test_health_alert_plan_keeps_order_and_host():
 
 ALERT = 'tasks/health/alert_on_change.yaml'     # the shared ending
 PLAY1 = {
-    'tasks/health/02_stale_backups.yaml': 'stale_backup',
-    'tasks/health/28_schedule_coverage.yaml': 'schedule_coverage',
-    'tasks/health/29_unifi_device_health.yaml': 'unifi_device_health',
-    'tasks/health/32_beszel_drift.yaml': 'beszel_monitoring',
-    'tasks/health/33_dozzle_drift.yaml': 'dozzle_agents',
-    'tasks/health/34_semaphore_templates.yaml': 'semaphore_templates',
-    'tasks/health/39_runner_dependencies.yaml': 'runner_dependencies',
-    'tasks/health/23b_pbs_backup_age.yaml': 'pbs_backup_age',
+    'tasks/health/stale_backups.yaml': 'stale_backup',
+    'tasks/health/schedule_coverage.yaml': 'schedule_coverage',
+    'tasks/health/unifi_device_health.yaml': 'unifi_device_health',
+    'tasks/health/beszel_drift.yaml': 'beszel_monitoring',
+    'tasks/health/dozzle_drift.yaml': 'dozzle_agents',
+    'tasks/health/semaphore_templates.yaml': 'semaphore_templates',
+    'tasks/health/runner_dependencies.yaml': 'runner_dependencies',
+    'tasks/health/pbs_backup_age.yaml': 'pbs_backup_age',
 }
 
 
@@ -558,7 +558,7 @@ SMART_OUT = {
 
 
 def _smart(name):
-    return _check_row('tasks/health/15_smart_health.yaml', '_smart_raw', SMART_OUT[name])
+    return _check_row('tasks/health/smart_health.yaml', '_smart_raw', SMART_OUT[name])
 
 
 def test_smart_rows_from_the_task_file():
@@ -581,7 +581,7 @@ def test_smart_rows_from_the_task_file():
 
 def _zfs(listing, xerr=()):
     out = ''.join('pool|%s|%s\n' % p for p in listing) + ''.join('xerr|%s\n' % x for x in xerr) + 'end'
-    return _check_row('tasks/health/24_zfs_pool.yaml', '_zfs_pool_raw', out)
+    return _check_row('tasks/health/zfs_pool.yaml', '_zfs_pool_raw', out)
 
 
 def test_zfs_rows_from_the_task_file():
@@ -597,7 +597,7 @@ def test_zfs_rows_from_the_task_file():
 
 
 def _btrfs(last, rc=0):
-    return _check_row('tasks/health/25_btrfs_health.yaml', '_btrfs_raw', last, rc)
+    return _check_row('tasks/health/btrfs_health.yaml', '_btrfs_raw', last, rc)
 
 
 def test_btrfs_rows_from_the_task_file():
@@ -614,7 +614,7 @@ def test_btrfs_rows_from_the_task_file():
 
 def _oom(procs):
     out = 'count|%d\n' % len(procs) + ''.join('proc|%s\n' % p for p in procs)
-    return _check_row('tasks/health/13_oom_kills.yaml', '_oom_raw', out)
+    return _check_row('tasks/health/oom_kills.yaml', '_oom_raw', out)
 
 
 def test_oom_rows_from_the_task_file():
@@ -651,7 +651,7 @@ def test_schedule_coverage_split_paused_vs_missing():
 
 
 def _check28_row(missing, paused):
-    path = 'tasks/health/28_schedule_coverage.yaml'
+    path = 'tasks/health/schedule_coverage.yaml'
     split = {'_missing_schedules': [{'name': n} for n in missing + paused], 'semaphore_templates': REG}
     got_paused = as_data(render(call_site(path, '_paused_schedules', 'schedule_coverage_split'), split))
     got_missing = as_data(render(call_site(path, '_missing_schedules', 'schedule_coverage_split'), split))

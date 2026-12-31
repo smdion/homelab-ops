@@ -124,17 +124,17 @@ ansible-playbook backup_hosts.yaml -i inventory.yaml \
    `update_version_cmd` in `group_vars/<platform>.yaml`, and add the group to `tests/tasks/test_group_vars.py`. If its backup needs more than one
    archive of its folders, give it a `backup_kind` there and handle that kind in `backup_hosts.yaml`
 5. Platform-specific health checks need `when: "'<platform>' in group_names"` on the check's block in its
-   `tasks/health/<nn>_<name>.yaml` file
+   `tasks/health/<name>.yaml` file
 
 ## Adding a New Health Check
 
-1. Create `tasks/health/<nn>_<name>.yaml`, where `<nn>` is the next free CHECK number (existing numbers
-   stay as they are: docs and comments refer to them). Start it with `---` and a header comment saying
-   what it checks, which facts it reads and what it sets.
+1. Create `tasks/health/<name>.yaml`, named after what it checks. Start it with `---` and a header comment that begins
+   `# CHECK <n> — <title>.`, where `<n>` is the next free number (existing numbers stay as they are: docs and comments
+   refer to them), and says which facts it reads and what it sets.
 2. Put the check in one top-level block with its own `when`/`become`/`rescue`, following the existing
    pattern: record the result to `play1_health_results` (Play 1, localhost DB/API checks) or
    `host_health_issues` (Play 2, SSH host checks), and record a `check_error` row in the rescue
-3. Add an `ansible.builtin.include_tasks: tasks/health/<nn>_<name>.yaml` line to `maintain_health.yaml`
+3. Add an `ansible.builtin.include_tasks: tasks/health/<name>.yaml` line to `maintain_health.yaml`
    at the right point in its play (the order of the includes is the run order). Put nothing else on the
    include: no `when`, tags or vars, so the block decides everything
 4. Add any new thresholds to `group_vars/all/40_health.yaml`. Every play has it, and a group or host can override a

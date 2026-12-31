@@ -37,6 +37,6 @@ def test_failed_run(runs, listed):
 def test_the_schedule_source_and_the_health_check_leave_dry_runs_out_too():
     real = re.compile(r"INSTR\(COALESCE\((t\.)?params, ''\), '\"dry_run\":true'\) = 0")
     assert len(real.findall(_attention_source('stale_schedule'))) == 1
-    block = yaml.safe_load((ROOT / 'tasks/health/01_semaphore_tasks.yaml').read_text())[0]['block']
+    block = yaml.safe_load((ROOT / 'tasks/health/semaphore_tasks.yaml').read_text())[0]['block']
     queries = [t['ansible.mariadb.mariadb_query']['query'] for t in block if 'ansible.mariadb.mariadb_query' in t]
     assert [len(real.findall(q)) for q in queries] == [1, 1, 0]   # the last one only reads user names

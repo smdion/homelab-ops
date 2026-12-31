@@ -1,6 +1,6 @@
 """PBS backup age: the newest snapshot of every guest a Proxmox backup job covers, against the job's schedule.
 
-Health CHECK 23b (tasks/health/23b_pbs_backup_age.yaml). New logic, with direct unit tests
+Health CHECK 23b (tasks/health/pbs_backup_age.yaml). New logic, with direct unit tests
 (tests/filter_plugins/test_pbs_backup_age.py). Pure Python with no Ansible imports.
 
 Everything comes from the PVE API of each endpoint (the cluster VIP and every standalone node), no PBS login:
