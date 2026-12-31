@@ -1,10 +1,14 @@
 ---
 # Category: Maintain
-# Weekly comparison of what is changed by hand, in its own UI, with what git records. REPORT ONLY: a difference is a
-# Discord warning plus a `maintenance` warning row, which stays on Needs Attention until a later run finds none. A system
-# that cannot be read fails the run; the other checks still run first.
+# The weekly checks: what changes slowly on Proxmox and PBS, and what is changed by hand in its own UI, against git.
+# REPORT ONLY: a finding is a Discord warning plus a `maintenance` warning row of that check, which stays on Needs
+# Attention until a later run finds none. What cannot be read, a PBS host that does not answer included, fails the run at
+# its end; the other checks still run. The twice-daily checks are maintain_health.yaml.
 #
-# What is compared, with which record (each check is tasks/monitoring/<name>.yaml):
+# Proxmox and PBS (tasks/health/<number>_*.yaml, thresholds in group_vars/all/40_health.yaml):
+#   CHECK 42 stale VM snapshots, 43 unused VM disks, 44 VM right-sizing, 45 PBS tasks that ended with an error
+#
+# Changed by hand, with the record it is compared with (tasks/monitoring/<name>.yaml):
 #   unifi_client_sync       UniFi client records (fixed IP + local DNS record per VM MAC): vm_definitions, host_definitions
 #   healthchecks_check      the two Healthchecks.io checks: vars/configs/healthchecks.yaml
 #   unraid_catalog_check    containers on the unRAID hosts: vars/definitions/unraid_container_definitions.yaml
@@ -13,7 +17,7 @@
 #   media_settings_check    the media and smart-home apps: vars/configs/media_settings.yaml
 #   edge_proxy_check        Nginx Proxy Manager on the VPS (proxy hosts, certificates, custom nginx files): vars/configs/edge_proxy.yaml
 #
-# Schedule: weekly Wednesday 06:15 — defined in vars/configs/semaphore_templates.yaml (never in Semaphore itself).
+# Schedule: weekly Sunday 07:30 — defined in vars/configs/semaphore_templates.yaml (never in Semaphore itself).
 # What Ansible corrects by itself every week (Beszel, Dozzle): maintain_monitoring.yaml.
 #
 # Optional extra vars:
@@ -22,10 +26,63 @@
 #
 # How it works: homelab-docs infrastructure/monitoring.md
 
-- name: Compare hand-managed systems with the definitions
+- name: Check Proxmox through its API
   hosts: localhost
   gather_facts: true
   gather_subset: ['!all', 'date_time']
+
+  pre_tasks:
+    - name: Run standard pre-flight assertions
+      ansible.builtin.include_tasks: tasks/common/pre_task_assertions.yaml
+      vars:
+        pre_playbook: "maintain_weekly_check.yaml"
+        pre_hostname: "{{ controller_fqdn }}"
+
+  tasks:
+    - name: Initialize maintenance state
+      ansible.builtin.set_fact:
+        maintenance_failed: false
+
+    - name: Resolve Semaphore task URL for notifications
+      ansible.builtin.include_tasks: tasks/common/resolve_semaphore_task.yaml
+
+    - name: CHECK 42 — Stale VM snapshots
+      ansible.builtin.include_tasks: tasks/health/42_pve_stale_snapshots.yaml
+
+    - name: CHECK 43 — Unused VM disks
+      ansible.builtin.include_tasks: tasks/health/43_pve_unused_disks.yaml
+
+    - name: CHECK 44 — PVE right-sizing
+      ansible.builtin.include_tasks: tasks/health/44_pve_rightsize.yaml
+
+- name: Check the PBS hosts
+  hosts: pbs:!parked
+  gather_facts: false
+  ignore_unreachable: true
+  timeout: 120    # as in maintain_health.yaml: one hung probe must not hold the run
+  tasks:
+    - name: Gather facts (SSH probe)
+      ansible.builtin.setup:
+        gather_subset: ['!all', 'date_time']
+      register: _facts_probe
+
+    - name: Fail the run at its end when the host does not answer
+      ansible.builtin.set_fact:
+        maintenance_failed: true
+      delegate_to: localhost
+      delegate_facts: true
+      when: _facts_probe.unreachable | default(false)
+
+    - name: Stop on an unreachable host
+      ansible.builtin.meta: end_host
+      when: _facts_probe.unreachable | default(false)
+
+    - name: CHECK 45 — PBS task errors
+      ansible.builtin.include_tasks: tasks/health/45_pbs_task_errors.yaml
+
+- name: Compare hand-managed systems with the definitions
+  hosts: localhost
+  gather_facts: false
   vars_files:
     - vars/configs/authentik.yaml
     - vars/configs/edge_proxy.yaml
@@ -36,9 +93,6 @@
   vars:
     _mon_failures: []
   tasks:
-    - name: Resolve Semaphore task URL for notifications
-      ansible.builtin.include_tasks: tasks/common/resolve_semaphore_task.yaml
-
     # UniFi client records (fixed IP + local DNS record per VM MAC) — REPORT ONLY unless the run passes
     # -e unifi_apply=true (optionally -e unifi_vm_names=a,b); the build hook writes per VM on its own. Drift left after
     # the run = Discord warning + a maintenance warning row (UniFi / Client Drift), so it stays on Needs Attention until a
@@ -71,7 +125,7 @@
             _drift_lines: "{{ _unifi_sync['items'] | selectattr('key', 'in', _unifi_sync.drift) | map(attribute='action') | zip(_unifi_sync.drift) | map('join', ' ') | list }}"
             _drift_skipped: "{{ _unifi_sync.skipped | default(false) }}"
             _drift_what: "VM(s) differ from the definitions"
-            _drift_help: "CREATE/UPDATE: run Maintain — UI Settings [Check] with -e unifi_apply=true (optionally -e unifi_vm_names=<vm>). CONFLICT: the IP or DNS name belongs to another MAC; fix the definition or the UniFi record by hand."
+            _drift_help: "CREATE/UPDATE: run Maintain — Homelab [Weekly Check] with -e unifi_apply=true (optionally -e unifi_vm_names=<vm>). CONFLICT: the IP or DNS name belongs to another MAC; fix the definition or the UniFi record by hand."
 
         # A build whose UniFi step failed logs "UniFi / Client Sync: warning" (tasks/vm/post_build.yaml) and points here.
         # No drift on any record = that record is right now, so clear it.
@@ -217,20 +271,21 @@
           ansible.builtin.set_fact:
             _mon_failures: "{{ _mon_failures + ['Edge proxy: ' ~ (ansible_failed_result.msg | default('it could not be read'))] }}"
 
-    - name: Report failed checks on Discord
-      ansible.builtin.include_tasks: tasks/common/notify.yaml
-      vars:
-        discord_name: "Drift"
-        discord_operation: "Weekly check"
-        discord_status: "failed"
-        discord_detail: "{{ _mon_failures | join('; ') }}"
-        discord_color: "{{ discord_color_failure }}"
-        discord_author: "{{ controller_fqdn | default('controller') }}"
-      when:
-        - _mon_failures | length > 0
-        - _is_semaphore | default(false)
-
-    - name: Fail the run if a check could not run
-      ansible.builtin.fail:
-        msg: "Drift check incomplete — {{ _mon_failures | join('; ') }}"
+    - name: Fail the run at its end when one of them could not be read
+      ansible.builtin.set_fact:
+        maintenance_failed: true
       when: _mon_failures | length > 0
+
+- name: Finish the weekly checks
+  hosts: localhost
+  gather_facts: false
+  vars:
+    maintenance_name: "Semaphore"
+    maintenance_type: "Local"
+    maintenance_subtype: "Weekly Health Check"
+  tasks:
+    - name: Finish (alert on failure, log, fail on failure)
+      ansible.builtin.include_tasks: tasks/common/maintenance_finish.yaml
+      vars:
+        finish_host: "{{ controller_fqdn }}"
+        finish_what: "{{ (['Weekly checks'] + _mon_failures | default([])) | join('; ') }}"
