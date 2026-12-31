@@ -1,0 +1,39 @@
+---
+# Give a standalone Proxmox node the API token root@pam!ansible, when it has none (build_pve.yaml, as root on the node).
+#
+# Proxmox shows the secret only once. It never goes to the task output (a debug task printed it until 2026-12,
+# remediation #41): it is written to a root-only file on the node, to move into the vault and delete.
+#
+# Not for a node that joins a cluster: it gets the cluster's /etc/pve, so a token made here would vanish, and the
+# cluster's own token (vault_pve_api_*) already covers it.
+
+- name: Check if API token already exists
+  ansible.builtin.command: pveum user token list root@pam --output-format json
+  register: _token_list
+  changed_when: false
+  check_mode: false
+
+- name: Create PVE API token for Ansible automation
+  ansible.builtin.command: pveum user token add root@pam ansible --privsep 0 --output-format json
+  register: _token_create
+  changed_when: true
+  no_log: true
+  when: (_token_list.stdout | from_json | selectattr('tokenid', 'equalto', 'ansible') | list | length) == 0
+
+- name: Save the new API token secret to a root-only file on the node
+  ansible.builtin.copy:
+    content: "{{ (_token_create.stdout | from_json)['value'] }}\n"
+    dest: /root/ansible_api_token.secret
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  when: _token_create is not skipped and _token_create is changed
+
+- name: Say where the new API token secret is
+  ansible.builtin.debug:
+    msg: >-
+      API token root@pam!ansible created. Its secret is in /root/ansible_api_token.secret on
+      {{ inventory_hostname }} (shown by PVE once only): put it in the vault as
+      vault_pve_standalone_api_token_secret (VaultLib, see vars/secrets.yaml.example), then delete the file.
+  when: _token_create is not skipped and _token_create is changed

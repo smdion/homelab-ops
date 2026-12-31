@@ -1,0 +1,82 @@
+---
+# May this Proxmox node join the cluster? Reads only, and fails with the reason when it may not (build_pve.yaml with
+# cluster_join=yes; tasks/pve/join_cluster.yaml does the join).
+#
+# Refused: a node in another cluster, a standalone node, the join target itself, a node with guests, and a cluster
+# without quorum. A node that is in THIS cluster already has nothing to join: never a re-join.
+#
+# Expects: _cluster_master, _master_host, _master_ip, _node_short (vars of the play)
+# Sets:    _join_needed: false when the node is a member already
+
+- name: Assert cluster join prerequisites
+  ansible.builtin.assert:
+    that:
+      - vault_pve_vrrp_password is defined
+      - _master_ip | length > 0
+      - _master_host | length > 0
+      - _node_short != _cluster_master
+      - inventory_hostname not in (groups['pve_standalone'] | default([]))
+      - not ((pve_definitions[_node_short] | default({})).standalone | default(false) | bool)
+    fail_msg: >-
+      Cluster join refused for {{ _node_short }}: needs vault_pve_vrrp_password, the join target
+      {{ _cluster_master }} in vars/definitions/hosts.yaml and as an inventory group, and a node that is
+      neither standalone nor the join target itself.
+
+- name: Read the cluster's members and quorum from the join target
+  ansible.builtin.command: pvesh get /cluster/status --output-format json
+  delegate_to: "{{ _master_host }}"
+  register: _master_status
+  changed_when: false
+  check_mode: false
+
+- name: Index the cluster state
+  ansible.builtin.set_fact:
+    _members: "{{ _master_status.stdout | from_json | selectattr('type', 'equalto', 'node') | map(attribute='name') | list }}"
+    _quorate: "{{ (_master_status.stdout | from_json | selectattr('type', 'equalto', 'cluster') | first | default({})).quorate | default(0) | int == 1 }}"
+
+- name: Check whether this node already has a cluster config
+  ansible.builtin.stat:
+    path: /etc/pve/corosync.conf
+  register: _corosync_conf
+
+- name: Refuse a node whose cluster state does not match the target cluster
+  ansible.builtin.fail:
+    msg: >-
+      {{ _node_short }}: {{ 'has a corosync config but is not a member of ' ~ _cluster_master ~ "'s cluster (another cluster?)"
+      if _corosync_conf.stat.exists else 'is listed as a member of the cluster but has no corosync config (stale member: remove it with pvecm delnode first)' }}.
+      Not joining.
+  when: (_corosync_conf.stat.exists and _node_short not in _members) or (not _corosync_conf.stat.exists and _node_short in _members)
+
+- name: Decide whether there is something to join
+  ansible.builtin.set_fact:
+    _join_needed: "{{ not _corosync_conf.stat.exists }}"
+
+- name: Already a member of this cluster (no-op)
+  ansible.builtin.debug:
+    msg: "{{ _node_short }} is already a member of the cluster ({{ _members | join(', ') }}) — nothing to join."
+  when: not (_join_needed | bool)
+
+- name: Check the cluster and the node before a join
+  when: _join_needed | bool
+  block:
+    - name: Refuse to join while the cluster has no quorum
+      ansible.builtin.assert:
+        that: _quorate | bool
+        fail_msg: "The cluster seen from {{ _cluster_master }} is not quorate — not joining."
+        quiet: true
+
+    - name: List guests on the node (a joining node must have none)
+      ansible.builtin.shell: |
+        set -o pipefail
+        { qm list 2>/dev/null | tail -n +2; pct list 2>/dev/null | tail -n +2; } | wc -l
+      args:
+        executable: /bin/bash
+      register: _guest_count
+      changed_when: false
+      check_mode: false
+
+    - name: Refuse to join a node that has guests
+      ansible.builtin.assert:
+        that: _guest_count.stdout | trim | int == 0
+        fail_msg: "{{ _node_short }} has {{ _guest_count.stdout | trim }} guest(s); pvecm add needs an empty node. Move or remove them first."
+        quiet: true

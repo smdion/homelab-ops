@@ -1,0 +1,60 @@
+---
+# Join this Proxmox node to the cluster, without a question on the way (build_pve.yaml with cluster_join=yes, as root on
+# the node). tasks/pve/check_cluster_join.yaml says first whether it may.
+#
+# No root password or fingerprint vault keys: `pvecm add --use_ssh` authenticates with the node's root SSH key, which is
+# added to the cluster-wide /etc/pve/priv/authorized_keys first (the join adds it there anyway). Joining replaces the
+# node's /etc/pve with the cluster's.
+#
+# Expects: _master_host, _master_ip (vars of the play). Real runs only, the caller ends a dry run before this.
+
+- name: Ensure the node has a root SSH key
+  ansible.builtin.command: ssh-keygen -q -t rsa -b 4096 -N "" -f /root/.ssh/id_rsa
+  args:
+    creates: /root/.ssh/id_rsa.pub
+
+- name: Read the node's root public key
+  ansible.builtin.slurp:
+    src: /root/.ssh/id_rsa.pub
+  register: _node_root_pub
+
+# /root/.ssh/authorized_keys on a cluster node is a symlink into pmxcfs; append to the real file (the way
+# Proxmox itself does) instead of a module that would replace the symlink or chmod inside /etc/pve.
+- name: Authorize the node's root key on the cluster (needed by pvecm add --use_ssh)
+  ansible.builtin.shell: |
+    grep -qxF "$NODE_KEY" /etc/pve/priv/authorized_keys || { echo "$NODE_KEY" >> /etc/pve/priv/authorized_keys && echo added; }
+  environment:
+    NODE_KEY: "{{ _node_root_pub.content | b64decode | trim }}"
+  delegate_to: "{{ _master_host }}"
+  register: _key_add
+  changed_when: "'added' in _key_add.stdout"
+
+# The shared scanner (one key type at a time; see files/ssh/ssh_keyscan.sh)
+- name: Read the join target host key
+  ansible.builtin.script:
+    cmd: "{{ playbook_dir }}/files/ssh/ssh_keyscan.sh {{ _master_ip | quote }} 10 3"
+  register: _master_keys
+  changed_when: false
+
+- name: Trust the join target host key for root
+  ansible.builtin.known_hosts:
+    path: /root/.ssh/known_hosts
+    name: "{{ _master_ip }}"
+    key: "{{ item }}"
+  loop: "{{ _master_keys.stdout_lines | reject('match', '^#') | list }}"
+  loop_control:
+    label: "{{ item.split()[1] | default('?') }}"
+
+- name: Join PVE cluster (pvecm add over SSH, non-interactive)
+  ansible.builtin.command: pvecm add {{ _master_ip }} --use_ssh 1
+  register: _pvecm_add
+  changed_when: true
+  timeout: 900
+
+- name: Verify the node is a quorate cluster member
+  ansible.builtin.command: pvecm status
+  register: _pvecm_after
+  changed_when: false
+  retries: 12
+  delay: 10
+  until: _pvecm_after.rc == 0 and (_pvecm_after.stdout | regex_search('Quorate:\\s+Yes')) is not none
