@@ -47,7 +47,6 @@ health_ssl_cert_dirs:
 # hosts (the Ledgr runners, the PVE nodes) already crossed 3 days every week.
 health_maintenance_stale_days: 8
 health_db_connections_warn_pct: 80    # warn if connection count exceeds this % of max
-health_wan_url: "https://cloudflare.com/cdn-cgi/trace"  # WAN connectivity check target
 health_ntp_max_offset_ms: 500         # max acceptable NTP offset in milliseconds
 health_dns_hostname: "google.com"     # DNS resolution test target
 health_backup_size_min_pct: 50        # alert if latest backup < this % of 30-day average
@@ -70,7 +69,8 @@ health_image_check_exclude: []        # container names or image substrings to s
 #   beszel      the Beszel agent on the host: its live metrics, and ContainerHealth (a container reported unhealthy)
 #   dozzle      the Dozzle agent on the host: container crash and memory-cgroup OOM alerts (vars/configs/dozzle_alerts.yaml)
 #   unraid      unRAID native notifications on an unRAID host: array state, SMART (D20)
-#   beszel_hub  the hub network monitors probed from core (group_vars/all/50_beszel.yaml beszel_network_monitors)
+# Not checked here at all: the internet connection, the UniFi consoles and the PiKVM. Beszel's monitors on core watch them
+# every minute (group_vars/all/50_beszel.yaml beszel_network_monitors).
 health_alert_owners:
   disk_space: beszel
   memory: beszel
@@ -79,8 +79,6 @@ health_alert_owners:
   oom_kills: { cgroup: dozzle }          # system (kernel) OOMs stay with health (D21)
   unraid_array: unraid
   smart_health: unraid                   # PVE / PBS / Ubuntu disks stay with health (no native pager there)
-  wan_connectivity: beszel_hub           # core probes 1.1.1.1 (ICMP)
-  appliance_reachable: beszel_hub        # core probes the UDMP, UNVR and PiKVM (tcp 443, plan O5)
 # Checks that do not run at all where a Beszel agent runs: Beszel is the one place for them (owner, 2026-12-29). They
 # still run on a host without an agent. Beszel sees the system disk and the disks its agent is told about, so a group
 # with more disks takes disk_space off this list (group_vars/unraid.yaml).
@@ -125,15 +123,6 @@ attention_proof_stale_days: 100
 attention_min_estate_hosts: 5         # refuse to replace estate_hosts with fewer hosts than this (guards a broken inventory)
 attention_json_host: "apps.{{ vault_domain_local }}"   # host running the attention-feed container (homepage stack)
 attention_json_dir: /opt/attention                     # where attention.json is written on that host
-
-# Appliance reachability (CHECK 8): a TCP connect to port 443 of the appliances without SSH (UDMP, UNVR, PiKVM).
-# Since plan O5 the Beszel hub probes them live from core and pages (group_vars/all/50_beszel.yaml beszel_network_monitors,
-# owner beszel_hub in health_alert_owners); CHECK 8 only records the row for Needs Attention. The targets are the core
-# monitors on port 443, defined once there. CHECK 8 is deleted after 30 days of parity: on or after 2027-01-22.
-appliance_check_hosts: >-
-  {{ (beszel_network_monitors.core | default([])) | selectattr('protocol', 'equalto', 'tcp')
-     | selectattr('port', 'defined') | selectattr('port', 'equalto', 443) | map(attribute='target') | list }}
-appliance_check_port: 443
 
 # UniFi Network device health check — queries UDMP API for device status
 # Requires vault_unifi_network_api_key (auto-skipped if missing)
