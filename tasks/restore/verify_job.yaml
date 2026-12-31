@@ -1,6 +1,6 @@
 ---
-# Verify the newest backups of one job on this host, report the result and log it. verify_backups.yaml calls it, for the
-# databases once per database server.
+# Verify the newest backups of one job on this host, report the result and log it. backup_hosts.yaml calls it for what it
+# just stored; verify_backups.yaml for the databases, once per database server, and for an older backup by hand.
 #
 # Picks the kind of backup, checks its age and reports; each kind has its own task file:
 #   databases     tasks/restore/verify_databases.yaml — restore to a temp DB on the same container, count tables, drop
@@ -38,11 +38,13 @@
 
 - name: Verify, and report what happened
   block:
+    # Only a dump goes to the host; the archives are unpacked on the controller
     - name: Assert sufficient disk space on target
       ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml
       vars:
         assert_disk_path: "{{ backup_tmp_dir | default('/tmp') }}"
         assert_disk_min_gb: "{{ backup_assert_disk_min_gb | default(2) }}"
+      when: _is_db_verify | bool
 
     - name: Assert sufficient disk space on controller
       ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml

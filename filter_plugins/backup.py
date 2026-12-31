@@ -6,6 +6,7 @@ backup_prune_candidates is new logic (offline retention, backup_offline.yaml). d
 restore stop list of each database server (plan Phase 1 PR 6); stack_db_dependents is the same list for the
 backup of one stack. db_server_names and db_servers_in_stacks read the list of database servers
 (vars/definitions/db_servers.yaml). app_backup_parts lists what a restore of one app needs (tasks/restore/find_run.yaml),
+apps_on the same for every app a backup run covered (backup_hosts.yaml),
 app_restore_plan what it touches on the app's host (tasks/restore/restore_one_app.yaml).
 All have direct unit tests.
 
@@ -227,7 +228,23 @@ def app_backup_parts(app_name, app_definitions, db_servers, host=''):
     return out
 
 
-def app_restore_plan(app_name, app_definitions, container_definitions, stack_root, unraid_root):
+def apps_on(app_definitions, db_servers, hosts):
+    """{app: what a restore of it needs} for the apps whose files are on one of these hosts, for run_gaps (backup_names.py).
+
+    hosts -- {host: {stacks: [...], containers: [...]}}: what one run backed up. An app without files of its own (appdata_dir
+             none) and an entry that is only a database (no stack, no containers) are left out: every nightly dump has them.
+    """
+    out = {}
+    for name, app in (app_definitions or {}).items():
+        if app.get('appdata_dir') == 'none':
+            continue
+        for host, has in (hosts or {}).items():
+            if (app['stack'] in has['stacks'] if app.get('stack') else set(app.get('containers') or []) & set(has['containers'])):
+                out[name] = app_backup_parts(name, app_definitions, db_servers, host)
+    return out
+
+
+def app_restore_plan(app_name,app_definitions, container_definitions, stack_root, unraid_root):
     """What a restore of one app touches on its host, from the definitions: no container has to exist or run.
 
     stack_root  -- the folder that holds the app folders of a compose stack (docker_appsdir)
@@ -272,6 +289,7 @@ class FilterModule(object):
     def filters(self):
         return {
             'app_backup_parts': app_backup_parts,
+            'apps_on': apps_on,
             'app_restore_plan': app_restore_plan,
             'archive_pick': archive_pick,
             'backup_prune_candidates': backup_prune_candidates,
