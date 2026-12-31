@@ -18,7 +18,7 @@ Guidelines for modifying or extending this project.
   purpose, keep it in the registry with `active: false` and a `paused_reason` (CI requires the reason): the deploy keeps
   it off, CHECK 28/34 report it as paused rather than drift, and any live mismatch either way is still drift
 - **Vars separation:** Deployment-specific values (URLs, paths, containers, thresholds) go in
-  `vars/configs/`, or in `group_vars/<group>.yaml` when they belong to one kind of host; what exists (hosts, stacks, containers, apps, networks) in `vars/definitions/`. Operation metadata (names, types, descriptions) stays in play-level `vars:`
+  `vars/configs/` (`apps/`, `jobs/` or `records/`, see its [README](vars/configs/README.md)), or in `group_vars/<group>.yaml` when they belong to one kind of host; what exists (hosts, stacks, containers, apps, networks) in `vars/definitions/`. Operation metadata (names, types, descriptions) stays in play-level `vars:`
 - **No hardcoded values:** Anything that would change between deployments belongs in a vars file
   or the vault
 - **Hostname source:** Always `inventory_hostname`, never `ansible_fqdn` (avoids unRAID
@@ -98,7 +98,7 @@ gather state (not change it) use `check_mode: false` to run even in check mode.
 
 `python3 scripts/render_diff.py` renders every variable of every host as it was at the merge base with `main` and as it
 is in the working tree, and prints what differs. For a value that moves out of a file a playbook loads, add
-`--load vars/configs/<file>.yaml`. Put the result in the PR: "same" is the proof that a move changes nothing.
+`--load vars/configs/<folder>/<file>.yaml`. Put the result in the PR: "same" is the proof that a move changes nothing.
 
 ### Live testing
 
@@ -198,7 +198,7 @@ Never commit:
 | Domain names | `vars/secrets.yaml` (vault): `vault_vm_search_domain`, `vault_domain_ext` |
 | Private IPs of hosts | `vars/definitions/hosts.yaml`, then `python3 scripts/gen_definitions.py` |
 | Gateways, subnets, VLANs | `vars/definitions/network_definitions.yaml` |
-| Non-sensitive deployment config | `vars/configs/*.yaml` (plain, use `vault_*` references) |
+| Non-sensitive deployment config | `vars/configs/<folder>/*.yaml` (plain, use `vault_*` references) |
 
 ### Comment examples
 

@@ -196,10 +196,11 @@ def test_platforms_have_their_settings_in_group_vars(inventory):
             seen = [hostvars[host].get(k) for k in keys]     # the line of group_vars/all: not set for this group
             assert tuple(None if v == '{{ platform_job.%s }}' % k else v for k, v in zip(keys, seen)) == expected, (group, host)
             assert hostvars[host]['backup_type'] == ('Servers' if group == 'amp' else 'Appliances'), host
-            # its jobs load a file of that name too (PiKVM's app config), and it wins over group_vars: no setting in both
-            path = ROOT / 'vars/configs' / f"{hostvars[host]['platform_config']}.yaml"
-            settings = yaml.safe_load(path.read_text()) if path.exists() else {}
-            assert not settings.keys() & hostvars[host].keys(), path.name
+            # a file of that name (PiKVM's app config; a job's settings) would win over group_vars: no setting in both
+            for folder in ('apps', 'jobs'):
+                path = ROOT / 'vars/configs' / folder / f"{hostvars[host]['platform_config']}.yaml"
+                settings = yaml.safe_load(path.read_text()) if path.exists() else {}
+                assert not settings.keys() & hostvars[host].keys(), path.name
     known = {h for group in want for h in inventory[group]['hosts']}
     assert {h for h, v in hostvars.items() if 'platform_config' in v} == known
 
@@ -277,7 +278,7 @@ def test_every_platform_job_is_only_in_group_vars(inventory):
     assert set(hosts) == {*inventory['unraid']['hosts'], *inventory['docker_stacks']['hosts']}
     for jobs in hosts.values():
         for job, settings in jobs.items():
-            assert not (ROOT / 'vars/configs' / f'{job}.yaml').exists(), job
+            assert not (ROOT / 'vars/configs/jobs' / f'{job}.yaml').exists(), job
             for key in settings:      # a setting without its line in 00_main.yaml would never be read
                 assert main[key] == '{{ platform_job.%s }}' % key, (job, key)
 

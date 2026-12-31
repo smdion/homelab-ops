@@ -31,7 +31,7 @@ def test_every_server_has_every_key():
 def test_each_server_has_its_job_settings_file():
     """A database job is started with the server's name as config_file: vars/configs/jobs/<name>.yaml, a link to the shared
     settings."""
-    links = {p.stem: p.resolve() for p in (ROOT / 'vars/configs').glob('db_*.yaml') if p.is_symlink()}
+    links = {p.stem: p.resolve() for p in (ROOT / 'vars/configs/jobs').glob('db_*.yaml') if p.is_symlink()}
     assert links == {name: (ROOT / 'vars/configs/jobs/db_server.yaml').resolve() for name in SERVERS}
     assert (ROOT / 'vars/configs/jobs/databases.yaml').resolve() == (ROOT / 'vars/configs/jobs/db_server.yaml').resolve()
 

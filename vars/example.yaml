@@ -1,133 +1,48 @@
 ---
-# vars/example.yaml — template for creating a new platform vars file
+# The settings of a backup and an update job, with what each means. Nothing loads this file: copy from it.
 #
-# Copy to vars/configs/jobs/<your_platform>.yaml and fill in the values for your environment.
-# This file is loaded by playbooks via:  vars_files: vars/configs/jobs/{{ config_file }}.yaml
-# A platform with only one backup and one update job needs no such file: the same settings go in
-# group_vars/<your_platform>.yaml, with platform_config: <your_platform> (see group_vars/pikvm.yaml). Hosts with several
-# jobs list them there under platform_jobs (see group_vars/unraid.yaml).
+# Where they go:
+#   group_vars/<group>.yaml            one backup and one update job for the group: these lines as they are, plus
+#                                      platform_config: <group> (see group_vars/pikvm.yaml)
+#   group_vars/<group>.yaml            several jobs on the same hosts: one entry per job under platform_jobs, picked with
+#                                      config_file=<job> (see group_vars/unraid.yaml)
+#   vars/configs/jobs/<job>.yaml       one job for hosts of several groups (see jobs/ubuntu_os.yaml)
 #
-# Not all variables are needed by every playbook. See the sections below.
-#
-# =============================================================================
-# WHAT BELONGS IN vars/secrets.yaml (vault) vs HERE
-# =============================================================================
-# This repo is public. Only vault things that are genuinely sensitive:
-#   - Passwords, API keys, auth tokens
-#   - Domain names (use vault_vm_search_domain / vault_domain_ext)
-#
-# Private IPs are not vaulted and do not belong here either: each is written once in vars/definitions/
-# (hosts.yaml, network_definitions.yaml) and referenced from there (scripts/check_private_ips.py).
-#
-# Things that do NOT need to be in vault:
-#   - Display names, descriptions, labels
-#   - Non-sensitive paths and file names
-#   - Feature flags (enable_feature: true)
-#   - Count/threshold values (versions_to_keep: 2)
-#   - Cron expressions, delays, timeouts
-#   - Public-domain URLs (vendor portals, public UI like unifi.ui.com)
-#   - Docker image names and tags
-#
-# The stricter the vault, the harder secrets rotation audits become.
-# Keep vault focused on secrets; put everything else in the platform vars file.
+# Not here:
+#   a machine, its address and groups  vars/definitions/hosts.yaml
+#   a container, a database            its stack file in vars/definitions/stacks/ (the README there)
+#   a database server                  vars/definitions/db_servers.yaml
+#   a password, key or domain name     the vault: vars/secrets.yaml.example lists every key
+# This repo is public, so those last ones never stand here. Everything else may: names, paths, limits, schedules, image
+# names and public web addresses.
 
-# =============================================================================
-# BACKUP SETTINGS — used by backup_hosts.yaml
-# =============================================================================
-
-# Directories on the remote host to include in the backup archive
-src_raw_files:
+# ── Backup (backup_hosts.yaml) ──
+backup_name: "MyApp"                              # the app's name in the database, in alerts and in Grafana
+backup_description: "Automatic MyApp Backup"      # the text of the alert
+backup_subtype: "Config"                          # Config, Appdata, Database or Offline. Part of the file name:
+                                                  # <host>_<subtype>_<job>_<date>.tar.gz (filter_plugins/backup_names.py)
+src_raw_files:                                    # the folders that go into the archive
   - "/etc"
   - "/opt/myapp"
+# backup_type: "Appliances"                       # for purpose-built gear (Proxmox, PiKVM); default "Servers"
+# backup_tmp_dir: "/tmp/backup"                   # where the archive is made; default "/backup"
+# backup_ext: "zip"                               # only when the kind of backup allows another one
+# backup_kind: pbs                          # when it takes more than an archive of folders: the kinds are in the
+#                                                 # header of backup_hosts.yaml
+# backup_exclude_dirs:                            # left out of the archive because another job backs them up. No slash in
+#   - opt/mariadb                                 # front: tar stores the paths without one, so "/opt/..." never matches
 
-# Temporary directory on the remote host (used during archive creation).
-# Defaults to "/backup" via group_vars/all/00_main.yaml — only set here to override.
-# Use "/tmp/backup" for hosts without a dedicated /backup partition.
-# Use "/mnt/user/Backup/ansibletemp/" for unRAID hosts.
-# backup_tmp_dir: "/tmp/backup"
-
-# Display name for this platform in the database (backups.application column)
-backup_name: "MyApp"
-
-# Discord notification description text
-backup_description: "Automatic MyApp Backup"
-
-# Category for Grafana filtering — "Appliances" or "Servers"
-#   Appliances = purpose-built gear (Proxmox, PiKVM, Unifi, etc.)
-#   Servers    = general-purpose hosts (Docker, Ubuntu, databases, etc.)
-# Defaults to "Servers" via group_vars/all/00_main.yaml — only set here to override.
-# backup_type: "Appliances"
-
-# Subcategory — "Config", "Appdata", "Database", or "Offline"
-backup_subtype: "Config"
-
-# Backup filename — auto-derived from group_vars/all/00_main.yaml:
-#   backup_file = <host>_<subtype>_<config file>_<YYYY-MM-DD_HHMMSS>.<ext> (filter_plugins/backup_names.py)
-# Override backup_ext only if your platform uses another extension that the kind allows there (e.g., "zip").
-# Database dumps are named by backup_single_db.yaml through the same filter.
-# backup_ext: "tar.gz"
-
-# =============================================================================
-# UPDATE SETTINGS — used by update_systems.yaml
-# =============================================================================
-
-# Display name for this platform in the database (updates.application column)
-# Can differ from backup_name (see the docs site for details)
-update_name: "MyApp"
-
-# Discord notification description text
+# ── Update (update_systems.yaml) ──
+update_name: "MyApp"                              # may differ from backup_name
 update_description: "Automatic MyApp Update"
+update_subtype: "OS"                              # OS, Container, PVE, PBS, KVM, Game Server
+# update_type: "Appliances"                       # as backup_type
+# update_delay_days: 3                            # containers: an image pushed more recently waits
+# update_exclude_services: [semaphore]            # Compose services it skips
+# update_exclude_plugins: [dynamix]               # unRAID plugins it skips
+# How the group is updated (update_engine, update_version_cmd) is explained in CONTRIBUTING.md, Adding a New Platform.
+# Which unRAID containers a job leaves alone comes from their labels in the stack files, never from a list by hand.
 
-# Category — same "Appliances" / "Servers" convention as backups.
-# Defaults to "Servers" via group_vars/all/00_main.yaml — only set here to override.
-# update_type: "Appliances"
-
-# Subcategory — e.g., "OS", "Container", "PVE", "PBS", "KVM", "Game Server"
-update_subtype: "OS"
-
-# =============================================================================
-# CONTAINERS — docker_stacks and the unRAID jobs
-# =============================================================================
-
-# Days to delay container updates after image publish (0 = update immediately)
-# update_delay_days: 3
-
-# Containers to skip during updates (list of service/container names)
-# update_exclude_services:     # for docker compose hosts
-#   - semaphore
-# update_exclude_containers    # unRAID hosts: generated from the homelab.update.exclude labels in
-#                              # vars/definitions/stacks/, never set by hand
-# update_exclude_plugins:      # for unRAID plugin updates (config_file=unraid_plugins)
-#   - dynamix
-
-# Containers to keep running during backup (never stopped/started by backup_hosts.yaml)
-# backup_exclude_containers    # unRAID hosts: generated from the homelab.backup.exclude labels in
-#                              # vars/definitions/stacks/, never set by hand
-
-# Directories excluded from the appdata archive (backup_hosts.yaml).
-# Only for dirs that have dedicated backup jobs (SQL dumps or API exports).
-# No leading slash — tar (-C /) stores archive members without one, and a
-# leading "/" in --exclude can never match (confirmed the hard way on the
-# Proxmox config backup's masked-unit excludes).
-# backup_exclude_dirs:
-#   - opt/mariadb
-#   - opt/postgres
-
-# =============================================================================
-# MAINTENANCE SETTINGS — deployment-specific values used by maintain_*.yaml
-# =============================================================================
-# Only deployment-specific values (URLs, paths, thresholds) go here.
-# Operation metadata (maintenance_name, _type, _subtype, _description) stays in the playbook.
-
-# Application-specific paths and settings (examples from group_vars/amp.yaml)
-# amp_user: "amp"
-# amp_home: "/home/amp"
-# amp_versions_keep: 2
-# amp_journal_max_age: "3d"
-
-# =============================================================================
-# DATABASES AND APPS — not in a vars file of their own
-# =============================================================================
-# The database servers (host, container, login, databases) are in vars/definitions/db_servers.yaml; its header says how
-# to add one. What an app consists of (containers, db_host, db_config, db_names) is under apps: in
-# its stack file, vars/definitions/stacks/<stack>.yaml. The database backup, restore and verify jobs read both.
+# ── Maintenance ──
+# Paths and limits of a maintain_*.yaml go in the group's file too (amp_versions_keep in group_vars/amp.yaml). The name,
+# type and text of its alert stay in the playbook.

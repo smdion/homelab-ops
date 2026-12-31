@@ -52,7 +52,7 @@ def rehearse(tmp_path, pve, given=None, allowed=True, check=False, lost_db='', b
         {'name': 'its name', 'ansible.builtin.assert': {'that': '_destroy_name == "test-vm" ~ (_destroy_vmid | int - 1300)'}},
         {'name': 'delete', 'ansible.builtin.include_tasks': 'tasks/pve/pve_api_call.yaml', 'vars': {
             'pve_api_path': '/api2/json/nodes/n1/qemu/{{ _destroy_vmid }}', 'pve_api_method': 'DELETE'}}]))
-    (tmp_path / 'vars' / 'configs').mkdir(parents=True)
+    (tmp_path / 'vars' / 'configs' / 'jobs').mkdir(parents=True)
     (tmp_path / 'vars' / 'configs' / 'jobs' / 'test_network.yaml').write_text(json.dumps({'rehearsals_allowed': allowed}))
     shutil.copy(ROOT / 'rehearse_restore.yaml', tmp_path)
     bin_.mkdir()

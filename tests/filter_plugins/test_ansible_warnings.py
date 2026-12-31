@@ -20,8 +20,8 @@ def row(template, task, text, tag='WARNING', ok=None):
 
 
 def config():
-    """The real settings from group_vars/all/40_health.yaml."""
-    cfg = yaml.safe_load((ROOT / 'group_vars' / 'all' / '40_health.yaml').read_text())
+    """The real settings from group_vars/all/42_semaphore.yaml."""
+    cfg = yaml.safe_load((ROOT / 'group_vars' / 'all' / '42_semaphore.yaml').read_text())
     return (cfg['ansible_health_warning_future_patterns'], cfg['ansible_health_warning_benign'],
             cfg['ansible_health_warning_notes'], cfg['ansible_health_warning_unfixable'])
 

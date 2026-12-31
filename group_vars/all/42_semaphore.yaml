@@ -1,0 +1,71 @@
+---
+# Semaphore: where it runs, what its container needs, how long it keeps runs, and what the weekly check of its runs
+# accepts (maintain_ansible.yaml). Its jobs are in vars/configs/semaphore_templates.yaml.
+semaphore_url: "{{ vault_semaphore_host_url | regex_replace('/$', '') }}"
+semaphore_ext_url: "https://{{ controller_fqdn.split('.')[0] }}.{{ vault_domain_ext }}"
+semaphore_project_id: 1
+controller_fqdn: "{{ vault_semaphore_controller_hostname }}.{{ vault_domain_local }}"
+semaphore_db_name: semaphore
+download_task_retention_days: 7   # delete successful Download tasks older than this from Semaphore DB
+
+# Runner dependencies (tasks/common/runner_dependencies.yaml, maintain_health CHECK 39): the Semaphore container
+# persistent appdata, the shared collections path inside it (ansible.cfg collections_path lists it first), and the
+# retries for a Galaxy or PyPI outage during the converge.
+runner_deps_root: /etc/semaphore
+runner_deps_collections_path: /etc/semaphore/collections
+runner_deps_install_retries: 3
+runner_deps_install_delay: 60
+
+# Schedule exemption marker — playbooks with "# Schedule: none" in their header
+# are excluded from CHECK 28 schedule coverage validation. Used for ad-hoc,
+# manual, one-time, and on-demand playbooks that intentionally have no schedule.
+schedule_exempt_marker: "# Schedule: none"
+schedule_exempt_pattern: "# Schedule-exempt:"
+
+# Ansible health check (maintain_ansible.yaml)
+ansible_health_stuck_task_hours: 2
+ansible_health_semaphore_docker_host: "redemption.{{ vault_domain_local }}"
+ansible_health_semaphore_container_name: semaphore
+# (maintain_ansible CHECK 3 compares every collection pinned in galaxy-requirements.yaml with Galaxy latest.)
+
+# CHECK 1 — warnings in Semaphore runs (filter_plugins/ansible_warnings.py). It reads every run on record; a warning is
+# open until most of the templates that printed it have succeeded without it since.
+# Coverage: failed runs are never pruned; successful runs are, but only by the templates that call
+# tasks/common/clean_semaphore_tasks.yaml (the Download jobs and Manage — Vault keep their newest one).
+# A [WARNING] whose wording matches one of these announces future breakage and counts like a [DEPRECATION WARNING]
+# (collections often warn this way: ansible.mysql 5.x "MariaDB ... support will be dropped in 6.0.0").
+# Regexes, case-insensitive.
+ansible_health_warning_future_patterns:
+  - 'deprecat'
+  - 'will be removed'
+  - 'will be dropped'
+  - 'support will (be )?end'
+  - 'removed in (version )?\d'
+  - 'no longer (be )?supported'
+  - 'end[- ]of[- ]life'
+# Context printed next to a matching warning. The warning stays counted: this only says what protects us today.
+ansible_health_warning_notes:
+  - pattern: 'MariaDB has been detected'
+    note: >-
+      a task uses ansible.mysql, which this repo dropped; name the ansible.mariadb module instead
+# Known harmless warnings: listed under "Known benign" with the reason, never counted. Keep each pattern narrow.
+ansible_health_warning_benign:
+  - pattern: '^Found variable using reserved name: action$'
+    reason: "Manage — Vault: -e action= is its documented interface (noqa var-naming[no-reserved])"
+  - pattern: '^Could not match supplied host pattern, ignoring: build_target$'
+    reason: "Build — Ubuntu: build_target stays empty when the run provisions no VM (provision_vm.yaml add_host fills it)"
+  - pattern: '^Module remote_tmp \S+ did not exist and was created with a mode of 0700'
+    reason: "first become on a fresh host creates remote_tmp; harmless here (one remote user)"
+  - pattern: "^Skipped '/tmp/backup' path due to this access issue: '/tmp/backup' is not a directory$"
+    reason: "Maintain — Servers [Cleanup]: no leftover backup folder, so nothing to clean"
+  - pattern: '^failed to look up (user|group) with [ug]id \d+\. Create \1 up to this point in real play$'
+    reason: "check mode only: a file owned by a container user (911) that has no account on the host"
+  - pattern: '^Encountered \d+ template errors?\.$'
+    reason: "the name of a skipped loop (Deploy stack — <loop variable>); in a task that runs, a template error fails it"
+# Upstream warnings nothing in this repo can fix (collection-internal imports): listed as "Known-unfixable", never
+# counted. Target removal: ansible-core 2.24.
+ansible_health_warning_unfixable:
+  - "Importing 'to_bytes' from 'ansible.module_utils._text'"
+  - "Importing 'to_native' from 'ansible.module_utils._text'"
+  - "Importing 'to_text' from 'ansible.module_utils._text'"
+  - "ansible.module_utils.common._collections_compat"

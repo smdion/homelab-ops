@@ -14,7 +14,7 @@
 #   unraid_catalog_check    containers on the unRAID hosts: their stacks in vars/definitions/stacks/
 #   unraid_settings_check   their User Scripts, Docker, notification, NUT and Scrutiny settings: vars/configs/records/unraid_settings.yaml
 #   authentik_check         apps, who may use them, login flows, policies, as fingerprints: vars/configs/records/authentik.yaml
-#   media_settings_check    the media and smart-home apps: vars/configs/records/media_apps.yaml
+#   media_settings_check    the media and smart-home apps: media_apps.yaml and smart_home.yaml in vars/configs/records/
 #   edge_proxy_check        Nginx Proxy Manager on the VPS (proxy hosts, certificates, custom nginx files): vars/configs/apps/edge_proxy.yaml
 #
 # Schedule: weekly Sunday 07:30 — defined in vars/configs/semaphore_templates.yaml (never in Semaphore itself).
@@ -88,6 +88,7 @@
     - vars/configs/apps/edge_proxy.yaml
     - vars/configs/records/healthchecks.yaml
     - vars/configs/records/media_apps.yaml
+    - vars/configs/records/smart_home.yaml
     - vars/configs/records/unraid_settings.yaml
     - vars/definitions/generated/unraid_container_definitions.yaml
   vars:
@@ -236,6 +237,10 @@
       block:
         - name: Compare the media and smart-home apps with the recorded settings (report only)
           ansible.builtin.include_tasks: tasks/monitoring/media_settings_check.yaml
+          vars:
+            _app_files: "{{ media_settings_files | combine(smart_home_settings_files) }}"
+            _app_settings: "{{ media_settings | combine(smart_home_settings) }}"
+            _app_fingerprints: "{{ media_fingerprints | combine(smart_home_fingerprints) }}"
 
         - name: Report app settings drift
           ansible.builtin.include_tasks: tasks/monitoring/drift_report.yaml
@@ -244,7 +249,7 @@
             _drift_subtype: "Config Drift"
             _drift_items: "{{ _media_settings.drift }}"
             _drift_what: "setting(s) differ from what was recorded"
-            _drift_help: "If you made the change, record it in vars/configs/records/media_apps.yaml (new values are in the task output). If not, undo it in the app."
+            _drift_help: "If you made the change, record it in media_apps.yaml or smart_home.yaml in vars/configs/records/ (new values are in the task output). If not, undo it in the app."
       rescue:
         - name: Remember the app settings failure
           ansible.builtin.set_fact:
