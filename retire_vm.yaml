@@ -15,15 +15,16 @@
 # entries removed, Beszel pruned on the next sync once the definition is gone; the checklist names its inventory
 # groups and the host-side pieces its build made (bgw-syslog: the vmbr_bgw bridge on Sentinel).
 # Report-only by default: prints exactly what exists and what would be removed. Nothing is changed without both
-# retire_apply=true and confirm=yes. The definition, registry template, vault keys and docs live in git/vault: the play prints
+# retire_apply=true and confirm=<the vm_name again>. The definition, registry template, vault keys and docs live in git/vault: the play prints
 # that checklist at the end (a run cannot edit its own definition).
 #
 # Required extra vars:
 #   vm_name                — key in vm_definitions (e.g. myvm), or the host_definitions key of an LXC guest (bgw_syslog)
 #
 # Optional extra vars:
-#   retire_apply=true      — perform the removal (needs confirm=yes)
-#   confirm=yes            — safety gate for retire_apply
+#   retire_apply=true      — perform the removal (needs confirm)
+#   confirm=<name>         — safety gate for retire_apply: the vm_name again. A bare yes is refused, because the VM comes from
+#                            a drop-down, where the wrong one is picked easily
 #   retire_backups=delete  — also delete the VM's PBS backups (default: keep)
 #   retire_force=yes       — allow retiring a VM that runs Docker stacks (refused by default)
 #   expect_live_name=NAME  — the live guest name to accept when it differs from the definition's vm_name (a VM
@@ -36,8 +37,8 @@
 #
 # Usage:
 #   ansible-playbook retire_vm.yaml -e vm_name=myvm                                            # report only
-#   ansible-playbook retire_vm.yaml -e vm_name=myvm -e retire_apply=true -e confirm=yes
-#   ansible-playbook retire_vm.yaml -e vm_name=myvm -e retire_apply=true -e confirm=yes -e retire_backups=delete
+#   ansible-playbook retire_vm.yaml -e vm_name=myvm -e retire_apply=true -e confirm=myvm
+#   ansible-playbook retire_vm.yaml -e vm_name=myvm -e retire_apply=true -e confirm=myvm -e retire_backups=delete
 
 - name: Retire a VM
   hosts: localhost
@@ -91,11 +92,11 @@
               - vm_name in vm_definitions
               - vm_definitions[vm_name].vm_id is defined
               - (vm_definitions[vm_name].stacks | default([])) | length == 0 or (retire_force | default('')) == 'yes'
-              - not (retire_apply | bool) or (confirm | default('')) == 'yes'
+              - not (retire_apply | bool) or (confirm | default('')) == vm_name
             fail_msg: >-
               vm_name must be a vm_definitions key with a vm_id (or a host_definitions key with an lxc: block);
               VMs that run Docker stacks need -e retire_force=yes;
-              retire_apply=true needs -e confirm=yes.
+              retire_apply=true needs the VM's name again: -e confirm={{ vm_name | default('<vm_name>') }}. Nothing was changed.
             quiet: true
 
         - name: Set the VM facts
@@ -104,7 +105,7 @@
             _api_base: "{{ _pve.base }}"
             _api_auth: "{{ _pve.auth }}"
             # The live name the guest at the VMID must have before anything is changed
-            _expect_live: "{{ expect_live_name | default(vm_definitions[vm_name].vm_name | default(vm_name)) }}"
+            _expect_live: "{{ expect_live_name | default(vm_definitions[vm_name].vm_name | default(vm_name), true) }}"
 
         - name: Get cluster VMs, HA resources and storages
           ansible.builtin.uri:
@@ -184,7 +185,7 @@
               Guacamole      : {{ l }}
               {% endfor %}
               {% if not (retire_apply | bool) %}
-              Report only — nothing changed (re-run with -e retire_apply=true -e confirm=yes).
+              Report only — nothing changed (re-run with -e retire_apply=true -e confirm={{ vm_name }}).
               {% endif %}
 
         # ── Apply ──
@@ -319,8 +320,8 @@
       block:
         - name: Assert the request is valid
           ansible.builtin.assert:
-            that: not (retire_apply | bool) or (confirm | default('')) == 'yes'
-            fail_msg: "retire_apply=true needs -e confirm=yes."
+            that: not (retire_apply | bool) or (confirm | default('')) == vm_name
+            fail_msg: "Nothing was changed: retire_apply=true needs the guest's name again: -e confirm={{ vm_name }}."
             quiet: true
 
         # Top-level, so the spec's own templates ({{ bgw_ct_vmid }}) resolve
@@ -428,7 +429,7 @@
               Guacamole      : {{ l }}
               {% endfor %}
               {% if not (retire_apply | bool) %}
-              Report only — nothing changed (re-run with -e retire_apply=true -e confirm=yes).
+              Report only — nothing changed (re-run with -e retire_apply=true -e confirm={{ vm_name }}).
               {% endif %}
 
         # ── Apply ──

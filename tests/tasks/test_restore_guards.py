@@ -338,6 +338,29 @@ def test_safety_dumps_outlive_the_run(path, expected):
     assert line.split(': ', 1)[1].strip('"') == "{{ '' if skip_pre_backup | default(false) | bool else %s }}" % expected
 
 
+# ── Retire — VM: the name comes from a drop-down, so removing repeats it ────────────────────────────────────────
+
+@needs_ansible
+@pytest.mark.parametrize('extra,ok', [
+    ({}, True),                                               # report only
+    ({'retire_apply': 'false', 'confirm': ''}, True),         # the form as it opens
+    ({'retire_apply': 'true'}, False),
+    ({'retire_apply': 'true', 'confirm': 'yes'}, False),
+    ({'retire_apply': 'true', 'confirm': 'othervm'}, False),
+    ({'retire_apply': 'true', 'confirm': 'myvm'}, True),
+])
+def test_retire_removes_only_the_vm_whose_name_is_repeated(env, extra, ok):
+    plays = yaml.safe_load((ROOT / 'retire_vm.yaml').read_text())
+    guards = [t for play in plays for block in play.get('tasks', []) for t in block.get('block', [])
+              if t.get('name') == 'Assert the request is valid']
+    assert len(guards) == 2, 'one for a VM, one for a container'
+    for task in guards:
+        rc, out = env.run([task], play_vars={'retire_apply': False, 'vm_definitions': {'myvm': {'vm_id': 900}}},
+                          extra=dict(extra, vm_name='myvm'))
+        assert (rc == 0) is ok, out
+        assert ok or 'confirm=myvm' in out and 'Nothing was changed' in out, out
+
+
 # ── G14: restore tests run on test slots only ───────────────────────────────────────────────────────────────────
 
 SLOTS = {'vm_test_slot_base': 1300, 'vm_test_slot_count': 10, 'pve_api_port': 8006, 'pve_vip': '192.0.2.1'}

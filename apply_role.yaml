@@ -21,14 +21,12 @@
 #   ansible-playbook apply_role.yaml -e role=vps              # hosted server (non-VM)
 #   ansible-playbook apply_role.yaml -e role=core -e stack=proxy
 #   ansible-playbook apply_role.yaml -e role=core -e skip_stacks=yes
-#   ansible-playbook apply_role.yaml -e dry_run=true           # dry-run all roles
+#   ansible-playbook apply_role.yaml -e role=core --check      # shows what it would change (Semaphore: Dry Run)
 #
 # Optional extra vars:
 #   role                 — role filter (any key from vm/host definitions). Omit for all roles with stacks.
 #   deploy_ssh_key=yes   — install ansible SSH key (default: from VM spec)
 #   debug_no_log=yes     — show template output in logs
-#   dry_run=true         — resolve scope only, skip apply
-#   resize=yes           — enable Hardware layer (PVE resize + reboot)
 #   stack=<name>         — deploy only this stack (e.g. -e stack=proxy)
 #   skip_bootstrap=yes   — skip OS + Network layers
 #   skip_stacks=yes      — skip Application layer
@@ -48,6 +46,11 @@
     maintenance_subtype: "Apply Role"
 
   pre_tasks:
+    - name: Refuse a choice without a value
+      ansible.builtin.include_tasks: tasks/common/refuse_empty_vars.yaml
+      vars:
+        _not_empty: [role, stack]
+
     - name: Assert role exists in definitions
       ansible.builtin.assert:
         that: role in all_definitions
@@ -158,12 +161,6 @@
             docker_stacks_verify: "{{ not (skip_verify | default(false) | bool) }}"
             docker_stacks_verify_health: true
           when: _target_is_docker_vm | bool
-
-        # ===== HARDWARE LAYER (off by default) =====
-        - name: Hardware resize (PVE API)
-          ansible.builtin.debug:
-            msg: "Hardware resize not yet implemented — requires PVE API drift detection."
-          when: resize | default(false) | bool
 
       rescue:
         - name: Set apply failed flag

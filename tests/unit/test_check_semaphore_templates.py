@@ -133,6 +133,18 @@ def test_the_restore_forms_offer_what_the_playbooks_accept():
     assert {'core', 'liberty', 'sentinel', 'amp'} <= set(lists['restore_hosts'])
 
 
+def test_the_machine_forms_offer_only_what_iac_manages():
+    import yaml
+    load = lambda p: yaml.safe_load((ROOT / p).read_text())  # noqa: E731
+    lists = chk.form_lists()
+    vms = {k: v for k, v in load('vars/definitions/vm_definitions.yaml')['vm_definitions'].items() if not v.get('unmanaged')}
+    hosts = load('vars/definitions/host_definitions.yaml')['host_definitions']
+    containers = {k for k, h in hosts.items() if 'lxc' in h}
+    assert set(lists['guests']) == set(vms) | containers and containers
+    assert set(lists['hardware_guests']) == set(vms) | containers | {k for k, h in hosts.items() if 'vm_hardware' in h}
+    assert not {'freshjams', 'test-vm'} & set(lists['hardware_guests'])
+
+
 def test_only_this_machine_offers_exactly_the_machines_of_the_job():
     """What only_host offers = the hosts of the job's hosts_variable that its --limit leaves in."""
     import json
