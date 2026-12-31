@@ -278,10 +278,27 @@ def backup_run(base, parts, date=''):
     return {'run': '', 'files': {}, 'newer': newer, 'skipped': skipped, 'broken': broken}
 
 
+def run_gaps(base, run, apps):
+    """The apps that could not be restored from this one backup run, one sentence each with the reason; [] = all could.
+
+    run  -- the stamp of the run
+    apps -- {app: its parts} (backup.py apps_on)
+    """
+    out = []
+    for app, parts in sorted((apps or {}).items()):
+        found = backup_run(base, parts, run)
+        if not found['run']:
+            why = next((line.split(': ', 1)[1] for line in found['skipped'] if line.startswith(run + ': ')),
+                       'the run holds nothing of it')
+            out.append('%s (%s)' % (app, why))
+    return out
+
+
 class FilterModule(object):
     def filters(self):
         return {
             'backup_run': backup_run,
+            'run_gaps': run_gaps,
             'backup_manifest': backup_manifest,
             'backup_stamp': backup_stamp,
             'backup_name': backup_name,

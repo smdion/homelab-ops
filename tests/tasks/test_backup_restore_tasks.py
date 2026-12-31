@@ -531,10 +531,56 @@ def test_database_play_keeps_a_later_failure_for_the_end(env, tmp_path):
 
 def test_databases_come_before_every_host_and_are_judged_after():
     plays = yaml.safe_load((ROOT / 'backup_hosts.yaml').read_text())
-    first, backup, judge = [p['hosts'] for p in plays]
-    assert first == 'localhost' and backup.startswith('{{ hosts_variable }}') and judge == backup
+    first, backup, check, judge = [p['hosts'] for p in plays]
+    assert first == 'localhost' and backup.startswith('{{ hosts_variable }}') and check == judge == backup
     assert 'combined_db' in yaml.safe_dump(plays[0]) and 'combined_db.yaml' not in yaml.safe_dump(plays[1])
-    assert 'ansible.builtin.fail' in plays[2]['tasks'][0]
+    assert 'ansible.builtin.fail' in plays[3]['tasks'][0]
+    # the check starts when the last host is done and its containers run again, on the same settings as the backup
+    assert plays[1]['serial'] == 1 and plays[2]['vars']['config_file'] == plays[1]['vars']['config_file']
+
+
+@pytest.mark.parametrize('spoilt', ['', 'archive', 'dump'])
+def test_a_backup_run_checks_what_it_stored(tmp_path, spoilt):
+    """The real plays after the databases, with stand-ins for the backup and for the look into the archives: a bad archive
+    and an app without its dump each fail the run and are named. h2 stored nothing, so there is nothing to look into."""
+    stamp, base = '2027-01-03_020000', tmp_path / 'share'
+    for host, kind, name, ext in (('h1', 'appdata', 'web', 'tar.gz'), ('db', 'database', 'mariadb.site', 'sql.gz')):
+        path = Path(backup_path(str(base), '%s_%s_%s_%s.%s' % (host, kind, name, stamp, ext)))
+        path.parent.mkdir(parents=True)
+        path.write_text('x')
+    files = [dict(backup_parse(p.name), file=p.name, size=1) for p in base.rglob('*.gz')]
+    if spoilt == 'dump':
+        next(base.rglob('*.sql.gz')).unlink()
+    (base / 'h1/manifest').mkdir()
+    (base / 'h1/manifest' / ('h1_manifest_docker_stacks_%s.json' % stamp)).write_text(json.dumps(
+        {'format': 1, 'run': stamp, 'failed': [], 'files': [{k: f[k] for k in ('file', 'host', 'kind', 'name', 'size')}
+                                                           for f in files]}))
+    for path, tasks in {
+            'backup/host.yaml': [{'ansible.builtin.set_fact': {'_target_stacks': ['web'], '_manifest': {'files': files}},
+                                  'when': "inventory_hostname == 'h1'"}],
+            'restore/verify_job.yaml': [{'ansible.builtin.debug': {
+                'msg': 'LOOKED INTO {{ inventory_hostname }}={{ _verify_only | join(",") }}.'}},
+                                        {'ansible.builtin.set_fact': {'_verify_problems': ['Docker: web']},
+                                         'when': spoilt == 'archive'}]}.items():
+        (tmp_path / 'tasks' / path).parent.mkdir(parents=True)
+        (tmp_path / 'tasks' / path).write_text(yaml.safe_dump(tasks))
+    host = {'ansible_connection': 'local', 'ansible_python_interpreter': sys.executable}
+    (tmp_path / 'inventory.yaml').write_text(yaml.safe_dump({
+        'web': {'hosts': {'h1': host, 'h2': host}}, 'control': {'hosts': {'localhost': dict(host, _backup_run=stamp)}}}))
+    (tmp_path / 'play.yaml').write_text(yaml.safe_dump(yaml.safe_load((ROOT / 'backup_hosts.yaml').read_text())[1:],
+                                                       sort_keys=False))
+    extra = {'hosts_variable': 'web', 'with_databases': 'yes', 'backup_base_dir': str(base), 'backup_kind': 'docker_stacks',
+             'app_definitions': {'site': {'stack': 'web', 'db_config': 'my', 'db_names': ['site']}},
+             'db_servers': {'my': {'db_container_name': 'mariadb', 'is_postgres': False}}}
+    done = subprocess.run([PLAYBOOK_BIN, '-i', 'inventory.yaml', 'play.yaml', '-e', json.dumps(extra)], cwd=tmp_path, text=True,
+                          env={**{k: v for k, v in os.environ.items() if not k.startswith('ANSIBLE_')},
+                               'ANSIBLE_FILTER_PLUGINS': str(ROOT / 'filter_plugins')}, capture_output=True, check=False)
+    out = done.stdout + done.stderr
+    assert 'LOOKED INTO h1=web.' in out and 'LOOKED INTO h2' not in out, out
+    assert (done.returncode == 0) is (spoilt == ''), out
+    assert ('The new backup is not usable: h1: Docker: web' in out) is (spoilt == 'archive'), out
+    assert ('This run cannot restore: site (db_database_mariadb.site_%s.sql.gz is gone from the share)' % stamp in out) \
+        is (spoilt == 'dump'), out
 
 
 def test_a_failed_host_does_not_cost_the_later_ones_their_backup(env, tmp_path):
@@ -929,7 +975,7 @@ def _verify_family_layout(tmp_path, family):
     """Fixture archives for `family`: names a (old + new archive), b (one), c (none). Returns the play vars."""
     now = time.time()
     if family == 'per-stack':
-        play_vars = {'_target_stacks': ['a', 'b', 'c'], 'stacks_base_path': '/opt/stacks'}
+        play_vars = {'_verify_stacks': ['a', 'b', 'c'], 'stacks_base_path': '/opt/stacks'}
     else:
         play_vars = {'_amp_verify_instances': ['a', 'b', 'c']}
     for name, date, files, age in (('a', '2026-12-01', ['x/1'], 5),
@@ -994,7 +1040,7 @@ def test_verify_stack_archive_without_its_compose_file_fails(env, tmp_path):
     ('per-stack', 'Verify per-stack config archives', 'No per-stack backup archives found for localhost'),
     ('AMP instance', 'Verify AMP instance config archives', 'No AMP instance backup archives found for localhost')])
 def test_verify_family_without_archives_fails(env, tmp_path, family, include, msg):
-    play_vars = {'_target_stacks': ['a']} if family == 'per-stack' else {'_amp_verify_instances': ['a']}
+    play_vars = {'_verify_stacks': ['a']} if family == 'per-stack' else {'_amp_verify_instances': ['a']}
     rc, out = env.run([_verify_family_include(include)],
                       play_vars=dict(play_vars, backup_base_dir=str(tmp_path), combined_results=[]))
     assert rc != 0 and msg in out, out
