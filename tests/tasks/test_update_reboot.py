@@ -56,8 +56,9 @@ def _stand_ins(tasks):
         elif file == 'tasks/monitoring/beszel_quiet.yaml':
             del task['ansible.builtin.include_tasks']
             task['ansible.builtin.command'] = 'record beszel ' + task.pop('vars')['beszel_quiet_action']
-        elif file == 'tasks/common/notify.yaml':
-            del task['ansible.builtin.include_tasks'], task['vars']
+        elif file == 'tasks/update/reboot_pending.yaml':
+            del task['ansible.builtin.include_tasks']
+            task.pop('vars', None)
             task['ansible.builtin.command'] = 'record alert'
     return tasks
 
@@ -122,3 +123,69 @@ def test_a_failed_reboot_leaves_no_flags_and_no_maintenance_mode(run):
     assert rc != 0
     assert 'Reboot machines that require: ' in out
     assert calls == [ENTER, *SET, 'record beszel open', 'record reboot', *UNSET, LEAVE]
+
+
+# ── the choice of the form: reboot=yes, reboot=no, or nothing ────────────────────────────────────────────────────────
+
+PLAY = next(p for p in yaml.safe_load((ROOT / 'update_systems.yaml').read_text()) if '_auto_reboot' in p.get('vars', {}))
+CHOICE = {k: PLAY['vars'][k] for k in ('_auto_reboot', '_reboot_asked')}
+
+
+@pytest.mark.parametrize('given, own_rule, may, asked', [
+    ({}, {}, True, False),
+    ({}, {'update_auto_reboot': False}, False, False),
+    ({'reboot': 'no'}, {}, False, False),
+    ({'reboot': 'yes'}, {'update_auto_reboot': False}, True, True),
+])
+def test_the_choice_goes_before_the_rule_of_the_machine(tmp_path, given, own_rule, may, asked):
+    check = {'ansible.builtin.assert': {'that': ['_auto_reboot | bool == %s' % may, '_reboot_asked | bool == %s' % asked]}}
+    rc, out = Env(tmp_path).run([check], play_vars={**CHOICE, **own_rule}, extra=given)
+    assert rc == 0, out
+
+
+@pytest.mark.parametrize('choice, hosts, message', [
+    ('no', ['a', 'b'], ''),
+    ('yes', ['a'], ''),
+    ('yes', ['a', 'b'], 'takes one machine at a time, and this run is for 2'),
+    ('yes', [], 'takes one machine at a time'),
+    ('', ['a'], 'it must be yes or no'),
+    ('maybe', ['a'], 'it must be yes or no'),
+])
+def test_an_unclear_or_too_wide_choice_is_refused(tmp_path, choice, hosts, message):
+    rc, out = Env(tmp_path).run([include('tasks/update/check_reboot_choice.yaml')],
+                                extra={'reboot': choice, '_parked_scope': hosts})
+    assert (rc != 0) == bool(message), out
+    assert message in ' '.join(out.split())
+
+
+def test_every_os_update_job_asks_about_the_restart():
+    jobs = [t for t in yaml.safe_load((ROOT / 'vars/configs/semaphore_templates.yaml').read_text())['semaphore_templates']
+            if t['playbook'] == 'update_systems.yaml']
+    asks = {t['name'].split(' [')[0] for t in jobs if 'reboot' in [f['name'] for f in t.get('survey') or []]}
+    assert asks == {'Update — Ubuntu', 'Update — Proxmox', 'Update — PiKVM'}
+
+
+@pytest.mark.parametrize('choice, update_rc, ro_rc, after', [
+    ({}, 0, 0, ['ro']),
+    ({}, 100, 0, ['record reboot']),
+    ({}, 0, 1, ['ro', 'record reboot']),
+    ({'reboot': 'no'}, 0, 0, ['ro']),
+    ({'reboot': 'no'}, 100, 0, ['ro', 'record alert']),
+    ({'reboot': 'no'}, 0, 1, ['ro', 'record alert']),
+    ({'reboot': 'yes'}, 0, 0, ['record reboot', 'ro']),
+    ({'reboot': 'yes'}, 100, 0, ['record reboot']),
+])
+def test_pikvm_restarts_as_chosen_and_is_read_only_again(tmp_path, choice, update_rc, ro_rc, after):
+    env = Env(tmp_path)
+    # systemctl and pacman too: in dash, `&>` makes the tailscale step run, and it must not reach the machine of the tests
+    codes = {'rw': 0, 'ro': ro_rc, 'pikvm-update': update_rc, 'pacman': 0, 'systemctl': 0, 'record': 0}
+    for name, code in codes.items():
+        (env.bin / name).write_text('#!/bin/sh\necho "$(basename "$0")${1:+ $*}" >> %s\nexit %d\n' % (tmp_path / 'calls', code))
+        (env.bin / name).chmod(0o755)
+    text = yaml.safe_dump(_stand_ins(yaml.safe_load((ROOT / 'tasks/update/pikvm.yaml').read_text())), sort_keys=False)
+    assert 'builtin.reboot' not in text
+    (env.dir / 'pikvm.yaml').write_text(text)
+    rc, out = env.run([include('pikvm.yaml')], play_vars=CHOICE, extra=choice)
+    assert rc == 0, out
+    calls = [c for c in (tmp_path / 'calls').read_text().splitlines() if not c.startswith(('pacman', 'systemctl'))]
+    assert calls == ['rw', 'pikvm-update --no-reboot', *after]

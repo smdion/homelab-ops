@@ -96,7 +96,7 @@ BY_HAND = 'No scheduled update reaches it (paused, or left out of the job): rebo
     # an active job that leaves this host out
     ([_update('ubuntu', True, ' --limit ubuntu:localhost:!amp')], True, BY_HAND),
     ([_update('ubuntu', True, ' --limit ubuntu:localhost:!other')], True, 'The next update run reboots it.'),
-    ([_update('ubuntu', False)], False, 'Auto-reboot is off. Run: update_systems.yaml --limit dev -e force_reboot=true'),
+    ([_update('ubuntu', False)], False, 'It never restarts by itself. Run its update job with Only this machine: dev and Restart: yes.'),
 ])
 def test_reboot_row(templates, auto, text):
     rows = as_data(render(call_site(CHECK, 'host_health_issues', 'updates_paused'), {

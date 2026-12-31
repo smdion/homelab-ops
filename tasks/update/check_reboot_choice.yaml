@@ -1,0 +1,22 @@
+---
+# Refuse an unclear restart choice, before any host is touched: the wrong one restarts machines, or leaves them waiting.
+#
+# Called by update_systems.yaml when the extra var `reboot` is given.
+#
+# Required vars:  reboot, _parked_scope (the hosts of this run)
+
+- name: Refuse a restart choice other than yes or no
+  ansible.builtin.assert:
+    that: reboot in ['yes', 'no']
+    fail_msg: >-
+      Nothing was changed: reboot is '{{ reboot }}', it must be yes or no. Leave it out to restart a machine only when its
+      update needs it (in Semaphore: close the form and open it again, so a cleared field is not sent).
+    quiet: true
+
+- name: Refuse to restart more than one machine at once
+  ansible.builtin.assert:
+    that: reboot == 'no' or _parked_scope | length == 1
+    fail_msg: >-
+      Nothing was changed: a restart that no update asks for takes one machine at a time, and this run is for
+      {{ _parked_scope | length }}. Choose it with "Only this machine" (only_host=<name>).
+    quiet: true

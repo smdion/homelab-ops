@@ -89,7 +89,7 @@ def _update_templates():
 
 def test_every_update_template_finds_an_engine_for_every_host(repo, inventory):
     """The playbook's own expressions, for each template's own hosts. A group without an engine for the scope has none."""
-    play = next(p for p in yaml.safe_load((ROOT / 'update_systems.yaml').read_text()) if 'vars' in p)
+    play = next(p for p in yaml.safe_load((ROOT / 'update_systems.yaml').read_text()) if 'vars_files' in p)
     out = repo.tree / 'engines'
     out.mkdir()
     task = {'ansible.builtin.copy': {
@@ -115,7 +115,7 @@ def test_every_update_template_finds_an_engine_for_every_host(repo, inventory):
     assert seen == {
         'Update — AMP [Instances]': {('amp', 'version')},
         'Update — Docker [Containers] ▾': {('docker_run', 'docker'), ('docker_stacks', 'docker')},
-        'Update — PiKVM [Appliance]': {('pikvm', 'version')},
+        'Update — PiKVM [Appliance] ▾': {('pikvm', 'version')},
         'Update — Proxmox [OS] ▾': {('apt', 'version')},
         'Update — Ubuntu [OS] ▾': {('apt', 'version')},
         'Update — unRAID [Plugins] ▾': {('unraid_plugins', 'plugins')},
@@ -150,7 +150,7 @@ def test_only_an_update_job_updates(repo, inventory):
     """config_file=docker_stacks is the backup job: its scope would be the OS, so update_systems.yaml refuses it."""
     text = (ROOT / 'update_systems.yaml').read_text()
     assert text.index('that: update_name is defined') < text.index('Run the update engine of this host')
-    play = next(p for p in yaml.safe_load(text) if 'vars' in p)
+    play = next(p for p in yaml.safe_load(text) if 'vars_files' in p)
     host = inventory['docker_stacks']['hosts'][0]
     for hosts_variable, extra, expected in [('docker_stacks', {}, 'docker docker yes'),
                                             ('docker_stacks', {'config_file': 'docker_stacks'}, 'docker_stacks os no')]:

@@ -1,6 +1,6 @@
 ---
 # The desktop of a VM with install_desktop: true (sandbox, the desktop templates).
-# Caller: tasks/vm/bootstrap_vm.yaml, which sets become. Takes no input.
+# Caller: tasks/vm/bootstrap_vm.yaml, which sets become and _bootstrap_first (is this the VM's first setup?).
 
 - name: Install ubuntu-desktop-minimal and spice agent
   ansible.builtin.apt:
@@ -34,8 +34,20 @@
   register: _dm_status
   changed_when: false
   failed_when: false
+  check_mode: false
 
-- name: Reboot to start display manager
+- name: Reboot to start the display manager on a new VM
   ansible.builtin.reboot:
     reboot_timeout: 300
-  when: _dm_status.rc != 0
+  when:
+    - _dm_status.rc != 0
+    - _bootstrap_first | bool
+
+# A VM that exists is never restarted by its setup: whoever works on it did not ask for that
+- name: Start the display manager
+  ansible.builtin.systemd:
+    name: display-manager
+    state: started
+  when:
+    - _dm_status.rc != 0
+    - not (_bootstrap_first | bool)
