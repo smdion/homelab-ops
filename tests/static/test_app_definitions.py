@@ -1,4 +1,4 @@
-"""vars/definitions/app_definitions.yaml: the restore inputs match what runs (plan PR 3, audit #33, remediation #23).
+"""app_definitions (the apps: of the stack files): the restore inputs match what runs (plan PR 3, audit #33, remediation #23).
 
 docker_stop.yaml stops app_definitions `containers` by name, so a name that differs from the live unRAID container
 makes a selective restore fail (immich-server against the live `immich`, filerun against `FileRun`, until 2026-12).
@@ -10,8 +10,8 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-APPS = yaml.safe_load((ROOT / 'vars' / 'definitions' / 'app_definitions.yaml').read_text())['app_definitions']
-HOSTS = yaml.safe_load((ROOT / 'vars' / 'definitions' / 'host_definitions.yaml').read_text())['host_definitions']
+APPS = yaml.safe_load((ROOT / 'vars' / 'definitions' / 'generated' / 'app_definitions.yaml').read_text())['app_definitions']
+HOSTS = yaml.safe_load((ROOT / 'vars' / 'definitions' / 'generated' / 'host_definitions.yaml').read_text())['host_definitions']
 UNRAID = {c for h in HOSTS.values() if isinstance(h, dict) for c in h.get('unraid_containers', [])}
 # Containers a docker_run app stops/starts that are not web-UI containers, so unraid_containers (the presence list
 # of web UIs) does not name them. Each was checked live on its unRAID host.
@@ -37,7 +37,7 @@ def test_db_container_deps_name_real_containers():
     """restore_databases.yaml stops db_container_deps by name, and since plan PR 6 it is derived from app_definitions
     (filter_plugins/backup.py; the rendered values are pinned in tests/filter_plugins/test_backup.py).
     Every app `containers` name it can produce must be a defined compose container or a live unRAID name."""
-    defined = set(yaml.safe_load((ROOT / 'vars' / 'definitions' / 'container_definitions.yaml').read_text())[
+    defined = set(yaml.safe_load((ROOT / 'vars' / 'definitions' / 'generated' / 'container_definitions.yaml').read_text())[
         'container_definitions'])
     for name, app in APPS.items():
         for container in app.get('containers') or []:
@@ -47,14 +47,14 @@ def test_db_container_deps_name_real_containers():
 
 def _roles_with(stack):
     """The roles (VMs and hosts) whose stack list holds this stack."""
-    vms = yaml.safe_load((ROOT / 'vars' / 'definitions' / 'vm_definitions.yaml').read_text())['vm_definitions']
+    vms = yaml.safe_load((ROOT / 'vars' / 'definitions' / 'generated' / 'vm_definitions.yaml').read_text())['vm_definitions']
     return {r for r, d in {**vms, **HOSTS}.items() if stack in (d.get('stacks') or [])}
 
 
 def test_apps_whose_database_is_elsewhere_name_its_host():
     """restore_app.yaml does the database work on db_host, else on the app's own host (mealie and airtrail run on apps
     with their Postgres on core, and had no db_host until 2026-12)."""
-    containers = yaml.safe_load((ROOT / 'vars' / 'definitions' / 'container_definitions.yaml').read_text())[
+    containers = yaml.safe_load((ROOT / 'vars' / 'definitions' / 'generated' / 'container_definitions.yaml').read_text())[
         'container_definitions']
     servers = yaml.safe_load((ROOT / 'vars' / 'definitions' / 'db_servers.yaml').read_text())['db_servers']
     checked = 0

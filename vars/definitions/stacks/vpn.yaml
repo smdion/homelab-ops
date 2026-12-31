@@ -1,0 +1,296 @@
+---
+stack:
+  description: "VPN and NPM — WireGuard, Nginx Proxy Manager"
+  globals: [mem_limit, restart, tz, puid, pgid, umask, appsdir]
+  network: false
+  # wireguard's static_ip (172.21.0.2) sits outside ip_range; automatic addresses (watchtower) come from
+  # 172.21.1.0/24. Matches the network live since 2026-12-08, so a deploy does not recreate it.
+  default_network:
+    subnet: "172.21.0.0/16"
+    ip_range: "172.21.1.0/24"
+    gateway: "172.21.0.1"
+
+containers:
+  beszel:
+    image: "henrygd/beszel"
+    tag: "latest"
+    env:
+      # SSO (Authentik OIDC — see homelab-docs infrastructure/monitoring.md). The OIDC provider itself lives in the hub's
+      # own settings and is reconciled by tasks/monitoring/beszel_sync.yaml from vault_docker_beszel_oidc_client_*.
+      # USER_CREATION lets a first SSO login create the user; SHARE_ALL_SYSTEMS makes every user see every system (systems are
+      # otherwise assigned per user, so a new SSO user would see nothing). Password login stays ON on purpose: the reconcile,
+      # the Homepage widget and API clients use it. Restrict WHO may sign in with an access policy on the Authentik application.
+      BESZEL_HUB_USER_CREATION: "true"
+      BESZEL_HUB_SHARE_ALL_SYSTEMS: "true"
+      # Base URL for links in alert notifications (Discord/email); unset, the hub links to http://localhost:8090.
+      BESZEL_HUB_APP_URL: "https://monitor.{{ vault_domain_ext }}"
+      # Dead man's switch: the hub POSTs a status summary to this Healthchecks.io check every 60 s, so a dead VPS, hub or
+      # tunnel is noticed from outside. Empty = disabled.
+      BESZEL_HUB_HEARTBEAT_URL: "{{ vault_beszel_heartbeat_url | default('') }}"
+    dashboard:
+      group: Monitoring
+      name: Beszel
+      icon: beszel.png
+      description: monitoring
+      widget:
+        type: beszel
+        version: 2
+        secrets: [username, password]
+    proxy:
+      subdomain: monitor
+      upstream_ip: "10.253.100.1"
+      locations:
+        - path: /
+          port: 8090
+          auth: true
+          # proxy.conf carries X-Forwarded-For / Host / Upgrade. Without it the hub only saw the connection's source — WireGuard's
+          # 10.253.100.4 (the UDM) — so login alerts and its logs showed that instead of the real client. SWAG already resolves
+          # the real client (set_real_ip_from the VPS NPM); the hub trusts the header via beszel_sync (trustedProxy).
+          includes: [proxy]
+    compose:
+      base: baseenv
+      network_mode: "service:wireguard"
+      depends_on: ["wireguard"]
+      environment:
+        USER_CREATION: "${BESZEL_HUB_USER_CREATION}"
+        SHARE_ALL_SYSTEMS: "${BESZEL_HUB_SHARE_ALL_SYSTEMS}"
+        HEARTBEAT_URL: "${BESZEL_HUB_HEARTBEAT_URL}"
+        APP_URL: "${BESZEL_HUB_APP_URL}"
+      labels:
+        homelab.backup.paths: "/opt/beszel"
+        homelab.health_timeout: "90"
+        homelab.proxy.subdomain: "monitor"
+        homelab.proxy.complex: "true"
+      volumes:
+        - "${APPSDIR}/beszel:/beszel_data"
+        - "${APPSDIR}/beszel_socket:/beszel_socket"
+      healthcheck:
+        test: ["CMD", "/beszel", "health", "--url", "http://localhost:8090"]
+        interval: "30s"
+        timeout: "10s"
+        retries: 3
+        start_period: "30s"
+  geoipupdate:
+    # Keeps NPM's GeoLite2 databases current (plan PR 19 part c). Until 2026-12-26 /opt/npm/geoip held the April 2025
+    # files, never updated; NPM's http_top.conf (templates/edge_proxy) reads GeoLite2-Country.mmdb with
+    # `auto_reload 1w`, so a new file is picked up without a restart. Same MaxMind account as SWAG's mod.
+    image: "ghcr.io/maxmind/geoipupdate"
+    tag: "latest"
+    env:
+      GEOIPUPDATE_ACCOUNT_ID: "{{ vault_docker_maxmind_user_id }}"
+      GEOIPUPDATE_LICENSE_KEY: "{{ vault_docker_maxmind_license_key }}"
+      GEOIPUPDATE_EDITION_IDS: "GeoLite2-Country GeoLite2-City"
+      GEOIPUPDATE_FREQUENCY: "168"   # hours: weekly (MaxMind publishes GeoLite2 twice a week)
+    compose:
+      base: baseenv
+      environment:
+        GEOIPUPDATE_ACCOUNT_ID: "${GEOIPUPDATE_ACCOUNT_ID}"
+        GEOIPUPDATE_LICENSE_KEY: "${GEOIPUPDATE_LICENSE_KEY}"
+        GEOIPUPDATE_EDITION_IDS: "${GEOIPUPDATE_EDITION_IDS}"
+        GEOIPUPDATE_FREQUENCY: "${GEOIPUPDATE_FREQUENCY}"
+      volumes:
+        - "${APPSDIR}/npm/geoip:/usr/share/GeoIP"
+  nfs:
+    image: "itsthenetwork/nfs-server-alpine"
+    tag: "latest"
+    env:
+      NFS_SHARED_DIRECTORY: "/nfsshare"
+      NFS_SYNC: "true"
+    compose:
+      base: base
+      network_mode: "service:wireguard"
+      depends_on: ["wireguard"]
+      environment:
+        SHARED_DIRECTORY: "${NFS_SHARED_DIRECTORY}"
+        SYNC: "${NFS_SYNC}"
+      volumes:
+        - "${APPSDIR}:/nfsshare"
+      privileged: true
+  npm:
+    # Attempted NPMPlus migration (2026-07-28) for CrowdSec HTTP-layer enforcement at the
+    # VPS — reverted same day. NPMPlus fatally can't renew the fresh-jams.com/*.fresh-jams.com
+    # certs (route53 DNS challenge is a documented unsupported provider, not a missing plugin —
+    # see github.com/ZoeyVid/NPMplus/discussions/2400), and after working around that,
+    # nginx config generation for multiple other proxy hosts also failed ("unknown lan-ip
+    # variable", fastcgi buffer size errors) — broader incompatibility than one cert. Restored
+    # from the pre-migration snapshot (/opt/npm.pre-npmplus-backup on vps; that snapshot and
+    # /opt/npm.broken-npmplus-attempt were deleted 2026-12-01). Do not re-attempt
+    # without solving the route53 cert handling AND the nginx-config-generation failures first.
+    image: "docker.io/jc21/nginx-proxy-manager"
+    tag: "latest"
+    dashboard:
+      group: Web
+      name: NPM
+      icon: nginx-proxy-manager.svg
+      description: nginx proxy manager - vps invisible proxy
+      widget:
+        type: npm
+        secrets: [username, password]
+    proxy:
+      subdomain: npm
+      upstream_ip: "10.253.100.1"
+      external: false
+      locations:
+        - path: /
+          port: 81
+          auth: true
+          includes: [proxy]
+    compose:
+      base: baseuid
+      network_mode: "service:wireguard"
+      depends_on: ["wireguard"]
+      labels:
+        homelab.backup.paths: "/opt/npm,/opt/npm-le"
+      volumes:
+        - "${APPSDIR}/npm:/data:rw"
+        - "${APPSDIR}/npm-le:/etc/letsencrypt"
+      healthcheck:
+        test: ["CMD-SHELL", "curl -fs http://localhost:81 || exit 1"]
+        interval: "30s"
+        timeout: "10s"
+        retries: 3
+        start_period: "60s"
+  watchtower:
+    # Auto-updates every container on the VPS (all `latest`) daily at 03:00 Chicago time and deletes the old images.
+    # It ran unmanaged until 2026-12-01, from a hand-made /opt/docker-compose.yaml that no longer exists; same
+    # settings here. Notifications are off: its Discord webhook was dead (404), and Discord alerts use the
+    # tasks/common/notify.yaml embed style. Beszel and Dozzle watch these containers.
+    image: "containrrr/watchtower"
+    tag: "latest"
+    env:
+      WATCHTOWER_SCHEDULE: "0 0 3 * * *"        # 6-field cron (seconds first)
+      WATCHTOWER_CLEANUP: "true"
+      WATCHTOWER_INCLUDE_STOPPED: "true"
+      WATCHTOWER_REVIVE_STOPPED: "false"
+    compose:
+      base: baseenv
+      environment:
+        WATCHTOWER_SCHEDULE: "${WATCHTOWER_SCHEDULE}"
+        WATCHTOWER_CLEANUP: "${WATCHTOWER_CLEANUP}"
+        WATCHTOWER_INCLUDE_STOPPED: "${WATCHTOWER_INCLUDE_STOPPED}"
+        WATCHTOWER_REVIVE_STOPPED: "${WATCHTOWER_REVIVE_STOPPED}"
+        DOCKER_API_VERSION: "1.44"               # its default (1.25) is refused by Docker 29, which wants 1.44 or later
+      volumes:
+        - "/var/run/docker.sock:/var/run/docker.sock"
+  wireguard:
+    image: "lscr.io/linuxserver/wireguard"
+    tag: "latest"
+    env:
+      WG_SERVERURL: "{{ vault_vps_fqdn }}"
+      WG_SERVERPORT: "51820"
+      WG_PEERS: "3"
+      WG_INTERNAL_SUBNET: "{{ vault_wg_internal_subnet }}"
+    compose:
+      image_var: WG
+      base: base
+      ports: ["51820:51820/udp", "443:443"]
+      # Pinned to its own current dynamically-assigned IP (confirmed live, 2026-07-28) —
+      # not a new value. Makes the gateway IP other hosts route through this tunnel
+      # (e.g. vps's own host-level route to core's LAPI) a declared fact instead of
+      # something only discoverable via `docker inspect`. Recreation is a no-op for
+      # networking since the IP doesn't actually change.
+      static_ip: "172.21.0.2"
+      # The Beszel hub (and NPM, the agents...) run INSIDE this container's network (network_mode: service:wireguard) and
+      # share its hosts file. Everything reaches Authentik by its domain name, and that name resolves publicly to THIS VPS —
+      # which a container cannot reach by looping back through its own host's public IP (Docker does not hairpin it), so the hub's
+      # SSO token exchange to https://auth.<domain>/application/o/token/ timed out. Mapping the name to 127.0.0.1 sends it to NPM,
+      # which shares this namespace and proxies to SWAG / Authentik exactly like a browser request does.
+      extra_hosts:
+        - "auth.{{ vault_domain_ext }}:127.0.0.1"
+      labels:
+        homelab.backup.paths: "/opt/wireguard"
+      environment:
+        SERVERURL: "${WG_SERVERURL}"
+        SERVERPORT: "${WG_SERVERPORT}"
+        PEERS: "${WG_PEERS}"
+        INTERNAL_SUBNET: "${WG_INTERNAL_SUBNET}"
+      volumes:
+        - "${APPSDIR}/wireguard:/config"
+      sysctls:
+        - "net.ipv4.conf.all.src_valid_mark=1"
+      cap_add:
+        - NET_ADMIN
+      healthcheck:
+        test: ["CMD-SHELL", "wg show wg0 > /dev/null 2>&1 || exit 1"]
+        interval: "30s"
+        timeout: "10s"
+        retries: 3
+        start_period: "30s"
+  vpn_beszel_agent:
+    image: "henrygd/beszel-agent"
+    tag: "latest"
+    env:
+      BESZEL_LISTEN: "45876"
+      BESZEL_KEY: "{{ vault_docker_beszel_key }}"
+    compose:
+      image_var: BESZEL_AGENT
+      service_name: beszel-agent
+      container_name: beszel-agent
+      base: base
+      network_mode: "service:wireguard"
+      depends_on: ["wireguard"]
+      environment:
+        LISTEN: "${BESZEL_LISTEN}"
+        KEY: "${BESZEL_KEY}"
+      volumes:
+        - "${APPSDIR}/beszel_socket:/beszel_socket"
+        - "/var/run/docker.sock:/var/run/docker.sock:ro"
+  vpn_crowdsec:
+    # CrowdSec log processor on the VPS (plan E-PR2, #83): no local API, reads the NPM logs SWAG never sees
+    # (crowdsec_definitions.yaml crowdsec.vps_agent) and sends alerts to the LAPI on core over WireGuard (the same path
+    # as the VPS firewall bouncer). With DISABLE_LOCAL_API the image writes local_api_credentials.yaml from
+    # LOCAL_API_URL / AGENT_USERNAME / AGENT_PASSWORD; the machine is registered once on core (cscli machines add).
+    # Its acquis.yaml, whitelist and simulation.yaml come from Deploy — App [Config] (vars/configs/crowdsec.yaml).
+    image: "docker.io/crowdsecurity/crowdsec"
+    tag: "latest"
+    env:
+      CROWDSEC_AGENT_COLLECTIONS: "crowdsecurity/nginx-proxy-manager crowdsecurity/http-cve crowdsecurity/whitelist-good-actors"
+      CROWDSEC_AGENT_HOSTNAME: "vps-agent"
+      CROWDSEC_AGENT_LAPI_URL: "http://{{ host_ips.core }}:8080"
+      CROWDSEC_AGENT_USER: "vps-agent"
+      CROWDSEC_AGENT_PASSWORD: "{{ vault_docker_crowdsec_vps_agent_password }}"
+    compose:
+      image_var: CROWDSEC_AGENT
+      service_name: crowdsec-agent
+      container_name: crowdsec-agent
+      base: base
+      network_mode: "service:wireguard"
+      depends_on: ["wireguard"]
+      labels:
+        homelab.backup.paths: "/opt/crowdsec"
+      environment:
+        COLLECTIONS: "${CROWDSEC_AGENT_COLLECTIONS}"
+        CUSTOM_HOSTNAME: "${CROWDSEC_AGENT_HOSTNAME}"
+        DISABLE_LOCAL_API: "true"
+        LOCAL_API_URL: "${CROWDSEC_AGENT_LAPI_URL}"
+        AGENT_USERNAME: "${CROWDSEC_AGENT_USER}"
+        AGENT_PASSWORD: "${CROWDSEC_AGENT_PASSWORD}"
+      volumes:
+        - "${APPSDIR}/crowdsec/config:/etc/crowdsec"
+        - "${APPSDIR}/crowdsec/data:/var/lib/crowdsec/data"
+        - "${APPSDIR}/npm/logs:/var/log/npm:ro"
+      security_opt:
+        - "no-new-privileges=true"
+      healthcheck:
+        test: ["CMD", "cscli", "version"]
+        interval: "30s"
+        timeout: "10s"
+        retries: 3
+        start_period: "60s"
+  vpn_dozzle_agent:
+    image: "amir20/dozzle"
+    tag: "latest"
+    env:
+      DOZZLE_HOSTNAME: "{{ inventory_hostname }}"   # shows (and alerts) as the inventory FQDN
+    compose:
+      image_var: DOZZLE
+      service_name: dozzle-agent
+      container_name: dozzle-agent
+      base: baseenv
+      network_mode: "service:wireguard"
+      depends_on: ["wireguard"]
+      environment:
+        DOZZLE_HOSTNAME: "${DOZZLE_HOSTNAME}"
+      volumes:
+        - "/var/run/docker.sock:/var/run/docker.sock:ro"
+      command: agent

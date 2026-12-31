@@ -157,7 +157,7 @@ def made_up_vault(tree):
                 names.update(re.findall(r"\bvault_[a-z0-9_]+", path.read_text(errors="replace")))
     values = {n: f"192.0.2.{10 + zlib.crc32(n.encode()) % 200}" if n.endswith(("_ip", "_vip")) else f"made-up-{n}"
               for n in sorted(names - known)}
-    derived = yaml.safe_load((tree / "vars/definitions/derived_definitions.yaml").read_text())
+    derived = yaml.safe_load((tree / "vars/definitions/generated/derived_definitions.yaml").read_text())
     values["vault_docker_vrrp_priorities"] = dict.fromkeys(derived["vip_definitions"], 100)
     return values
 

@@ -156,14 +156,12 @@ def _repo_config_deps(cfg):
     config = yaml.safe_load((ROOT / 'vars/definitions/db_servers.yaml').read_text())['db_servers'][cfg]
     import unraid_catalog as uc
     model = yaml.safe_load((ROOT / 'vars/definitions/hosts.yaml').read_text())['host_model']
-    unraid = yaml.safe_load((ROOT / 'vars/definitions/unraid_container_definitions.yaml').read_text())[
+    unraid = yaml.safe_load((ROOT / 'vars/definitions/generated/unraid_container_definitions.yaml').read_text())[
         'unraid_container_definitions']
     views = dv.definitions_views(uc.with_unraid_containers(dv.resolve_profiles(model), unraid), 'l', 'e')
     variables = {
-        'app_definitions': yaml.safe_load((ROOT / 'vars/definitions/app_definitions.yaml').read_text())[
-            'app_definitions'],
-        'container_definitions': yaml.safe_load((ROOT / 'vars/definitions/container_definitions.yaml').read_text())[
-            'container_definitions'],
+        **{k: yaml.safe_load((ROOT / 'vars/definitions/generated' / (k + '.yaml')).read_text())[k]
+           for k in ('app_definitions', 'container_definitions')},
         'stack_roles': views['stack_roles'], 'host_definitions': views['host_definitions'],
     }
     return as_data(render(config['db_container_deps'], variables))

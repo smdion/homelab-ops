@@ -1,0 +1,174 @@
+---
+stack:
+  description: "Core infrastructure — Docker proxy, monitoring agents, log aggregation"
+  globals: [mem_limit, restart, tz, appsdir]
+  # Static mirror of the COMPOSE_PROFILES branch below, keyed by host_roles value.
+  # Consumed by scripts/validate_port_conflicts.py to know which profile is active
+  # per role — keep in sync if the env_extra Jinja logic changes.
+  role_profiles:
+    apps: [hub]
+    core: [agent]
+    dev: [agent]
+  env_extra: |-
+    ## Dozzle — profiles select agent vs hub per host role
+    ## Hub/agent role per host comes from its `dozzle:` block in vm_definitions/host_definitions.
+    ## DOZZLE_REMOTE_AGENT is generated from those blocks (VIPs for VM roles — stable across reprovisions).
+    DOZZLE_LEVEL=
+    DOZZLE_REMOTE_AGENT=
+    DOZZLE_HOSTNAME=
+    {% set _dz = host_definition.dozzle | default({}) -%}
+    {% if _dz.role | default('') == 'hub' -%}
+    COMPOSE_PROFILES=hub
+    DOZZLE_LEVEL=info
+    {% if _role_injected | default(false) -%}
+    {% set _subnet = ansible_facts.default_ipv4.address.rsplit('.', 1)[0] -%}
+    DOZZLE_REMOTE_AGENT={{ _subnet }}.{{ docker_test_vip_offsets['core'] }}:7007,{{ _subnet }}.{{ docker_test_vip_offsets['dev'] }}:7007
+    {% else -%}
+    {# The agent list is generated from the `dozzle:` blocks in vm_definitions / host_definitions
+       (dozzle_remote_agent_env in definition_views.yaml): VM roles use their keepalived VIP (stable
+       across reprovisions), unRAID hosts their LAN IP, and vps the WG server IP 10.253.100.1 (its
+       agent is vpn_dozzle_agent inside the wireguard netns, reached via the UDM WG client). #}
+    DOZZLE_REMOTE_AGENT={{ dozzle_remote_agent_env }}
+    {% endif -%}
+    {% elif _dz.role | default('agent') == 'none' -%}
+    COMPOSE_PROFILES=
+    {% else -%}
+    COMPOSE_PROFILES=agent
+    {% endif -%}
+    {# Hub and agents show (and alert as) the inventory FQDN, like every other alert; dozzle.name overrides. #}
+    DOZZLE_HOSTNAME={{ _dz.name | default(inventory_hostname) }}
+
+containers:
+  autoheal:
+    image: "willfarrell/autoheal"
+    tag: "latest"
+    compose:
+      base: base
+      environment:
+        # all = watch every container with a healthcheck (homelab-wide safety net).
+        # Docker restart:always only fires on process exit; autoheal covers the
+        # up-but-unhealthy case (e.g. z2m hanging after a TCP-coordinator drop).
+        AUTOHEAL_CONTAINER_LABEL: "all"
+        AUTOHEAL_INTERVAL: "5"
+        AUTOHEAL_START_PERIOD: "0"
+        # z2m shutdown can hang, so give SIGTERM room before SIGKILL.
+        AUTOHEAL_DEFAULT_STOP_TIMEOUT: "30"
+        DOCKER_SOCK: "/var/run/docker.sock"
+      volumes:
+        # RW: autoheal POSTs container restarts through the socket.
+        - "/var/run/docker.sock:/var/run/docker.sock"
+  beszel_agent:
+    image: "henrygd/beszel-agent"
+    tag: "latest"
+    env:
+      BESZEL_LISTEN: "45876"
+      BESZEL_KEY: "{{ vault_docker_beszel_key }}"
+    compose:
+      base: base
+      network_mode: host
+      labels:
+        homelab.backup.paths: "/opt/beszel_socket"
+        homelab.test.skip_health: "true"
+      environment:
+        LISTEN: "${BESZEL_LISTEN}"
+        KEY: "${BESZEL_KEY}"
+      volumes:
+        - "${APPSDIR}/beszel_socket:/beszel_socket"
+        - "/var/run/docker.sock:/var/run/docker.sock:ro"
+  dozzle:
+    image: "amir20/dozzle"
+    tag: "latest"
+    dashboard:
+      group: Containers
+      name: Dozzle
+      icon: dozzle.png
+      description: logs
+    proxy:
+      subdomain: logs
+      # infra stack is on both core and apps — hub runs only on apps (profile: hub)
+      # so we must explicitly set upstream_role to avoid picking core (where SWAG lives)
+      upstream_role: apps
+      locations:
+        - path: /
+          port: 8081
+          auth: true
+          websocket: true
+          buffering: "off"
+          directives:
+            - "proxy_cache off"
+            - "chunked_transfer_encoding off"
+    compose:
+      base: base
+      ports: ["8081:8080"]
+      labels:
+        homelab.backup.paths: "/opt/dozzle"
+      environment:
+        DOZZLE_LEVEL: "${DOZZLE_LEVEL}"
+        DOZZLE_REMOTE_AGENT: "${DOZZLE_REMOTE_AGENT}"
+        DOZZLE_HOSTNAME: "${DOZZLE_HOSTNAME}"
+      volumes:
+        - "/var/run/docker.sock:/var/run/docker.sock:ro"
+        # Container alert rules (notifications.yml), written by tasks/monitoring/dozzle_sync.yaml — dozzle_alerts_dir in
+        # vars/configs/dozzle_alerts.yaml must match this path.
+        - "${APPSDIR}/dozzle:/data"
+      profiles: ["hub"]
+      healthcheck:
+        test: ["CMD", "/dozzle", "healthcheck"]
+        interval: "30s"
+        timeout: "10s"
+        retries: 3
+        start_period: "15s"
+  dozzle_agent:
+    image: "amir20/dozzle"
+    tag: "latest"
+    compose:
+      image_var: DOZZLE
+      base: baseenv
+      ports: ["7007:7007"]
+      environment:
+        DOZZLE_HOSTNAME: "${DOZZLE_HOSTNAME}"   # inventory FQDN (infra stack env_extra)
+      volumes:
+        - "/var/run/docker.sock:/var/run/docker.sock:ro"
+      command: agent
+      profiles: ["agent"]
+      healthcheck:
+        test: ["NONE"]
+  mail_relay:
+    image: "boky/postfix"
+    tag: "latest"
+    env:
+      # Same Gmail app-password credentials Authentik already uses directly
+      # (vault_docker_email_username/password, docker_email_host/port from
+      # group_vars/all/45_docker.yaml) -- this relay is the single thing that
+      # actually authenticates to Gmail; everything else on the LAN sends to it
+      # unauthenticated and it forwards on.
+      RELAYHOST: "[{{ docker_email_host }}]:{{ docker_email_port }}"
+      RELAYHOST_USERNAME: "{{ vault_docker_email_username }}"
+      RELAYHOST_PASSWORD: "{{ vault_docker_email_password }}"
+      ALLOWED_SENDER_DOMAINS: "{{ vault_domain_ext }}"
+      # Do NOT offer STARTTLS to clients. The image's default inbound certificate is Debian's self-signed
+      # "CN=localhost", so any client that upgrades and verifies (the Beszel hub does) rejects it; clients that do not
+      # verify (Immich) never noticed. This relay is unauthenticated and reachable only from our own networks
+      # (mynetworks: RFC1918 — LAN, and the VPS over WireGuard), so plaintext SMTP inside them is acceptable. The hop
+      # to Gmail stays encrypted (smtp_tls_security_level=may, relayhost :587). The image applies any POSTFIX_<param>
+      # variable with `postconf -e`. To get verified TLS instead, see homelab-docs infrastructure/mail-relay.md.
+      POSTFIX_smtpd_tls_security_level: "none"
+    compose:
+      base: base
+      # infra stack runs on core, apps, and dev -- one central relay only, same
+      # hub/agent split as dozzle above. Other hosts/containers reach it at
+      # {{ vip_definitions.apps.vip }}:2525.
+      ports: ["2525:25"]
+      environment:
+        RELAYHOST: "${RELAYHOST}"
+        RELAYHOST_USERNAME: "${RELAYHOST_USERNAME}"
+        RELAYHOST_PASSWORD: "${RELAYHOST_PASSWORD}"
+        ALLOWED_SENDER_DOMAINS: "${ALLOWED_SENDER_DOMAINS}"
+        POSTFIX_smtpd_tls_security_level: "${POSTFIX_smtpd_tls_security_level}"
+      profiles: ["hub"]
+      healthcheck:
+        test: ["CMD", "nc", "-z", "localhost", "25"]
+        interval: "30s"
+        timeout: "10s"
+        retries: 3
+        start_period: "15s"

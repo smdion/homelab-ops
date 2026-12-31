@@ -17,7 +17,7 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFS = ROOT / "vars" / "definitions"
+DEFS = ROOT / "vars" / "definitions" / "generated"
 # roles/docker_stacks/templates/env.j2 _global_map: stack globals name -> the .env variable it writes.
 GLOBALS = {"mem_limit": "MEM_LIMIT", "restart": "RESTART", "tz": "TZ", "puid": "PUID", "pgid": "PGID",
            "umask": "UMASK", "appsdir": "APPSDIR"}

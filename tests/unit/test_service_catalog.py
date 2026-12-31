@@ -133,7 +133,7 @@ def test_dashboard_tiles_address_and_hide():
 def _real():
     out = {}
     for rel in ('vm_definitions', 'host_definitions', 'container_definitions'):
-        out.update(yaml.safe_load((ROOT / 'vars' / 'definitions' / f'{rel}.yaml').read_text()) or {})
+        out.update(yaml.safe_load((ROOT / 'vars' / 'definitions' / 'generated' / f'{rel}.yaml').read_text()) or {})
     return out
 
 

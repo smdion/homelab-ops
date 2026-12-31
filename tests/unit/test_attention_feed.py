@@ -202,9 +202,9 @@ def test_build_uses_utc_now():
 
 # ── the container definition, rendered with the repo's templates ────────────────────────────────────────────────
 
-DEFS = yaml.safe_load((ROOT / 'vars' / 'definitions' / 'container_definitions.yaml').read_text())
+DEFS = yaml.safe_load((ROOT / 'vars' / 'definitions' / 'generated' / 'container_definitions.yaml').read_text())
 CONTAINERS = DEFS['container_definitions']
-STACKS = yaml.safe_load((ROOT / 'vars' / 'definitions' / 'stack_definitions.yaml').read_text())['stack_definitions']
+STACKS = yaml.safe_load((ROOT / 'vars/definitions/generated/stack_definitions.yaml').read_text())['stack_definitions']
 SECRETS = yaml.safe_load((ROOT / 'vars' / 'secrets.yaml.example').read_text())
 
 

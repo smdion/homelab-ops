@@ -1,0 +1,176 @@
+---
+stack:
+  description: "Sign-in — Authentik and its worker"
+  globals: [mem_limit, restart, tz, puid, pgid, umask, appsdir]
+
+containers:
+  authentik:
+    image: "ghcr.io/goauthentik/server"
+    tag: "2026.11.1"
+    dashboard:
+      group: Security
+      name: Authentik
+      icon: authentik.png
+      description: sso
+      widget:
+        type: authentik
+        # Authentik fronts itself with the core VIP (not its VM IP) so login keeps
+        # working through a host failover — one of only two services that do (the
+        # other is CrowdSec). Everything else on core uses the plain VM IP.
+        url: "http://{{ vip_definitions.core.vip }}:9001"
+        version: 2
+        secrets: [key]
+        fields: ["loginsLast24H", "failedLoginsLast24H"]
+    proxy:
+      subdomain: auth
+      auth: false
+      buffer_size:
+        proxy_buffers: "8 16k"
+        proxy_buffer_size: "32k"
+      locations:
+        - path: /
+          port: 9000
+          upstream_name: authentik
+          includes: [proxy]
+        - path: "~ (/authentik)?/api"
+          port: 9000
+          upstream_name: authentik
+          includes: [proxy]
+          auth: false
+    env:
+      AUTHENTIK_SECRET_KEY: "{{ vault_docker_authentik_secret_key }}"
+      AUTHENTIK_POSTGRES_DB: "authentik"
+      AUTHENTIK_ERROR_REPORTING_ENABLED: "true"
+      AUTHENTIK_WORKER_CONCURRENCY: "2"
+      AUTHENTIK_WORKERS: "2"
+      AUTHENTIK_LISTEN__TRUSTED_PROXY_CIDRS: "{{ vault_docker_trusted_proxy_cidrs }}"
+      AUTHENTIK_EMAIL_FROM: "sso@{{ vault_domain_ext }}"
+      # Sends through mail_relay (infra.yaml, apps host, :2525)
+      # instead of authenticating to Gmail directly -- the relay is the only
+      # thing on the LAN that holds real Gmail credentials now. TLS off:
+      # PHPMailer-style strict cert verification fails against the relay's
+      # self-signed cert (confirmed testing FileRun against it), and this
+      # connection never leaves the LAN so there's nothing to encrypt against.
+      AUTHENTIK_EMAIL_USE_TLS: "false"
+      AUTHENTIK_EMAIL_TIMEOUT: "10"
+      # Auto-creation of Authentik-managed outposts (unused here — outposts aren't used) is
+      # the only reason authentik/authentik_worker needed docker.sock; disabling it lets us
+      # drop the mount entirely.
+      AUTHENTIK_OUTPOSTS__DISCOVER: "false"
+      POSTGRES_HOST: "postgres"
+      POSTGRES_USER: "{{ docker_postgres_user }}"
+      POSTGRES_PASSWORD: "{{ vault_docker_postgres_password }}"
+      EMAIL_HOST: "{{ docker_mail_relay_host }}"
+      EMAIL_PORT: "{{ docker_mail_relay_port }}"
+    compose:
+      base: base
+      ports: ["9001:9000", "9443:9443"]
+      # Ship logs to CrowdSec via the docker syslog driver (rfc5424, tag=authentik) so
+      # crowdsecurity/syslog-logs sets program=authentik and the STOCK firix parser +
+      # firix/authentik-bf scenario fire (docker acquisition can't set program). UDP →
+      # non-blocking: a crowdsec outage can't block authentik. Docker dual-logging keeps a
+      # local cache, so `docker logs authentik` / Dozzle still work despite the syslog driver.
+      logging:
+        driver: syslog
+        options:
+          syslog-address: "udp://127.0.0.1:514"
+          tag: "authentik"
+          syslog-format: "rfc5424"
+      labels:
+        homelab.backup.paths: "/opt/authentik_worker"
+        homelab.health_timeout: "420"
+        homelab.restore.app: "authentik"
+        homelab.restore.db_config: "db_primary_postgres"
+        homelab.restore.db_names: "authentik"
+        homelab.restore.health_url: "http://localhost:9001/-/health/ready/"
+        homelab.restore.health_status: "204"
+      environment:
+        AUTHENTIK_POSTGRESQL__HOST: "${POSTGRES_HOST}"
+        AUTHENTIK_POSTGRESQL__USER: "${POSTGRES_USER}"
+        AUTHENTIK_POSTGRESQL__NAME: "${AUTHENTIK_POSTGRES_DB}"
+        AUTHENTIK_POSTGRESQL__PASSWORD: "${POSTGRES_PASSWORD}"
+        # Legacy alias authentik's config loader probes on boot; without it authentik logs a
+        # benign "POSTGRES_PASSWORD ... not found, using fallback" warning. Same vault value.
+        POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
+        AUTHENTIK_ERROR_REPORTING__ENABLED: "${AUTHENTIK_ERROR_REPORTING_ENABLED}"
+        AUTHENTIK_SECRET_KEY: "${AUTHENTIK_SECRET_KEY}"
+        AUTHENTIK_EMAIL__HOST: "${EMAIL_HOST}"
+        AUTHENTIK_EMAIL__PORT: "${EMAIL_PORT}"
+        AUTHENTIK_EMAIL__FROM: "${AUTHENTIK_EMAIL_FROM}"
+        AUTHENTIK_EMAIL__USE_TLS: "${AUTHENTIK_EMAIL_USE_TLS}"
+        AUTHENTIK_EMAIL__TIMEOUT: "${AUTHENTIK_EMAIL_TIMEOUT}"
+        AUTHENTIK_LISTEN__TRUSTED_PROXY_CIDRS: "${AUTHENTIK_LISTEN__TRUSTED_PROXY_CIDRS}"
+        AUTHENTIK_WORKERS: "${AUTHENTIK_WORKERS}"
+        AUTHENTIK_OUTPOSTS__DISCOVER: "${AUTHENTIK_OUTPOSTS__DISCOVER}"
+      volumes:
+        - "${APPSDIR}/authentik_worker/data:/data"
+        - "${APPSDIR}/authentik_worker/templates:/templates"
+        # Missing entirely before -- uploaded icons/logos (e.g. application
+        # branding) had nowhere persistent to land, so they'd write to the
+        # container's ephemeral layer and vanish on the next recreate. Must
+        # be the same host path the worker mounts below (shared /media).
+        - "${APPSDIR}/authentik_worker/media:/media"
+      command: server
+      healthcheck:
+        test: ["CMD", "ak", "healthcheck"]
+        interval: "30s"
+        timeout: "10s"
+        retries: 3
+        start_period: "60s"
+  authentik_worker:
+    # No image/tag here on purpose: compose.image_var (AUTHENTIK) below makes this service
+    # render ${AUTHENTIK_IMAGE}:${AUTHENTIK_TAG}, so it always tracks the authentik (server)
+    # tag from a single IaC source. Re-adding a tag here would be dead config (env.j2 dedups
+    # the shared prefix to the server's value) and risks version drift — don't.
+    compose:
+      image_var: AUTHENTIK
+      service_name: authentik_worker
+      container_name: authentik_worker
+      base: base
+      environment:
+        AUTHENTIK_POSTGRESQL__HOST: "${POSTGRES_HOST}"
+        AUTHENTIK_POSTGRESQL__USER: "${POSTGRES_USER}"
+        AUTHENTIK_POSTGRESQL__NAME: "${AUTHENTIK_POSTGRES_DB}"
+        AUTHENTIK_POSTGRESQL__PASSWORD: "${POSTGRES_PASSWORD}"
+        # Legacy alias authentik's config loader probes on boot; without it authentik logs a
+        # benign "POSTGRES_PASSWORD ... not found, using fallback" warning. Same vault value.
+        POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
+        AUTHENTIK_ERROR_REPORTING__ENABLED: "${AUTHENTIK_ERROR_REPORTING_ENABLED}"
+        AUTHENTIK_SECRET_KEY: "${AUTHENTIK_SECRET_KEY}"
+        AUTHENTIK_WORKER_CONCURRENCY: "${AUTHENTIK_WORKER_CONCURRENCY}"
+        AUTHENTIK_LISTEN__TRUSTED_PROXY_CIDRS: "${AUTHENTIK_LISTEN__TRUSTED_PROXY_CIDRS}"
+        AUTHENTIK_OUTPOSTS__DISCOVER: "${AUTHENTIK_OUTPOSTS__DISCOVER}"
+        # Pre-existing gap, not new: this service actually executes the
+        # send_mail dramatiq task, but never had these mapped -- email sending
+        # was silently broken at the worker level even before the relay
+        # migration (confirmed via ConnectionRefusedError from authentik_worker
+        # while the main authentik container connects fine).
+        AUTHENTIK_EMAIL__HOST: "${EMAIL_HOST}"
+        AUTHENTIK_EMAIL__PORT: "${EMAIL_PORT}"
+        AUTHENTIK_EMAIL__FROM: "${AUTHENTIK_EMAIL_FROM}"
+        AUTHENTIK_EMAIL__USE_TLS: "${AUTHENTIK_EMAIL_USE_TLS}"
+        AUTHENTIK_EMAIL__TIMEOUT: "${AUTHENTIK_EMAIL_TIMEOUT}"
+      volumes:
+        - "${APPSDIR}/authentik_worker/backups:/backups"
+        - "${APPSDIR}/authentik_worker/data:/data"
+        - "${APPSDIR}/authentik_worker/certs:/certs"
+        - "${APPSDIR}/authentik_worker/templates:/templates"
+        # Same host path as the server's /media mount above -- shared,
+        # persistent storage for uploaded icons/logos.
+        - "${APPSDIR}/authentik_worker/media:/media"
+      command: worker
+      healthcheck:
+        test: ["CMD", "ak", "healthcheck"]
+        interval: "30s"
+        timeout: "10s"
+        retries: 3
+        start_period: "60s"
+
+apps:
+  authentik:
+    appdata_dir: authentik_worker
+    # Both containers use the authentik DB; only `authentik` carries the restore label, so the worker is named here
+    # for the derived db_container_deps (restore_databases.yaml stops both around a restore of the authentik DB).
+    containers: [authentik, authentik_worker]
+    db_config: db_primary_postgres
+    db_names: [authentik]

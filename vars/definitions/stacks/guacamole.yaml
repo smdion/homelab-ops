@@ -1,0 +1,77 @@
+---
+stack:
+  description: "Remote access — Guacamole and the PiKVM relay"
+  globals: [mem_limit, restart, tz, puid, pgid, umask, appsdir]
+
+containers:
+  guacamole:
+    image: "abesnier/guacamole"
+    tag: "latest"
+    dashboard:
+      group: Remote Access
+      name: Guacamole
+      icon: guacamole.png
+      description: remote ssh
+    env:
+      GUAC_EXTENSIONS: "auth-sso-openid"
+    proxy:
+      subdomain: remote
+      buffer_size:
+        proxy_buffers: "4 32k"
+        proxy_buffer_size: "16k"
+      server_directives:
+        - "proxy_busy_buffers_size 64k"
+        - "fastcgi_buffers 16 16k"
+        - "fastcgi_buffer_size 32k"
+      locations:
+        - path: /
+          port: 8084
+          auth: true
+          includes: [proxy]
+          buffering: "off"
+    compose:
+      image_var: GUAC
+      base: base
+      ports: ["8084:8080"]
+      labels:
+        homelab.backup.paths: "/opt/guacamole"
+        homelab.proxy.complex: "true"
+      environment:
+        EXTENSIONS: "${GUAC_EXTENSIONS}"
+      volumes:
+        - "${APPSDIR}/guacamole:/config"
+        - "${APPSDIR}/guacamole/server.xml:/usr/local/tomcat/conf/server.xml"
+      healthcheck:
+        test: ["CMD-SHELL", "wget --no-verbose --tries=1 -O /dev/null http://localhost:8080/ || exit 1"]
+        interval: "30s"
+        timeout: "10s"
+        retries: 3
+        start_period: "60s"
+  # One VNC port per PiKVM source, for Guacamole: files/pikvm/pikvm_relay.py presses the source's button, then passes the
+  # picture through. No published ports on purpose: every connection to one switches PiKVM.
+  pikvm-relay:
+    image: "python"
+    tag: "alpine"          # rolling: the script is stdlib-only, so any current Python 3 works
+    copy_files:
+      - src: files/pikvm/pikvm_relay.py
+        dest: "${APPSDIR}/pikvm-relay/pikvm_relay.py"
+    env:
+      PIKVM_RELAY_HOST: "{{ host_ips.pikvm }}"
+      PIKVM_RELAY_VNC_PORT: "{{ pikvm_definitions.vnc.port }}"
+      PIKVM_RELAY_SOURCES: "{{ pikvm_definitions | pikvm_relay_sources }}"
+    compose:
+      base: base
+      command: "python -u /app/pikvm_relay.py"
+      environment:
+        PIKVM_HOST: "${PIKVM_RELAY_HOST}"
+        PIKVM_VNC_PORT: "${PIKVM_RELAY_VNC_PORT}"
+        SOURCES: "${PIKVM_RELAY_SOURCES}"
+      volumes:
+        - "${APPSDIR}/pikvm-relay/pikvm_relay.py:/app/pikvm_relay.py:ro"
+      healthcheck:
+        # Its own port: a connection to a source port would switch PiKVM.
+        test: ["CMD-SHELL", "python -c \"import socket; socket.create_connection(('127.0.0.1', 8000), 5)\""]
+        interval: "60s"
+        timeout: "10s"
+        retries: 3
+        start_period: "15s"

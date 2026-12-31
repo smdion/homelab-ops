@@ -192,7 +192,7 @@ def test_restore_appdata_extract_root(env, tmp_path, case):
     if root:
         task_vars['_restore_extract_root'] = root
     rc, out = env.run([include('tasks/restore/restore_appdata.yaml', **task_vars)],
-                      vars_files=['vars/definitions/app_definitions.yaml'])
+                      vars_files=['vars/definitions/generated/app_definitions.yaml'])
     landed = sorted(str(p.relative_to(env.root)) for p in env.root.rglob('*') if p.is_file())
     if expected is None:
         assert rc != 0, out
@@ -217,7 +217,7 @@ def test_restore_keeps_the_live_compose_dir_unless_asked(env, tmp_path, asked):
     staging.mkdir()
     rc, out = env.run([include('tasks/restore/restore_appdata.yaml', _restore_archive_path=str(archive),
                                backup_tmp_dir=str(staging), _restore_app_name='auth')],
-                      vars_files=['vars/definitions/app_definitions.yaml'],
+                      vars_files=['vars/definitions/generated/app_definitions.yaml'],
                       extra={'restore_compose_dir': 'yes'} if asked else None)
     assert rc == 0, out
     assert (env.root / 'opt' / 'crowdsec' / 'x.yaml').exists()
@@ -745,7 +745,7 @@ def _rollback_stack(env, tmp_path, ages_days, snapshot_age_days):
                    extra={'rollback_snapshot': {'timestamp': _utc(now - snapshot_age_days * 86400),
                                                 'containers': {}},
                           '_snapshot_ts_map': {'auth': _utc(now - snapshot_age_days * 86400)}},
-                   vars_files=['vars/definitions/app_definitions.yaml'])
+                   vars_files=['vars/definitions/generated/app_definitions.yaml'])
 
 
 def test_rollback_stack_picks_newest_backup_before_snapshot(env, tmp_path):

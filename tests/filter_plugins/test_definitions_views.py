@@ -1,9 +1,9 @@
 """filter_plugins/definitions_views.py + scripts/gen_definitions.py: the host model v2 (plan PR 4, PR 5, PR 6).
 
-vars/definitions/hosts.yaml is the source; vm_definitions.yaml, host_definitions.yaml and derived_definitions.yaml
-(pve/vip definitions, test VIP offsets, HA resources, pool exclusions) are generated from it. The repo check
-(scripts/check_definitions.py) must pass on the real files: schema, generated files up to date, the derived-view
-rules, and the Jinja views agreeing with the Python ones. Small inputs test the rules.
+vars/definitions/hosts.yaml and the stack files (vars/definitions/stacks/) are the source; vars/definitions/generated/ is
+written from them. The repo check (scripts/check_definitions.py) must pass on the real files: schema, stack files that fit
+together, generated files up to date, the derived-view rules, and the Jinja views agreeing with the Python ones. Small
+inputs test the rules.
 """
 
 import copy
@@ -54,7 +54,7 @@ def test_generated_files_cover_every_host_once(model):
     hosts = set(model['hosts'])
     generated = set()
     for name in ('vm_definitions', 'host_definitions'):
-        data = yaml.safe_load((ROOT / 'vars/definitions/{}.yaml'.format(name)).read_text())[name]
+        data = yaml.safe_load((ROOT / 'vars/definitions/generated/{}.yaml'.format(name)).read_text())[name]
         assert not (generated & set(data)), 'a host is in both vm_ and host_definitions'
         generated |= set(data)
     assert generated == hosts
@@ -70,12 +70,15 @@ def test_each_generated_file_holds_its_views_only():
         assert list(yaml.safe_load((ROOT / rel).read_text())) == names
 
 
-def test_pr6_files_are_gone_and_derived_is_loaded():
-    for old in ('ha', 'vip', 'pve'):
-        assert not (ROOT / 'vars/definitions/{}_definitions.yaml'.format(old)).exists()
-        assert not (ROOT / 'group_vars/all/20_{}_definitions.yaml'.format(old)).exists()
-    link = ROOT / 'group_vars/all/20_derived_definitions.yaml'
-    assert link.is_symlink() and link.resolve() == (ROOT / 'vars/definitions/derived_definitions.yaml').resolve()
+def test_the_generated_folder_holds_only_generated_files_and_every_play_loads_them():
+    generated = {ROOT / rel for rel in gen.OUTPUTS}
+    assert {p for p in (ROOT / gen.GENERATED).iterdir()} == generated
+    for path in generated:
+        link = ROOT / 'group_vars/all' / ('20_' + path.name)
+        if path.name == 'unraid_container_definitions.yaml':
+            assert not link.exists(), 'only the weekly check loads it'
+        else:
+            assert link.is_symlink() and link.resolve() == path.resolve()
 
 
 def test_stale_generated_file_is_caught(model):
@@ -85,10 +88,66 @@ def test_stale_generated_file_is_caught(model):
     assert gen.render(changed) != gen.render(model)
 
 
+# ── stack files (vars/definitions/stacks/) ───────────────────────────────────────────────────────────────────────
+
+STACK_HOSTS = {'vm': {'docker_stacks': {'stacks': ['web', 'data']}}, 'nas': {'unraid_host': {'stacks': ['media']}}}
+
+
+def _stack_files():
+    return {
+        'data': {'stack': {'description': 'd'}, 'containers': {'db': {'image': 'i'}},
+                 'apps': {'log': {'stack': 'none', 'db_names': ['log']}}},
+        'loose': {'containers': {'tool': {'image': 't'}}},
+        'media': {'stack': {'description': 'm'}, 'containers': {'player': {'image': 'p'}},
+                  'apps': {'player': {'containers': ['player']}}},
+        'web': {'stack': {'description': 'w'}, 'containers': {'site': {'image': 's'}}, 'apps': {'site': {'db_names': ['s']}}},
+    }
+
+
+def test_stack_files_become_the_catalogs_by_the_machine_that_runs_them():
+    out = gen.join_stacks(_stack_files(), STACK_HOSTS)
+    assert out == {
+        'stack_definitions': {'data': {'description': 'd'}, 'web': {'description': 'w'}},
+        'container_definitions': {'db': {'stack': 'data', 'image': 'i'}, 'tool': {'image': 't'},
+                                  'site': {'stack': 'web', 'image': 's'}},
+        'app_definitions': {'log': {'db_names': ['log']}, 'player': {'containers': ['player']},
+                            'site': {'stack': 'web', 'db_names': ['s']}},
+        'unraid_stack_definitions': {'media': {'description': 'm'}},
+        'unraid_container_definitions': {'player': {'stack': 'media', 'image': 'p'}},
+    }
+    # the move to Compose on unRAID: only the machine's block changes
+    moved = gen.join_stacks(_stack_files(), {**STACK_HOSTS, 'nas': {'docker_stacks': {'stacks': ['media']}}})
+    assert moved['container_definitions']['player'] == {'stack': 'media', 'image': 'p'}
+    assert not moved['unraid_container_definitions'] and moved['app_definitions']['player']['stack'] == 'media'
+
+
+@pytest.mark.parametrize('change, expected', [
+    (lambda f: f.pop('web'), 'web: in hosts.yaml, but vars/definitions/stacks/web.yaml does not define it'),
+    (lambda f: f.update(old={'stack': {}, 'containers': {}}), 'old: no machine runs it in hosts.yaml'),
+    (lambda f: f['web'].update(container={}), 'web: unknown key container'),
+    (lambda f: f['web']['containers'].update(player={}), 'web: player is also in media'),
+    (lambda f: f['web']['apps'].update(log={}), 'web: log is also in data'),
+    (lambda f: f['web']['containers']['site'].update(stack='web'), 'web: site has a stack: of its own'),
+    (lambda f: f['web']['apps']['site'].update(stack='data'), 'web: site has a stack: of its own'),
+])
+def test_stack_files_that_do_not_fit_are_refused(change, expected):
+    files = _stack_files()
+    change(files)
+    with pytest.raises(ValueError, match='stack files:') as e:
+        gen.join_stacks(files, STACK_HOSTS)
+    assert expected in str(e.value)
+
+
+def test_a_stack_is_compose_or_unraid_not_both():
+    hosts = {**STACK_HOSTS, 'nas': {'unraid_host': {'stacks': ['media', 'web']}}}
+    with pytest.raises(ValueError, match='web: both a Compose and an unRAID stack in hosts.yaml'):
+        gen.join_stacks(_stack_files(), hosts)
+
+
 def test_d9_no_guacamole_in_pve_definitions():
-    pve = yaml.safe_load((ROOT / 'vars/definitions/derived_definitions.yaml').read_text())['pve_definitions']
+    pve = yaml.safe_load((ROOT / 'vars/definitions/generated/derived_definitions.yaml').read_text())['pve_definitions']
     assert pve and all('guacamole' not in node for node in pve.values())
-    hosts = yaml.safe_load((ROOT / 'vars/definitions/host_definitions.yaml').read_text())['host_definitions']
+    hosts = yaml.safe_load((ROOT / 'vars/definitions/generated/host_definitions.yaml').read_text())['host_definitions']
     names = [hosts[k]['guacamole']['name'] for k in pve if 'guacamole' in hosts.get(k, {})]
     assert 'HomeOne' in names and 'Homeone' not in names
 
@@ -124,7 +183,7 @@ def test_proxy_upstream_ip_from_host_ip():
 
 
 def test_runner_profile_reaches_vm_definitions():
-    vm = yaml.safe_load((ROOT / 'vars/definitions/vm_definitions.yaml').read_text())['vm_definitions']
+    vm = yaml.safe_load((ROOT / 'vars/definitions/generated/vm_definitions.yaml').read_text())['vm_definitions']
     runners = {k: e for k, e in dv.resolve_profiles(gen.load_model(ROOT))['hosts'].items()
                if 'ledgr_runners' in (e.get('groups') or [])}
     assert len(runners) == 4
@@ -403,8 +462,8 @@ def test_parked_host_validates_and_is_emitted():
     assert v['all_definitions']['idle']['parked'] is True
     # the generated text carries the same shape the consumers read (d.parked | bool)
     text = gen.render(model)
-    assert yaml.safe_load(text['vars/definitions/vm_definitions.yaml'])['vm_definitions']['idle']['parked'] is True
-    assert yaml.safe_load(text['vars/definitions/host_definitions.yaml'])['host_definitions']['logs']['parked'] is True
+    assert yaml.safe_load(text['vars/definitions/generated/vm_definitions.yaml'])['vm_definitions']['idle']['parked'] is True
+    assert yaml.safe_load(text['vars/definitions/generated/host_definitions.yaml'])['host_definitions']['logs']['parked'] is True
 
 
 def test_unparked_host_has_no_parked_keys():

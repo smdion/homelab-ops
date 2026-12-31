@@ -1,0 +1,43 @@
+---
+stack:
+  description: "Plex statistics — Tautulli"
+  globals: [mem_limit, restart, tz, puid, pgid, umask, appsdir]
+
+containers:
+  tautulli:
+    image: "lscr.io/linuxserver/tautulli"
+    tag: "latest"
+    # The watched-cleanup script, at /config/scripts/ in the container (the volume below). Tautulli execs it per
+    # watched event, so a changed copy needs no restart. Its trigger is set by hand in Tautulli's UI: the script
+    # header lists the exact settings.
+    copy_files:
+      - src: files/tautulli/tautulli_watched_cleanup.py
+        dest: "${APPSDIR}/tautulli/scripts/tautulli_watched_cleanup.py"
+        restart: false
+    env:
+      # Config for files/tautulli/tautulli_watched_cleanup.py — deletes YouTube/Twitch
+      # library files (+ Plex metadata) once Tautulli's "Watched" notification
+      # agent reports them watched for at least this many hours. Tautulli
+      # itself injects TAUTULLI_URL/APIKEY/PLEX_URL/PLEX_TOKEN into the
+      # script's environment automatically, so only the script-specific
+      # settings need to be defined here.
+      TAUTULLI_CLEANUP_SECTION_IDS: "6,3"
+      TAUTULLI_CLEANUP_MIN_HOURS: "3"
+      TAUTULLI_CLEANUP_LOG_FILE: "/config/scripts/tautulli_watched_cleanup.log"
+    compose:
+      base: baseuid
+      ports: ["8181:8181"]
+      labels:
+        homelab.backup.paths: "/opt/tautulli"
+      environment:
+        TAUTULLI_CLEANUP_SECTION_IDS: "${TAUTULLI_CLEANUP_SECTION_IDS}"
+        TAUTULLI_CLEANUP_MIN_HOURS: "${TAUTULLI_CLEANUP_MIN_HOURS}"
+        TAUTULLI_CLEANUP_LOG_FILE: "${TAUTULLI_CLEANUP_LOG_FILE}"
+      volumes:
+        - "${APPSDIR}/tautulli:/config"
+      healthcheck:
+        test: ["CMD-SHELL", "curl -fs http://localhost:8181/ || exit 1"]
+        interval: "30s"
+        timeout: "10s"
+        retries: 3
+        start_period: "30s"

@@ -31,7 +31,7 @@ OLD_UPDATE_EXCLUDE = ['semaphore', 'mariadb', 'ansible']
 
 
 def _generated(name, key):
-    return yaml.safe_load((ROOT / 'vars' / 'definitions' / name).read_text())[key]
+    return yaml.safe_load((ROOT / 'vars' / 'definitions' / 'generated' / name).read_text())[key]
 
 
 def _names(cat, host):

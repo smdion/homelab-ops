@@ -8,7 +8,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFS = yaml.safe_load((ROOT / 'vars/definitions/pikvm_definitions.yaml').read_text())['pikvm_definitions']
-DERIVED = yaml.safe_load((ROOT / 'vars/definitions/derived_definitions.yaml').read_text())
+DERIVED = yaml.safe_load((ROOT / 'vars/definitions/generated/derived_definitions.yaml').read_text())
 
 
 def build(defs=DEFS):
