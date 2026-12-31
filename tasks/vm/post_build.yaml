@@ -7,7 +7,7 @@
 #   2. UniFi            fixed IP + local DNS record on the VM's MAC (tasks/monitoring/unifi_client_sync.yaml)
 #   3. Guacamole        converge connections when the definition has a guacamole: block
 #   4. SSH known_hosts  the VM's current host keys (short name, FQDN, IP) on every health_check host and the
-#                       controller, replacing old keys after a rebuild (template 120 would only catch up on Sunday)
+#                       controller, replacing old keys after a rebuild (maintain_hosts_sync.yaml would only catch up at 06:00)
 #
 # The inventory needs no step: it is built from the same hosts.yaml entry as the VM, and the schema (checked in CI)
 # refuses a VM without groups or an `unmanaged` reason.
@@ -132,7 +132,7 @@
       rescue:
         - name: Record the Guacamole failure
           ansible.builtin.set_fact:
-            _pb_warnings: "{{ _pb_warnings + ['Guacamole sync failed (run maintain_guacamole.yaml): ' ~ (ansible_failed_result.msg | default('stopped at: ' ~ ansible_failed_task.name))] }}"
+            _pb_warnings: "{{ _pb_warnings + ['Guacamole sync failed (run Maintain — Hosts [Sync]): ' ~ (ansible_failed_result.msg | default('stopped at: ' ~ ansible_failed_task.name))] }}"
 
     # ── 4. SSH known_hosts ──
     - name: Refresh the VM's SSH host keys in known_hosts (production LAN VMs)
@@ -157,7 +157,7 @@
               {{ out | to_json }}
             # On-demand and parked hosts are left out, as in maintain_health CHECK 30: they are normally off, so the write
             # failed and the build reported "partial" (sandbox, build 134 on 2026-12-01). Their known_hosts are not checked
-            # either; maintain_known_hosts catches them up whenever it finds them running.
+            # either; maintain_hosts_sync catches them up whenever it finds them running.
             _pb_kh_hosts: >-
               {{ (groups['health_check']
                   | difference(groups['on_demand'] | default([]))
@@ -197,7 +197,7 @@
         - name: Record hosts whose known_hosts could not be updated
           ansible.builtin.set_fact:
             _pb_warnings: >-
-              {{ _pb_warnings + ['known_hosts not updated on: ' ~ (_failed_kh | join(', ')) ~ ' (template 120 catches up on Sunday)'] }}
+              {{ _pb_warnings + ['known_hosts not updated on: ' ~ (_failed_kh | join(', ')) ~ ' (Maintain — Hosts [Sync] catches up at 06:00)'] }}
           vars:
             _failed_kh: >-
               {{ (_pb_kh_write.results | selectattr('failed', 'defined') | selectattr('failed') | map(attribute='item') | map('first') | list
@@ -225,7 +225,7 @@
             value: "{{ _pb_warnings | join('\n') | truncate(1000) }}"
 
     # One row per step that ran, so the job that fixes a step also clears it (tasks/common/clear_attention.yaml):
-    # maintain_guacamole.yaml clears "Guacamole", maintain_known_hosts.yaml (template 120) clears "Known Hosts".
+    # maintain_hosts_sync.yaml clears "Guacamole" and "Known Hosts", each when that part succeeded.
     # Until 2026-12-09 both shared one "Build" row that only a rebuild of the VM cleared.
     - name: Log each post-build step that ran
       ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml

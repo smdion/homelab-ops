@@ -1,0 +1,57 @@
+---
+# Make the Beszel hub and the Dozzle log-viewer hub match the definitions. Beszel: create/rename systems, default alerts,
+# Discord target (deletes only when asked); Dozzle: the hub's agent list. Both are attempted, then a failure is sent to
+# Discord and fails this file: the caller rescues it when something else still has to run.
+#
+# The playbooks that add or change a host already sync at their end (tasks/monitoring/monitoring_hook.yaml, best effort); this
+# is the safety net for anything changed outside them, and for runs that skipped the hook (e.g. --limit).
+# In check mode it only reports.
+#
+# Optional:
+#   beszel_prune=true     delete orphans in Beszel (never one the hub reports "up" unless beszel_prune_up=true)
+
+- name: Start with no failures
+  ansible.builtin.set_fact:
+    _mon_failures: []
+
+- name: Sync Beszel
+  block:
+    - name: Reconcile Beszel with the definitions
+      ansible.builtin.include_tasks: tasks/monitoring/beszel_sync.yaml
+      vars:
+        beszel_apply: true
+        beszel_prune: false        # -e beszel_prune=true wins over this
+        beszel_oidc_resync: true   # the SSO client secret is write-only, so this run re-sends it (rotation self-heals)
+  rescue:
+    - name: Remember the Beszel failure
+      ansible.builtin.set_fact:
+        _mon_failures: "{{ _mon_failures + ['Beszel: ' ~ (ansible_failed_result.msg | default('failed'))] }}"
+
+- name: Sync Dozzle
+  block:
+    - name: Reconcile the Dozzle hub's agent list with the definitions (apply)
+      ansible.builtin.include_tasks: tasks/monitoring/dozzle_sync.yaml
+      vars:
+        dozzle_apply: true
+  rescue:
+    - name: Remember the Dozzle failure
+      ansible.builtin.set_fact:
+        _mon_failures: "{{ _mon_failures + ['Dozzle: ' ~ (ansible_failed_result.msg | default('failed'))] }}"
+
+- name: Report monitoring sync failures on Discord
+  ansible.builtin.include_tasks: tasks/common/notify.yaml
+  vars:
+    discord_name: "Monitoring"
+    discord_operation: "Sync"
+    discord_status: "failed"
+    discord_detail: "{{ _mon_failures | join('; ') }}"
+    discord_color: "{{ discord_color_failure }}"
+    discord_author: "{{ controller_fqdn | default('controller') }}"
+  when:
+    - _mon_failures | length > 0
+    - _is_semaphore | default(false)
+
+- name: Fail if either sync failed
+  ansible.builtin.fail:
+    msg: "Monitoring sync incomplete — {{ _mon_failures | join('; ') }}"
+  when: _mon_failures | length > 0

@@ -93,7 +93,7 @@ for platforms you don't have are automatically skipped.
 | `hardware_resilience` | Bare-metal hosts | Bare-metal hosts only (detected): hardware watchdog active and crash capture (pstore, lockup panics) in place; `not applicable` on VMs, `report only` on unRAID. See [Hardware resilience](#hardware_resilience-crash_records) |
 | `crash_records` | Bare-metal hosts | Bare-metal hosts only: a saved kernel crash record (pstore), a watchdog reset, or an unclean boot (journal ends without a shutdown: a hard freeze or power loss) that is not yet acknowledged |
 | `db_backup_coverage` | All SSH hosts | Docker hosts only: every live MariaDB/Postgres database is listed in a backup config. Warns `<container>: <db> (no backup)` or `<container>: no backup config` (see [db_backup_coverage](#db_backup_coverage)) |
-| `known_hosts` | All SSH hosts | Every other same-domain SSH host (short name and FQDN) is in the ansible user's known_hosts (CHECK 30, read-only; `maintain_known_hosts.yaml` fixes it). See [known_hosts](#known_hosts) |
+| `known_hosts` | All SSH hosts | Every other same-domain SSH host (short name and FQDN) is in the ansible user's known_hosts (CHECK 30, read-only; `maintain_hosts_sync.yaml` fixes it). See [known_hosts](#known_hosts) |
 | `crowdsec_bouncer_sync` | All SSH hosts | `core` only: SWAG CrowdSec bouncer LAPI stream errors since the last health run (CHECK 31), the leading sign of a bouncer whose decision cache is out of sync |
 | `pia_vpn_tunnel` | All SSH hosts | Trailing `ERROR` lines in `pia_port_forward.py`'s log (CHECK 22b). Runs on every host; `not applicable` where the log is absent, so in practice liberty |
 | Docker image updates | All SSH hosts | A version-pinned container has a newer release upstream (see below) |
@@ -195,7 +195,7 @@ ansible-playbook verify_backups.yaml -e hosts_variable=databases
 | **Rollback** | `rollback_docker` | `confirm=<name>`, `stack=`, `with_backup=yes` |
 | **Update** | `update_systems` | `hosts_variable`, `config_file` |
 | **Health** | `maintain_health` | — |
-| **Maintenance** | `maintain_cleanup`, `maintain_semaphore`, `maintain_logging_db`, `maintain_pve`, `maintain_unifi`, `maintain_guacamole` | `hosts_variable` |
+| **Maintenance** | `maintain_cleanup`, `maintain_semaphore`, `maintain_logging_db`, `maintain_pve`, `maintain_unifi`, `maintain_hosts_sync` | `hosts_variable` |
 | **Deploy** | `deploy_stacks`, `deploy_app_config`, `deploy_docs` | `role=`, `stack=` (`deploy_stacks`), `app=` (`deploy_app_config`) |
 | **Build** | `build_ubuntu`, `bootstrap_amp` | `confirm=yes`, `vm_state=` |
 | **DR/Test** | `dr_rebuild`, `rehearse_restore`, `test_backup_restore`, `build_ubuntu` (`role=` runs its restore test) | `role=`, `vm_name=`, `confirm=<vm_name>` |

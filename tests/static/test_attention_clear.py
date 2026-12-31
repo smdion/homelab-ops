@@ -316,7 +316,7 @@ def test_restore_databases_unhandled_failure_cleared(db):
     assert db.open('restores') == []
 
 
-# ── maintain_guacamole.yaml: orphans deleted on request; post-build Guacamole step ───────────────────────────────────
+# ── maintain_hosts_sync.yaml: Guacamole orphans deleted on request; post-build Guacamole and known_hosts steps ───────
 
 CTRL = 'semaphore.lan'
 
@@ -325,8 +325,8 @@ def test_guacamole_orphans_deleted_clears_same_run(db):
     v = {'controller_fqdn': CTRL, '_guac_orphans': [{'id': 7, 'name': 'old-vm', 'group': 'x'}]}
     db.write(task('tasks/guacamole/guacamole_orphans.yaml', 'Log the orphan check (Needs Attention)'), v)
     assert db.open('maintenance') == [(CTRL, 'Guacamole Orphans')]
-    include = task('maintain_guacamole.yaml', 'Clear the orphan warning (the orphans were deleted)')
-    run = dict(v, remove_unmanaged='yes', confirm='yes', _orphaned_connections=v['_guac_orphans'])
+    include = task('tasks/guacamole/guacamole_unmanaged.yaml', 'Clear the orphan warning (the orphans were deleted)')
+    run = dict(v, remove_unmanaged='yes', confirm='yes')
     assert when(include, run)
     assert not when(include, dict(run, confirm=''))          # moved, not deleted: still orphans
     db.clear(include, run)
@@ -347,15 +347,16 @@ def _post_build(db, name, warnings, lan=True, guac=True):
             db.write(POST_BUILD_LOG, dict(v, _pb_step=s))
 
 
-def test_post_build_guacamole_cleared_by_maintain_guacamole(db):
-    _post_build(db, 'apps', ['Guacamole sync failed (run maintain_guacamole.yaml): boom'])
+def test_post_build_guacamole_cleared_by_the_hosts_sync(db):
+    _post_build(db, 'apps', ['Guacamole sync failed (run Maintain — Hosts [Sync]): boom'])
     _post_build(db, 'core', [])
     assert db.open('maintenance') == [('apps.lan', 'Post-build Guacamole')]
-    db.clear(task('maintain_guacamole.yaml', 'Clear post-build Guacamole warnings (every connection converged)'), {})
+    db.clear(task('tasks/guacamole/guacamole_sync_all.yaml',
+                  'Clear post-build Guacamole warnings (every connection converged)'), {})
     assert db.open('maintenance') == []
 
 
-KH_FIXED = task('maintain_known_hosts.yaml', 'Work out the targets every synced host now has all keys for')
+KH_FIXED = task('maintain_hosts_sync.yaml', 'Work out the targets every synced host now has all keys for')
 
 
 def _kh_host(targets, failures=(), partial=(), failed=False, unreachable=False):
@@ -378,11 +379,11 @@ def test_known_hosts_fixed_targets(hosts, fixed):
     assert sorted(render(KH_FIXED['ansible.builtin.set_fact']['_kh_fixed'], variables)) == fixed
 
 
-def test_post_build_known_hosts_cleared_by_maintain_known_hosts(db):
-    _post_build(db, 'apps', ['known_hosts not updated on: core.lan (template 120 catches up on Sunday)'], guac=False)
+def test_post_build_known_hosts_cleared_by_the_hosts_sync(db):
+    _post_build(db, 'apps', ['known_hosts not updated on: core.lan (Maintain — Hosts [Sync] catches up at 06:00)'], guac=False)
     _post_build(db, 'web', ['known_hosts refresh failed: timeout'], guac=False)
     assert db.open('maintenance') == [('apps.lan', 'Post-build Known Hosts'), ('web.lan', 'Post-build Known Hosts')]
-    include = task('maintain_known_hosts.yaml', 'Clear the post-build known_hosts warnings of those targets')
+    include = task('maintain_hosts_sync.yaml', 'Clear the post-build known_hosts warnings of those targets')
     # the sync fixed apps only (web still came back partial); targets are inventory names, compared on short name
     db.clear(include, {'_kh_fixed': ['apps.lan', 'core.lan']})
     assert db.open('maintenance') == [('web.lan', 'Post-build Known Hosts')]

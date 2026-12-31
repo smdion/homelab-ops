@@ -1,4 +1,4 @@
-"""SSH known_hosts filters for maintain_known_hosts.yaml. Unit-tested in tests/filter_plugins/test_known_hosts.py.
+"""SSH known_hosts filters for tasks/host/known_hosts.yaml. Unit-tested in tests/filter_plugins/test_known_hosts.py.
 
 Usage (Ansible):
     {{ _keyscan_results.results | keyscan_report(hostvars) }}
