@@ -34,7 +34,10 @@
 #   snapshot_name     — required when vm_state is snapshot or revert
 #   confirm=yes       — safety gate, required for vm_state=absent (destroy)
 #   role=core|apps|dev — run restore test after build (snapshot → restore → verify → revert); only with vm_name=test-vm
-#   vm_cleanup=no     — keep test VM after build (default: auto-destroy test VMs)
+#   vm_cleanup=no     — keep test VM after build (default: auto-destroy test VMs). "Test — Cleanup [VMs]" removes it
+#   vm_size=medium|large — a bigger test VM than its definition (vm_test_sizes in group_vars/all/30_pve_platform.yaml);
+#                       only with vm_name=test-vm. A stopped leftover on the slot is used again and keeps its disk size:
+#                       run "Test — Cleanup [VMs]" first. The size of a real server is in vars/definitions/hosts.yaml
 #   restore_app=<name> — single app from archive (with role)
 #   deploy_ssh_key=yes|no — inject SSH key for cross-host operations; overrides the definition's deploy_ssh_key (a test
 #                       slot has none there and gets the key with role: its restore copies from other hosts)
@@ -60,7 +63,7 @@
     - name: Refuse a choice without a value
       ansible.builtin.include_tasks: tasks/common/refuse_empty_vars.yaml
       vars:
-        _not_empty: [vm_name, role]
+        _not_empty: [vm_name, role, vm_size, vm_cleanup]
 
     - name: Assert vm_name is defined and exists in vm_definitions
       ansible.builtin.assert:
@@ -70,6 +73,16 @@
         fail_msg: >-
           vm_name '{{ vm_name | default('undefined') }}' not found in vm_definitions.
           Valid names: {{ vm_definitions.keys() | list | join(', ') }}
+
+    - name: Refuse a size for anything but a test VM
+      ansible.builtin.assert:
+        that:
+          - vm_name == 'test-vm'
+          - vm_size in vm_test_sizes
+        fail_msg: >-
+          Nothing was changed: vm_size={{ vm_size }} is only for vm_name=test-vm, and one of
+          {{ vm_test_sizes | join(', ') }}. The size of a real server is in vars/definitions/hosts.yaml.
+      when: vm_size is defined
 
     # Before anything is built: with role, plays 3 to 5 restore over vm_name and revert it to a snapshot
     - name: Refuse a restore test on anything but a test-pool slot
@@ -90,7 +103,7 @@
 
     - name: Resolve VM definition
       ansible.builtin.set_fact:
-        _vm: "{{ vm_definitions[vm_name] }}"
+        _vm: "{{ vm_definitions[vm_name] | combine(vm_test_sizes[vm_size] if vm_size is defined else {}) }}"
         _vm_state: "{{ vm_state | default('present') }}"
 
     - name: Resolve PVE API endpoint for target node
