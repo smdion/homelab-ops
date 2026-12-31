@@ -95,6 +95,11 @@ runs state-gathering shell tasks without making changes:
 ansible-playbook maintain_health.yaml -i inventory.yaml --vault-password-file ~/.vault_pass --check
 ```
 
+In Semaphore every job's form has the field **Dry run**; `yes` (the extra var `dry_run=yes`) switches the same check
+mode on for the whole run, and so does Semaphore's own Dry Run box. The field is defined once, in
+`semaphore_template_defaults`, and no playbook reads it: `ansible_check_mode` is what a task asks for. A run that would
+ignore `dry_run=yes` stops before its first play (`callback_plugins/dry_run.py`).
+
 Check mode skips notifications, DB writes, and destructive operations. Shell tasks that
 gather state (not change it) use `check_mode: false` to run even in check mode.
 

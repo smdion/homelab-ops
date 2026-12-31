@@ -76,6 +76,19 @@ def test_the_name_shows_whether_a_job_has_a_form():
         assert len(chk.form_mark_problems([bad])) == 1, bad
 
 
+def test_every_form_has_the_one_dry_run_field():
+    field = {'name': 'dry_run', 'title': 'Dry run', 'type': 'enum', 'values': ['no', 'yes'], 'default': 'no'}
+
+    def problems(shared=(field,), envs=(), **job):
+        return chk.dry_run_problems({'semaphore_template_defaults': {'survey': list(shared)}, 'semaphore_environments': list(envs),
+                                     'semaphore_templates': [dict(job, name='Build — X')]})
+    assert problems() == problems(survey=[{'name': 'a', 'title': 'A'}], arguments='["-e","a=b"]') == []
+    for shared in ((), (dict(field, default='yes'),), (dict(field, values=['no', 'yes', 'maybe']),), (dict(field, name='check'),)):
+        assert len(problems(shared)) == 1, shared
+    assert len(problems(survey=[field])) == len(problems(arguments='["-e","dry_run=yes"]')) == 1
+    assert len(problems(envs=[{'name': 'e', 'json': {'dry_run': 'yes'}}], environment='e')) == 1
+
+
 def test_a_name_is_verb_target_detail():
     good = ('Download — Series', 'Renumber — VM ▾', 'Backup — Docker [Appdata + Databases] ▾', 'DR — Rebuild [VM] ▾')
     assert chk.name_problems([{'name': n} for n in good]) == []

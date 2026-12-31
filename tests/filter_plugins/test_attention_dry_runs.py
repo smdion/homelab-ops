@@ -3,7 +3,6 @@
 Four failed dry runs stood on Needs Attention as failed jobs (2026-12-29). The view's own SQL runs in SQLite.
 """
 
-import re
 import sqlite3
 
 import pytest
@@ -21,22 +20,29 @@ DRY = '{"diff":true,"dry_run":true}'
     ([('error', DRY)], []),
     ([('error', None), ('success', '{}')], []),
     ([('success', ''), ('stopped', '{"debug":true}')], [2]),
+    # asked for in the form (Semaphore keeps the answers in `environment`), or with -e
+    ([('error', '{}'), ('success', '{}', '{"dry_run":"yes"}')], [1]),
+    ([('error', '{}'), ('success', '{}', '{"stack": "infra", "dry_run": "yes"}')], [1]),
+    ([('error', '{}'), ('success', '{}', '{"stack":"infra","dry_run":"no"}')], []),
+    ([('error', '{}'), ('success', '{}', '', '["-e", "dry_run=yes"]')], [1]),
+    ([('error', '{}'), ('success', '{}', None, '["-e", "dry_run=no"]')], []),
 ])
 def test_failed_run(runs, listed):
     sql = _attention_source('failed_run')
     source = 'SELECT t.id FROM s.task t' + sql.split('FROM s.task t', 1)[1]
     db = sqlite3.connect(':memory:')
     db.execute("ATTACH ':memory:' AS s")
-    db.execute('CREATE TABLE s.task (id INTEGER PRIMARY KEY, template_id, status, params)')
+    db.execute('CREATE TABLE s.task (id INTEGER PRIMARY KEY, template_id, status, params, environment, arguments)')
     db.execute('CREATE TABLE s.project__template (id, name)')
     db.execute("INSERT INTO s.project__template VALUES (7, 'Job')")
-    db.executemany('INSERT INTO s.task (template_id, status, params) VALUES (7, ?, ?)', runs)
+    db.executemany('INSERT INTO s.task (template_id, status, params, environment, arguments) VALUES (7, ?, ?, ?, ?)',
+                   [(*run, None, None)[:4] for run in runs])
     assert [r[0] for r in db.execute(source)] == listed
 
 
 def test_the_schedule_source_and_the_health_check_leave_dry_runs_out_too():
-    real = re.compile(r"INSTR\(COALESCE\((t\.)?params, ''\), '\"dry_run\":true'\) = 0")
-    assert len(real.findall(_attention_source('stale_schedule'))) == 1
+    real = yaml.safe_load((ROOT / 'group_vars/all/42_semaphore.yaml').read_text())['semaphore_real_run_sql']
+    assert _attention_source('stale_schedule').count(real) == 1
     block = yaml.safe_load((ROOT / 'tasks/health/semaphore_tasks.yaml').read_text())[0]['block']
     queries = [t['ansible.mariadb.mariadb_query']['query'] for t in block if 'ansible.mariadb.mariadb_query' in t]
-    assert [len(real.findall(q)) for q in queries] == [1, 1, 0]   # the last one only reads user names
+    assert [q.count('AND {{ semaphore_real_run_sql }}') for q in queries] == [1, 1, 0]   # the last one only reads user names
