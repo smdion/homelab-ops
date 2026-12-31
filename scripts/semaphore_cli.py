@@ -552,8 +552,8 @@ def _refuse_template_write(action):
     print(json.dumps({
         "status": "error",
         "error": f"refusing to {action} a template by hand: Semaphore templates are defined in git",
-        "how": "edit vars/configs/semaphore_templates.yaml, push to main, then run the Semaphore template "
-               "'Deploy — Semaphore [Templates]' (deploy_semaphore_templates.yaml -e semaphore_apply=true)",
+        "how": "edit vars/configs/semaphore_templates.yaml and merge it to main: 'Deploy — Semaphore [Templates]' "
+               "applies it within five minutes (a deletion: run that job and choose it in the form)",
         "break_glass": "SEMAPHORE_ALLOW_TEMPLATE_WRITE=1 (and record the change in the registry afterwards)",
     }, ensure_ascii=False))
     sys.exit(1)
@@ -634,8 +634,8 @@ def cmd_template_delete(args, config):
 
 SCHEDULES_ARE_IAC = (
     "Schedules are IaC: change the template's `schedule:` in vars/configs/semaphore_templates.yaml "
-    "(a pause is `active: false` + `paused_reason`), merge it, then run template 143 "
-    "(Deploy — Semaphore [Templates]) with [\"-e\",\"semaphore_apply=true\"]. A schedule written by hand is "
+    "(a pause is `active: false` + `paused_reason`), and merge it: template 143 "
+    "(Deploy — Semaphore [Templates]) applies it within five minutes. A schedule written by hand is "
     "reverted or reported as drift by that sync and maintain_health CHECK 34."
 )
 
