@@ -20,7 +20,7 @@ status was not open last run.
 Also here: the one rule "a failure is cleared by a later success of the same job" (unsuperseded_failures) and the
 health row built from it (failures_health_row), used by CHECK 1 (Semaphore runs, per template) and CHECK 4
 (maintenance runs, per application + hostname + type + subtype). It is the rule Needs Attention's failed_run source
-(latest run per template) and the Logging DB Cleanup's "superseded" purge (maintain_logging_db.yaml) already apply.
+(latest run per template) and the run history clean-up's "superseded" purge (maintain_run_history.yaml) already apply.
 
 And the drift checks 32, 33 and 34: beszel_findings, dozzle_findings and semaphore_findings turn what each sync
 reports into one line per kind of difference, and findings_health_row makes the row from those lines.
