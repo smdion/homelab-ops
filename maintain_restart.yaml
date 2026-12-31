@@ -1,0 +1,158 @@
+---
+# Category: Maintain
+# Restart two services every night that go wrong when they run for long: SWAG (its CrowdSec bouncer) and UniFi Network.
+#
+# SWAG: its CrowdSec bouncer reads all decisions once, when nginx starts, and after that only the changes. When one of those
+# is lost, a banned address stays let in and nothing corrects it (seen 2026-07-27: hours). Only a restart of the container
+# reads them all again; `nginx -s reload` keeps the old list, which lives in memory the nginx master owns. The websites are
+# away for some seconds. The health check crowdsec_bouncer_sync warns when the bouncer cannot reach CrowdSec.
+#
+# UniFi Network: the application leaks memory. Only the application restarts, not the network.
+#
+# Then the UniFi networks and settings are compared with vars/definitions/network_definitions.yaml, report only
+# (tasks/network/unifi_network_report.yaml). It stays right after the restart: the restart adds fields to the firewall
+# policies, and the recorded values were taken after one.
+#
+# One run does all of it. When one service does not come back, the other is still restarted, and the run fails.
+# 00:45: after the nightly database dumps (00:15) and before the VM images and Sunday's stack backup (01:00), which stops
+# SWAG while it copies.
+#
+# More than ten steps, kept here: three short plays on three machines. The shared parts are task files already.
+
+- name: Restart SWAG to resync CrowdSec bouncer decisions
+  hosts: stack_proxy   # the host whose definition has the stack SWAG is in (tests/static/test_playbook_hosts.py)
+  gather_facts: true
+  gather_subset: ['!all', 'date_time']
+  vars:
+    maintenance_name: "CrowdSec Bouncer"
+    maintenance_type: "Servers"
+    maintenance_subtype: "Restart"
+    maintenance_description: "Restart SWAG to force a full CrowdSec bouncer decision resync"
+
+  pre_tasks:
+    - name: Run standard pre-flight assertions
+      ansible.builtin.include_tasks: tasks/common/pre_task_assertions.yaml
+      vars:
+        pre_playbook: "maintain_restart.yaml"
+
+  tasks:
+    - name: Initialize maintenance state
+      ansible.builtin.set_fact:
+        maintenance_failed: false
+
+    - name: Restart SWAG and wait for it
+      block:
+        - name: Restart SWAG container
+          become: true
+          ansible.builtin.command:
+            cmd: docker restart swag
+          changed_when: true
+
+        # The default 210 s leaves headroom: SWAG can take about 150 s to be called healthy, and a 60 s budget here
+        # failed on a normal restart (2026-07-30).
+        - name: Wait for SWAG to report healthy
+          ansible.builtin.include_tasks:
+            file: tasks/docker/wait_container.yaml
+            apply:
+              become: true
+          vars:
+            _wait_container: swag
+
+      rescue:
+        - name: Set maintenance failed
+          ansible.builtin.set_fact:
+            maintenance_failed: true
+
+      always:
+        - name: Finish (alert on failure, log, fail on failure)
+          ansible.builtin.include_tasks: tasks/common/maintenance_finish.yaml
+          vars:
+            finish_what: "SWAG restart"
+
+- name: Restart UniFi Network
+  hosts: unifi_network
+  gather_facts: true
+  gather_subset: ['!all', 'date_time']
+  vars:
+    maintenance_name: "Unifi"
+    maintenance_type: "Appliances"
+    maintenance_subtype: "Restart"
+    maintenance_description: "Restart Unifi Network service"
+
+  pre_tasks:
+    - name: Run standard pre-flight assertions
+      ansible.builtin.include_tasks: tasks/common/pre_task_assertions.yaml
+      vars:
+        pre_playbook: "maintain_restart.yaml"
+
+  tasks:
+    - name: Initialize maintenance state
+      ansible.builtin.set_fact:
+        maintenance_failed: false
+
+    - name: Restart the UniFi Network service
+      block:
+        - name: Restart Unifi Network service
+          become: true
+          ansible.builtin.systemd:
+            name: unifi
+            state: restarted
+
+      rescue:
+        - name: Set maintenance failed
+          ansible.builtin.set_fact:
+            maintenance_failed: true
+
+      always:
+        - name: Finish (alert on failure, log, fail on failure)
+          ansible.builtin.include_tasks: tasks/common/maintenance_finish.yaml
+          vars:
+            finish_what: "Unifi restart"
+
+# UniFi is report only (owner decision D7). A difference is a "Unifi / Networks" warning in Needs Attention and in Discord,
+# cleared by the next run that finds none.
+- name: Report UniFi network drift
+  hosts: localhost
+  # date_time: tasks/common/notify.yaml stamps the Discord embed with it (the first drift alert, task 31775, failed
+  # without it).
+  gather_facts: true
+  gather_subset: ['!all', 'date_time']
+  vars:
+    maintenance_name: "Unifi"
+    maintenance_type: "Appliances"
+    maintenance_subtype: "Networks"
+
+  pre_tasks:
+    - name: Check whether the logging database answers
+      ansible.builtin.include_tasks: tasks/common/probe_logging_db.yaml
+
+  tasks:
+    - name: Resolve Semaphore task URL for notifications
+      ansible.builtin.include_tasks: tasks/common/resolve_semaphore_task.yaml
+
+    - name: Compare the UniFi networks with network_definitions
+      ansible.builtin.include_tasks: tasks/network/unifi_network_report.yaml
+
+    - name: Send alert for UniFi network drift
+      ansible.builtin.include_tasks: tasks/common/notify.yaml
+      when: not (_un_report.in_sync | bool)
+      vars:
+        discord_name: "{{ maintenance_name }}"
+        discord_operation: "Networks"
+        discord_status: "warning"
+        discord_detail: "{{ _un_report.findings | length }} difference(s) from network_definitions (report only)"
+        discord_color: "{{ discord_color_warning }}"
+        discord_author: "{{ controller_fqdn }}"
+        discord_fields:
+          - name: "Findings"
+            value: "{{ _un_report.findings | join('\n') | truncate(1000) }}"
+
+    - name: Log the UniFi networks report to MariaDB
+      ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
+      vars:
+        log_table: maintenance
+        log_application: "{{ maintenance_name }}"
+        log_hostname: "{{ controller_fqdn }}"
+        log_type: "{{ maintenance_type }}"
+        log_subtype: "{{ maintenance_subtype }}"
+        log_status: "{{ 'success' if _un_report.in_sync | bool else 'warning' }}"
