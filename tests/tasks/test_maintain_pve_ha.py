@@ -71,7 +71,8 @@ def _run(tmp_path, state, *args):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(yaml.safe_dump([{'name': 'Stub', 'ansible.builtin.debug': {'msg': text}}]))
     (tmp_path / 'tasks/pve').mkdir(exist_ok=True)
-    (tmp_path / 'tasks/pve/pve_ha.yaml').write_text((ROOT / 'tasks/pve/pve_ha.yaml').read_text())
+    for name in ('pve_ha.yaml', 'definitions_result.yaml'):
+        (tmp_path / 'tasks/pve' / name).write_text((ROOT / 'tasks/pve' / name).read_text())
     (tmp_path / 'bin').mkdir(exist_ok=True)
     (tmp_path / 'bin/pvesh').write_text(PVESH)
     (tmp_path / 'bin/pvesh').chmod(0o755)

@@ -20,6 +20,8 @@
 # (tasks/pve/pbs_definitions.yaml): report-only unless pbs_apply; access is always report only.
 # Play 8 reconciles Proxmox HA (guests under HA, the cluster's ha / crs options; tasks/pve/pve_ha.yaml): report-only
 # unless ha_apply; ha_prune=true with it also takes guests without an ha block out of HA.
+# Plays 4-8 end the same way (tasks/pve/definitions_result.yaml): an alert for what was applied, a warning for what
+# differs, and a maintenance row that the next run without a difference clears from Needs Attention.
 # The job's form has a yes/no question for each of these switches, and for proxmox_notify_rotate_secret.
 # Stale snapshots, unused disks, right-sizing and PBS task errors are checked by maintain_weekly_check.yaml.
 #
@@ -138,130 +140,8 @@
         maintenance_failed: false
 
     - block:
-        - name: Get all cluster VMs
-          ansible.builtin.include_tasks: tasks/pve/pve_api_call.yaml
-          vars:
-            pve_api_path: "/api2/json/cluster/resources?type=vm"
-
-        - name: Store cluster VM result
-          ansible.builtin.set_fact:
-            _cluster_vms: "{{ _pve_api_result }}"
-
-        - name: Get existing PVE pools
-          ansible.builtin.include_tasks: tasks/pve/pve_api_call.yaml
-          vars:
-            pve_api_path: "/api2/json/pools"
-
-        - name: Store pools result
-          ansible.builtin.set_fact:
-            _existing_pools: "{{ _pve_api_result }}"
-
-        # A guest of a node that is off comes without `template` and `name`, and its config cannot be read: leave it out.
-        - name: Set cluster facts
-          ansible.builtin.set_fact:
-            _qemu_vms: >-
-              {{ _cluster_vms.json.data
-                 | selectattr('type', 'equalto', 'qemu')
-                 | selectattr('template', 'defined')
-                 | rejectattr('template', 'equalto', 1)
-                 | list }}
-            _pool_ids: "{{ _existing_pools.json.data | map(attribute='poolid') | list }}"
-
-        - name: Get config for each QEMU VM
-          ansible.builtin.uri:
-            url: "{{ pve_api_base }}/nodes/{{ item.node }}/qemu/{{ item.vmid }}/config"
-            method: GET
-            headers:
-              Authorization: "{{ pve_api_auth }}"
-            validate_certs: false
-          register: _vm_configs
-          loop: "{{ _qemu_vms }}"
-          loop_control:
-            label: "{{ item.name }} ({{ item.vmid }})"
-          ignore_errors: true  # observational — individual VM config API may fail; others continue
-          check_mode: false
-          no_log: "{{ _no_log }}"
-
-        # Pool of each VM from its net0 VLAN tag and VMID range (filter_plugins/pve.py: pve_pool_vmids)
-        - name: Derive pool memberships from VLAN tags and VMID ranges
-          ansible.builtin.set_fact:
-            _pool_vmids: >-
-              {{ _vm_configs.results
-                 | pve_pool_vmids(pve_pool_exclude_vmids | default([]), pve_pool_hosted_vmid_min,
-                                  pve_pool_hosted_vmid_max, pve_pool_public_hosted_vlan, vault_test_vlan_id) }}
-
-        # ── Create pools (idempotent — skipped if already exists) ──
-
-        - name: Create missing pools
-          ansible.builtin.uri:
-            url: "{{ pve_api_base }}/pools"
-            method: POST
-            headers:
-              Authorization: "{{ pve_api_auth }}"
-            body_format: form-urlencoded
-            body:
-              poolid: "{{ item.poolid }}"
-              comment: "{{ item.comment }}"
-            validate_certs: false
-          loop: "{{ _pve_pools }}"
-          loop_control:
-            label: "{{ item.poolid }}"
-          when: item.poolid not in _pool_ids
-          changed_when: true
-          no_log: "{{ _no_log }}"
-
-        # ── Fetch current pool membership (PVE API returns 500 if a VM
-        #    is already a member, so we only PUT the diff) ──
-
-        - name: Get current pool members
-          ansible.builtin.uri:
-            url: "{{ pve_api_base }}/pools/{{ item.poolid }}"
-            method: GET
-            headers:
-              Authorization: "{{ pve_api_auth }}"
-            validate_certs: false
-          register: _pool_members
-          loop: "{{ _pve_pools }}"
-          loop_control:
-            label: "{{ item.poolid }}"
-          # a check-mode run did not create a missing pool: it has no members to read
-          when: not ansible_check_mode or item.poolid in _pool_ids
-          check_mode: false
-          no_log: "{{ _no_log }}"
-
-        - name: Compute pool membership diffs
-          ansible.builtin.set_fact:
-            _pool_new_vmids: >-
-              {{ _pool_vmids
-                 | pve_pool_new_vmids(dict(_pool_members.results | map(attribute='item.key')
-                                           | zip(_pool_members.results))) }}
-
-        # ── Add VMs to pools (allow-move: 1 handles cross-pool moves) ──
-
-        - name: Add new VMs to their pools
-          ansible.builtin.uri:
-            url: "{{ pve_api_base }}/pools/{{ item.poolid }}"
-            method: PUT
-            headers:
-              Authorization: "{{ pve_api_auth }}"
-            body_format: form-urlencoded
-            body:
-              vms: "{{ _pool_new_vmids[item.key] | join(',') }}"
-              allow-move: 1
-            validate_certs: false
-          loop: "{{ _pve_pools }}"
-          loop_control:
-            label: "{{ item.poolid }} (VM {{ _pool_new_vmids[item.key] | join(', ') or '-' }})"
-          when: _pool_new_vmids[item.key] | length > 0
-          changed_when: true
-          no_log: "{{ _no_log }}"
-
-        - name: Report pool assignments
-          ansible.builtin.debug:
-            msg: "{{ item.poolid }} ({{ _pool_vmids[item.key] | length }} VMs, {{ _pool_new_vmids[item.key] | length }} new): {{ _pool_vmids[item.key] | join(', ') }}"
-          loop: "{{ _pve_pools }}"
-          loop_control:
-            label: "{{ item.poolid }}"
+        - name: Put every VM in its pool
+          ansible.builtin.include_tasks: tasks/pve/pve_pool_sync.yaml
 
       rescue:
         - name: Set pool sync failed
@@ -281,8 +161,7 @@
 # Play 4 — PVE notifications to Discord (plan live fix L2 / O1, owner decision D8)
 # Webhook targets discord-error / discord-warning and one severity matcher each; vzdump jobs in
 # notification-system mode. Desired state: group_vars/all/35_proxmox_notifications.yaml. Report-only unless
-# -e pve_notify_apply=true. Drift = a "Proxmox / Notifications" maintenance warning + a Discord warning;
-# the next in-sync run writes success under the same key, which clears the Needs Attention item.
+# -e pve_notify_apply=true.
 # ═══════════════════════════════════════════════════════════════════
 - name: Reconcile PVE notifications
   hosts: localhost
@@ -303,49 +182,19 @@
     - name: Reconcile the PVE notification config
       ansible.builtin.include_tasks: tasks/pve/pve_notifications.yaml
 
-    - name: Say what was applied to the PVE notifications
-      ansible.builtin.include_tasks: tasks/common/notify.yaml
-      when: _pn_applied | length > 0
+    - name: Tell the result
+      ansible.builtin.include_tasks: tasks/pve/definitions_result.yaml
       vars:
-        discord_name: "{{ maintenance_name }}"
-        discord_operation: "Notifications"
-        discord_status: "successful"
-        discord_detail: "set to proxmox_notifications.yaml"
-        discord_color: "{{ discord_color_success }}"
-        discord_author: "{{ controller_fqdn }}"
-        discord_changes: true
-
-    - name: Send alert for PVE notification drift
-      ansible.builtin.include_tasks: tasks/common/notify.yaml
-      when: not _pn_plan.in_sync
-      vars:
-        discord_name: "{{ maintenance_name }}"
-        discord_operation: "Notifications"
-        discord_status: "warning"
-        discord_detail: >-
-          {{ _pn_plan.findings | length }} difference(s) from proxmox_notifications.yaml{{
-             ' (report only: apply with -e pve_notify_apply=true)' if not pve_notify_apply | bool else '' }}
-        discord_color: "{{ discord_color_warning }}"
-        discord_author: "{{ controller_fqdn }}"
-        discord_fields:
-          - name: "Findings"
-            value: "{{ _pn_plan.findings | join('\n') | truncate(1000) }}"
-
-    - name: Log PVE notification check to MariaDB
-      ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
-      vars:
-        log_table: maintenance
-        log_application: "{{ maintenance_name }}"
-        log_hostname: "{{ controller_fqdn }}"
-        log_type: "{{ maintenance_type }}"
-        log_subtype: "{{ maintenance_subtype }}"
-        log_status: "{{ 'success' if _pn_plan.in_sync else 'warning' }}"
+        _dr_plan: "{{ _pn_plan }}"
+        _dr_applied: "{{ _pn_applied }}"
+        _dr_source: "proxmox_notifications.yaml"
+        _dr_host: "{{ controller_fqdn }}"
+        _dr_note: "{{ '' if pve_notify_apply | bool else 'report only: apply with -e pve_notify_apply=true' }}"
 
 # ═══════════════════════════════════════════════════════════════════
 # Play 5 — PBS notifications to Discord (plan live fix L2 / O1, owner decision D8)
 # The same targets and matchers on PBS; datastores in notification-system mode (their GC, prune, verify
-# and sync results). Report-only unless -e pbs_notify_apply=true. Drift = a "PBS / Notifications"
-# maintenance warning + a Discord warning, cleared by the next in-sync run.
+# and sync results). Report-only unless -e pbs_notify_apply=true.
 # ═══════════════════════════════════════════════════════════════════
 - name: Reconcile PBS notifications
   hosts: pbs
@@ -367,51 +216,21 @@
     - name: Reconcile the PBS notification config
       ansible.builtin.include_tasks: tasks/pve/pbs_notifications.yaml
 
-    - name: Say what was applied to the PBS notifications
-      ansible.builtin.include_tasks: tasks/common/notify.yaml
-      when: _pn_applied | length > 0
+    - name: Tell the result
+      ansible.builtin.include_tasks: tasks/pve/definitions_result.yaml
       vars:
-        discord_name: "{{ maintenance_name }}"
-        discord_operation: "Notifications"
-        discord_status: "successful"
-        discord_detail: "set to proxmox_notifications.yaml"
-        discord_color: "{{ discord_color_success }}"
-        discord_author: "{{ inventory_hostname }}"
-        discord_changes: true
-
-    - name: Send alert for PBS notification drift
-      ansible.builtin.include_tasks: tasks/common/notify.yaml
-      when: not _pn_plan.in_sync
-      vars:
-        discord_name: "{{ maintenance_name }}"
-        discord_operation: "Notifications"
-        discord_status: "warning"
-        discord_detail: >-
-          {{ _pn_plan.findings | length }} difference(s) from proxmox_notifications.yaml{{
-             ' (report only: apply with -e pbs_notify_apply=true)' if not pbs_notify_apply | bool else '' }}
-        discord_color: "{{ discord_color_warning }}"
-        discord_author: "{{ inventory_hostname }}"
-        discord_fields:
-          - name: "Findings"
-            value: "{{ _pn_plan.findings | join('\n') | truncate(1000) }}"
-
-    - name: Log PBS notification check to MariaDB
-      ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
-      vars:
-        log_table: maintenance
-        log_application: "{{ maintenance_name }}"
-        log_hostname: "{{ inventory_hostname }}"
-        log_type: "{{ maintenance_type }}"
-        log_subtype: "{{ maintenance_subtype }}"
-        log_status: "{{ 'success' if _pn_plan.in_sync else 'warning' }}"
+        _dr_plan: "{{ _pn_plan }}"
+        _dr_applied: "{{ _pn_applied }}"
+        _dr_source: "proxmox_notifications.yaml"
+        _dr_host: "{{ inventory_hostname }}"
+        _dr_note: "{{ '' if pbs_notify_apply | bool else 'report only: apply with -e pbs_notify_apply=true' }}"
 
 # ═══════════════════════════════════════════════════════════════════
 # Play 6 — PVE cluster definitions report (plan Phase 3 PR 16, owner decision D7)
 # vars/definitions/pve_cluster.yaml + the pve_node blocks of hosts.yaml against the live cluster and the standalone
 # nodes: storage, vzdump jobs, datacenter options, metric servers, HA rules, replication, firewall, SDN, Ceph pools,
 # access (by name), notification targets, stale pool members, node WoL MACs and the NUT client. REPORT ONLY: the
-# task file only reads; pve_apply is refused. Drift = a "Proxmox / Cluster" maintenance warning + a Discord warning,
-# cleared by the next in-sync run.
+# task file only reads; pve_apply is refused.
 # ═══════════════════════════════════════════════════════════════════
 - name: Report PVE cluster drift
   hosts: localhost
@@ -432,37 +251,19 @@
     - name: Compare the PVE cluster with pve_cluster.yaml
       ansible.builtin.include_tasks: tasks/pve/pve_cluster_report.yaml
 
-    - name: Send alert for PVE cluster drift
-      ansible.builtin.include_tasks: tasks/common/notify.yaml
-      when: not _pc_report.in_sync
+    - name: Tell the result
+      ansible.builtin.include_tasks: tasks/pve/definitions_result.yaml
       vars:
-        discord_name: "{{ maintenance_name }}"
-        discord_operation: "Cluster"
-        discord_status: "warning"
-        discord_detail: >-
-          {{ _pc_report.findings | length }} difference(s) from pve_cluster.yaml / hosts.yaml (report only)
-        discord_color: "{{ discord_color_warning }}"
-        discord_author: "{{ controller_fqdn }}"
-        discord_fields:
-          - name: "Findings"
-            value: "{{ _pc_report.findings | join('\n') | truncate(1000) }}"
-
-    - name: Log PVE cluster report to MariaDB
-      ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
-      vars:
-        log_table: maintenance
-        log_application: "{{ maintenance_name }}"
-        log_hostname: "{{ controller_fqdn }}"
-        log_type: "{{ maintenance_type }}"
-        log_subtype: "{{ maintenance_subtype }}"
-        log_status: "{{ 'success' if _pc_report.in_sync else 'warning' }}"
+        _dr_plan: "{{ _pc_report }}"
+        _dr_source: "pve_cluster.yaml / hosts.yaml"
+        _dr_host: "{{ controller_fqdn }}"
+        _dr_note: "report only"
 
 # ═══════════════════════════════════════════════════════════════════
 # Play 7 — PBS definitions (plan Phase 3 PR 17, owner decision D7)
 # vars/definitions/pbs_definitions.yaml against the live PBS (tasks/pve/pbs_definitions.yaml): datastores, prune /
 # verify / sync jobs, access by name. Report-only unless -e pbs_apply=true, which creates or updates the jobs and the
-# datastore's gc-schedule / comment; datastore creation, job deletion and access stay report only. Drift = a
-# "PBS / Definitions" maintenance warning + a Discord warning, cleared by the next in-sync run.
+# datastore's gc-schedule / comment; datastore creation, job deletion and access stay report only.
 # ═══════════════════════════════════════════════════════════════════
 - name: Reconcile PBS definitions
   hosts: pbs
@@ -484,50 +285,19 @@
     - name: Reconcile the PBS datastores and jobs
       ansible.builtin.include_tasks: tasks/pve/pbs_definitions.yaml
 
-    - name: Say what was applied to the PBS definitions
-      ansible.builtin.include_tasks: tasks/common/notify.yaml
-      when: _pbd_applied | length > 0
+    - name: Tell the result
+      ansible.builtin.include_tasks: tasks/pve/definitions_result.yaml
       vars:
-        discord_name: "{{ maintenance_name }}"
-        discord_operation: "Definitions"
-        discord_status: "successful"
-        discord_detail: "set to pbs_definitions.yaml"
-        discord_color: "{{ discord_color_success }}"
-        discord_author: "{{ inventory_hostname }}"
-        discord_changes: true
-
-    - name: Send alert for PBS definition drift
-      ansible.builtin.include_tasks: tasks/common/notify.yaml
-      when: not _pbd_plan.in_sync
-      vars:
-        discord_name: "{{ maintenance_name }}"
-        discord_operation: "Definitions"
-        discord_status: "warning"
-        discord_detail: >-
-          {{ _pbd_plan.findings | length }} difference(s) from pbs_definitions.yaml{{
-             ' (report only: apply with -e pbs_apply=true)' if _pbd_plan.actions and not pbs_apply | default(false) | bool
-             else '' }}
-        discord_color: "{{ discord_color_warning }}"
-        discord_author: "{{ inventory_hostname }}"
-        discord_fields:
-          - name: "Findings"
-            value: "{{ _pbd_plan.findings | join('\n') | truncate(1000) }}"
-
-    - name: Log PBS definitions check to MariaDB
-      ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
-      vars:
-        log_table: maintenance
-        log_application: "{{ maintenance_name }}"
-        log_hostname: "{{ inventory_hostname }}"
-        log_type: "{{ maintenance_type }}"
-        log_subtype: "{{ maintenance_subtype }}"
-        log_status: "{{ 'success' if _pbd_plan.in_sync else 'warning' }}"
+        _dr_plan: "{{ _pbd_plan }}"
+        _dr_applied: "{{ _pbd_applied }}"
+        _dr_source: "pbs_definitions.yaml"
+        _dr_host: "{{ inventory_hostname }}"
+        _dr_note: "{{ 'report only: apply with -e pbs_apply=true' if _pbd_plan.actions and not pbs_apply | default(false) | bool else '' }}"
 
 # ═══════════════════════════════════════════════════════════════════
 # Play 8 — Proxmox HA
 # The guests under HA and the cluster's ha / crs options against the definitions (tasks/pve/pve_ha.yaml).
 # Report-only unless -e ha_apply=true; ha_prune=true with it also takes guests without an ha block out of HA.
-# Drift = a "Proxmox / HA" maintenance warning + a Discord warning, cleared by the next in-sync run.
 # The settings are the cluster's: the first node that answers does the work, once.
 # ═══════════════════════════════════════════════════════════════════
 - name: Reconcile Proxmox HA
@@ -552,40 +322,12 @@
         - name: Reconcile the HA settings
           ansible.builtin.include_tasks: tasks/pve/pve_ha.yaml
 
-        - name: Say what was applied to HA
-          ansible.builtin.include_tasks: tasks/common/notify.yaml
-          when: _ha_applied | length > 0
+        - name: Tell the result
+          ansible.builtin.include_tasks: tasks/pve/definitions_result.yaml
           vars:
-            discord_name: "{{ maintenance_name }}"
-            discord_operation: "HA"
-            discord_status: "successful"
-            discord_detail: "{{ _ha_applied | join('; ') | truncate(1000) }}"
-            discord_color: "{{ discord_color_success }}"
-            discord_author: "{{ controller_fqdn }}"
-            discord_changes: true
-
-        - name: Send alert for HA drift
-          ansible.builtin.include_tasks: tasks/common/notify.yaml
-          when: not _ha_plan.in_sync
-          vars:
-            discord_name: "{{ maintenance_name }}"
-            discord_operation: "HA"
-            discord_status: "warning"
-            discord_detail: >-
-              {{ _ha_plan.findings | length }} difference(s) from the HA settings in hosts.yaml / 30_pve_platform.yaml{{
-                 ' (report only: apply with -e ha_apply=true)' if _ha_plan.actions and not ha_apply | bool else '' }}
-            discord_color: "{{ discord_color_warning }}"
-            discord_author: "{{ controller_fqdn }}"
-            discord_fields:
-              - name: "Findings"
-                value: "{{ _ha_plan.findings | join('\n') | truncate(1000) }}"
-
-        - name: Log the HA check to MariaDB
-          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
-          vars:
-            log_table: maintenance
-            log_application: "{{ maintenance_name }}"
-            log_hostname: "{{ controller_fqdn }}"
-            log_type: "{{ maintenance_type }}"
-            log_subtype: "{{ maintenance_subtype }}"
-            log_status: "{{ 'success' if _ha_plan.in_sync else 'warning' }}"
+            _dr_plan: "{{ _ha_plan }}"
+            _dr_applied: "{{ _ha_applied }}"
+            _dr_applied_text: "{{ _ha_applied | join('; ') | truncate(1000) }}"
+            _dr_source: "the HA settings in hosts.yaml / 30_pve_platform.yaml"
+            _dr_host: "{{ controller_fqdn }}"
+            _dr_note: "{{ 'report only: apply with -e ha_apply=true' if _ha_plan.actions and not ha_apply | bool else '' }}"

@@ -1,0 +1,125 @@
+---
+# Put every VM of the cluster in its resource pool, by its VLAN and VMID range (filter_plugins/pve.py: POOLS), and create
+# a pool that is missing. A VM is moved, never taken out of all pools. Included by maintain_pve.yaml Play 3 (localhost).
+#
+# Expects: _pve_pools [{key, poolid, comment}], pve_api_base, pve_api_auth, pve_pool_* (group_vars/all/30_pve_platform.yaml)
+
+- name: Get all cluster VMs
+  ansible.builtin.include_tasks: tasks/pve/pve_api_call.yaml
+  vars:
+    pve_api_path: "/api2/json/cluster/resources?type=vm"
+
+- name: Store cluster VM result
+  ansible.builtin.set_fact:
+    _cluster_vms: "{{ _pve_api_result }}"
+
+- name: Get existing PVE pools
+  ansible.builtin.include_tasks: tasks/pve/pve_api_call.yaml
+  vars:
+    pve_api_path: "/api2/json/pools"
+
+- name: Store pools result
+  ansible.builtin.set_fact:
+    _existing_pools: "{{ _pve_api_result }}"
+
+# A guest of a node that is off comes without `template` and `name`, and its config cannot be read: leave it out.
+- name: Set cluster facts
+  ansible.builtin.set_fact:
+    _qemu_vms: >-
+      {{ _cluster_vms.json.data
+         | selectattr('type', 'equalto', 'qemu')
+         | selectattr('template', 'defined')
+         | rejectattr('template', 'equalto', 1)
+         | list }}
+    _pool_ids: "{{ _existing_pools.json.data | map(attribute='poolid') | list }}"
+
+- name: Get config for each QEMU VM
+  ansible.builtin.uri:
+    url: "{{ pve_api_base }}/nodes/{{ item.node }}/qemu/{{ item.vmid }}/config"
+    method: GET
+    headers:
+      Authorization: "{{ pve_api_auth }}"
+    validate_certs: false
+  register: _vm_configs
+  loop: "{{ _qemu_vms }}"
+  loop_control:
+    label: "{{ item.name }} ({{ item.vmid }})"
+  ignore_errors: true  # observational — individual VM config API may fail; others continue
+  check_mode: false
+  no_log: "{{ _no_log }}"
+
+# Pool of each VM from its net0 VLAN tag and VMID range (filter_plugins/pve.py: pve_pool_vmids)
+- name: Derive pool memberships from VLAN tags and VMID ranges
+  ansible.builtin.set_fact:
+    _pool_vmids: >-
+      {{ _vm_configs.results
+         | pve_pool_vmids(pve_pool_exclude_vmids | default([]), pve_pool_hosted_vmid_min,
+                          pve_pool_hosted_vmid_max, pve_pool_public_hosted_vlan, vault_test_vlan_id) }}
+
+- name: Create missing pools
+  ansible.builtin.uri:
+    url: "{{ pve_api_base }}/pools"
+    method: POST
+    headers:
+      Authorization: "{{ pve_api_auth }}"
+    body_format: form-urlencoded
+    body:
+      poolid: "{{ item.poolid }}"
+      comment: "{{ item.comment }}"
+    validate_certs: false
+  loop: "{{ _pve_pools }}"
+  loop_control:
+    label: "{{ item.poolid }}"
+  when: item.poolid not in _pool_ids
+  changed_when: true
+  no_log: "{{ _no_log }}"
+
+# The PVE API returns 500 if a VM is already a member, so only the difference is written
+- name: Get current pool members
+  ansible.builtin.uri:
+    url: "{{ pve_api_base }}/pools/{{ item.poolid }}"
+    method: GET
+    headers:
+      Authorization: "{{ pve_api_auth }}"
+    validate_certs: false
+  register: _pool_members
+  loop: "{{ _pve_pools }}"
+  loop_control:
+    label: "{{ item.poolid }}"
+  # a check-mode run did not create a missing pool: it has no members to read
+  when: not ansible_check_mode or item.poolid in _pool_ids
+  check_mode: false
+  no_log: "{{ _no_log }}"
+
+- name: Compute pool membership diffs
+  ansible.builtin.set_fact:
+    _pool_new_vmids: >-
+      {{ _pool_vmids
+         | pve_pool_new_vmids(dict(_pool_members.results | map(attribute='item.key')
+                                   | zip(_pool_members.results))) }}
+
+# allow-move: 1 handles cross-pool moves
+- name: Add new VMs to their pools
+  ansible.builtin.uri:
+    url: "{{ pve_api_base }}/pools/{{ item.poolid }}"
+    method: PUT
+    headers:
+      Authorization: "{{ pve_api_auth }}"
+    body_format: form-urlencoded
+    body:
+      vms: "{{ _pool_new_vmids[item.key] | join(',') }}"
+      allow-move: 1
+    validate_certs: false
+  loop: "{{ _pve_pools }}"
+  loop_control:
+    label: "{{ item.poolid }} (VM {{ _pool_new_vmids[item.key] | join(', ') or '-' }})"
+  when: _pool_new_vmids[item.key] | length > 0
+  changed_when: true
+  no_log: "{{ _no_log }}"
+
+- name: Report pool assignments
+  ansible.builtin.debug:
+    msg: "{{ item.poolid }} ({{ _pool_vmids[item.key] | length }} VMs, {{ _pool_new_vmids[item.key] | length }} new): {{ _pool_vmids[item.key] | join(', ') }}"
+  loop: "{{ _pve_pools }}"
+  loop_control:
+    label: "{{ item.poolid }}"

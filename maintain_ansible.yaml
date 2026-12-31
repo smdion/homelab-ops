@@ -4,10 +4,10 @@
 # Ansible environment upkeep and health check. Runs on localhost (plus one read-only docker inspect on the
 # Semaphore host).
 # First installs the pinned runner dependencies (galaxy-requirements.yaml collections into /etc/semaphore/collections,
-# requirements.txt packages into the controller Python) where they differ from the pins. Then checks the warnings
-# of all runs that are not fixed yet (deprecations and announced future breakage, plus any other warning to review),
-# ansible-core version currency, collection pins behind Galaxy latest (bump them in a PR), stuck Semaphore tasks
-# and the Semaphore version.
+# requirements.txt packages into the controller Python) where they differ from the pins. Then five checks, one file
+# each: the warnings of all runs that are not fixed yet (deprecations and announced future breakage, plus any other
+# warning to review), ansible-core version currency, collection pins behind Galaxy latest (bump them in a PR), stuck
+# Semaphore tasks and the Semaphore version. A check that fails does not stop the ones after it.
 # Always sends a Discord embed regardless of status (low-noise weekly cadence). Run it right after merging a pin bump.
 
 - name: Maintain — Ansible health check
@@ -18,9 +18,6 @@
     maintenance_name: "Ansible"
     maintenance_type: "Local"
     maintenance_subtype: "Health Check"
-    _semaphore_docker_repo: "semaphoreui/semaphore"
-    # CHECK 1 settings (future-breakage wording, notes, benign and upstream-unfixable lists) live in
-    # group_vars/all/42_semaphore.yaml (ansible_health_warning_*).
 
   pre_tasks:
     - name: Run standard pre-flight assertions
@@ -30,7 +27,7 @@
         pre_hostname: "{{ controller_fqdn }}"
 
   tasks:
-
+    # The report reads all of these, also when a check stopped before it could set its own
     - name: Initialize state
       ansible.builtin.set_fact:
         maintenance_failed: false
@@ -53,10 +50,9 @@
 
     - name: Run Ansible health checks
       block:
-
-        # ── CONVERGE: runner dependencies (before the checks, which use the collections) ───────────────────────
-        # Only on the Semaphore runner; elsewhere it reports "not on the Semaphore runner". A Galaxy or PyPI outage
-        # that outlasts the retries fails this step only: the jobs keep the set installed last time.
+        # Before the checks, which use the collections. Only on the Semaphore runner; elsewhere it reports "not on the
+        # Semaphore runner". A Galaxy or PyPI outage that outlasts the retries fails this step only: the jobs keep the
+        # set installed last time.
         - name: Install the pinned runner dependencies
           block:
             - name: Converge the runner dependencies to the pins
@@ -75,441 +71,21 @@
               ansible.builtin.debug:
                 msg: "CONVERGE FAILED: runner dependency install error (Galaxy or PyPI unreachable?)"
 
-        # ── CHECK 1: Warnings in recent runs ───────────────────────────────────
-        # Every [WARNING] and [DEPRECATION WARNING] line of every run on record (about 15 s), classified by
-        # filter_plugins/ansible_warnings.py, which drops what later runs show to be fixed (no time limit):
-        # actionable (deprecations and [WARNING]s announcing future breakage), other (listed for review), known
-        # benign and upstream-unfixable (listed, never counted). Until 2026-12 this matched [DEPRECATION WARNING]
-        # only, so collection notices printed as a plain [WARNING] (ansible.mysql dropping MariaDB in 6.0.0, in 67
-        # templates) and ordinary warnings (an unset compose variable) went unseen.
-        # ANSI colour codes are stripped in Python: MariaDB drops the unknown \x escape in a string literal, so the
-        # old REGEXP_REPLACE never matched them.
-        - name: Check for warnings in recent runs
-          block:
-            - name: Query warning lines from all runs, with the latest successful run of each template
-              vars:
-                ansible_python_interpreter: "{{ ansible_playbook_python }}"
-              become: false
-              connection: local
-              ansible.mariadb.mariadb_query:
-                login_host: "{{ vault_logging_db_host }}"
-                login_port: "{{ vault_logging_db_port }}"
-                login_user: "{{ vault_logging_db_user }}"
-                login_password: "{{ vault_logging_db_password }}"
-                login_db: "{{ semaphore_db_name }}"
-                query: >-
-                  SELECT pt.name AS template_name, t.id AS task_id, lo.id AS latest_ok_id, o.output AS line
-                  FROM task__output o
-                  JOIN task t ON o.task_id = t.id
-                  JOIN project__template pt ON pt.id = t.template_id
-                  LEFT JOIN (SELECT template_id, MAX(id) AS id FROM task WHERE status = 'success'
-                             GROUP BY template_id) lo ON lo.template_id = t.template_id
-                  WHERE t.status IN ('success', 'error')
-                  AND (o.output LIKE '%[WARNING]%' OR o.output LIKE '%[DEPRECATION WARNING]%')
-                  GROUP BY pt.name, t.id, lo.id, o.output
-              register: _warn_raw
-              no_log: "{{ _no_log }}"
-              changed_when: false
-              check_mode: false
+        - name: CHECK 1 — warnings in recent runs
+          ansible.builtin.include_tasks: tasks/ansible/ansible_warnings.yaml
 
-            - name: Classify the warnings
-              ansible.builtin.set_fact:
-                _warn_report: >-
-                  {{ _warn_raw.query_result[0] | default([])
-                     | ansible_warnings_report(ansible_health_warning_future_patterns,
-                                               ansible_health_warning_benign,
-                                               ansible_health_warning_notes,
-                                               ansible_health_warning_unfixable) }}
+        - name: CHECK 2 — ansible-core version
+          ansible.builtin.include_tasks: tasks/ansible/ansible_core_version.yaml
 
-            - name: Show the classified warnings
-              ansible.builtin.debug:
-                msg: >-
-                  CHECK 1: {{ _warn_report.actionable | length }} actionable, {{ _warn_report.other | length }} other,
-                  {{ _warn_report.benign | length }} benign, {{ _warn_report.unfixable | length }} upstream-unfixable,
-                  {{ _warn_report.fixed | length }} fixed
+        - name: CHECK 3 — collection pins against Galaxy
+          ansible.builtin.include_tasks: tasks/ansible/collection_pins.yaml
 
-          rescue:
-            - name: Set maintenance failed (warning check error)
-              ansible.builtin.set_fact:
-                maintenance_failed: true
-            - name: Log warning check failure
-              ansible.builtin.debug:
-                msg: "CHECK 1 FAILED: warning query error"
+        - name: CHECK 4 — stuck Semaphore tasks
+          ansible.builtin.include_tasks: tasks/ansible/stuck_tasks.yaml
 
-        # ── CHECK 2: ansible-core version ──────────────────────────────────────
-        - name: Check ansible-core version currency
-          block:
-            - name: Get installed ansible-core version
-              ansible.builtin.shell: ansible --version | head -1
-              register: _ansible_ver_raw
-              changed_when: false
-              check_mode: false
-
-            - name: Parse installed version
-              ansible.builtin.set_fact:
-                _core_current: "{{ _ansible_ver_raw.stdout | regex_search('core\\s+([0-9]+\\.[0-9]+\\.[0-9]+)', '\\1') | first }}"
-
-            - name: Query PyPI for latest ansible-core stable
-              ansible.builtin.uri:
-                url: "https://pypi.org/pypi/ansible-core/json"
-                method: GET
-                return_content: true
-                status_code: 200
-                timeout: 15
-              register: _pypi_raw
-              check_mode: false
-              retries: 3
-              delay: 5
-              until: _pypi_raw is succeeded
-
-            - name: Parse latest stable version from PyPI
-              ansible.builtin.set_fact:
-                _core_latest: "{{ (_pypi_raw.content | from_json).info.version }}"
-
-            - name: Evaluate version currency
-              ansible.builtin.set_fact:
-                _core_status: "{{ _core_current | version_lag(_core_latest) }}"
-
-          rescue:
-            # In checks 2, 3 and 5 an outage of the outside service (web_outage filter) is "not checked", a yellow
-            # embed, not a failed run: nothing here can fix it. Any other error still fails the run.
-            - name: Set the ansible-core check result (not checked on a PyPI outage, else failed)
-              ansible.builtin.set_fact:
-                _core_status: "unchecked"
-                maintenance_failed: "{{ maintenance_failed or not (ansible_failed_result | web_outage) }}"
-            - name: Log version check failure
-              ansible.builtin.debug:
-                msg: "CHECK 2 NOT DONE: ansible-core version check error (PyPI down: {{ ansible_failed_result | web_outage }})"
-
-        # ── CHECK 3: Collection pins vs Galaxy latest ──────────────────────────
-        # Report only: a pin behind Galaxy (minor or major) is bumped by hand in galaxy-requirements.yaml (a PR;
-        # read the changelog for a major), then this playbook installs it. Nothing is upgraded here: the old
-        # in-place upgrade only reached this template own working directory, never the other jobs.
-        - name: Check collection pins against Galaxy
-          vars:
-            _collection_pins: >-
-              {{ (lookup('ansible.builtin.file', playbook_dir ~ '/galaxy-requirements.yaml') | from_yaml).collections
-                 | items2dict(key_name='name', value_name='version') }}
-          block:
-            - name: Query Galaxy API for latest version of each pinned collection
-              ansible.builtin.uri:
-                url: "https://galaxy.ansible.com/api/v3/plugin/ansible/content/published/collections/index/{{ item.split('.')[0] }}/{{ item.split('.')[1] }}/"
-                method: GET
-                return_content: true
-                status_code: 200
-                timeout: 15
-              register: _galaxy_api_results
-              check_mode: false
-              loop: "{{ _collection_pins.keys() | list }}"
-              retries: 3
-              delay: 5
-              until: _galaxy_api_results is succeeded
-
-            - name: Identify pins behind Galaxy latest
-              vars:
-                _fqcn: "{{ item.item }}"
-                _latest_raw: "{{ (item.content | from_json).highest_version.version | default('0.0.0') }}"
-                _latest: "{{ _latest_raw | regex_replace('-.*$', '') }}"
-                _pinned: "{{ _collection_pins[_fqcn] | string }}"
-              ansible.builtin.set_fact:
-                _collections_outdated: >-
-                  {{ _collections_outdated + [_fqcn + ' pinned ' + _pinned + ' → ' + _latest] }}
-              loop: "{{ _galaxy_api_results.results }}"
-              when: _pinned | version_lag(_latest) == 'red'   # a newer patch release is not worth a report
-
-            - name: Evaluate collections status
-              ansible.builtin.set_fact:
-                _collections_status: >-  # noqa: jinja[spacing] the space before {%- is a YAML folding artifact that {%- strips
-                  {% if _collections_outdated | length >= 3 %}red
-                  {%- elif _collections_outdated | length >= 1 %}yellow
-                  {%- else %}ok{% endif %}
-
-          rescue:
-            - name: Set the collection check result (not checked on a Galaxy outage, else failed)
-              ansible.builtin.set_fact:
-                _collections_status: "unchecked"
-                maintenance_failed: "{{ maintenance_failed or not (ansible_failed_result | web_outage) }}"
-            - name: Log collection check failure
-              ansible.builtin.debug:
-                msg: "CHECK 3 NOT DONE: collection check error (Galaxy down: {{ ansible_failed_result | web_outage }})"
-
-        # ── CHECK 4: Stuck Semaphore tasks ─────────────────────────────────────
-        - name: Check for stuck Semaphore tasks
-          block:
-            - name: Query stuck running tasks
-              vars:
-                ansible_python_interpreter: "{{ ansible_playbook_python }}"
-              become: false
-              connection: local
-              ansible.mariadb.mariadb_query:
-                login_host: "{{ vault_logging_db_host }}"
-                login_port: "{{ vault_logging_db_port }}"
-                login_user: "{{ vault_logging_db_user }}"
-                login_password: "{{ vault_logging_db_password }}"
-                login_db: "{{ semaphore_db_name }}"
-                query: >-
-                  SELECT t.id,
-                         pt.name AS template_name,
-                         TIMESTAMPDIFF(MINUTE, t.start, UTC_TIMESTAMP()) AS runtime_minutes
-                  FROM task t
-                  JOIN project__template pt ON t.template_id = pt.id
-                  WHERE t.status = 'running'
-                  AND t.start < UTC_TIMESTAMP() - INTERVAL %s HOUR
-                  ORDER BY t.start ASC
-                positional_args:
-                  - "{{ ansible_health_stuck_task_hours }}"
-              register: _stuck_raw
-              no_log: "{{ _no_log }}"
-              changed_when: false
-              check_mode: false
-
-            - name: Parse stuck tasks
-              ansible.builtin.set_fact:
-                _stuck_tasks: "{{ _stuck_raw.query_result[0] | default([]) }}"
-
-            - name: Evaluate stuck tasks status
-              ansible.builtin.set_fact:
-                _stuck_status: "{{ 'red' if _stuck_tasks | length > 0 else 'ok' }}"
-
-          rescue:
-            - name: Set maintenance failed (stuck task check error)
-              ansible.builtin.set_fact:
-                maintenance_failed: true
-            - name: Log stuck task check failure
-              ansible.builtin.debug:
-                msg: "CHECK 4 FAILED: Stuck task query error"
-
-        # ── CHECK 5: Semaphore version ─────────────────────────────────────────
-        - name: Check Semaphore version currency
-          block:
-            - name: Get installed Semaphore version from API
-              ansible.builtin.uri:
-                url: "{{ semaphore_url }}/api/info"
-                method: GET
-                headers:
-                  Authorization: "Bearer {{ vault_semaphore_api_token }}"
-                return_content: true
-                status_code: 200
-                timeout: 10
-              register: _semaphore_info
-              check_mode: false
-              no_log: "{{ _no_log }}"
-
-            # Keep only vMAJOR.MINOR.PATCH. The API reports build metadata after it
-            # (e.g. v2.19.14-7d1872e-1788945498); left in, the patch number failed to
-            # parse as an int (-> 0) and a current install was reported as outdated.
-            - name: Parse installed Semaphore version (strip build suffix)
-              ansible.builtin.set_fact:
-                _semaphore_current: "{{ (_semaphore_info.content | from_json).version | regex_search('^v?\\d+\\.\\d+\\.\\d+') | default('unknown', true) }}"
-
-            - name: Query Docker Hub for latest Semaphore tags
-              ansible.builtin.uri:
-                url: "https://hub.docker.com/v2/repositories/{{ _semaphore_docker_repo }}/tags?page_size=100"
-                method: GET
-                return_content: true
-                status_code: 200
-                timeout: 15
-              register: _semaphore_tags
-              check_mode: false
-
-            - name: Parse latest Semaphore version from Docker Hub tags
-              vars:
-                _all_tags: "{{ (_semaphore_tags.content | from_json).results | map(attribute='name') | list }}"
-                _stable_tags: "{{ _all_tags | select('match', '^v\\d+\\.\\d+\\.\\d+$') | list }}"
-              ansible.builtin.set_fact:
-                _semaphore_latest: "{{ _stable_tags | community.general.version_sort | last | default('unknown') }}"
-
-            - name: Evaluate Semaphore version currency
-              ansible.builtin.set_fact:
-                _semaphore_status: "{{ _semaphore_current | version_lag(_semaphore_latest) }}"
-
-            - name: Inspect Semaphore container and check registry for updates
-              ansible.builtin.shell: |
-                IMAGE=$(docker inspect {{ ansible_health_semaphore_container_name }} \
-                  --format {% raw %}'{{.Config.Image}}'{% endraw %} 2>/dev/null)
-                REPO_DIGEST=$(docker image inspect "$IMAGE" \
-                  --format {% raw %}'{{index .RepoDigests 0}}'{% endraw %} 2>/dev/null)
-                LOCAL_DIGEST="${REPO_DIGEST##*@}"
-                REPO="${REPO_DIGEST%%@*}"
-                echo "$REPO" | grep -q ':' && REPO="${REPO%:*}"
-                echo "$IMAGE" | grep -q ':' && TAG="${IMAGE##*:}" || TAG="latest"
-                TOKEN=$(curl -sf \
-                  "https://auth.docker.io/token?service=registry.docker.io&scope=repository:${REPO}:pull" \
-                  | python3 -c "import sys,json; print(json.load(sys.stdin).get('token',''))" 2>/dev/null)
-                STALE="unknown"
-                if [ -n "$TOKEN" ]; then
-                  REMOTE=$(curl -sfI \
-                    -H "Authorization: Bearer ${TOKEN}" \
-                    -H "Accept: application/vnd.docker.distribution.manifest.list.v2+json" \
-                    "https://registry-1.docker.io/v2/${REPO}/manifests/${TAG}" \
-                    | grep -i '^docker-content-digest:' | awk '{print $2}' | tr -d '\r\n')
-                  [ -n "$REMOTE" ] && { [ "$LOCAL_DIGEST" = "$REMOTE" ] && STALE="current" || STALE="stale"; }
-                fi
-                printf '%s\n%s\n%s\n' "$IMAGE" "$LOCAL_DIGEST" "$STALE"
-              delegate_to: "{{ ansible_health_semaphore_docker_host }}"
-              become: true
-              register: _sem_inspect
-              changed_when: false
-              check_mode: false
-
-            - name: Parse Semaphore container image info
-              vars:
-                _lines: "{{ _sem_inspect.stdout_lines | default([]) }}"
-                _local_digest: "{{ (_lines[1] | default('sha256:'))[7:19] }}"
-              ansible.builtin.set_fact:
-                _semaphore_image_version: "{{ _semaphore_current }} ({{ _local_digest }})"
-                _semaphore_image_stale: "{{ (_lines[2] | default('unknown')) == 'stale' }}"
-
-            - name: Mark Semaphore status yellow when image update is available
-              ansible.builtin.set_fact:
-                _semaphore_status: "yellow"
-              when: _semaphore_image_stale | bool
-
-            - name: Log Semaphore container version to updates table
-              ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
-              vars:
-                log_table: updates
-                log_application: "{{ ansible_health_semaphore_container_name }}"
-                log_hostname: "{{ ansible_health_semaphore_docker_host }}"
-                log_version: "{{ _semaphore_image_version }}"
-                log_status: success
-                update_type: "Appliances"
-                update_subtype: "Container"
-
-          rescue:
-            # The first request goes to our own Semaphore; until it answered (_semaphore_current), an error is ours.
-            - name: Set the Semaphore check result (not checked on a Docker Hub outage, else failed)
-              ansible.builtin.set_fact:
-                _semaphore_status: "unchecked"
-                maintenance_failed: >-
-                  {{ maintenance_failed or _semaphore_current == 'unknown' or not (ansible_failed_result | web_outage) }}
-            - name: Log Semaphore version check failure
-              ansible.builtin.debug:
-                msg: "CHECK 5 NOT DONE: Semaphore version check error (Docker Hub down: {{ ansible_failed_result | web_outage }})"
+        - name: CHECK 5 — Semaphore version
+          ansible.builtin.include_tasks: tasks/ansible/semaphore_version.yaml
 
       always:
-
-        # ── NOTIFY: Always send summary embed ──────────────────────────────────
-        # Actionable warnings: 4+ red, 1+ yellow. Any other (unclassified) warning is at least yellow, so a new kind
-        # of warning is always reviewed once; mark it benign in group_vars/all/42_semaphore.yaml if it is.
-        - name: Compute warning status and field values
-          ansible.builtin.set_fact:
-            _dep_status: >-  # noqa: jinja[spacing] the space before {%- is a YAML folding artifact that {%- strips
-              {% if _warn_report.actionable | length >= 4 %}red
-              {%- elif _warn_report.actionable | length >= 1 or _warn_report.other | length >= 1 %}yellow
-              {%- else %}ok{% endif %}
-            _dep_field_value: >-
-              {{ _warn_report.actionable | ansible_warnings_lines
-                 if _warn_report.actionable | length > 0 else 'None' }}
-            _warn_other_value: "{{ _warn_report.other | ansible_warnings_lines }}"
-            _dep_known_value: >-
-              {{ ((_warn_report.benign + _warn_report.unfixable) | ansible_warnings_lines(1, 120)) }}
-
-        - name: Determine overall embed color
-          vars:
-            # ansible-core is locked to the Semaphore container image — no independent
-            # action possible, so it never affects embed color (purely informational).
-            # Collection pins behind Galaxy and Semaphore staleness are yellow (a bump to plan); runner
-            # dependencies that still differ from the pins after the converge are red.
-            _any_red: >-
-              {{ _dep_status == 'red' or _stuck_status == 'red' or _runner_deps_status == 'red' }}
-            _any_yellow: >-
-              {{ _dep_status == 'yellow' or
-                 _core_status == 'unchecked' or
-                 _collections_status != 'ok' or
-                 _semaphore_status != 'ok' }}
-          ansible.builtin.set_fact:
-            _embed_color: >-
-              {{ discord_color_failure if (_any_red or maintenance_failed)
-                 else (discord_color_warning if _any_yellow
-                 else discord_color_success) }}
-
-        - name: Build embed fields
-          ansible.builtin.set_fact:
-            _embed_fields:
-              - name: >-
-                  {{ '❌' if _warn_report.actionable | length >= 4 else ('⚠️' if _warn_report.actionable | length >= 1 else '✅') }}
-                  Deprecations and future breakage ({{ _warn_report.actionable | length }})
-                value: "{{ _dep_field_value | truncate(900, False) }}"
-              - name: "{{ '⚠️' if _core_status == 'unchecked' else '✅' }} ansible-core"
-                value: "{{ _core_current }} installed / {{ _core_latest }} latest"
-                inline: true
-              - name: "{{ '❌' if _runner_deps_status == 'red' else '✅' }} Runner dependencies"
-                value: >-
-                  {{ ('Differ from the pins: ' ~ _runner_deps.drift | join('; '))
-                     if _runner_deps.drift | length > 0
-                     else ('Installed: ' ~ _runner_deps_installed | join(', ') ~ '; now as pinned')
-                     if _runner_deps_installed | length > 0
-                     else ('As pinned' if _runner_deps.applicable | default(false) else 'Not on the Semaphore runner') }}
-              - name: "{{ '⚠️' if _collections_status != 'ok' else '✅' }} Collection pins vs Galaxy"
-                value: >-
-                  {{ 'Not checked: no usable answer from Galaxy' if _collections_status == 'unchecked'
-                     else ('Bump in galaxy-requirements.yaml: ' ~ _collections_outdated | join(', '))
-                     if _collections_outdated | length > 0 else 'All current' }}
-              - name: "{{ '⚠️' if _semaphore_status != 'ok' else '✅' }} Semaphore"
-                value: >-  # noqa: jinja[spacing] the space before {%- is a YAML folding artifact that {%- strips
-                  {{ _semaphore_current }} installed / {{ _semaphore_latest }} latest
-                  {%- if _semaphore_image_stale | bool %} — image update available{% endif %}
-                inline: true
-              - name: "{{ '❌' if _stuck_status == 'red' else '✅' }} Stuck tasks (>{{ ansible_health_stuck_task_hours }}h)"
-                value: >-
-                  {{ _stuck_tasks
-                     | map(attribute='template_name')
-                     | zip(_stuck_tasks | map(attribute='runtime_minutes') | map('string') | map('regex_replace', '$', 'm'))
-                     | map('join', ' — ')
-                     | join('\n')
-                     if _stuck_tasks | length > 0 else 'None' }}
-
-        - name: Append the other-warnings field if any present
-          ansible.builtin.set_fact:
-            _embed_fields: >-
-              {{ _embed_fields[:1] + [{
-                'name': '⚠️ Other warnings (' ~ (_warn_report.other | length | string) ~ ', review)',
-                'value': _warn_other_value | truncate(900, False)
-              }] + _embed_fields[1:] }}
-          when: _warn_report.other | length > 0
-
-        - name: Append the known benign and upstream field if any present
-          ansible.builtin.set_fact:
-            _embed_fields: >-
-              {{ _embed_fields + [{
-                'name': '🔕 Known benign / upstream (not counted)',
-                'value': _dep_known_value | truncate(900, False)
-              }] }}
-          when: _dep_known_value | length > 0
-
-        - name: Send Discord summary
-          ansible.builtin.include_tasks: tasks/common/notify.yaml
-          vars:
-            discord_name: "{{ maintenance_name }}"
-            discord_operation: "Health Check"
-            discord_status: "{{ 'failed' if (maintenance_failed or _embed_color == discord_color_failure) else ('warning' if _embed_color == discord_color_warning else 'ok') }}"
-            discord_color: "{{ _embed_color }}"
-            discord_author: "{{ controller_fqdn }}"
-            discord_fields: "{{ _embed_fields }}"
-            discord_footer:
-              text: "Ansible Health — warnings stay listed until later runs show them fixed"
-            discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
-
-        - name: Log maintenance to MariaDB
-          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
-          vars:
-            log_table: maintenance
-            log_application: "{{ maintenance_name }}"
-            log_hostname: "{{ controller_fqdn }}"
-            log_type: "{{ maintenance_type }}"
-            log_subtype: "{{ maintenance_subtype }}"
-            # warning (→ Needs Attention) only for what you can act on: warnings (actionable or unreviewed), stuck tasks and runner
-            # dependencies still off the pins. Collection pins behind Galaxy and the Semaphore version are bumped on
-            # purpose, so those stay Discord-only. A converge that cannot reach Galaxy or PyPI is failed; the next
-            # successful run clears it.
-            log_status: >-
-              {{ 'failed' if maintenance_failed
-                 else ('warning' if _dep_status | default('green') in ['red', 'yellow'] or _stuck_status | default('green') == 'red'
-                       or _runner_deps_status | default('ok') == 'red'
-                 else 'success') }}
-
-        - name: Fail play if maintenance failed
-          ansible.builtin.fail:
-            msg: "Ansible health check failed — see Discord notification for details"
-          when: maintenance_failed
+        - name: Report (Discord, maintenance row, fail on failure)
+          ansible.builtin.include_tasks: tasks/ansible/ansible_report.yaml

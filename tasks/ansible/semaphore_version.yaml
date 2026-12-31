@@ -1,0 +1,116 @@
+---
+# CHECK 5 of maintain_ansible.yaml (localhost, plus read-only docker commands on the Semaphore host): is Semaphore the
+# newest version, and is there a newer image under the tag it runs?
+# Reads:  semaphore_url, vault_semaphore_api_token, ansible_health_semaphore_container_name / _docker_host
+# Sets:   _semaphore_current, _semaphore_latest, _semaphore_status (ok, yellow, red or unchecked; an outage: see CHECK 2),
+#         _semaphore_image_version, _semaphore_image_stale. Also writes the version to the updates table.
+
+- name: Check Semaphore version currency
+  block:
+    - name: Get installed Semaphore version from API
+      ansible.builtin.uri:
+        url: "{{ semaphore_url }}/api/info"
+        method: GET
+        headers:
+          Authorization: "Bearer {{ vault_semaphore_api_token }}"
+        return_content: true
+        status_code: 200
+        timeout: 10
+      register: _semaphore_info
+      check_mode: false
+      no_log: "{{ _no_log }}"
+
+    # Keep only vMAJOR.MINOR.PATCH. The API reports build metadata after it
+    # (e.g. v2.19.14-7d1872e-1788945498); left in, the patch number failed to
+    # parse as an int (-> 0) and a current install was reported as outdated.
+    - name: Parse installed Semaphore version (strip build suffix)
+      ansible.builtin.set_fact:
+        _semaphore_current: "{{ (_semaphore_info.content | from_json).version | regex_search('^v?\\d+\\.\\d+\\.\\d+') | default('unknown', true) }}"
+
+    - name: Query Docker Hub for latest Semaphore tags
+      ansible.builtin.uri:
+        url: "https://hub.docker.com/v2/repositories/semaphoreui/semaphore/tags?page_size=100"
+        method: GET
+        return_content: true
+        status_code: 200
+        timeout: 15
+      register: _semaphore_tags
+      check_mode: false
+
+    - name: Parse latest Semaphore version from Docker Hub tags
+      vars:
+        _all_tags: "{{ (_semaphore_tags.content | from_json).results | map(attribute='name') | list }}"
+        _stable_tags: "{{ _all_tags | select('match', '^v\\d+\\.\\d+\\.\\d+$') | list }}"
+      ansible.builtin.set_fact:
+        _semaphore_latest: "{{ _stable_tags | community.general.version_sort | last | default('unknown') }}"
+
+    - name: Evaluate Semaphore version currency
+      ansible.builtin.set_fact:
+        _semaphore_status: "{{ _semaphore_current | version_lag(_semaphore_latest) }}"
+
+    - name: Inspect Semaphore container and check registry for updates
+      ansible.builtin.shell: |
+        set -o pipefail
+        IMAGE=$(docker inspect {{ ansible_health_semaphore_container_name }} \
+          --format {% raw %}'{{.Config.Image}}'{% endraw %} 2>/dev/null)
+        REPO_DIGEST=$(docker image inspect "$IMAGE" \
+          --format {% raw %}'{{index .RepoDigests 0}}'{% endraw %} 2>/dev/null)
+        LOCAL_DIGEST="${REPO_DIGEST##*@}"
+        REPO="${REPO_DIGEST%%@*}"
+        echo "$REPO" | grep -q ':' && REPO="${REPO%:*}"
+        echo "$IMAGE" | grep -q ':' && TAG="${IMAGE##*:}" || TAG="latest"
+        TOKEN=$(curl -sf \
+          "https://auth.docker.io/token?service=registry.docker.io&scope=repository:${REPO}:pull" \
+          | python3 -c "import sys,json; print(json.load(sys.stdin).get('token',''))" 2>/dev/null)
+        STALE="unknown"
+        if [ -n "$TOKEN" ]; then
+          REMOTE=$(curl -sfI \
+            -H "Authorization: Bearer ${TOKEN}" \
+            -H "Accept: application/vnd.docker.distribution.manifest.list.v2+json" \
+            "https://registry-1.docker.io/v2/${REPO}/manifests/${TAG}" \
+            | grep -i '^docker-content-digest:' | awk '{print $2}' | tr -d '\r\n')
+          [ -n "$REMOTE" ] && { [ "$LOCAL_DIGEST" = "$REMOTE" ] && STALE="current" || STALE="stale"; }
+        fi
+        printf '%s\n%s\n%s\n' "$IMAGE" "$LOCAL_DIGEST" "$STALE"
+      args:
+        executable: /bin/bash
+      delegate_to: "{{ ansible_health_semaphore_docker_host }}"
+      become: true
+      register: _sem_inspect
+      changed_when: false
+      check_mode: false
+
+    - name: Parse Semaphore container image info
+      vars:
+        _lines: "{{ _sem_inspect.stdout_lines | default([]) }}"
+        _local_digest: "{{ (_lines[1] | default('sha256:'))[7:19] }}"
+      ansible.builtin.set_fact:
+        _semaphore_image_version: "{{ _semaphore_current }} ({{ _local_digest }})"
+        _semaphore_image_stale: "{{ (_lines[2] | default('unknown')) == 'stale' }}"
+
+    - name: Mark Semaphore status yellow when image update is available
+      ansible.builtin.set_fact:
+        _semaphore_status: "yellow"
+      when: _semaphore_image_stale | bool
+
+    - name: Log Semaphore container version to updates table
+      ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
+      vars:
+        log_table: updates
+        log_application: "{{ ansible_health_semaphore_container_name }}"
+        log_hostname: "{{ ansible_health_semaphore_docker_host }}"
+        log_version: "{{ _semaphore_image_version }}"
+        log_status: success
+        update_type: "Appliances"
+        update_subtype: "Container"
+
+  rescue:
+    # The first request goes to our own Semaphore; until it answered (_semaphore_current), an error is ours.
+    - name: Set the Semaphore check result (not checked on a Docker Hub outage, else failed)
+      ansible.builtin.set_fact:
+        _semaphore_status: "unchecked"
+        maintenance_failed: >-
+          {{ maintenance_failed or _semaphore_current == 'unknown' or not (ansible_failed_result | web_outage) }}
+    - name: Log Semaphore version check failure
+      ansible.builtin.debug:
+        msg: "CHECK 5 NOT DONE: Semaphore version check error (Docker Hub down: {{ ansible_failed_result | web_outage }})"

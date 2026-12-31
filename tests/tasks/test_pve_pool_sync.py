@@ -87,7 +87,8 @@ def _sync(tmp_path, server, *args):
     (tmp_path / 'tasks/common/maintenance_finish.yaml').write_text(
         '- name: Stub finish\n  ansible.builtin.assert:\n    that: not maintenance_failed\n')
     (tmp_path / 'tasks/pve').mkdir()
-    shutil.copy(ROOT / 'tasks/pve/pve_api_call.yaml', tmp_path / 'tasks/pve')
+    for name in ('pve_api_call.yaml', 'pve_pool_sync.yaml'):
+        shutil.copy(ROOT / 'tasks/pve' / name, tmp_path / 'tasks/pve')
     extra = {'pve_api_base': 'http://127.0.0.1:%d/api2/json' % server.server_port, 'pve_api_auth': 'PVEAPIToken=test',
              'controller_fqdn': 'controller.lan', '_no_log': False, 'pve_pool_exclude_vmids': [105],
              'pve_pool_production': 'production', 'pve_pool_hosted': 'hosted', 'pve_pool_hosted_vmid_min': 800,

@@ -1,0 +1,52 @@
+---
+# CHECK 3 of maintain_ansible.yaml (localhost): is a collection pinned in galaxy-requirements.yaml behind Galaxy?
+# Sets:   _collections_outdated, _collections_status (ok, yellow, red or unchecked; an outage: see CHECK 2)
+#
+# Report only: a pin behind Galaxy (minor or major) is bumped by hand in galaxy-requirements.yaml (a PR;
+# read the changelog for a major), then this playbook installs it. Nothing is upgraded here: the old
+# in-place upgrade only reached this template own working directory, never the other jobs.
+
+- name: Check collection pins against Galaxy
+  vars:
+    _collection_pins: >-
+      {{ (lookup('ansible.builtin.file', playbook_dir ~ '/galaxy-requirements.yaml') | from_yaml).collections
+         | items2dict(key_name='name', value_name='version') }}
+  block:
+    - name: Query Galaxy API for latest version of each pinned collection
+      ansible.builtin.uri:
+        url: "https://galaxy.ansible.com/api/v3/plugin/ansible/content/published/collections/index/{{ item.split('.')[0] }}/{{ item.split('.')[1] }}/"
+        method: GET
+        return_content: true
+        status_code: 200
+        timeout: 15
+      register: _galaxy_api_results
+      check_mode: false
+      loop: "{{ _collection_pins.keys() | list }}"
+      retries: 3
+      delay: 5
+      until: _galaxy_api_results is succeeded
+
+    - name: Identify pins behind Galaxy latest
+      vars:
+        _fqcn: "{{ item.item }}"
+        _latest_raw: "{{ (item.content | from_json).highest_version.version | default('0.0.0') }}"
+        _latest: "{{ _latest_raw | regex_replace('-.*$', '') }}"
+        _pinned: "{{ _collection_pins[_fqcn] | string }}"
+      ansible.builtin.set_fact:
+        _collections_outdated: >-
+          {{ _collections_outdated + [_fqcn + ' pinned ' + _pinned + ' → ' + _latest] }}
+      loop: "{{ _galaxy_api_results.results }}"
+      when: _pinned | version_lag(_latest) == 'red'   # a newer patch release is not worth a report
+
+    - name: Evaluate collections status
+      ansible.builtin.set_fact:
+        _collections_status: "{{ 'red' if _collections_outdated | length >= 3 else 'yellow' if _collections_outdated else 'ok' }}"
+
+  rescue:
+    - name: Set the collection check result (not checked on a Galaxy outage, else failed)
+      ansible.builtin.set_fact:
+        _collections_status: "unchecked"
+        maintenance_failed: "{{ maintenance_failed or not (ansible_failed_result | web_outage) }}"
+    - name: Log collection check failure
+      ansible.builtin.debug:
+        msg: "CHECK 3 NOT DONE: collection check error (Galaxy down: {{ ansible_failed_result | web_outage }})"
