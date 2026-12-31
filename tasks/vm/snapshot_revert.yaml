@@ -1,0 +1,38 @@
+---
+# Stop a VM and set its disk back to a snapshot. Everything written since then is gone. Waits until Proxmox has finished
+# and fails when it did not, so nothing after this works on a half-done rollback. The VM stays off.
+# Real runs only, the callers skip it in a dry run. tasks/vm/snapshot_take.yaml takes one.
+#
+# Expects: _snapshot_name; _pve (tasks/pve/resolve_pve_api.yaml), _vm (vm_id, vm_name), _vm_actual_node
+
+- name: Stop VM before revert
+  community.proxmox.proxmox_kvm:
+    api_host: "{{ _pve.api_host }}"
+    api_user: "{{ _pve.api_user }}"
+    api_token_id: "{{ _pve.api_token_id }}"
+    api_token_secret: "{{ _pve.api_token_secret }}"
+    validate_certs: false
+    node: "{{ _vm_actual_node }}"
+    vmid: "{{ _vm.vm_id }}"
+    state: stopped
+    force: true
+  no_log: "{{ _no_log }}"
+  failed_when: false  # best-effort — VM may already be stopped before revert
+
+- name: Revert VM to snapshot
+  ansible.builtin.uri:
+    url: "{{ _pve.base }}/nodes/{{ _vm_actual_node }}/qemu/{{ _vm.vm_id }}/snapshot/{{ _snapshot_name }}/rollback"
+    method: POST
+    headers:
+      Authorization: "{{ _pve.auth }}"
+    validate_certs: false
+  register: _rollback_task
+  changed_when: true
+  no_log: "{{ _no_log }}"
+
+- name: Wait for the rollback task
+  ansible.builtin.include_tasks: tasks/pve/wait_task.yaml
+  vars:
+    _wt_upid: "{{ _rollback_task.json.data }}"
+    _wt_node: "{{ _vm_actual_node }}"
+    _wt_label: "rollback of {{ _vm.vm_name }} to {{ _snapshot_name }}"

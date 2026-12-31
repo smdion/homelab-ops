@@ -6,37 +6,10 @@
 #
 # Expects: _pve (tasks/pve/resolve_pve_api.yaml), _vm (vm_id, vm_name), _vm_actual_node
 
-- name: Stop test VM for snapshot revert
-  community.proxmox.proxmox_kvm:
-    api_host: "{{ _pve.api_host }}"
-    api_user: "{{ _pve.api_user }}"
-    api_token_id: "{{ _pve.api_token_id }}"
-    api_token_secret: "{{ _pve.api_token_secret }}"
-    validate_certs: false
-    node: "{{ _vm_actual_node }}"
-    vmid: "{{ _vm.vm_id }}"
-    state: stopped
-    force: true
-  no_log: "{{ _no_log }}"
-  failed_when: false  # best-effort — VM may already be stopped before snapshot revert
-
-- name: Revert to pre-test snapshot
-  ansible.builtin.uri:
-    url: "{{ _pve.base }}/nodes/{{ _vm_actual_node }}/qemu/{{ _vm.vm_id }}/snapshot/pre-test-restore/rollback"
-    method: POST
-    headers:
-      Authorization: "{{ _pve.auth }}"
-    validate_certs: false
-  register: _pretest_rollback
-  changed_when: true
-  no_log: "{{ _no_log }}"
-
-- name: Wait for the snapshot rollback task
-  ansible.builtin.include_tasks: tasks/pve/wait_task.yaml
+- name: Go back to the pre-test snapshot
+  ansible.builtin.include_tasks: tasks/vm/snapshot_revert.yaml
   vars:
-    _wt_upid: "{{ _pretest_rollback.json.data }}"
-    _wt_node: "{{ _vm_actual_node }}"
-    _wt_label: "rollback of {{ _vm.vm_name }} to pre-test-restore"
+    _snapshot_name: pre-test-restore
 
 - name: Delete pre-test snapshot
   ansible.builtin.uri:

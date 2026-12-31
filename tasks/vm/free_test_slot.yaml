@@ -1,0 +1,31 @@
+---
+# Stop the test VM of a run that failed, so the next run can use its slot (a stopped leftover is used again, a running
+# one is not). A VM outside the test slots is never touched, and neither is a guest that is not this VM (_gi_mismatch,
+# tasks/vm/assert_guest_identity.yaml): that VMID then belongs to someone else.
+#
+# Best effort: the failure itself is what the run reports. The caller's `when` says that the run failed.
+#
+# Expects as facts of localhost, so any play can include this: _pve (tasks/pve/resolve_pve_api.yaml), _vm,
+# _vm_actual_node or _vm_resolved_node
+
+- name: Stop the test VM to free its slot
+  vars:
+    _slot: "{{ hostvars['localhost'] }}"
+  community.proxmox.proxmox_kvm:
+    api_host: "{{ _slot._pve.api_host }}"
+    api_user: "{{ _slot._pve.api_user }}"
+    api_token_id: "{{ _slot._pve.api_token_id }}"
+    api_token_secret: "{{ _slot._pve.api_token_secret }}"
+    validate_certs: false
+    node: "{{ _slot._vm_actual_node | default(_slot._vm_resolved_node) }}"
+    vmid: "{{ _slot._vm.vm_id }}"
+    state: stopped
+    force: true
+  delegate_to: localhost
+  become: false   # Semaphore has no sudo
+  when:
+    - not (_slot._gi_mismatch | default(false) | bool)
+    - (_slot._vm.vm_id | int) >= (vm_test_slot_base | int)
+    - (_slot._vm.vm_id | int) < (vm_test_slot_base | int + vm_test_slot_count | int)
+  ignore_errors: true  # noqa: ignore-errors rescue cleanup may run before the node facts exist; the VM may be stopped already
+  no_log: "{{ _no_log }}"

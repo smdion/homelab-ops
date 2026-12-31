@@ -105,6 +105,17 @@ def test_a_test_slot_is_one_that_exists(env, slot, ok):
     assert (rc == 0) is ok, out
 
 
+@pytest.mark.parametrize('vmid,extra,tries', [
+    (1300, {}, True), (1309, {}, True), (1299, {}, False), (1310, {}, False), (1300, {'_gi_mismatch': True}, False),
+])
+def test_only_a_test_vm_is_stopped_after_a_failed_run(env, vmid, extra, tries):
+    """No Proxmox answers here, so a try is a failure that the task ignores."""
+    pve = {'api_host': '127.0.0.1', 'api_user': 'u', 'api_token_id': 't', 'api_token_secret': 's'}
+    rc, out = env.run([include('tasks/vm/free_test_slot.yaml')], extra={
+        '_pve': pve, '_vm': {'vm_id': vmid}, '_vm_resolved_node': 'n', 'vm_test_slot_base': 1300, 'vm_test_slot_count': 10, **extra})
+    assert rc == 0 and ('...ignoring' in out) is tries, out
+
+
 def test_a_dr_rebuild_is_never_for_one_app(env):
     task = playbook_task('dr_rebuild.yaml', 'Refuse a rebuild for a single app')
     assert env.run([task])[0] == 0

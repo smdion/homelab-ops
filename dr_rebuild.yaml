@@ -205,26 +205,9 @@
             log_subtype: "{{ maintenance_subtype }}"
             log_status: "{{ 'failed' if build_failed else 'success' }}"
 
-        - name: Stop test VM on build failure (free the slot)
-          community.proxmox.proxmox_kvm:
-            api_host: "{{ _pve.api_host }}"
-            api_user: "{{ _pve.api_user }}"
-            api_token_id: "{{ _pve.api_token_id }}"
-            api_token_secret: "{{ _pve.api_token_secret }}"
-            validate_certs: false
-            node: "{{ _vm_actual_node | default(_vm_resolved_node) }}"
-            vmid: "{{ _vm.vm_id }}"
-            state: stopped
-            force: true
-          # Never stop a guest that failed the guest identity check (assert_guest_identity in tasks/vm sets
-          # _gi_mismatch): that VMID belongs to a different guest, not to this build.
-          when: >-
-            build_failed | bool and
-            not (_gi_mismatch | default(false) | bool) and
-            (_vm.vm_id | int) >= (vm_test_slot_base | int) and
-            (_vm.vm_id | int) <= ((vm_test_slot_base + vm_test_slot_count - 1) | int)
-          ignore_errors: true  # noqa: ignore-errors rescue cleanup may run before the node facts exist; best-effort — VM may already be stopped; slot cleanup is primary goal
-          no_log: "{{ _no_log }}"
+        - name: Free the test slot of a failed build
+          ansible.builtin.include_tasks: tasks/vm/free_test_slot.yaml
+          when: build_failed | bool
 
         - name: Fail play if build failed
           ansible.builtin.fail:
@@ -332,25 +315,9 @@
             log_subtype: "{{ maintenance_subtype }}"
             log_status: "{{ 'failed' if bootstrap_failed else 'success' }}"
 
-        - name: Stop test VM on bootstrap failure (free the slot)
-          community.proxmox.proxmox_kvm:
-            api_host: "{{ hostvars['localhost']._pve.api_host }}"
-            api_user: "{{ hostvars['localhost']._pve.api_user }}"
-            api_token_id: "{{ hostvars['localhost']._pve.api_token_id }}"
-            api_token_secret: "{{ hostvars['localhost']._pve.api_token_secret }}"
-            validate_certs: false
-            node: "{{ hostvars['localhost']._vm_actual_node | default(hostvars['localhost']._vm_resolved_node) }}"
-            vmid: "{{ hostvars['localhost']._vm.vm_id }}"
-            state: stopped
-            force: true
-          delegate_to: localhost
-          become: false   # Semaphore has no sudo
-          when: >-
-            bootstrap_failed | bool and
-            (hostvars['localhost']._vm.vm_id | int) >= (vm_test_slot_base | int) and
-            (hostvars['localhost']._vm.vm_id | int) <= ((vm_test_slot_base + vm_test_slot_count - 1) | int)
-          ignore_errors: true  # noqa: ignore-errors rescue cleanup may run before the node facts exist; best-effort — VM may already be stopped; slot cleanup is primary goal
-          no_log: "{{ _no_log }}"
+        - name: Free the test slot of a failed bootstrap
+          ansible.builtin.include_tasks: tasks/vm/free_test_slot.yaml
+          when: bootstrap_failed | bool
 
         - name: Fail play if bootstrap failed
           ansible.builtin.fail:
@@ -426,11 +393,6 @@
             _restore_test_detail: "{{ ansible_failed_result.msg | default('stopped at: ' ~ ansible_failed_task.name) }}{{ (' | ' + ansible_failed_result.stdout | trim) if ansible_failed_result.stdout | default('') | trim | length > 0 else '' }}"
 
       always:
-        - name: Clean up temp archive
-          ansible.builtin.file:
-            path: "/tmp/restore_inplace.tar.gz"
-            state: absent
-
         - name: Send notification (final result)
           ansible.builtin.include_tasks: tasks/common/notify.yaml
           vars:
@@ -481,25 +443,9 @@
             restore_status: "{{ 'failed' if _restore_test_failed else 'success' }}"
             restore_detail: "{{ _restore_test_detail | default('no reason was recorded') }}"
 
-        - name: Stop test VM on restore failure (free the slot)
-          community.proxmox.proxmox_kvm:
-            api_host: "{{ hostvars['localhost']._pve.api_host }}"
-            api_user: "{{ hostvars['localhost']._pve.api_user }}"
-            api_token_id: "{{ hostvars['localhost']._pve.api_token_id }}"
-            api_token_secret: "{{ hostvars['localhost']._pve.api_token_secret }}"
-            validate_certs: false
-            node: "{{ hostvars['localhost']._vm_actual_node | default(hostvars['localhost']._vm_resolved_node) }}"
-            vmid: "{{ hostvars['localhost']._vm.vm_id }}"
-            state: stopped
-            force: true
-          delegate_to: localhost
-          become: false   # Semaphore has no sudo
-          when: >-
-            _restore_test_failed | bool and
-            (hostvars['localhost']._vm.vm_id | int) >= (vm_test_slot_base | int) and
-            (hostvars['localhost']._vm.vm_id | int) <= ((vm_test_slot_base + vm_test_slot_count - 1) | int)
-          ignore_errors: true  # noqa: ignore-errors rescue cleanup may run before the node facts exist; best-effort — VM may already be stopped; slot cleanup is primary goal
-          no_log: "{{ _no_log }}"
+        - name: Free the test slot of a failed restore
+          ansible.builtin.include_tasks: tasks/vm/free_test_slot.yaml
+          when: _restore_test_failed | bool
 
         - name: Fail play if restore failed
           ansible.builtin.fail:
