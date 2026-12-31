@@ -1,0 +1,37 @@
+---
+# Leave out the hosts that do not have the chosen Docker stack or unRAID container.
+#
+# Called by update_systems.yaml when stack or unraid_container is given, before anything is started. With both, the Compose
+# hosts update the stack and the unRAID servers the container. A choice that no host of the run has ends the run here:
+# otherwise nothing is updated and the run counts as a success. The engines (docker_stacks.yaml, docker_run.yaml) then take
+# only what was chosen.
+#
+# Required vars:  _version_scope, _update_engine (play vars of update_systems.yaml), unraid_update_containers (generated)
+# Optional vars:  stack, unraid_container
+
+- name: Refuse an empty choice
+  ansible.builtin.include_tasks: tasks/common/refuse_empty_vars.yaml
+  vars:
+    _not_empty: [stack, unraid_container]
+
+# Only the first host of the play says it: the hosts go one at a time, and one failure ends the run
+- name: Refuse a choice that this run cannot make
+  ansible.builtin.assert:
+    that: _choice_miss | length == 0
+    fail_msg: "{{ _choice_miss }}"
+    quiet: true
+  vars:
+    _stack_hosts: "{{ groups['docker_stacks'] | default([]) }}"
+    _choice_miss: >-
+      {{ 'Nothing was done: a stack or container can only be chosen for the Docker update.' if _version_scope != 'docker'
+         else (ansible_play_hosts_all | intersect(_stack_hosts) | scope_miss(hostvars, _stack_hosts, stack | default(none))
+               or (ansible_play_hosts_all | container_miss(hostvars, unraid_update_containers, unraid_container)
+                   if unraid_container is defined else '')) }}
+  when: inventory_hostname == ansible_play_hosts_all | first
+
+- name: Skip host — it does not have what was chosen
+  ansible.builtin.meta: end_host
+  when: >-
+    not ((_update_engine == 'docker_stacks' and stack is defined and stack in host_stacks)
+         or (_update_engine == 'docker_run' and unraid_container is defined
+             and unraid_container in unraid_update_containers[host_key] | default([])))

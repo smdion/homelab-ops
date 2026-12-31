@@ -6,11 +6,14 @@
 # the Beszel probes paused here (_beszel_probes_paused).
 #
 # Required vars:  host_stacks, stacks_base_path
-# Optional vars:  update_delay_days (default 0), update_exclude_services (default none)
+# Optional vars:  update_delay_days (default 0), update_exclude_services (default none), stack (default: every stack; the
+#                 caller has left out the hosts without it, docker_choice.yaml)
 # Sets:           docker_update_results (list of {name, tag, new_id, updated, pull_failed, ...}, tasks/update/report_docker.yaml)
 
 - name: Update the compose stacks
-  when: host_stacks | length > 0
+  vars:
+    _update_stacks: "{{ [stack] if stack is defined else host_stacks }}"
+  when: _update_stacks | length > 0
   block:
     - name: Deploy the Docker update scripts
       ansible.builtin.include_tasks: tasks/update/docker_scripts.yaml
@@ -25,7 +28,7 @@
       register: _stack_services_raw
       changed_when: false
       check_mode: false
-      loop: "{{ host_stacks }}"
+      loop: "{{ _update_stacks }}"
 
     - name: Build stack-to-services map
       ansible.builtin.set_fact:
@@ -74,7 +77,7 @@
         chdir: "{{ stacks_base_path }}/{{ item }}"
       register: _docker_snapshot_stacks
       changed_when: false
-      loop: "{{ host_stacks }}"
+      loop: "{{ _update_stacks }}"
       when:
         - (_stack_service_map[item] | default([])) | difference(update_exclude_services | default([])) | length > 0
         - not ansible_check_mode
@@ -109,7 +112,7 @@
       register: _compose_update_stacks
       changed_when: true
       failed_when: _compose_update_stacks.rc not in [0, 3]
-      loop: "{{ host_stacks }}"
+      loop: "{{ _update_stacks }}"
       when:
         - (_stack_service_map[item] | default([])) | difference(update_exclude_services | default([])) | length > 0
         - not ansible_check_mode
@@ -141,7 +144,7 @@
     - name: Deploy checks (homelab.deploy_check labels)
       ansible.builtin.include_tasks: tasks/docker/deploy_checks.yaml
       vars:
-        _deploy_check_stacks: "{{ host_stacks }}"
+        _deploy_check_stacks: "{{ _update_stacks }}"
       when: not ansible_check_mode
 
   always:

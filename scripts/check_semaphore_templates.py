@@ -319,7 +319,8 @@ def main():
     problems += prefilled_confirm(reg)
     lists = form_lists()
     problems += survey_problems(templates, lists)
-    problems += typed_machine_lists(templates, {name for names in lists.values() for name in names})
+    problems += typed_machine_lists(templates, {name for names in lists.values() for name in names
+                                                 if isinstance(name, str)})   # stacks and containers are dicts
     problems += form_mark_problems(templates)
     problems += rename_problems(templates)
     problems += object_problems(reg)

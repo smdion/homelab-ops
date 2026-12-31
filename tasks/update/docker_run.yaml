@@ -4,10 +4,15 @@
 # Called by update_systems.yaml for the docker_run group. A failure lands in that playbook's rescue.
 #
 # Required vars:  update_exclude_containers (generated: vars/definitions/derived_definitions.yaml)
-# Optional vars:  update_delay_days (default 0)
+# Optional vars:  update_delay_days (default 0), unraid_container (default: every container; the caller has left out the
+#                 servers without it, docker_choice.yaml)
 # Sets:           docker_update_results (list of {name, tag, new_id, updated, pull_failed, ...}, tasks/update/report_docker.yaml)
 
 - name: Update the unRAID containers
+  vars:
+    _update_containers: >-
+      {{ _unraid_containers_raw.stdout_lines | default([])
+         | select('in', [unraid_container] if unraid_container is defined else _unraid_containers_raw.stdout_lines) | list }}
   block:
     - name: Look for unRAID's update_container script
       ansible.builtin.stat:
@@ -36,6 +41,13 @@
       check_mode: false
       failed_when: false  # pre-flight probe — Docker may not be running or no containers exist
 
+    - name: Stop when the chosen container is not running
+      ansible.builtin.assert:
+        that: _update_containers | length > 0
+        fail_msg: "{{ unraid_container | default('') }} is not running on {{ inventory_hostname_short }}: nothing was updated"
+        quiet: true
+      when: unraid_container is defined
+
     # files/docker/update_unraid.sh (plan B5): pull each image once, update through unRAID update_container, hold what
     # update_delay_days keeps back (tag put back on the running image, LR-S13), print the JSON results.
     # Run with the command module (stdout = the JSON results, stderr = the log, never mixed).
@@ -44,11 +56,11 @@
       ansible.builtin.command:
         argv: >-
           {{ ['/bin/bash', '/tmp/update_unraid.sh', update_delay_days | default(0) | int | string]
-             + _unraid_containers_raw.stdout_lines }}
+             + _update_containers }}
       register: _unraid_update_raw
       changed_when: true
       when:
-        - _unraid_containers_raw.stdout_lines | default([]) | length > 0
+        - _update_containers | length > 0
         - not ansible_check_mode
 
     - name: Set unRAID update results

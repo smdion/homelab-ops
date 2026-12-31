@@ -257,7 +257,7 @@
 
         - name: Log unhandled failure to restores table
           ansible.builtin.include_tasks: tasks/restore/log_restore.yaml
-          when: verify_failed and (_verify_aborted or combined_results | length == 0)
+          when: verify_failed and (_verify_aborted or combined_results | length == 0) and stack is not defined
           vars:
             log_hostname: "{{ inventory_hostname }}"
             restore_application: "{{ backup_name }}"
@@ -271,10 +271,11 @@
         # The unhandled-failure row above is keyed on backup_name, which a run that gets through never writes (it logs
         # one row per database / stack / instance), so it stayed a failed_restore item for good. A run with results
         # clears it. Skipped where the per-item rows already use backup_name (monolithic verifies), so a real
-        # per-item failure is never overwritten.
+        # per-item failure is never overwritten. A run for one stack says nothing about the others, so it clears nothing.
         - name: Clear an earlier unhandled verify failure (this run got results)
           ansible.builtin.include_tasks: tasks/common/clear_attention.yaml
           when:
+            - stack is not defined
             - combined_results | length > 0
             - not _verify_aborted
             - backup_name not in (combined_results | map(attribute='db_name')

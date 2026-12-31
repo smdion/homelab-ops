@@ -21,6 +21,9 @@ INVENTORY = """[docker_stacks]
 one.example.test host_key=one host_stacks='["web", "db"]'
 two.example.test host_key=two host_stacks='["web"]'
 dev.example.test host_key=dev host_stacks='["code"]'
+[docker_run]
+nas.example.test host_key=nas host_stacks='[]'
+nas2.example.test host_key=nas2 host_stacks='[]'
 [empty]
 [other]
 spare.example.test
@@ -35,6 +38,7 @@ def run(tmp_path, plays, *args):
     playbook_bin = str(local) if local.exists() else shutil.which('ansible-playbook')
     if not playbook_bin:
         pytest.skip('ansible-playbook not installed')
+    (tmp_path / 'tasks').symlink_to(ROOT / 'tasks')      # the task files name their includes from the repo root
     (tmp_path / 'hosts.ini').write_text(INVENTORY)
     (tmp_path / 'play.json').write_text(json.dumps(plays))
     env = dict(os.environ, ANSIBLE_NOCOLOR='1', TMPDIR=str(tmp_path), ANSIBLE_CALLBACK_PLUGINS=str(ROOT / 'callback_plugins'),
@@ -118,6 +122,62 @@ def test_a_choice_that_fits_no_machine_fails_once(tmp_path, args, says):
 def test_a_choice_that_fits_works_there_only(tmp_path, args, worked):
     code, out = run(tmp_path, [SCOPED], *args)
     assert code == 0 and [h for h in ('one', 'two', 'dev') if 'worked on ' + h in out] == worked, out
+
+
+APPS = json.dumps({'app_definitions': {'site': {'stack': 'web'}, 'sonarr': {}}})
+
+
+@pytest.mark.parametrize('args, says', [
+    (['-e', 'stack='], 'stack was given without a value'),
+    (['-e', 'app=sonarr'], 'sonarr is not in a Docker stack, so this job cannot do it alone'),
+    (['-e', 'target=docker_run', '-e', 'stack=web'], 'this job does all containers of nas, it cannot do one stack'),
+])
+def test_a_choice_that_would_be_ignored_is_refused(tmp_path, args, says):
+    code, out = run(tmp_path, [SCOPED], '-e', APPS, *args)
+    assert code != 0 and says in out and 'worked on' not in out, out
+
+
+def test_an_app_means_its_stack(tmp_path):
+    code, out = run(tmp_path, [SCOPED], '-e', APPS, '-e', 'app=site')
+    assert code == 0 and 'worked on one' in out and 'worked on two' in out and 'worked on dev' not in out, out
+
+
+# ── one stack or one unRAID container in the Docker update ──────────────────────────────────────────────────────
+
+UPDATE = play('docker_run:docker_stacks', serial=1, vars={
+    '_version_scope': "{{ scope | default('docker') }}",
+    '_update_engine': "{{ ['docker_stacks', 'docker_run'] | intersect(group_names) | first }}",
+    'unraid_update_containers': {'nas': ['sonarr', 'plex'], 'nas2': ['plex']},
+}, pre_tasks=[{'name': 'Choose', 'ansible.builtin.include_tasks': str(ROOT / 'tasks/update/docker_choice.yaml'),
+               'when': 'stack is defined or unraid_container is defined'}],
+    tasks=[{'name': 'Work', 'ansible.builtin.debug': {'msg': 'worked on {{ host_key }}.'}}])
+
+
+@pytest.mark.parametrize('args, worked', [
+    ([], ['nas', 'nas2', 'one', 'two', 'dev']),
+    (['-e', 'stack=web'], ['one', 'two']),
+    (['-e', 'unraid_container=sonarr'], ['nas']),
+    (['-e', 'unraid_container=plex'], ['nas', 'nas2']),
+    (['-e', 'stack=db', '-e', 'unraid_container=sonarr'], ['nas', 'one']),
+])
+def test_the_docker_update_keeps_only_the_hosts_with_the_choice(tmp_path, args, worked):
+    code, out = run(tmp_path, [UPDATE], *args)
+    assert code == 0, out
+    assert [h for h in ('nas', 'nas2', 'one', 'two', 'dev') if 'worked on %s.' % h in out] == worked, out
+
+
+@pytest.mark.parametrize('args, says', [
+    (['-e', 'stack=wbe'], "no machine has stack 'wbe'"),
+    (['-e', 'stack=code', '--limit', 'all:!dev*'], "stack 'code' belongs to dev, and this run leaves that machine out"),
+    (['-e', 'unraid_container=semaphore'], "no unRAID server has a container 'semaphore' that this job may update"),
+    (['-e', 'unraid_container=sonarr', '--limit', 'all:!nas.*'], "container 'sonarr' runs on nas, and this run leaves"),
+    (['-e', 'stack=web', '-e', 'unraid_container=typo'], "no unRAID server has a container 'typo'"),
+    (['-e', 'unraid_container='], 'unraid_container was given without a value'),
+    (['-e', 'stack=web', '-e', 'scope=os'], 'can only be chosen for the Docker update'),
+])
+def test_the_docker_update_refuses_a_choice_it_cannot_make(tmp_path, args, says):
+    code, out = run(tmp_path, [UPDATE], *args)
+    assert code != 0 and says in out and 'worked on' not in out, out
 
 
 def test_a_host_outside_docker_stacks_is_never_left_out():

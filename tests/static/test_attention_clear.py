@@ -221,6 +221,22 @@ def test_update_failure_cleared_by_next_good_run(db, scope, fail_task, ok_task, 
     assert db.clear(include, good) == []                                 # nothing open: nothing written
 
 
+@pytest.mark.parametrize('chosen', [{'stack': 'web'}, {'unraid_container': 'plex'}])
+def test_a_run_for_one_stack_or_container_leaves_the_host_level_result_alone(chosen):
+    """It did not look at the rest of the host: a good one must not clear the failure of the last full run."""
+    report, verify = 'tasks/update/report_docker.yaml', 'verify_backups.yaml'
+    run = {'update_name': 'Docker', 'docker_update_results': []}
+    fail, clear = (task(report, name) for name in ('Log Docker update failure',
+                                                   'Clear an earlier Docker update failure (this run updated the host)'))
+    assert when(fail, dict(run, update_failed=True)) and not when(fail, dict(run, update_failed=True, **chosen))
+    assert when(clear, dict(run, update_failed=False)) and not when(clear, dict(run, update_failed=False, **chosen))
+    if 'stack' in chosen:
+        good = _verify_vars(combined_results=[{'db_name': 'web', 'status': 'success'}])
+        for name, state in [('Clear an earlier unhandled verify failure (this run got results)', good),
+                            ('Log unhandled failure to restores table', _verify_vars())]:
+            assert when(task(verify, name), state) and not when(task(verify, name), dict(state, **chosen))
+
+
 # ── verify_backups.yaml / restore_databases.yaml: run-level "unhandled" failure (failed_restore) ───────────────────
 
 def _verify_vars(**kw):
