@@ -399,6 +399,17 @@ def test_isolation_check_fails_on_an_untagged_slot(env, vm, ok):
     assert ok or 'NETWORK ISOLATION BREACH' in out, out
 
 
+@needs_ansible
+def test_the_restore_test_names_the_apps_that_ran_out_of_memory(env):
+    """A good restore has no 'oom' field at all; the report stopped every run with "No test named 'default'"."""
+    task = playbook_task('test_backup_restore.yaml', 'Report OOM-killed apps (if any)')
+    results = [{'app': 'good', 'passed': True}, {'app': 'broken', 'passed': False, 'oom': False}]
+    rc, out = env.run([task], play_vars={'_app_restore_results': results})
+    assert rc == 0 and 'OOM-killed apps detected' not in out, out
+    rc, out = env.run([task], play_vars={'_app_restore_results': [*results, {'app': 'big', 'passed': False, 'oom': True}]})
+    assert rc == 0 and 'OOM-killed apps detected: big.' in out, out
+
+
 # ── Semaphore templates, dr_rebuild_all.sh ──────────────────────────────────────────────────────────────────────
 
 def test_no_template_prefills_confirm():
