@@ -6,7 +6,7 @@
 #   <topic>/state   ON | OFF
 #   <topic>/info    {"profile","status","since","title","source","uploader","url"}
 # HA's sensor reads /info as JSON attributes, so extra keys appear with no HA change.
-# The idle payload is mirrored in download_videos.yaml's dispatcher publish — keep in sync.
+# The idle payload is mirrored in tasks/media/metube_guard.yaml's publish — keep in sync.
 #
 # Modes (one writer per moment: the download process itself):
 #   begin                                       detached wrapper started -> ON, no item yet

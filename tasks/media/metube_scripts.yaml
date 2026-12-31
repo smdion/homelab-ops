@@ -1,0 +1,93 @@
+---
+# The helper scripts of the MeTube container, in its config folder on the host.
+#
+# Caller: download_videos.yaml, on every run. Uses vars/configs/download_base.yaml and the profile's own vars.
+#
+# Idempotent — ansible.builtin.copy only actually writes when the content
+# differs, so this is a cheap no-op on every run except when a script
+# itself changes.
+
+# Used by the detached-download launch step (tasks/media/metube_dispatch.yaml) to build
+# the post-download sweep's Semaphore trigger message (title/uploader of
+# what was just downloaded, when available).
+- name: Deploy sweep-message helper script
+  become: true
+  ansible.builtin.copy:
+    src: files/metube/build_sweep_message.py
+    dest: "{{ metube_config_host_dir }}/scripts/build_sweep_message.py"
+    mode: "0755"
+
+# Used by MeTube's own capture Exec postprocessor (its YTDL_OPTIONS env var
+# lives outside this repo, set manually on the container — see
+# files/metube/build_capture_message.py's header for why this exists and how
+# MeTube's exec_cmd calls it). Deployed here so it's guaranteed present
+# before that env var is ever pointed at it.
+- name: Deploy capture-message helper script
+  become: true
+  ansible.builtin.copy:
+    src: files/metube/build_capture_message.py
+    dest: "{{ metube_config_host_dir }}/scripts/build_capture_message.py"
+    mode: "0755"
+
+# Prunes the yt-dlp --batch-file during the completion sweep so it can't
+# accrete every URL ever queued (see the script header). Same deploy pattern
+# as the helpers above.
+- name: Deploy batch-file prune helper script
+  become: true
+  ansible.builtin.copy:
+    src: files/metube/prune_batch_file.py
+    dest: "{{ metube_config_host_dir }}/scripts/prune_batch_file.py"
+    mode: "0755"
+
+# Publishes the current item (title/source) and begin/end to MQTT from inside the
+# metube container, so Home Assistant shows what is downloading (see the script header).
+# Called by the detached wrapper (tasks/media/metube_dispatch.yaml) and by yt-dlp's --exec before_dl hook in
+# templates/metube/metube.conf.j2.
+- name: Deploy tracker status helper script
+  become: true
+  ansible.builtin.copy:
+    src: files/metube/metube_status.py
+    dest: "{{ metube_config_host_dir }}/scripts/metube_status.py"
+    mode: "0755"
+
+# Strict ffmpeg wrapper for the HLS downloader: fails a download when ffmpeg skips
+# data instead of letting yt-dlp archive a file with a hole (see the script header).
+# One file under both names — yt-dlp's --ffmpeg-location expects ffmpeg and ffprobe
+# side by side, and the script execs the real ffprobe when called by that name.
+- name: Create strict ffmpeg wrapper directory
+  become: true
+  ansible.builtin.file:
+    path: "{{ metube_config_host_dir }}/scripts/ffmpeg"
+    state: directory
+    mode: "0755"
+
+- name: Deploy strict ffmpeg wrapper (as ffmpeg and ffprobe)
+  become: true
+  ansible.builtin.copy:
+    src: files/metube/ffmpeg_strict.py
+    dest: "{{ metube_config_host_dir }}/scripts/ffmpeg/{{ item }}"
+    mode: "0755"
+  loop:
+    - ffmpeg
+    - ffprobe
+
+# Connection settings for the helper: holds the MQTT password, so 0600 and owned by
+# the container user (99:100) — same pattern as fast_check's alert_webhook.
+- name: Render tracker MQTT connection settings
+  become: true
+  ansible.builtin.copy:
+    content: "{{ _tracker_cfg | to_nice_json }}"
+    dest: "{{ metube_config_host_dir }}/scripts/metube_mqtt.json"
+    mode: "0600"
+    owner: "99"
+    group: "100"
+  vars:
+    _tracker_cfg:
+      host: "{{ metube_mqtt_broker_host }}"
+      port: "{{ metube_mqtt_broker_port }}"
+      user: "{{ vault_docker_mqtt_user }}"
+      password: "{{ vault_docker_mqtt_password }}"
+      topic: "{{ metube_mqtt_topic }}"
+      profile: "{{ config_name }}"
+      state_file: "{{ ytdlp_state_file }}"
+  no_log: true

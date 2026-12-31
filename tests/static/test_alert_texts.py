@@ -33,7 +33,7 @@ def test_no_alert_field_says_only_failed():
 
 def test_only_a_downloaded_video_puts_a_link_on_the_title():
     """The one link of an alert is "View in Semaphore", to its own job (owner, 2026-12-29)."""
-    assert [h.split(':')[0] for h in _hits(re.compile(r'\bdiscord_url:'))] == ['download_videos.yaml']
+    assert [h.split(':')[0] for h in _hits(re.compile(r'\bdiscord_url:'))] == ['tasks/media/metube_sweep.yaml']
 
 
 def test_the_patterns_find_the_old_texts():

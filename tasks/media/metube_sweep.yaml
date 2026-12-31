@@ -1,0 +1,235 @@
+---
+# Finish the previous MeTube download: one notification per video, Plex told about it, an alert when yt-dlp failed,
+# and its list files cleared.
+#
+# Caller: download_videos.yaml, only while yt-dlp is idle (tasks/media/metube_guard.yaml). A manifest with content
+# then means a previously-launched detached download has finished.
+# Uses vars/configs/download_base.yaml and the profile's own vars.
+#
+# Sets downloaded_videos: the videos of that download, [] when there was none.
+
+- name: Initialize download state
+  ansible.builtin.set_fact:
+    downloaded_videos: []
+
+- name: Check manifest file size
+  become: true
+  ansible.builtin.shell: >
+    docker exec {{ metube_container }} stat -c%s {{ metube_manifest }} 2>/dev/null || echo 0
+  register: _manifest_size
+  changed_when: false
+  check_mode: false
+
+- name: Fail if manifest exceeds 5 MB
+  ansible.builtin.fail:
+    msg: >-
+      Download manifest is {{ (_manifest_size.stdout | int / 1048576) | round(1) }} MB
+      (limit 5 MB). Prune {{ metube_manifest }} inside {{ metube_container }}.
+  when: _manifest_size.stdout | int > 5242880
+
+- name: Read download manifest from container
+  become: true
+  ansible.builtin.shell: >
+    docker exec {{ metube_container }} cat {{ metube_manifest }} 2>/dev/null || true
+  register: _manifest_raw
+  changed_when: false
+  check_mode: false
+
+- name: Parse downloaded video metadata
+  become: true
+  ansible.builtin.shell: |
+    docker exec {{ metube_container }} cat {{ metube_manifest }} 2>/dev/null | \
+      python3 -c "
+    import sys, json
+    result = []
+    for line in sys.stdin:
+        line = line.strip()
+        if line.startswith('{') and line.endswith('}'):
+            try:
+                result.append(json.loads(line))
+            except json.JSONDecodeError:
+                pass
+    print(json.dumps(result))
+    "
+  register: _parsed_manifest
+  changed_when: false
+  check_mode: false
+  when: _manifest_raw.stdout | default('') | length > 0
+
+- name: Set downloaded videos fact
+  ansible.builtin.set_fact:
+    downloaded_videos: "{{ _parsed_manifest.stdout | default('[]') | from_json }}"
+  when: _manifest_raw.stdout | default('') | length > 0
+
+- name: Send per-video notification
+  ansible.builtin.include_tasks: tasks/common/notify.yaml
+  loop: "{{ downloaded_videos }}"
+  loop_control:
+    loop_var: _video
+    label: "{{ _video.title | default('unknown') }}"
+  when: downloaded_videos | length > 0
+  vars:
+    vault_discord_webhook_id: "{{ vault_discord_download_webhook_id }}"
+    vault_discord_webhook_token: "{{ vault_discord_download_webhook_token }}"
+    discord_username: "{{ _video.uploader }} - MeTube Bot"
+    discord_avatar: "{{ metube_avatar }}"
+    discord_title: "{{ _video.title }}"
+    discord_description: "{{ _video.description | default('') | truncate(4096, True, '...') }}"
+    discord_color: "{{ discord_color_success }}"
+    discord_url: "{{ _video.url }}"
+    discord_author: "Channel: {{ _video.uploader }}"
+    discord_author_url: "{{ _video.channel_url if _video.channel_url | default('') | length > 0 else omit }}"
+    discord_author_icon: "{{ platform_icons[_video.extractor] | default(default_platform_icon) }}"
+    discord_image: "{{ _video.thumbnail }}"
+    discord_fields:
+      - name: "Platform"
+        value: "{{ platform_names[_video.extractor] | default(_video.extractor) }}"
+      - name: "Duration"
+        value: "{{ _video.duration }}"
+    discord_footer:
+      text: "metube.{{ vault_domain_ext }}"
+      icon_url: "{{ metube_avatar }}"
+
+# == Force Plex to fully analyze each just-downloaded video right away ====
+# Plex was leaving deep media analysis (the check that determines real
+# direct-play eligibility) to its own nightly maintenance task, or doing
+# it on-the-fly the first time someone pressed play. Confirmed via a real
+# incident (2026-09-09): a video watched within hours of download
+# transcoded on its first playback and direct-played cleanly on the
+# second, minutes later — its Plex `updatedAt` matched the first playback
+# to the minute. All three tasks below are best-effort (failed_when:
+# false) so a Plex outage can never fail the download pipeline's own
+# sweep; no_log on all three since every call carries the Plex token.
+- name: Determine Plex sections needing a refresh for this batch
+  ansible.builtin.set_fact:
+    _plex_sections_to_refresh: >-
+      {{ downloaded_videos | map(attribute='extractor') | map('extract', plex_section_ids) | select() | unique | list }}
+  when: downloaded_videos | length > 0
+
+- name: Trigger Plex section refresh for newly downloaded videos
+  ansible.builtin.uri:
+    url: "{{ vault_plex_url }}/library/sections/{{ item }}/refresh"
+    method: GET
+    headers:
+      X-Plex-Token: "{{ vault_plex_token }}"
+  loop: "{{ _plex_sections_to_refresh | default([]) }}"
+  no_log: true
+  failed_when: false
+  when:
+    - not ansible_check_mode
+    - downloaded_videos | length > 0
+
+# Plex's scan is async, so poll (rather than assume a fixed delay is
+# enough) until the new file actually shows up — matched by the yt-dlp
+# video id yt-dlp always embeds in the filename (ytdlp_output in the vars),
+# which is a reliable, unambiguous way to find the just-imported item
+# without needing to already know its Plex ratingKey.
+- name: Wait for newly downloaded videos to appear in Plex
+  ansible.builtin.uri:
+    url: "{{ vault_plex_url }}/library/sections/{{ plex_section_ids[_video.extractor] }}/all"
+    method: GET
+    headers:
+      Accept: "application/json"
+      X-Plex-Token: "{{ vault_plex_token }}"
+    return_content: true
+  register: _section_listing
+  loop: "{{ downloaded_videos }}"
+  loop_control:
+    loop_var: _video
+    label: "{{ _video.title | default('unknown') }}"
+  until: >-
+    (_section_listing.json.MediaContainer.Metadata | default([])
+     | selectattr('Media.0.Part.0.file', 'search', _video.id) | list | length) > 0
+  retries: 10
+  delay: 3
+  no_log: true
+  failed_when: false
+  when:
+    - not ansible_check_mode
+    - downloaded_videos | length > 0
+    - plex_section_ids[_video.extractor] is defined
+
+- name: Analyze newly imported items in Plex
+  ansible.builtin.uri:
+    url: "{{ vault_plex_url }}/library/metadata/{{ _rating_key }}/analyze"
+    method: PUT
+    headers:
+      X-Plex-Token: "{{ vault_plex_token }}"
+  loop: "{{ downloaded_videos }}"
+  loop_control:
+    loop_var: _video
+    index_var: _idx
+    label: "{{ _video.title | default('unknown') }}"
+  vars:
+    _rating_key: >-
+      {{ (_section_listing.results[_idx].json.MediaContainer.Metadata | default([])
+          | selectattr('Media.0.Part.0.file', 'search', _video.id)
+          | map(attribute='ratingKey') | list | first) | default('', true) }}
+  no_log: true
+  changed_when: false
+  failed_when: false
+  when:
+    - not ansible_check_mode
+    - downloaded_videos | length > 0
+    - plex_section_ids[_video.extractor] is defined
+    - _rating_key | length > 0
+
+# -- Failure alert: read the exit code the detached wrapper recorded ------
+- name: Read yt-dlp exit status from last detached run
+  become: true
+  ansible.builtin.shell: >
+    docker exec {{ metube_container }} cat {{ ytdlp_status_file }} 2>/dev/null || echo 0
+  register: _ytdlp_status
+  changed_when: false
+  check_mode: false
+
+- name: Send alert on failure
+  ansible.builtin.include_tasks: tasks/common/notify.yaml
+  # rc 0 = success, 1 = download error handled by -i, 2 = no actionable URLs;
+  # only rc > 2 is a genuine yt-dlp failure worth alerting on.
+  when: _ytdlp_status.stdout | default('0') | trim | int > 2
+  vars:
+    discord_name: "Videos"
+    discord_operation: "Download"
+    discord_status: "failed"
+    discord_detail: "yt-dlp ended with exit code {{ _ytdlp_status.stdout | trim }}, so videos of this run can be missing"
+    discord_color: "{{ discord_color_failure }}"
+    discord_fields:
+      - name: "Config"
+        value: "{{ config_name }}"
+
+- name: Clear swept manifest and status file
+  become: true
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - "{{ metube_container }}"
+      - rm
+      - -f
+      - "{{ metube_manifest }}"
+      - "{{ ytdlp_status_file }}"
+  changed_when: true
+  when: >-
+    (_manifest_raw.stdout | default('') | length > 0)
+    or (_ytdlp_status.stdout | default('0') | trim | int != 0)
+
+# Prune the batch file now that yt-dlp is idle and the archive is current:
+# drop URLs already downloaded, then cap the rest to the last 300 lines.
+# Safe here because nothing is reading the file (the caller already ended the play if a
+# download were in flight). Best-effort — a prune failure must not break the
+# sweep.
+- name: Prune yt-dlp batch file
+  become: true
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - "{{ metube_container }}"
+      - python3
+      - /configs/scripts/prune_batch_file.py
+      - "{{ ytdlp_batch_file }}"
+      - "{{ ytdlp_archive }}"
+  register: _batch_prune
+  changed_when: "'->' in (_batch_prune.stdout | default(''))"
+  failed_when: false

@@ -1,0 +1,201 @@
+---
+# What the MeTube container is doing right now: tell Home Assistant, alert on an unexpected outage, and end a
+# download that is stuck.
+#
+# Caller: download_videos.yaml, which ends the play when a download is running or the container is down.
+# Uses vars/configs/download_base.yaml and the profile's own vars; needs the date_time facts.
+#
+# Sets _ytdlp_running.stdout: "running <start-epoch>" (+ " stalled"), "idle", or "down".
+
+# The detached wrapper writes its PID to the state file at launch; here we
+# validate that PID against /proc. Alive = a download is running, so this run
+# exits in a couple of seconds and no later trigger queues behind it.
+# (The previous pgrep approach was a no-op: pgrep is not installed in the
+# metube image, so `docker exec ... pgrep` exited 127 and always read "idle".)
+# Validating against /proc keeps it process-based — a crashed download leaves
+# a stale PID file that is simply ignored, never a lock that wedges future runs.
+#
+# First, gate the whole thing on `docker ps`: the stack backups stop containers
+# one at a time for a consistent snapshot, so a run can
+# land inside a backup window with metube briefly stopped. A bare
+# `docker exec` against a stopped container exits non-zero and used to fail the
+# whole play (firing a false Discord alert). When the container is not running we
+# emit "down" and bail cleanly, exactly like the in-progress case.
+#
+# A live PID is not proof of progress (a hung ffmpeg wedged the queue for ~20h on
+# 2026-10-20), so a running download is also tagged "stalled" when neither the
+# state file nor anything under the temp path changed in ytdlp_stall_minutes.
+- name: Check container state and whether a yt-dlp download is already running
+  become: true
+  ansible.builtin.shell: >
+    if [ -z "$(docker ps -q -f name=^/{{ metube_container }}$ -f status=running)" ];
+    then echo down;
+    else docker exec {{ metube_container }} sh -c
+    'p=$(cat {{ ytdlp_state_file }} 2>/dev/null);
+    if [ -n "$p" ] && [ -d /proc/$p ];
+    then echo "running $(stat -c %Y {{ ytdlp_state_file }} 2>/dev/null)$(
+    [ -n "$(find {{ ytdlp_state_file }} {{ ytdlp_temp_path }} -mmin -{{ ytdlp_stall_minutes | int }} -print -quit 2>/dev/null)" ]
+    || echo " stalled")";
+    else echo idle; fi';
+    fi
+  register: _ytdlp_running
+  changed_when: false
+  check_mode: false
+
+# The mosquitto sink lives in its own stack and is briefly stopped while that
+# stack is backed up. The download run must not fail just because the HA state
+# sink is momentarily unavailable — skip the publish when it is down; HA keeps
+# the last retained value until the next cycle.
+- name: Check whether the mosquitto sink is running
+  delegate_to: "{{ metube_mqtt_publish_host }}"
+  become: true
+  ansible.builtin.shell: >
+    docker ps -q -f name=^/{{ metube_mqtt_container }}$ -f status=running
+  register: _mosq_up
+  changed_when: false
+  check_mode: false
+
+# Publish the guard's truth to MQTT (retained) so HA always has the last
+# known state. Done here, before the caller ends the play, so it runs every cycle —
+# including the runs that bail out because a download is in flight.
+# The item (title/source) is published by the download itself (metube_status.py),
+# so while a download is running only the state is re-asserted here: writing the
+# info topic would wipe the title on every mid-download trigger. When idle or down
+# this also clears any item a killed download left behind.
+- name: Publish download state to MQTT for HA
+  delegate_to: "{{ metube_mqtt_publish_host }}"
+  become: true
+  when: _mosq_up.stdout | default('') | length > 0
+  vars:
+    _running: "{{ _ytdlp_running.stdout is search('running') }}"
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - "{{ metube_mqtt_container }}"
+      - sh
+      - -c
+      - >-
+        mosquitto_pub -h 127.0.0.1 -u {{ vault_docker_mqtt_user }}
+        -P "{{ vault_docker_mqtt_password }}"
+        -t {{ metube_mqtt_topic }}/state -r
+        -m {{ 'ON' if _running else 'OFF' }}
+        {% if not _running %}
+        ; mosquitto_pub -h 127.0.0.1 -u {{ vault_docker_mqtt_user }}
+        -P "{{ vault_docker_mqtt_password }}"
+        -t {{ metube_mqtt_topic }}/info -r
+        -m '{{ {"profile": config_name, "status": "idle", "since": "", "title": "", "source": "", "uploader": "", "url": ""} | to_json }}'
+        {% endif %}
+  changed_when: false
+  no_log: true
+
+# == Down handling: tell an expected stop from an unexpected outage =========
+# The container is down. If a homelab playbook intentionally stopped it (backup,
+# restore, rollback) the host carries a fresh maintenance flag — that is routine,
+# so bail quietly. Without the flag the container is down for some other reason
+# (crash, OOM, a failed restart), which is worth an alert.
+- name: Inspect the docker maintenance flag (container is down)
+  become: true
+  ansible.builtin.stat:
+    path: "{{ docker_maintenance_flag }}"
+  register: _maint_flag
+  when: _ytdlp_running.stdout is search('down')
+
+- name: Inspect prior down-alert sentinel (container is down)
+  become: true
+  ansible.builtin.stat:
+    path: "{{ metube_down_alert_flag }}"
+  register: _down_alerted
+  when: _ytdlp_running.stdout is search('down')
+
+- name: Classify the outage as unexpected
+  ansible.builtin.set_fact:
+    _metube_unexpected_down: >-
+      {{ not (
+           (_maint_flag.stat.exists | default(false))
+           and ((ansible_facts.date_time.epoch | int) - (_maint_flag.stat.mtime | default(0) | int)
+                 <= (docker_maintenance_flag_max_age | int))
+         ) }}
+  when: _ytdlp_running.stdout is search('down')
+
+- name: Alert — metube is down outside any maintenance window
+  ansible.builtin.include_tasks: tasks/common/notify.yaml
+  when:
+    - _metube_unexpected_down | default(false) | bool
+    - not (_down_alerted.stat.exists | default(false))
+  vars:
+    discord_name: "MeTube"
+    discord_operation: "Container"
+    discord_status: "failed"
+    discord_detail: "{{ metube_container }} is down with no maintenance in progress"
+    discord_color: "{{ discord_color_failure }}"
+    discord_fields:
+      - name: "Config"
+        value: "{{ config_name }}"
+
+- name: Mark down alert as sent (one alert per outage)
+  become: true
+  ansible.builtin.file:
+    path: "{{ metube_down_alert_flag }}"
+    state: touch
+    mode: "0644"
+  changed_when: false
+  when:
+    - _metube_unexpected_down | default(false) | bool
+    - not (_down_alerted.stat.exists | default(false))
+
+# Container is up — clear any leftover down sentinel so the next genuine
+# outage alerts again. Runs on the in-progress/idle paths alike.
+- name: Clear the down-alert sentinel (container is up)
+  become: true
+  ansible.builtin.file:
+    path: "{{ metube_down_alert_flag }}"
+    state: absent
+  changed_when: false
+  when: _ytdlp_running.stdout is not search('down')
+
+# == Stall handling: unwedge a download that stopped making progress =========
+# Kill only the stuck leaf: ffmpeg when the wrapper's yt-dlp has a child (yt-dlp
+# then fails that one item, which is NOT archived, and carries on with the rest
+# of the batch), otherwise yt-dlp itself (the wrapper records the failure and
+# re-triggers the sweep as usual). SIGKILL because the hung ffmpeg ignored TERM.
+# yt-dlp's child is the ffmpeg_strict wrapper; the real ffmpeg dies with it
+# (PR_SET_PDEATHSIG).
+# Touching the state file restarts the stall clock so a trigger landing while
+# yt-dlp extracts the next item does not kill it again.
+- name: Kill the stalled download — minutes without progress {{ ytdlp_stall_minutes }}
+  become: true
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - "{{ metube_container }}"
+      - sh
+      - -c
+      - >-
+        w=$(cat {{ ytdlp_state_file }});
+        kids() { for d in /proc/[0-9]*; do
+        [ "$(awk '/^PPid:/{print $2}' $d/status 2>/dev/null)" = "$1" ] && echo ${d#/proc/}; done; };
+        for y in $(kids "$w"); do f=$(kids "$y");
+        if [ -n "$f" ]; then kill -9 $f && echo "killed ffmpeg $f";
+        else kill -9 $y && echo "killed yt-dlp $y"; fi; done;
+        touch {{ ytdlp_state_file }}
+  register: _stall_kill
+  changed_when: _stall_kill.stdout is search('killed')
+  failed_when: false
+  when: _ytdlp_running.stdout is search('stalled')
+
+- name: Alert — download stalled and was killed
+  ansible.builtin.include_tasks: tasks/common/notify.yaml
+  when: _ytdlp_running.stdout is search('stalled')
+  vars:
+    discord_name: "MeTube"
+    discord_operation: "Download"
+    discord_status: "failed"
+    discord_detail: >-
+      No download progress in {{ ytdlp_stall_minutes }} min;
+      {{ _stall_kill.stdout_lines | default([]) | join(', ') | default('nothing to kill', true) }}
+    discord_color: "{{ discord_color_failure }}"
+    discord_fields:
+      - name: "Config"
+        value: "{{ config_name }}"
