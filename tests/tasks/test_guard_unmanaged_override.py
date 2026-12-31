@@ -84,7 +84,7 @@ def test_flag_moves_it_aside(env, tmp_path):
 
 
 def test_stage_only_never_moves(env, tmp_path):
-    # dry_run / pull_only: with the flag it only reports; without it, it fails like a real deploy
+    # a dry run, pull_only: with the flag it only reports; without it, it fails like a real deploy
     d = stack_dir(tmp_path, with_override=True)
     rc, out = guard(env, d, stage_only=True, remove_unmanaged_override='yes')
     assert rc == 0, out

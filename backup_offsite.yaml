@@ -14,7 +14,10 @@
 #
 # Bucket retention: after the sync, both methods make sure the bucket has one B2
 # lifecycle rule that deletes hidden (deleted/overwritten) file versions after
-# b2_days_from_hiding_to_deleting days (group_vars/all/00_main.yaml). Skipped with dry_run.
+# b2_days_from_hiding_to_deleting days (group_vars/all/00_main.yaml).
+#
+# Dry Run (--check): restic or rclone compares everything with its own --dry-run and the job shows what would be sent.
+# Nothing is written to Backblaze; it reads the repository's index from there, never file data.
 #
 # What gets backed up: every share in backup_definitions.shares
 # (vars/definitions/backup_definitions.yaml) under src_base_path — the same list the
@@ -37,14 +40,13 @@
 #
 # Optional extra vars:
 #   offsite_method=restic|rclone  — sync method (default: restic)
-#   dry_run=yes                   — show what would sync without transferring
 #   bwlimit=<rate>                — bandwidth limit for rclone (e.g. 10M)
 #   offsite_floor_skip=<csv>      — shares to let through the floor check for one run (shrank on purpose)
 #
 # Usage:
 #   ansible-playbook backup_offsite.yaml
 #   ansible-playbook backup_offsite.yaml -e offsite_method=rclone
-#   ansible-playbook backup_offsite.yaml -e dry_run=yes
+#   ansible-playbook backup_offsite.yaml --check
 #   ansible-playbook backup_offsite.yaml -e offsite_method=rclone -e bwlimit=10M
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -157,6 +159,7 @@
     - name: Assert rclone is installed
       ansible.builtin.command: rclone version
       changed_when: false
+      check_mode: false
       when: offsite_method == 'rclone'
 
     - name: Assert rclone B2 credentials are configured in vault
@@ -173,6 +176,7 @@
       become: true
       ansible.builtin.command: docker version --format '{{ '{{' }}.Server.Version{{ '}}' }}'
       changed_when: false
+      check_mode: false
       when: offsite_method == 'restic'
 
     - name: Assert Restic credentials are configured in vault
@@ -219,11 +223,13 @@
               ansible.builtin.command: >-
                 {{ _restic_run }}
                 snapshots --latest 1
+                {{ '--no-lock' if ansible_check_mode else '' }}
               args:
                 stdin: "{{ _restic_stdin }}"
               register: _restic_check
               failed_when: false  # pre-flight probe — repo may not be initialized yet
               changed_when: false
+              check_mode: false   # a read; a dry run leaves no lock file in the bucket either
               no_log: "{{ _no_log }}"
 
             # restic exits 10 when the repository does not exist (restic 0.17+); only then is init run.
@@ -234,6 +240,13 @@
                   Restic could not open the repository (exit {{ _restic_check.rc }}), and it is not a
                   missing repository (exit 10): not initializing. Check credentials, network and locks.
               when: _restic_check.rc not in [0, 10]
+
+            - name: Stop a dry run without a repository
+              ansible.builtin.fail:
+                msg: "Dry run: the repository does not exist yet. A real run would create it and send everything."
+              when:
+                - ansible_check_mode
+                - _restic_check.rc == 10
 
             - name: Initialize Restic repository
               become: true
@@ -253,9 +266,7 @@
                 content: "offsite canary {{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}\n"
                 dest: "{{ backup_definitions.src_base_path }}{{ backup_definitions.offsite_canary }}"
                 mode: "0644"
-              when:
-                - backup_definitions.offsite_canary is defined
-                - not (dry_run | default(false) | bool)
+              when: backup_definitions.offsite_canary is defined
 
             # The time limit is enforced by coreutils timeout, not by Ansible: Ansible's
             # task timeout only kills the SSH-side docker client, leaving the restic
@@ -271,10 +282,12 @@
                 backup {{ _restic_paths }}
                 {{ _restic_excludes }}
                 --json
-                {{ '--dry-run' if dry_run | default(false) | bool else '' }}
+                {{ '--dry-run' if ansible_check_mode else '' }}
               args:
                 stdin: "{{ _restic_stdin }}"
               register: _restic_result
+              changed_when: not ansible_check_mode
+              check_mode: false   # runs in a dry run too, then with --dry-run
               timeout: "{{ (_restic_backup_timeout | int) + 300 }}"
               no_log: "{{ _no_log }}"
 
@@ -288,7 +301,7 @@
                 --prune
               args:
                 stdin: "{{ _restic_stdin }}"
-              when: not (dry_run | default(false) | bool)
+              when: not ansible_check_mode
               no_log: "{{ _no_log }}"
 
           rescue:
@@ -334,14 +347,15 @@
                 --stats 0
                 --log-level NOTICE
                 {{ '--bwlimit ' ~ bwlimit if bwlimit | default('', true) else '' }}
-                {{ '--dry-run' if dry_run | default(false) | bool else '' }}
+                {{ '--dry-run' if ansible_check_mode else '' }}
               become: false  # sudo would log the environment below
               environment: "{{ _rclone_env }}"
               loop: "{{ backup_definitions.shares }}"
               loop_control:
                 label: "{{ item }}"
               register: _rclone_result
-              changed_when: _rclone_result.rc == 0
+              changed_when: _rclone_result.rc == 0 and not ansible_check_mode
+              check_mode: false   # runs in a dry run too, then with --dry-run
               timeout: 7200
               no_log: "{{ _no_log }}"
 
@@ -382,7 +396,7 @@
           args:
             stdin: "{{ _rclone_stdin }}"
           when:
-            - not (dry_run | default(false) | bool)
+            - not ansible_check_mode
             - not (_b2_lifecycle_ok | bool)
           changed_when: true
           no_log: "{{ _no_log }}"
@@ -407,6 +421,18 @@
           ansible.builtin.set_fact:
             _sync_duration: "{{ now(utc=true).strftime('%s') | int - (_sync_start | int) }}"
 
+        - name: Say what a real run would send
+          ansible.builtin.debug:
+            msg: >-
+              Dry run, nothing was sent.
+              {{ (_restic_summary.files_new | default(0) ~ ' new and ' ~ _restic_summary.files_changed | default(0) ~ ' changed files, '
+                  ~ ((_restic_summary.data_added | default(0) | int) / 1048576) | round(1) ~ ' MiB, would go to Backblaze.')
+                 if offsite_method == 'restic'
+                 else 'rclone, what it would do:\n' ~ (_rclone_result.results | default([]) | map(attribute='stderr', default='') | select | join('\n')) }}
+          when:
+            - ansible_check_mode
+            - not sync_failed
+
         - name: Send offsite sync notification
           ansible.builtin.include_tasks: tasks/common/notify.yaml
           vars:
@@ -425,8 +451,7 @@
                 + ([{'name': 'Changed', 'value': ((_restic_summary.data_added | default(0) | int) / 1048576) | round(1) | string ~ ' MiB', 'inline': true}] if _restic_summary | default({}) else [])
                 + ([{'name': 'Files', 'value': (_restic_summary.files_new | default(0) | string) ~ ' new, ' ~ (_restic_summary.files_changed | default(0) | string) ~ ' changed', 'inline': true}] if _restic_summary | default({}) else [])
                 + ([{'name': 'Snapshot', 'value': _restic_summary.snapshot_id | default('') | truncate(8, true, '')}] if _restic_summary.snapshot_id | default('') else [])
-                + [{'name': 'Duration', 'value': (_sync_duration | int // 60) | string ~ 'm ' ~ (_sync_duration | int % 60) | string ~ 's', 'inline': true},
-                   {'name': 'Dry run', 'value': dry_run | default(false) | bool | string, 'inline': true}]
+                + [{'name': 'Duration', 'value': (_sync_duration | int // 60) | string ~ 'm ' ~ (_sync_duration | int % 60) | string ~ 's', 'inline': true}]
               }}
 
         - name: Log offsite sync to MariaDB
@@ -441,5 +466,5 @@
 
         - name: Fail play if offsite sync failed
           ansible.builtin.fail:
-            msg: "Offsite sync failed — see notification for details"
+            msg: "Offsite sync failed: the step that failed is above{{ '' if ansible_check_mode else ' and in the alert' }}"
           when: sync_failed

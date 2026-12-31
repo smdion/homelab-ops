@@ -108,7 +108,9 @@
               The image of {{ _ri_image.stamp }} is VM {{ _ri_new }} ({{ _rv_vm.vm_name }}-restored) on {{ _ri_node }}: off, network cables
               pulled. Look at it in Proxmox if you like. To let it take the place of {{ vm_name }}, run this again with
               swap_to={{ _ri_new }}.
-          when: not (_rv_swap | bool)
+          when:
+            - not (_rv_swap | bool)
+            - not ansible_check_mode
 
         - name: Say what was swapped
           ansible.builtin.set_fact:
@@ -119,7 +121,18 @@
               {{ ('Next: set vmid: ' ~ swap_to ~ ' for ' ~ vm_name ~ ' in vars/definitions/hosts.yaml and run scripts/gen_definitions.py. '
                   ~ 'Until then the jobs for Proxmox still look for VM ' ~ _rv_vm.vm_id ~ '.')
                  if swap_to | int != _rv_vm.vm_id | int else '' }}
-          when: _rv_swap | bool
+          when:
+            - _rv_swap | bool
+            - not ansible_check_mode
+
+        - name: Say what a real run would do
+          ansible.builtin.set_fact:
+            _rv_detail: >-
+              {{ ('VM ' ~ swap_to ~ ' would take the place of ' ~ vm_name
+                  ~ ('; the old one, VM ' ~ _sw_plan.old.vmid ~ ', would be shut down and kept' if _sw_plan.old else '')) if _rv_swap | bool
+                 else 'The image of ' ~ _ri_image.stamp ~ ' would become VM ' ~ _ri_new ~ ' (' ~ _rv_vm.vm_name ~ '-restored) on ' ~ _ri_node
+                      ~ ', switched off, beside ' ~ vm_name }}.
+          when: ansible_check_mode
 
       rescue:
         - name: Say what went wrong
@@ -133,7 +146,7 @@
 
     - name: Show the result
       ansible.builtin.debug:
-        msg: "{{ 'Check mode, nothing was changed. ' if ansible_check_mode and not _rv_failed else '' }}{{ _rv_detail | trim }}"
+        msg: "{{ 'Dry run, nothing was changed. ' if ansible_check_mode and not _rv_failed else '' }}{{ _rv_detail | trim }}"
 
     - name: Report the result
       when: not ansible_check_mode

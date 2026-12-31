@@ -16,7 +16,7 @@
 #
 # BEST EFFORT, LOUDLY for steps 2 to 4: a failure never undoes the build, but it is sent to Discord and logged as a
 # maintenance warning row, so it shows on Needs Attention.
-# Steps 2 to 4 are skipped for vm_state other than present, in dry-run and in check mode.
+# Steps 2 to 4 are skipped for vm_state other than present; a dry run only says that they would run.
 #
 # Included from a final `hosts: localhost` play that loads: vars/secrets.yaml, pve_definitions, vm_definitions,
 # host_definitions, container_definitions, vip_definitions, the settings in group_vars/all and vars/configs/guacamole.yaml.
@@ -31,9 +31,17 @@
 - name: Register / clean up monitoring
   ansible.builtin.include_tasks: tasks/monitoring/monitoring_hook.yaml
 
+- name: Say that a real run would register the machine
+  ansible.builtin.debug:
+    msg: >-
+      Dry run: a real run would now register {{ vm_name | default(role | default('the machine')) }} in UniFi, in Guacamole when
+      its definition asks for it, and in the known hosts of the other machines.
+  when:
+    - ansible_check_mode
+    - (vm_state | default('present')) == 'present'
+
 - name: Post-build registration
   when:
-    - not (dry_run | default(false) | bool)
     - not ansible_check_mode
     - (vm_state | default('present')) == 'present'
     # A vm_definitions VM, or a host_definitions guest built by its own playbook (build_bgw_syslog.yaml) that passes

@@ -150,5 +150,5 @@ def test_deploy_skips_daemon_config_on_dry_runs():
     play = yaml.safe_load((ROOT / 'deploy_stacks.yaml').read_text())[0]
     tasks = list(_walk(play.get('pre_tasks', []) + play.get('tasks', [])))
     inc = next(t for t in tasks if t.get('ansible.builtin.include_role', {}).get('tasks_from') == 'daemon_config')
-    assert 'not _deploy_stage_only | bool' in inc['when']
-    assert 'not ansible_check_mode' in inc['when']
+    assert inc['when'] == 'not (_deploy_stage_only | bool)'
+    assert 'ansible_check_mode or' in play['vars']['_deploy_stage_only']
