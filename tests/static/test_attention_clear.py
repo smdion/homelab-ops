@@ -224,7 +224,7 @@ def test_update_failure_cleared_by_next_good_run(db, scope, fail_task, ok_task, 
 @pytest.mark.parametrize('chosen', [{'stack': 'web'}, {'unraid_container': 'plex'}])
 def test_a_run_for_one_stack_or_container_leaves_the_host_level_result_alone(chosen):
     """It did not look at the rest of the host: a good one must not clear the failure of the last full run."""
-    report, verify = 'tasks/update/report_docker.yaml', 'verify_backups.yaml'
+    report, verify = 'tasks/update/report_docker.yaml', VERIFY
     run = {'update_name': 'Docker', 'docker_update_results': []}
     fail, clear = (task(report, name) for name in ('Log Docker update failure',
                                                    'Clear an earlier Docker update failure (this run updated the host)'))
@@ -237,12 +237,18 @@ def test_a_run_for_one_stack_or_container_leaves_the_host_level_result_alone(cho
             assert when(task(verify, name), state) and not when(task(verify, name), dict(state, **chosen))
 
 
-# ── verify_backups.yaml / restore_databases.yaml: run-level "unhandled" failure (failed_restore) ───────────────────
+# ── verify_job.yaml / restore_databases.yaml: run-level "unhandled" failure (failed_restore) ───────────────────────
+
+VERIFY = 'tasks/restore/verify_job.yaml'
+
 
 def _verify_vars(**kw):
-    return dict({'inventory_hostname': 'db1.lan', 'backup_name': 'Database', 'backup_type': 'Servers',
-                 'backup_subtype': 'Database', '_is_db_verify': True, 'verify_failed': True,
-                 'combined_results': [], 'verify_max_age_days': 8, '_verify_aborted': False}, **kw)
+    """The state after "Initialize verify state", whose own expression gives the title."""
+    out = dict({'inventory_hostname': 'db1.lan', 'backup_name': 'Database', 'backup_type': 'Servers',
+                'backup_subtype': 'Database', '_is_db_verify': True, 'verify_failed': True, 'db_container_name': 'postgres',
+                'combined_results': [], 'verify_max_age_days': 8, '_verify_aborted': False}, **kw)
+    title = task(VERIFY, 'Initialize verify state')['ansible.builtin.set_fact']['_verify_title']
+    return dict(out, _verify_title=render(title, dict(out, is_postgres=out['_is_db_verify'])).strip())
 
 
 def test_verify_one_bad_archive_leaves_the_good_ones_alone(db):
@@ -252,7 +258,7 @@ def test_verify_one_bad_archive_leaves_the_good_ones_alone(db):
                {'db_name': 'auth', 'source_file': 'a.tgz', 'table_count': '1700', 'status': 'success', 'problem': ''}]
     run = _verify_vars(backup_name='Docker', _is_db_verify=False, verify_failed=True, combined_results=results)
     for r in results:
-        db.write(task('verify_backups.yaml', 'Log verification results to restores table'), run, {'_verify_result': r})
+        db.write(task(VERIFY, 'Log verification results to restores table'), run, {'_verify_result': r})
     assert db.open('restores') == [('db1.lan', 'infra verify')]
 
 
@@ -260,23 +266,23 @@ def test_verify_that_stops_halfway_is_logged_and_not_cleared(db):
     run = _verify_vars(backup_name='Docker', _is_db_verify=False, verify_failed=True, _verify_aborted=True,
                        combined_results=[{'db_name': 'auth', 'source_file': 'a.tgz', 'table_count': '1',
                                           'status': 'success'}])
-    unhandled = task('verify_backups.yaml', 'Log unhandled failure to restores table')
+    unhandled = task(VERIFY, 'Log unhandled failure to restores table')
     assert when(unhandled, run)
     assert not when(unhandled, dict(run, _verify_aborted=False))
-    assert not when(task('verify_backups.yaml', 'Clear an earlier unhandled verify failure (this run got results)'), run)
+    assert not when(task(VERIFY, 'Clear an earlier unhandled verify failure (this run got results)'), run)
 
 
 def test_verify_unhandled_failure_cleared(db):
-    db.write(task('verify_backups.yaml', 'Log unhandled failure to restores table'), _verify_vars())
-    assert db.open('restores') == [('db1.lan', 'Database verify')]
+    db.write(task(VERIFY, 'Log unhandled failure to restores table'), _verify_vars())
+    assert db.open('restores') == [('db1.lan', 'Database (postgres) verify')]
 
     results = [{'db_name': 'authentik', 'source_file': 'a.sql', 'table_count': 12, 'status': 'ok'},
                {'db_name': 'gitea', 'source_file': 'g.sql', 'table_count': 0, 'status': 'failed'}]
     good = _verify_vars(verify_failed=False, combined_results=results)
-    per_item = task('verify_backups.yaml', 'Log verification results to restores table')
+    per_item = task(VERIFY, 'Log verification results to restores table')
     for r in results:
         db.write(per_item, good, {'_verify_result': r})
-    include = task('verify_backups.yaml', 'Clear an earlier unhandled verify failure (this run got results)')
+    include = task(VERIFY, 'Clear an earlier unhandled verify failure (this run got results)')
     assert when(include, good)
     db.clear(include, good)
     # the unhandled row is gone; the real per-item failure stays
@@ -288,9 +294,9 @@ def test_verify_monolithic_failure_never_overwritten(db):
     mono = _verify_vars(backup_name='PiKVM', _is_db_verify=False, verify_failed=True,
                         combined_results=[{'db_name': 'PiKVM', 'source_file': 'p.tgz', 'table_count': 0,
                                            'status': 'failed'}])
-    db.write(task('verify_backups.yaml', 'Log verification results to restores table'), mono,
+    db.write(task(VERIFY, 'Log verification results to restores table'), mono,
              {'_verify_result': mono['combined_results'][0]})
-    include = task('verify_backups.yaml', 'Clear an earlier unhandled verify failure (this run got results)')
+    include = task(VERIFY, 'Clear an earlier unhandled verify failure (this run got results)')
     assert not when(include, mono)
     assert db.open('restores') == [('db1.lan', 'PiKVM verify')]
 

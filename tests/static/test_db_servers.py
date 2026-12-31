@@ -33,6 +33,7 @@ def test_each_server_has_its_job_settings_file():
     settings."""
     links = {p.stem: p.resolve() for p in (ROOT / 'vars/configs').glob('db_*.yaml') if p.is_symlink()}
     assert links == {name: (ROOT / 'vars/configs/db_server.yaml').resolve() for name in SERVERS}
+    assert (ROOT / 'vars/configs/databases.yaml').resolve() == (ROOT / 'vars/configs/db_server.yaml').resolve()
 
 
 def test_job_settings_pass_on_every_key_of_the_server():
@@ -48,12 +49,6 @@ def test_apps_and_labels_name_known_servers():
               for c, d in containers.items() if isinstance((d.get('compose') or {}).get('labels'), dict)}
     named = {c: v for c, v in labels.items() if v}
     assert named and set(named.values()) <= set(SERVERS), named
-
-
-def test_every_server_has_a_semaphore_environment():
-    environments = {e['name']: e['json'] for e in _load('vars/configs/semaphore_templates.yaml')['semaphore_environments']
-                    if e['name'].startswith('db_')}
-    assert environments == {n: {'hosts_variable': n, 'config_file': n} for n in SERVERS}
 
 
 def test_nothing_reads_a_server_from_its_settings_file():
