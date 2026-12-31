@@ -9,11 +9,13 @@
 # Sets:    _amp_restore_results, one row per game server. One that fails does not stop the others: the caller reads
 #          `failed` in the rows.
 
-# Both act on the list of game servers by themselves, so not before it is complete (and never on a test VM)
-- name: Keep AMP and its own timer still during the restore
+# Both act on the list of game servers by themselves, so not before it is complete. Off at boot as well: a copy on a test
+# VM must not start its game servers when the VM is started again. tasks/host/amp_first_start.yaml switches both on.
+- name: Keep AMP and its own timer still, also after a restart of the machine
   ansible.builtin.systemd_service:
     name: "{{ item }}"
     state: stopped
+    enabled: false
   loop: [ampinstmgr.service, amptasks.timer]
   register: _amp_stop
   failed_when: _amp_stop is failed and 'Could not find the requested service' not in _amp_stop.msg
@@ -34,7 +36,7 @@
     group: "{{ amp_user }}"
     mode: "0644"
 
-- name: Restore AMP instance {{ _amp_instance }}
+- name: Restore every game server
   ansible.builtin.include_tasks: tasks/restore/amp_first_restore_instance.yaml
   loop: "{{ _restore_instances }}"
   loop_control:

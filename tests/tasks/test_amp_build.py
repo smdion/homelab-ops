@@ -228,3 +228,6 @@ def test_the_restore_leaves_amp_stopped():
     """Its service starts every game server that is set to start with the machine."""
     text = (ROOT / 'tasks/restore/amp_first_restore.yaml').read_text()
     assert 'state: stopped' in text and 'state: started' not in text and 'startall' not in text
+    # A kept copy that is started again must stay still too; only the start step of a real machine switches it on
+    assert 'enabled: false' in text and 'enabled: true' not in text
+    assert (ROOT / 'tasks/host/amp_first_start.yaml').read_text().count('enabled: true') == 2
