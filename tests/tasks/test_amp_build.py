@@ -4,6 +4,7 @@ what happens to game servers that are there already, and what the one alert says
 The copy on a test VM is never started: it carries the licence of the real server.
 """
 
+import json
 from pathlib import Path
 
 import pytest
@@ -34,7 +35,8 @@ def load(path):
 
 # ── The plan, before anything is built ──────────────────────────────────────────────────────────────────────────
 
-def _backups(base, host='amp', games=('ADS01', 'Valtry01'), registry=True):
+def _backups(base, host='amp', games=('ADS01', 'Valtry01', 'Icarus01'), registry=('ADS01', 'Valtry01', 'New01')):
+    """Icarus01 was removed from AMP (its backup is kept); New01 has no backup."""
     for name in games:
         for day in ('2026-12-29', '2026-12-30'):
             path = base / host / 'game' / f'{host}_game_{name}_{day}_010000.tar.gz'
@@ -43,21 +45,22 @@ def _backups(base, host='amp', games=('ADS01', 'Valtry01'), registry=True):
     if registry:
         path = base / host / 'inventory' / f'{host}_inventory_amp_registry_2026-12-30_010000.json'
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text('[]')
+        path.write_text(json.dumps([{'InstanceName': name} for name in registry]))
 
 
 def _plan(env, base, **extra):
     show = {'name': 'Show', 'ansible.builtin.debug': {
         'msg': 'PLAN test={{ _amp_test }} restore={{ _amp_restore }} roles={{ _amp_slot.roles | default([]) | join("+") }} '
                'protected={{ "vm_protection" in _amp_slot }} key={{ _amp_slot.deploy_ssh_key | default("-") }} '
-               'files={{ (_restore_archive_map | default({})).values() | map("basename") | join("+") }}'}}
+               'files={{ (_restore_archive_map | default({})).values() | map("basename") | join("+") }} '
+               'missing={{ _restore_missing | default([]) | join("+") }}'}}
     facts = {'vm_definitions': MACHINES, 'stack_roles': {'core': ['proxy']}, 'backup_base_dir': str(base),
              'vm_test_sizes': {'medium': {'vm_disk_gb': 60}}}
     rc, out = env.run([include('tasks/restore/amp_build_plan.yaml'), show], play_vars=facts, extra=extra)
     return rc, ' '.join(out.split())
 
 
-NEWEST = 'files=amp_game_ADS01_2026-12-30_010000.tar.gz+amp_game_Valtry01_2026-12-30_010000.tar.gz'
+NEWEST = 'files=amp_game_ADS01_2026-12-30_010000.tar.gz+amp_game_Valtry01_2026-12-30_010000.tar.gz missing=New01'
 
 
 @needs_ansible
@@ -82,12 +85,12 @@ def test_what_goes_on_amp(env, tmp_path, extra, said):
     ({'vm_name': 'core', 'amp_restore': 'yes'}, 'core has none'),
     ({'vm_name': 'test-vm', 'amp_restore': 'yes'}, 'test-vm has none'),
     ({'vm_name': 'amp', 'restore_host': 'amp'}, 'this run restores none'),
-    ({'vm_name': 'amp', 'amp_restore': 'yes', 'restore_host': 'oldamp'}, 'no backup of any game server of oldamp'),
-    ({'vm_name': 'amp', 'amp_restore': 'yes', 'restore_host': 'half'}, 'no backup of the list of game servers of half'),
+    ({'vm_name': 'amp', 'amp_restore': 'yes', 'restore_host': 'oldamp'}, 'no backup of the list of game servers (instances.json) of oldamp'),
+    ({'vm_name': 'amp', 'amp_restore': 'yes', 'restore_host': 'half'}, 'no backup of any game server of half'),
 ])
 def test_a_wrong_choice_about_amp_builds_nothing(env, tmp_path, extra, word):
     _backups(tmp_path / 'backups')
-    _backups(tmp_path / 'backups', host='half', registry=False)
+    _backups(tmp_path / 'backups', host='half', registry=('Gone01',))
     rc, out = _plan(env, tmp_path / 'backups', **extra)
     assert rc != 0 and 'Nothing was changed' in out and word in out, out
 
@@ -160,12 +163,17 @@ BAD = {'instance': 'Icarus01', 'archive': 'b.tar.gz', 'failed': True, 'reason': 
     # The copy on a test VM carries the licence of the real server
     (True, True, [GOOD], False, ['restore', 'check'],
      ['successful', '1 of 1 game server(s) restored, listed by AMP and not started (test)']),
+    (False, True, [GOOD, 'New01'], False, ['restore', 'start'],
+     ['failed', '❌ New01', 'it has no backup', '1 of 2 game server(s) restored and started; not restored: New01']),
 ])
 def test_one_alert_says_what_happened(env, tmp_path, test, restore, results, start_fails, ran, want):
+    missing, results = [r for r in results if isinstance(r, str)], [r for r in results if isinstance(r, dict)]
+
     def step(name, **more):
         return {'name': name, 'ansible.builtin.debug': {'msg': 'RAN ' + name}, **more}
     stand_ins = {
-        'tasks/restore/amp_first_restore.yaml': {'name': 'restore', 'ansible.builtin.set_fact': {'_amp_restore_results': results}},
+        'tasks/restore/amp_first_restore.yaml': {'name': 'restore', 'ansible.builtin.set_fact': {
+            '_amp_restore_results': '{{ _amp_restore_results + _done }}'}},
         'tasks/host/amp_create_empty.yaml': step('empty'),
         'tasks/restore/amp_check_copy.yaml': step('check'),
         'tasks/host/amp_first_start.yaml':
@@ -180,8 +188,9 @@ def test_one_alert_says_what_happened(env, tmp_path, test, restore, results, sta
     main['always'] = [{'name': 'Alert', 'vars': alert['vars'], 'ansible.builtin.debug': {
         'msg': 'ALERT {{ discord_status }} {{ discord_fields | to_json(ensure_ascii=false) }}'}}, fail]
     plan = {'name': 'Plan', 'ansible.builtin.set_fact': {
-        '_amp_test': test, '_amp_restore': restore, '_vm': {'vm_name': 'amp'}, '_restore_instances': [r['instance'] for r in results]}}
-    rc, out = env.run([plan, *tasks], play_vars={'amp_home': str(tmp_path / 'none'), 'controller_fqdn': 'c',
+        '_amp_test': test, '_amp_restore': restore, '_vm': {'vm_name': 'amp'}, '_restore_instances': [r['instance'] for r in results],
+        '_restore_missing': missing}}
+    rc, out = env.run([plan, *tasks], play_vars={'_done': results, 'amp_home': str(tmp_path / 'none'), 'controller_fqdn': 'c',
                                                  'discord_color_failure': 1, 'discord_color_success': 2})
     said = next(line for line in out.splitlines() if 'ALERT ' in line)
     assert all(word in said for word in want), said

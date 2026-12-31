@@ -9,8 +9,10 @@
 # Sets:    _amp_test             true when a test VM is set up as an AMP machine
 #          _amp_slot             what the test VM takes from the definition of that machine ({} otherwise)
 #          _amp_restore          true when backups are restored
-#          _restore_instances    the names of the game servers, _restore_archive_map name: its archive, and
-#          _amp_registry_content the slurped list of game servers (instances.json); only when backups are restored
+#          only when backups are restored:
+#          _restore_instances    the names of the game servers, _restore_archive_map name: its archive
+#          _restore_missing      the names of those AMP has but no backup has
+#          _amp_registry_content the slurped list of game servers (instances.json)
 
 - name: Refuse a restore test of a machine that has nothing to restore
   ansible.builtin.assert:
@@ -49,20 +51,20 @@
     quiet: true
   when: restore_host is defined
 
+# AMP's own list counts: the backup of a game server that was removed from AMP is kept, but does not come back
 - name: Find the newest backup of every game server
   when: _amp_restore | bool
   vars:
     _from: "{{ restore_host | default(vm_definitions[_amp_machine].vm_hostname) }}"
     _registry: "{{ backup_base_dir | backup_latest('inventory', 'amp_registry', host=_from) }}"
-    _names: "{{ backup_base_dir | backup_files('game', host=_from) | map(attribute='name') | unique | sort | list }}"
+    _backed_up: "{{ backup_base_dir | backup_files('game', host=_from) | map(attribute='name') | unique | list }}"
   block:
-    - name: Refuse to build when there is nothing to restore
+    - name: Refuse to build without the list of game servers
       ansible.builtin.assert:
-        that: _registry | length > 0 and _names | length > 0
+        that: _registry | length > 0
         fail_msg: >-
-          Nothing was changed: {{ backup_base_dir }} has no backup of {{ 'the list of game servers' if _names else 'any game server' }}
-          of {{ _from }}. Another machine's backups: restore_host=<name>. An empty AMP: leave amp_restore out, or
-          amp_restore=no for a test.
+          Nothing was changed: {{ backup_base_dir }} has no backup of the list of game servers (instances.json) of {{ _from }}.
+          Another machine's backups: restore_host=<name>. An empty AMP: leave amp_restore out, or amp_restore=no for a test.
         quiet: true
 
     - name: Read the list of game servers
@@ -70,12 +72,26 @@
         src: "{{ _registry }}"
       register: _amp_registry_content
 
-    - name: Remember what to restore
+    - name: Match the list with the backups
       ansible.builtin.set_fact:
-        _restore_instances: "{{ _names }}"
+        _restore_instances: "{{ _listed | intersect(_backed_up) | sort }}"
+        _restore_missing: "{{ _listed | difference(_backed_up) | sort }}"
+      vars:
+        _listed: "{{ _amp_registry_content.content | b64decode | from_json | map(attribute='InstanceName') | list }}"
+
+    - name: Refuse to build when there is nothing to restore
+      ansible.builtin.assert:
+        that: _restore_instances | length > 0
+        fail_msg: "Nothing was changed: {{ backup_base_dir }} has no backup of any game server of {{ _from }}."
+        quiet: true
+
+    - name: Find the newest archive of each
+      ansible.builtin.set_fact:
         _restore_archive_map: >-
-          {{ backup_base_dir | backup_latest_each(_names, 'game', host=_from) | items2dict(key_name='item', value_name='stdout') }}
+          {{ backup_base_dir | backup_latest_each(_restore_instances, 'game', host=_from) | items2dict(key_name='item', value_name='stdout') }}
 
     - name: Show what will be restored
       ansible.builtin.debug:
-        msg: "{{ _names | length }} game server(s) of {{ _from }}: {{ _restore_archive_map.values() | map('basename') | join(', ') }}"
+        msg: >-
+          {{ _restore_instances | length }} game server(s) of {{ _from }}: {{ _restore_archive_map.values() | map('basename') | join(', ') }}{{
+             '; without a backup: ' ~ _restore_missing | join(', ') if _restore_missing else '' }}

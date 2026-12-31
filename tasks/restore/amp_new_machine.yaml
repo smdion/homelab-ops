@@ -6,7 +6,7 @@
 # start its game servers. There the proof is that AMP itself lists every one of them.
 #
 # Expects as facts of localhost (tasks/restore/amp_build_plan.yaml): _amp_test, _amp_restore, _restore_instances,
-#          _restore_archive_map, _amp_registry_content; and _vm
+#          _restore_missing, _restore_archive_map, _amp_registry_content; and _vm
 
 - name: List the game servers on this machine
   ansible.builtin.find:
@@ -34,11 +34,13 @@
     _amp_restored: "{{ _amp_restore_results | rejectattr('failed') | map(attribute='instance') | list }}"
     _amp_not_restored: "{{ _amp_restore_results | selectattr('failed') | map(attribute='instance') | list }}"
   block:
-    - name: Start with a clean record
+    - name: Start the record with the game servers that have no backup
       ansible.builtin.set_fact:
         _amp_failed: false
         _amp_detail: ""
-        _amp_restore_results: []
+        _amp_restore_results: >-
+          {{ _plan._restore_missing | default([]) | map('community.general.dict_kv', 'instance')
+             | map('combine', {'archive': '', 'failed': true, 'reason': 'it has no backup'}) | list }}
 
     - name: Restore the game servers
       ansible.builtin.include_tasks: tasks/restore/amp_first_restore.yaml
@@ -62,7 +64,7 @@
         _amp_failed: "{{ _amp_not_restored | length > 0 }}"
         _amp_detail: >-
           {{ 'An empty AMP runs. Log in on its web page to give it a licence' if not _restore
-             else _amp_restored | length ~ ' of ' ~ _restore_instances | length ~ ' game server(s) restored'
+             else _amp_restored | length ~ ' of ' ~ _amp_restore_results | length ~ ' game server(s) restored'
                   ~ (', listed by AMP and not started (test)' if _test else ' and started')
                   ~ ('; not restored: ' ~ _amp_not_restored | join(', ') if _amp_not_restored else '') }}
 
