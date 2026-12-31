@@ -195,24 +195,24 @@ def sshd_vars(sshd, cfg):
 
 @pytest.mark.parametrize('live_done', [False, True])
 def test_unraid_hardens_both_files_and_reloads_only_for_the_live_one(env, tmp_path, live_done):
-    """The real tasks of setup_ansible_user.yaml: the boot copy is created here, so it changes in both cases."""
+    """The real tasks of the base role (unraid_access): the boot copy is created here, so it changes in both cases."""
     boot, live = tmp_path / 'boot_sshd_config', tmp_path / 'live_sshd_config'
     want = ['PermitRootLogin prohibit-password', 'PasswordAuthentication no', 'PubkeyAcceptedAlgorithms +ssh-rsa',
             'AllowUsers root ansible']
     live.write_text('\n'.join(want if live_done else ['#PermitRootLogin yes', 'AllowUsers root']) + '\n')
     sshd = stub(tmp_path / 'sshd', 'exit 0\n')
-    text = (ROOT / 'setup_ansible_user.yaml').read_text()
-    text = text.replace('/boot/config/ssh/sshd_config', str(boot))
-    text = text.replace('kill -HUP $(cat /var/run/sshd.pid)', 'systemctl reload sshd')
-    play = next(p for p in yaml.safe_load(text) if p['hosts'] == 'unraid')
-    names = [t['name'] for t in play['tasks']]
-    first = names.index('Harden SSH in the boot sshd_config')
-    tasks = play['tasks'][first:names.index('Wait for SSH after the sshd reload')]
-    tasks[1]['vars']['base_sshd_config_path'] = str(live)
-    shutil.copytree(ROOT / 'roles' / 'base', env.dir / 'roles' / 'base')
-    role_tasks = env.dir / 'roles' / 'base' / 'tasks' / 'sshd_config.yaml'
-    role_tasks.write_text(role_tasks.read_text().replace('  become: true\n', ''))
-    rc, out = env.run(tasks, play_vars={**play['vars'], 'base_sshd_bin': str(sshd)})
+    role = env.dir / 'roles' / 'base'
+    shutil.copytree(ROOT / 'roles' / 'base', role)
+    for name in ('sshd_config.yaml', 'unraid_access.yaml'):
+        text = (role / 'tasks' / name).read_text().replace('  become: true\n', '')
+        (role / 'tasks' / name).write_text(text.replace('kill -HUP $(cat /var/run/sshd.pid)', 'systemctl reload sshd'))
+    tasks = yaml.safe_load((role / 'tasks' / 'unraid_access.yaml').read_text())
+    names = [t['name'] for t in tasks]
+    (role / 'tasks' / 'unraid_access.yaml').write_text(yaml.safe_dump(
+        tasks[names.index('Harden SSH in the boot sshd_config'):names.index('Wait for SSH after the sshd reload')]))
+    rc, out = env.run([{'name': 'Role', 'ansible.builtin.include_role': {'name': 'base', 'tasks_from': 'unraid_access'}}],
+                      play_vars={'base_sshd_bin': str(sshd), 'base_sshd_config_path': str(live),
+                                 'base_unraid_boot_sshd_config_path': str(boot)})
     assert rc == 0, out
     assert sorted(boot.read_text().splitlines()) == sorted(live.read_text().splitlines()) == sorted(want)
     assert calls(env) == ([] if live_done else ['systemctl reload sshd'])
