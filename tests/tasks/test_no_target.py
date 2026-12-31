@@ -194,6 +194,7 @@ def test_the_docker_update_keeps_only_the_hosts_with_the_choice(tmp_path, args, 
 @pytest.mark.parametrize('args, says', [
     (['-e', 'stack=wbe'], "no machine has stack 'wbe'"),
     (['-e', 'stack=code', '--limit', 'all:!dev*'], "stack 'code' belongs to dev, and this run leaves that machine out"),
+    (['-e', 'stack=code', '--limit', 'nas*'], 'It covers: no machine with Docker stacks.'),
     (['-e', 'unraid_container=semaphore'], "no unRAID server has a container 'semaphore' that this job may update"),
     (['-e', 'unraid_container=sonarr', '--limit', 'all:!nas.*'], "container 'sonarr' runs on nas, and this run leaves"),
     (['-e', 'stack=web', '-e', 'unraid_container=typo'], "no unRAID server has a container 'typo'"),
