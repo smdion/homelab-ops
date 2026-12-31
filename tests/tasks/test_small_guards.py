@@ -113,6 +113,7 @@ done
 def unraid(env, tmp_path):
     """Run tasks on an unRAID server with these containers running: (exit code, output, what unRAID was told, what runs)."""
     env.inventory.write_text(env.inventory.read_text().replace('[docker_stacks]', '[docker_run]'))
+    (env.dir / 'files').symlink_to(ROOT / 'files')
     for name, text in (('docker', DOCKER), ('php', PHP)):
         (env.bin / name).write_text(text)
         (env.bin / name).chmod(0o755)
