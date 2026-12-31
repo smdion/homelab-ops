@@ -36,13 +36,6 @@ DEFAULT_POLL_INTERVAL = 5
 TERMINAL_STATUSES = {"success", "error", "stopped", "rejected"}
 DEFAULT_SEMAPHORE_DB = "semaphore"
 
-VIEW_MAP = {
-    "Backup": 2, "Update": 3, "Maintain": 4, "Download": 5,
-    "Verify": 6, "Restore": 7, "Rollback": 7, "Test": 7,
-    "Deploy": 8, "Build": 8, "Apply": 8, "Retire": 8, "DR": 8,
-    "Setup": 9, "Manage": 9,
-}
-
 # ---------------------------------------------------------------------------
 # Config
 # ---------------------------------------------------------------------------
@@ -543,17 +536,11 @@ def cmd_view_list(args, config):
 # ---------------------------------------------------------------------------
 
 
-def _validate_template_name(name, view_id):
-    """Return list of warnings for template naming conventions."""
-    warnings = []
+def _validate_template_name(name):
+    """Return list of warnings for template naming conventions (the tab is checked in the registry, by its name)."""
     if " \u2014 " not in name:
-        warnings.append("Name should follow 'Verb \u2014 Target [Subtype]' (missing em-dash)")
-    else:
-        verb = name.split(" \u2014 ")[0].strip()
-        expected = VIEW_MAP.get(verb)
-        if expected and expected != view_id:
-            warnings.append(f"Verb '{verb}' maps to view {expected}, got {view_id}")
-    return warnings
+        return ["Name should follow 'Verb \u2014 Target [Subtype]' (missing em-dash)"]
+    return []
 
 
 def _refuse_template_write(action):
@@ -594,7 +581,7 @@ def cmd_template_create(args, config):
     if args.description:
         payload["description"] = args.description
 
-    warnings = _validate_template_name(args.name, args.view_id)
+    warnings = _validate_template_name(args.name)
     for w in warnings:
         print(f"Warning: {w}", file=sys.stderr)
 
@@ -622,7 +609,7 @@ def cmd_template_update(args, config):
     if args.description is not None:
         current["description"] = args.description
 
-    warnings = _validate_template_name(current["name"], current.get("view_id", 0))
+    warnings = _validate_template_name(current["name"])
     for w in warnings:
         print(f"Warning: {w}", file=sys.stderr)
 

@@ -76,6 +76,14 @@ def test_the_name_shows_whether_a_job_has_a_form():
         assert len(chk.form_mark_problems([bad])) == 1, bad
 
 
+def test_the_first_word_of_the_name_decides_the_tab():
+    import yaml
+    reg = yaml.safe_load((ROOT / 'vars' / 'configs' / 'semaphore_templates.yaml').read_text())
+    assert chk.view_problems(reg['semaphore_templates']) == []
+    assert {v['title'] for v in reg['semaphore_views']} == set(chk.VIEW_OF_VERB.values())     # no empty tab
+    assert len(chk.view_problems([{'name': 'Build — X', 'view': 'Deploy'}, {'name': 'Frobnicate — X', 'view': 'Deploy'}])) == 2
+
+
 HEADER = '''---
 # Category: Deploy
 # Summary with -e semi=colon in a usage line.
