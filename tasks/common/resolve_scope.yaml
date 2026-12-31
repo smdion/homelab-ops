@@ -65,6 +65,21 @@
   when: _role_injected is not defined
 
 # --- scope filters ---
+# Without this, a choice that fits no host ends every host below and the run counts as a success. Only the first host of the
+# play says it: in a play that goes host by host, one failure is enough.
+- name: Refuse a stack or role that no machine of this run has
+  ansible.builtin.assert:
+    that: _scope_miss | length == 0
+    fail_msg: "{{ _scope_miss }}"
+    quiet: true
+  vars:
+    _scope_miss: >-
+      {{ ansible_play_hosts_all | scope_miss(hostvars, groups['docker_stacks'] | default([]),
+                                             stack | default(none), role | default(none)) }}
+  when:
+    - stack is defined or role is defined
+    - inventory_hostname == ansible_play_hosts_all | first
+
 - name: Skip host — stack not assigned here
   ansible.builtin.meta: end_host
   when:
