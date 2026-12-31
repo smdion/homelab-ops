@@ -1,0 +1,128 @@
+---
+stack:
+  description: "Home automation — Home Assistant, Mosquitto, Zigbee2MQTT, go2rtc"
+  globals: [mem_limit, restart, tz, puid, pgid, umask, appsdir]
+
+containers:
+  go2rtc:
+    image: "ghcr.io/alexxit/go2rtc"
+    tag: "latest"
+    compose:
+      image_var: GO2RTC
+      base: base
+      ports: ["1984:1984", "8555:8555", "8555:8555/udp"]
+      labels:
+        homelab.backup.paths: "/opt/go2rtc"
+      volumes:
+        - "${APPSDIR}/go2rtc:/config"
+      healthcheck:
+        test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:1984/ || exit 1"]
+        interval: "30s"
+        timeout: "10s"
+        retries: 3
+        start_period: "15s"
+  homeassistant:
+    image: "lscr.io/linuxserver/homeassistant"
+    tag: "latest"
+    dashboard:
+      group: Automation
+      name: Home Assistant
+      icon: home-assistant.svg
+      description: home automation
+      widget:
+        type: homeassistant
+        secrets: [key]
+    proxy:
+      subdomain: home
+      auth: false
+      locations:
+        - path: /
+          port: 8123
+          auth: false
+          includes: []
+          websocket: true
+          headers:
+            Host: "$host"
+            X-Forwarded-For: "$proxy_add_x_forwarded_for"
+        - path: /api/websocket
+          port: 8123
+          auth: false
+          includes: []
+          websocket: true
+          headers:
+            Host: "$host"
+            X-Forwarded-For: "$proxy_add_x_forwarded_for"
+    compose:
+      image_var: HA
+      base: baseuid
+      ports: ["8123:8123"]
+      labels:
+        homelab.backup.paths: "/opt/home_assistant"
+        homelab.backup.exclude: ".cache,deps,__pycache__,*.pyc"
+        homelab.health_timeout: "600"
+      volumes:
+        - "${APPSDIR}/home_assistant/:/config"
+      healthcheck:
+        test: ["CMD-SHELL", "curl -fs http://localhost:8123/ || exit 1"]
+        interval: "30s"
+        timeout: "10s"
+        retries: 3
+        # A new container first sets the permissions of its Python packages: under a minute, but over 3 on a busy host.
+        # A restart by autoheal in the middle of that breaks the container for good (2026-12-30).
+        start_period: "600s"
+  mosquitto:
+    image: "eclipse-mosquitto"
+    tag: "2"
+    env:
+      MQTT_HEALTH_USER: "{{ vault_docker_mqtt_user }}"
+      MQTT_HEALTH_PASS: "{{ vault_docker_mqtt_password }}"
+    compose:
+      base: base
+      ports: ["1883:1883"]
+      labels:
+        homelab.backup.paths: "/opt/mosquitto"
+        homelab.backup.exclude: "data/mosquitto.db,log"
+      environment:
+        MQTT_HEALTH_USER: "${MQTT_HEALTH_USER}"
+        MQTT_HEALTH_PASS: "${MQTT_HEALTH_PASS}"
+      volumes:
+        - "${APPSDIR}/mosquitto/config:/mosquitto/config"
+        - "${APPSDIR}/mosquitto/data:/mosquitto/data"
+        - "${APPSDIR}/mosquitto/log:/mosquitto/log"
+      healthcheck:
+        test: ["CMD-SHELL", "mosquitto_sub -h 127.0.0.1 -t '$$SYS/broker/uptime' -C 1 -W 3 -u \"$$MQTT_HEALTH_USER\" -P \"$$MQTT_HEALTH_PASS\" || exit 1"]
+        interval: "30s"
+        timeout: "10s"
+        retries: 3
+        start_period: "20s"
+  zigbee2mqtt:
+    image: "koenkk/zigbee2mqtt"
+    tag: "latest"
+    dashboard:
+      group: Automation
+      name: Zigbee2MQTT
+      icon: zigbee2mqtt.png
+      description: zigbee bridge
+    proxy:
+      subdomain: zigbee
+      external: false
+      auth: true
+      locations:
+        - path: /
+          port: 8080
+          websocket: true
+    compose:
+      base: baseenv
+      ports: ["8080:8080"]
+      labels:
+        homelab.backup.paths: "/opt/zigbee2mqtt"
+        homelab.backup.exclude: "log,*.db.backup"
+      volumes:
+        - "${APPSDIR}/zigbee2mqtt:/app/data"
+        - "/run/dbus:/run/dbus:ro"
+      healthcheck:
+        test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:8080/ || exit 1"]
+        interval: "30s"
+        timeout: "10s"
+        retries: 3
+        start_period: "30s"

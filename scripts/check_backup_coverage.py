@@ -3,8 +3,8 @@
 
 The backup of a stack takes its compose dir and the homelab.backup.paths labels of its containers
 (tasks/backup/backup_single_stack.yaml). A new container whose data folder has no label would be left out without a
-word, as AirTrail's uploads and Dozzle's settings were until 2026-12-27. So for every container in
-vars/definitions/container_definitions.yaml:
+word, as AirTrail's uploads and Dozzle's settings were until 2026-12-27. So for every container of a Compose stack
+(vars/definitions/stacks/, read from generated/container_definitions.yaml):
 
   1. each data mount (${APPSDIR}/..., /opt/..., a named volume) is under a homelab.backup.paths of a container of the
      same stack, or is in NOT_BACKED_UP with the reason
@@ -78,7 +78,7 @@ def main():
     class Loader(yaml.SafeLoader):
         pass
     Loader.add_multi_constructor("!", lambda loader, suffix, node: None)
-    text = (ROOT / "vars" / "definitions" / "container_definitions.yaml").read_text()
+    text = (ROOT / "vars" / "definitions" / "generated" / "container_definitions.yaml").read_text()
     containers = yaml.load(text, Loader)["container_definitions"]
     found = problems(containers, NOT_BACKED_UP)
     print("\n".join(found) if found else "backup coverage: %d containers OK" % len(containers))

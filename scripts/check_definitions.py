@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Fail if the host model v2 breaks its schema, or the generated definition files are stale. Static: no vault.
 
-Plan Phase 1, PR 5 + PR 6 (homelab-docs tasks/repo-structure-proposal.md §3.2). vars/definitions/hosts.yaml is the
-source; scripts/gen_definitions.py writes vm_definitions.yaml, host_definitions.yaml and derived_definitions.yaml from
-it. This check:
+Plan Phase 1, PR 5 + PR 6 (homelab-docs tasks/repo-structure-proposal.md §3.2). vars/definitions/hosts.yaml and the
+stack files (vars/definitions/stacks/) are the source; scripts/gen_definitions.py writes vars/definitions/generated/
+from them. This check:
 
   1. applies the profiles, then validates every host against scripts/schemas/host_model_v2.schema.json (roles <->
      settings blocks, field types); a profile may not hold what is one machine's own (definitions_views.PROFILE_FIELDS)
-  2. fails when a generated file differs from what gen_definitions.py would write now (edit hosts.yaml, not them)
+  2. fails when the stack files do not fit together or with hosts.yaml (gen_definitions.join_stacks), or a generated file
+     differs from what gen_definitions.py would write now (edit the source, not the generated file)
   3. checks the derived views the schema cannot: VRRP router ids and instances are unique, every vip block has a
      test offset, every ha block's guest has a vmid and no vmid is HA twice, and no hand-kept copy of a derived
      variable is left in a group_vars file that loads later (pve_platform.yaml once held pve_pool_exclude_vmids)
@@ -72,10 +73,9 @@ def guacamole_problems(entries, groups):
     return problems
 
 
-def _guacamole_entries(hosts, settings):
+def _guacamole_entries(hosts, containers, settings):
     from pikvm import pikvm_guac_connections
 
-    containers = _file('vars/definitions/container_definitions.yaml')['container_definitions']
     pikvm = _file('vars/definitions/pikvm_definitions.yaml')['pikvm_definitions']
     return ([(key, d['guacamole']) for key, d in [*hosts.items(), *containers.items()] if d.get('guacamole')]
             + [('pikvm_definitions', e) for e in pikvm_guac_connections(pikvm)]
@@ -106,18 +106,23 @@ def run(root=ROOT):
         for err in sorted(jsonschema.Draft202012Validator(schema).iter_errors(resolved), key=lambda e: list(e.path)):
             problems.append('schema: %s: %s' % ('/'.join(str(p) for p in err.path), err.message))
 
-    for rel, text in gen.render(model).items():
+    try:
+        catalog = gen.load_catalog(root)
+    except ValueError as e:
+        return problems + [str(e)], 0
+
+    for rel, text in gen.render(model, catalog).items():
         try:
             with open(os.path.join(root, rel)) as f:
                 current = f.read()
         except FileNotFoundError:
             current = None
         if current != text:
-            problems.append('%s is stale: edit vars/definitions/hosts.yaml and run python3 scripts/gen_definitions.py'
-                            % rel)
+            problems.append('%s is stale: edit vars/definitions/hosts.yaml or vars/definitions/stacks/ and run '
+                            'python3 scripts/gen_definitions.py' % rel)
 
     hosts = resolved['hosts']
-    views = gen.build_views(model, gen.load_unraid(root), DOMAIN_LOCAL, DOMAIN_EXT)
+    views = gen.build_views(model, catalog, DOMAIN_LOCAL, DOMAIN_EXT)
     for field in ('vrrp_router_id', 'vrrp_instance'):
         seen = {}
         for key, v in views['vip_definitions'].items():
@@ -143,7 +148,8 @@ def run(root=ROOT):
             problems.append('%s: definition_views.yaml and the Python view disagree' % name)
 
     guac = _file('vars/configs/guacamole.yaml')
-    problems += guacamole_problems(_guacamole_entries(hosts, guac), guac['guacamole_connection_groups'])
+    problems += guacamole_problems(_guacamole_entries(hosts, catalog['container_definitions'], guac),
+                                   guac['guacamole_connection_groups'])
     return problems, len(hosts)
 
 

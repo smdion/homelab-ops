@@ -1,0 +1,98 @@
+---
+stack:
+  description: "Upkeep of the media library — Kometa, Profilarr, Cleanuparr"
+  globals: [mem_limit, restart, tz, puid, pgid, umask, appsdir]
+
+containers:
+  cleanuparr:
+    image: "ghcr.io/cleanuparr/cleanuparr"
+    tag: "latest"
+    dashboard:
+      group: Content
+      name: Cleanuparr
+      icon: cleanuparr.png
+      description: media cleanup
+    compose:
+      base: baseenv
+      ports: ["11011:11011"]
+      environment:
+        PORT: "11011"
+      labels:
+        homelab.backup.paths: "/opt/cleanuparr"
+        homelab.proxy.subdomain: "cleanuparr"
+        homelab.proxy.complex: "true"   # its proxy: block is the SWAG config; without this both rendered into one file (#21)
+      volumes:
+        - "${APPSDIR}/cleanuparr:/config"
+      healthcheck:
+        test: ["CMD-SHELL", "curl -fs http://localhost:11011/ || exit 1"]
+        interval: "30s"
+        timeout: "10s"
+        retries: 3
+        start_period: "30s"
+    proxy:
+      subdomain: cleanuparr
+  kometa:
+    image: "kometateam/kometa"
+    tag: "latest"
+    copy_files:
+      - src: files/kometa/          # config.yml, metadata/ and overlays/; files Kometa writes there itself stay
+        dest: "${APPSDIR}/kometa/"
+        restart: false              # read again at every run
+    env:
+      KOMETA_PLEXURL: "http://{{ host_definitions.plex_host.proxy.upstream_ip }}:32400"
+      KOMETA_TMDBKEY: "{{ vault_tmdb_api_key }}"
+      KOMETA_PLEXTOKEN: "{{ vault_plex_token }}"
+      KOMETA_MDBLISTKEY: "{{ vault_mdblist_api_key }}"
+    compose:
+      base: baseenv
+      environment:
+        KOMETA_CONFIG: "/config/config.yml"
+        KOMETA_TIMES: "05:00"
+        KOMETA_PLEXURL: "${KOMETA_PLEXURL}"
+        KOMETA_TMDBKEY: "${KOMETA_TMDBKEY}"
+        KOMETA_PLEXTOKEN: "${KOMETA_PLEXTOKEN}"
+        KOMETA_MDBLISTKEY: "${KOMETA_MDBLISTKEY}"
+      labels:
+        homelab.backup.paths: "/opt/kometa"
+      volumes:
+        - "${APPSDIR}/kometa:/config"
+  profilarr:
+    image: "ghcr.io/dictionarry-hub/profilarr"
+    tag: "latest"
+    dashboard:
+      group: Content
+      name: Profilarr
+      icon: profilarr.png
+      description: profile manager
+    compose:
+      base: baseenv
+      ports: ["6868:6868"]
+      environment:
+        AUTH: "off"
+        ORIGIN: "https://profilarr.{{ vault_domain_ext }}"
+      labels:
+        homelab.backup.paths: "/opt/profilarr"
+        homelab.proxy.subdomain: "profilarr"
+        homelab.proxy.port: "6868"
+        homelab.proxy.complex: "true"
+      volumes:
+        - "${APPSDIR}/profilarr:/config"
+      healthcheck:
+        test: ["CMD-SHELL", "curl -fs http://localhost:6868/ || exit 1"]
+        interval: "30s"
+        timeout: "10s"
+        retries: 3
+        start_period: "30s"
+    proxy:
+      subdomain: profilarr
+      external: false
+      auth: true
+      buffer_size:
+        proxy_buffers: "8 16k"
+        proxy_buffer_size: "32k"
+      locations:
+        - path: /
+          port: 6868
+          auth: true
+          websocket: true
+          includes: [proxy]

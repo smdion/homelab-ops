@@ -17,7 +17,7 @@ def installed(tmp_path_factory):
     tasks = [{'ansible.builtin.template': {'src': str(ROOT / 'templates' / file['src']), 'dest': file['dest'],
                                            'mode': file['mode']}} for file in CONFIG['files']]
     definitions = {}
-    for name in ('pikvm_definitions', 'derived_definitions'):
+    for name in ('pikvm_definitions', 'generated/derived_definitions'):
         definitions.update(yaml.safe_load((ROOT / 'vars/definitions' / (name + '.yaml')).read_text()))
     code, out = Env(tmp).run(tasks, dict(
         {k: definitions[k] for k in ('pikvm_definitions', 'pve_definitions', 'host_ips')}, pikvm_script_dir=str(tmp),

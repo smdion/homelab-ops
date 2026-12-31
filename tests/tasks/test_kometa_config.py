@@ -11,7 +11,7 @@ import yaml
 from test_backup_restore_tasks import PLAYBOOK_BIN
 
 ROOT = Path(__file__).resolve().parents[2]
-KOMETA = yaml.safe_load((ROOT / 'vars/definitions/container_definitions.yaml').read_text())['container_definitions']['kometa']
+KOMETA = yaml.safe_load((ROOT / 'vars/definitions/stacks/media_tools.yaml').read_text())['containers']['kometa']
 CONFIG = ROOT / 'files' / 'kometa' / 'config.yml'
 
 

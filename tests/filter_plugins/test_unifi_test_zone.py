@@ -121,7 +121,7 @@ def test_no_network_or_no_zone():
 def test_every_image_registry_is_on_the_list():
     """A registry a container uses and the list misses would only show in a rehearsal."""
     known = {'docker.io': 'registry-1.docker.io', 'ghcr.io': 'ghcr.io', 'lscr.io': 'lscr.io'}
-    text = (ROOT / 'vars' / 'definitions' / 'container_definitions.yaml').read_text()
+    text = (ROOT / 'vars' / 'definitions' / 'generated' / 'container_definitions.yaml').read_text()
     images = [line.split('image:', 1)[1].strip().strip('"\'') for line in text.splitlines()
               if line.strip().startswith('image:')]
     first = {i.split('/')[0] for i in images if '/' in i}

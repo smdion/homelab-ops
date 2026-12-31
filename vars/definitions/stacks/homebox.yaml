@@ -1,0 +1,69 @@
+---
+stack:
+  description: "Home inventory — Homebox"
+  globals: [mem_limit, restart, tz, puid, pgid, umask, appsdir]
+
+containers:
+  homebox:
+    image: "ghcr.io/sysadminsmedia/homebox"
+    tag: "latest"
+    dashboard:
+      group: Home
+      name: Homebox
+      icon: homebox.png
+      description: inventory
+    env:
+      # Required since upstream made api_key_pepper mandatory (>= 32 bytes).
+      # Persistent — rotating it invalidates all issued homebox API keys.
+      HBOX_AUTH_API_KEY_PEPPER: "{{ vault_docker_homebox_api_key_pepper }}"
+      # Authentik OIDC (application slug: inventory). Local password login is
+      # disabled entirely -- OIDC-created users have no password regardless.
+      # Known upstream issue (sysadminsmedia/homebox#1213): if Homebox starts
+      # before Authentik is reachable, OIDC login stays broken until Homebox
+      # is restarted -- worth checking after any full-stack reboot.
+      HBOX_OIDC_ENABLED: "true"
+      HBOX_OIDC_ISSUER_URL: "https://auth.{{ vault_domain_ext }}/application/o/inventory/"
+      HBOX_OIDC_CLIENT_ID: "{{ vault_docker_homebox_oidc_client_id }}"
+      HBOX_OIDC_CLIENT_SECRET: "{{ vault_docker_homebox_oidc_client_secret }}"
+      HBOX_OPTIONS_ALLOW_LOCAL_LOGIN: "false"
+      # Homebox builds its OIDC redirect_uri from this (bare hostname, no
+      # scheme) rather than live request headers -- without it, the
+      # redirect_uri it sends never matches what's registered in Authentik.
+      HBOX_OPTIONS_HOSTNAME: "inventory.{{ vault_domain_ext }}"
+      # Without this, Homebox ignores X-Forwarded-Proto entirely and always
+      # builds redirect_uri with http:// (it's plain HTTP behind SWAG), which
+      # never matches the https:// URI registered in Authentik.
+      HBOX_OPTIONS_TRUST_PROXY: "true"
+      # Auto-redirects straight to Authentik instead of showing a login page
+      # with a button to click. With local login already disabled, this
+      # means Authentik being unreachable is a hard dead end (no fallback
+      # login screen at all) -- accepted tradeoff, not an oversight.
+      HBOX_OIDC_FORCE: "true"
+    compose:
+      base: baseenv
+      ports: ["3100:7745"]
+      labels:
+        homelab.backup.paths: "/opt/homebox"
+        homelab.proxy.subdomain: "inventory"
+        homelab.proxy.error_pages: "true"
+        # Deliberately keeping SWAG's Authentik forward-auth on TOP of
+        # Homebox's own OIDC login (unlike files/requests/share) -- two
+        # layers, by choice.
+      environment:
+        HBOX_AUTH_API_KEY_PEPPER: "${HBOX_AUTH_API_KEY_PEPPER}"
+        HBOX_OIDC_ENABLED: "${HBOX_OIDC_ENABLED}"
+        HBOX_OIDC_ISSUER_URL: "${HBOX_OIDC_ISSUER_URL}"
+        HBOX_OIDC_CLIENT_ID: "${HBOX_OIDC_CLIENT_ID}"
+        HBOX_OIDC_CLIENT_SECRET: "${HBOX_OIDC_CLIENT_SECRET}"
+        HBOX_OPTIONS_ALLOW_LOCAL_LOGIN: "${HBOX_OPTIONS_ALLOW_LOCAL_LOGIN}"
+        HBOX_OPTIONS_HOSTNAME: "${HBOX_OPTIONS_HOSTNAME}"
+        HBOX_OPTIONS_TRUST_PROXY: "${HBOX_OPTIONS_TRUST_PROXY}"
+        HBOX_OIDC_FORCE: "${HBOX_OIDC_FORCE}"
+      volumes:
+        - "${APPSDIR}/homebox:/data/"
+      healthcheck:
+        test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:7745 || exit 1"]
+        interval: "30s"
+        timeout: "10s"
+        retries: 3
+        start_period: "15s"

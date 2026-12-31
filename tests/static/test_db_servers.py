@@ -12,7 +12,7 @@ def _load(path):
 
 
 SERVERS = _load('vars/definitions/db_servers.yaml')['db_servers']
-APPS = _load('vars/definitions/app_definitions.yaml')['app_definitions']
+APPS = _load('vars/definitions/generated/app_definitions.yaml')['app_definitions']
 
 
 def test_every_server_has_every_key():
@@ -44,7 +44,7 @@ def test_job_settings_pass_on_every_key_of_the_server():
 
 def test_apps_and_labels_name_known_servers():
     assert {a['db_config'] for a in APPS.values() if a.get('db_config')} == set(SERVERS)
-    containers = _load('vars/definitions/container_definitions.yaml')['container_definitions']
+    containers = _load('vars/definitions/generated/container_definitions.yaml')['container_definitions']
     labels = {c: ((d.get('compose') or {}).get('labels') or {}).get('homelab.restore.db_config')
               for c, d in containers.items() if isinstance((d.get('compose') or {}).get('labels'), dict)}
     named = {c: v for c, v in labels.items() if v}

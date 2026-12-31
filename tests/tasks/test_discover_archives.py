@@ -44,7 +44,7 @@ def discover(env, base, **include_vars):
                    ' "summary": _da_summary} | to_json }}'}},
     ]
     return env.run(tasks, play_vars={'backup_base_dir': str(base)},
-                   vars_files=['vars/definitions/app_definitions.yaml'])
+                   vars_files=['vars/definitions/generated/app_definitions.yaml'])
 
 
 def result(out):
@@ -164,7 +164,7 @@ def test_skip_dbs_leaves_a_name_out(env, tmp_path):
 
 
 CONTAINERS = {'postgres': {'stack': 'databases'}, 'mariadb': {'stack': 'databases'}}
-SERVER_FILES = ['vars/definitions/app_definitions.yaml', 'vars/definitions/db_servers.yaml']
+SERVER_FILES = ['vars/definitions/generated/app_definitions.yaml', 'vars/definitions/db_servers.yaml']
 
 
 def test_db_scope_follows_container_definitions(env, tmp_path):
@@ -218,7 +218,7 @@ def roles_discover(env, base, **include_vars):
                    ' "summary": _da_summary} | to_json }}'}},
     ]
     return env.run(tasks, play_vars={'backup_base_dir': str(base)},
-                   vars_files=['vars/definitions/app_definitions.yaml'])
+                   vars_files=['vars/definitions/generated/app_definitions.yaml'])
 
 
 def test_roles_file_present_picks_newest_of_that_server(env, tmp_path):

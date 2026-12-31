@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail if vars/definitions/vm_definitions.yaml breaks the VM identity rules. Static: needs no vault.
+"""Fail if vm_definitions (generated from vars/definitions/hosts.yaml) breaks the VM identity rules. Static: needs no vault.
 
 Checks (homelab-docs infrastructure/vmid-scheme.md):
   * unique VMID, vm_name, MAC and IP across definitions (values that are Jinja templates, e.g. vault IPs, are skipped)
@@ -25,8 +25,8 @@ import sys
 import yaml
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-VM_FILE = os.path.join(ROOT, "vars/definitions/vm_definitions.yaml")
-HOST_FILE = os.path.join(ROOT, "vars/definitions/host_definitions.yaml")
+VM_FILE = os.path.join(ROOT, "vars/definitions/generated/vm_definitions.yaml")
+HOST_FILE = os.path.join(ROOT, "vars/definitions/generated/host_definitions.yaml")
 
 MAC_EXCEPTIONS = {
     "core": "pre-re-scheme MAC kept: UniFi records are keyed by it (vmid-scheme.md, exception)",

@@ -29,7 +29,7 @@ AGENT_STACKS = {"infra", "vpn"}  # stacks that always deploy a beszel-agent cont
 
 
 def load(name, key):
-    with open(os.path.join(ROOT, "vars", "definitions", name)) as f:
+    with open(os.path.join(ROOT, "vars", "definitions", "generated", name)) as f:
         data = yaml.safe_load(f)
     return data.get(key, data)
 

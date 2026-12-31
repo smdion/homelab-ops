@@ -492,7 +492,7 @@ def test_wait_task_times_out(tmp_path, stub_factory):
 
 
 def test_auto_advance_moves_the_mac_with_the_index(tmp_path):
-    definitions = ROOT / 'vars' / 'definitions' / 'vm_definitions.yaml'
+    definitions = ROOT / 'vars' / 'definitions' / 'generated' / 'vm_definitions.yaml'
     running = [{'vmid': v, 'name': 'test-vm%d' % (v - 1300), 'type': 'qemu', 'node': NODE, 'status': 'running'}
                for v in (1300, 1301, 1302)]
     rc, out = run_tasks(tmp_path, [
