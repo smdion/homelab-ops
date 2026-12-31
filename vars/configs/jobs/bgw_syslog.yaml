@@ -5,24 +5,25 @@
 # The CT is dual-homed: eth0 on vmbr0 (management) and eth1 on a host bridge over a
 # USB NIC cabled to the AT&T BGW's LAN side. It captures the BGW's firewall syslog.
 # (udmp-monitor, the UDMP SSH stats poller, was retired 2026-12-25.)
+#
+# The machine itself (VMID, cores, memory, disk, IP, MACs) is in vars/definitions/hosts.yaml, like every other machine.
 
 # ── CT ──
-bgw_ct_vmid: 601                                   # 600 range = manually-scoped VMs (VMID scheme)
-bgw_ct_hostname: "bgw-syslog"
+bgw_ct_vmid: "{{ host_definitions.bgw_syslog.lxc.vmid }}"
+bgw_ct_hostname: "{{ host_definitions.bgw_syslog.vm_hostname.split('.')[0] }}"
 bgw_ct_template: "debian-12-standard_12.12-1_amd64.tar.zst"
-bgw_ct_cores: 1
-bgw_ct_memory_mb: 512
-bgw_ct_swap_mb: 256
-bgw_ct_rootfs: "local-lvm:8"                       # sentinel local storage (no CEPH)
+bgw_ct_cores: "{{ host_definitions.bgw_syslog.lxc.cores }}"
+bgw_ct_memory_mb: "{{ host_definitions.bgw_syslog.lxc.memory_mb }}"
+bgw_ct_swap_mb: "{{ host_definitions.bgw_syslog.lxc.swap_mb }}"
+bgw_ct_rootfs: "{{ host_definitions.bgw_syslog.lxc.rootfs }}"
 # Addresses come from their single definition (owner decision D2): the CT mgmt IP from host_definitions.bgw_syslog
 # (VMID 601 → .61), the networks from vars/definitions/network_definitions.yaml.
 bgw_ct_mgmt_ip: "{{ host_definitions.bgw_syslog.beszel.address }}/{{ network_definitions.mgmt.subnet.split('/')[1] }}"
 bgw_ct_mgmt_gw: "{{ network_definitions.mgmt.gateway }}"
 bgw_ct_nameserver: "{{ network_definitions.mgmt.dns }}"
 bgw_ct_bgw_ip: "{{ network_definitions.att_bgw.syslog_ct_ip }}/{{ network_definitions.att_bgw.prefix }}"   # the BGW sends syslog here (set on the BGW)
-# Pinned MACs — the BGW and UniFi know the CT by MAC; keep it stable across rebuilds
-bgw_ct_mgmt_mac: "BC:24:11:3D:84:1B"
-bgw_ct_bgw_mac: "BC:24:11:C0:F0:17"
+bgw_ct_mgmt_mac: "{{ host_definitions.bgw_syslog.unifi.mac }}"
+bgw_ct_bgw_mac: "{{ host_definitions.bgw_syslog.lxc.bgw_mac }}"
 bgw_ct_packages: [rsyslog, logrotate, cron, tcpdump, iputils-ping, curl]
 # firewall=1: both NICs go through Sentinel's guest firewall (bgw_ct_firewall below)
 bgw_ct_net0: "name=eth0,bridge=vmbr0,firewall=1,hwaddr={{ bgw_ct_mgmt_mac }},ip={{ bgw_ct_mgmt_ip }},gw={{ bgw_ct_mgmt_gw }}"
@@ -46,10 +47,9 @@ bgw_ct_firewall:
     - { type: in, action: ACCEPT, iface: net0, source: "{{ bgw_ct_mgmt_net }}", proto: icmp, comment: "ping from the management LAN" }
 
 # The CT as Proxmox stores it (`pct config` keys), built from the values above. host_definitions.bgw_syslog points
-# at it (lxc: { spec_var: bgw_ct_config }): tasks/pve/parked_hosts.yaml reads vmid + node state from it, and
-# maintain_vm_hardware.yaml (template 148) reports any live difference as drift. rootfs is "<storage>:<size GB>",
-# the form pct create takes; it is compared as storage + size. The firewall spec is separate (bgw_ct_firewall, named by
-# the definition's lxc.firewall_var): it needs beszel_hub_url (group_vars/all/50_beszel.yaml), which the parked check does not load.
+# at it (lxc: { spec_var: bgw_ct_config }): maintain_vm_hardware.yaml (template 148) reports any live difference as
+# drift. rootfs is "<storage>:<size GB>", the form pct create takes; it is compared as storage + size. The firewall
+# spec is separate (bgw_ct_firewall, named by the definition's lxc.firewall_var).
 bgw_ct_config:
   vmid: "{{ bgw_ct_vmid }}"
   hostname: "{{ bgw_ct_hostname }}"

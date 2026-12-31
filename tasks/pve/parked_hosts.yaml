@@ -14,7 +14,7 @@
 #   * its definition (vm_definitions or host_definitions, matched on the vm_hostname short name) says `parked: true`
 #     (set in vars/definitions/hosts.yaml as `parked: true` + `parked_reason: "<why>"`, which the schema requires;
 #     scripts/gen_definitions.py copies both into the generated definitions; the reason is shown in the report), or
-#   * it is an LXC guest (definition `lxc: { node, config, spec_var }`) whose CT is stopped.
+#   * it is an LXC guest (definition `lxc: { node, vmid }`) whose CT is stopped.
 # A parked host is added to the inventory group `parked` (inventory.yaml keeps it empty so `:!parked` always resolves)
 # and reported "parked: skipped". It is never an unreachable error. Unparking = remove the flag and start the guest;
 # the next run includes it again.
@@ -57,12 +57,6 @@
 - name: Read the CT state of LXC guests
   when: _parked_cands | selectattr('lxc') | list | length > 0
   block:
-    # Top-level, so the spec's own templates ({{ bgw_ct_vmid }}) resolve
-    - name: Load the config files that hold the CT specs
-      ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/vars/configs/jobs/{{ item }}.yaml"
-      loop: "{{ _parked_cands | selectattr('lxc') | map(attribute='lxc.config') | unique | list }}"
-
     # The Proxmox platform settings come from group_vars/all/30_pve_platform.yaml
     - name: Read each CT node's guests (shared power-state read)
       ansible.builtin.include_tasks: tasks/pve/parked_hosts_node.yaml
@@ -82,7 +76,7 @@
       {%- for c in _parked_cands -%}
         {%- set ns = namespace(state='', vmid='') -%}
         {%- if c.lxc -%}
-          {%- set ns.vmid = (lookup('vars', c.lxc.spec_var, default={}).vmid | default('?')) -%}
+          {%- set ns.vmid = c.lxc.vmid -%}
           {%- if c.lxc.node in _parked_states -%}
             {%- set m = _parked_states[c.lxc.node] | selectattr('vmid', 'equalto', ns.vmid | int) | list -%}
             {%- set ns.state = (m | first).status | default('unknown') if m else 'absent' -%}

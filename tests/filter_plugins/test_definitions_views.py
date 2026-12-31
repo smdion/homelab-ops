@@ -434,8 +434,20 @@ _PARKED_VM = {'hostname': 'idle', 'platform': 'pve_vm', 'roles': ['pve_guest'], 
               'pve_guest': {'vmid': 507, 'name': 'idle'}, 'backup': {'none': 'disposable'},
               'parked': True, 'parked_reason': 'off until the new disk arrives'}
 _PARKED_CT = {'hostname': 'logs', 'platform': 'pve_lxc', 'roles': ['pve_lxc'], 'groups': ['debian'],
-              'pve_lxc': {'node': 'n1'}, 'backup': {'none': 'x'},
+              'pve_lxc': {'node': 'n1', 'vmid': 601}, 'backup': {'none': 'x'},
               'parked': True, 'parked_reason': 'not needed this winter'}
+
+
+def test_the_unifi_record_of_a_host_takes_its_own_mac_and_ip():
+    ct = dict(copy.deepcopy(_PARKED_CT), mac='02:00:00:00:06:01', ip='10.0.0.61', unifi={'name': 'Logs'})
+    v = dv.definitions_views(_v2(logs=ct), 'l', 'e')
+    assert v['host_definitions']['logs']['unifi'] == {'name': 'Logs', 'mac': '02:00:00:00:06:01', 'ip': '10.0.0.61'}
+    assert v['host_definitions']['logs']['lxc'] == {'node': 'n1', 'vmid': 601}
+
+
+def test_schema_a_container_needs_its_vmid():
+    ct = dict(copy.deepcopy(_PARKED_CT), pve_lxc={'node': 'n1'})
+    assert [e for e in jsonschema.Draft202012Validator(SCHEMA).iter_errors(_v2(logs=ct))]
 
 
 def test_schema_parked_needs_a_reason():
