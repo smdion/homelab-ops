@@ -13,6 +13,8 @@
 #   Optional:
 #   folders    folders to create first: path, mode; optional owner, group
 #   assets     folders copied as they are, for what no template can write (fonts, pictures): name, src, dest, owner, group
+#   lines      lines to keep in a file the app itself owns: dest, regexp (finds the line), line, service; optional
+#              insertbefore or insertafter; state: absent removes it instead
 #   owned      folders where this app alone writes: path, pattern, service. A file there that is not in files is a
 #              leftover and is removed (_config_leftovers: their paths); optional keep: names to leave alone
 #   before     a task file that fails when the app is not ready for the config; it also runs in check mode
@@ -32,7 +34,7 @@
   vars:
     _cfg_backup_paths: >-
       {{ app_config.assets | default([]) | map(attribute='dest') | list + app_config.files | map(attribute='dest') | list
-         + _config_leftovers }}
+         + app_config.lines | default([]) | map(attribute='dest') | unique | list + _config_leftovers }}
   block:
     - name: Check that the app is ready for it
       ansible.builtin.include_tasks: "{{ app_config.before }}"
@@ -101,6 +103,20 @@
       diff: "{{ not (item.secret | default(false)) }}"
       register: _config_files
 
+    - name: Set our lines in the files the app owns
+      ansible.builtin.lineinfile:
+        path: "{{ item.dest }}"
+        regexp: "{{ item.regexp }}"
+        line: "{{ item.line | default(omit) }}"
+        insertbefore: "{{ item.insertbefore | default(omit) }}"
+        insertafter: "{{ item.insertafter | default(omit) }}"
+        firstmatch: true
+        state: "{{ item.state | default('present') }}"
+      loop: "{{ app_config.lines | default([]) }}"
+      loop_control:
+        label: "{{ item.dest }}"
+      register: _config_lines
+
     - name: Remove the leftovers
       ansible.builtin.file:
         path: "{{ item }}"
@@ -115,16 +131,16 @@
                  ~ (' would be removed' if ansible_check_mode else ' removed')] if _config_leftovers else []) }}
         _config_services: >-
           {{ app_config.services | selectattr('name', 'in',
-             (_config_files.results | selectattr('changed') | map(attribute='item.service') | list)
+             ((_config_files.results + _config_lines.results) | selectattr('changed') | map(attribute='item.service') | list)
              + (app_config.owned | default([]) | selectattr('path', 'in', _config_leftovers | map('dirname') | list)
                 | map(attribute='service') | list)) | list }}
       vars:
         _written: >-
           {%- set names = [] -%}
-          {%- for file in _config_assets.results + _config_files.results if file.changed -%}
+          {%- for file in _config_assets.results + _config_files.results + _config_lines.results if file.changed -%}
           {%- set _ = names.append(file.item.name | default(file.item.dest | basename)) -%}
           {%- endfor -%}
-          {{ names }}
+          {{ names | unique | list }}
 
     - name: Test the new config
       ansible.builtin.include_tasks: tasks/config/test_services.yaml

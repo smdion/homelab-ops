@@ -195,6 +195,39 @@ def test_assets_are_copied_and_undone_like_the_files(tmp_path, fails):
     assert done['calls'] == ['before two', 'after two']
 
 
+@pytest.mark.parametrize('fails, live, calls', [
+    ([], 'a\nlog main;\nlog ours old;\nlog stdout;\n', ['reload two']),
+    (['reload two'], 'a\nlog main;\nlog ours old;\nlog stdout;\n', ['reload two', 'reload two']),    # put back
+    ([], 'a\nlog main;\nlog ours new;\n', []),                                                       # nothing to do
+])
+def test_lines_in_a_file_of_the_app(tmp_path, fails, live, calls):
+    theirs = tmp_path / 'nginx.conf'
+    theirs.write_text(live)
+    line = {'dest': str(theirs), 'service': 'two'}
+    done = run(tmp_path, live=NEW, fails=fails, more=lambda _: {
+        'services': [{'name': 'one', 'apply': 'docker reload one'}, {'name': 'two', 'apply': 'docker reload two'}],
+        'lines': [dict(line, regexp='^log ours', line='log ours new;', insertafter='^log main'),
+                  dict(line, regexp='^log stdout', state='absent')]})
+    assert (done['rc'] == 0) == (not fails), done['out']
+    assert theirs.read_text() == (live if fails else 'a\nlog main;\nlog ours new;\n')
+    assert done['calls'] == calls
+    assert fails or done['detail'] == ('nginx.conf changed, two running on it' if calls else 'nothing had to change')
+
+
+@pytest.mark.parametrize('state, ok', [('running healthy', True), ('exited unhealthy', False)])
+def test_a_container_counts_as_back_when_it_is_healthy(tmp_path, state, ok):
+    env = Env(tmp_path)
+    docker = env.bin / 'docker'
+    docker.write_text(f'#!/bin/sh\necho "$1 $2" >> {tmp_path}/calls\n[ "$1" = inspect ] && echo "{state}"\nexit 0\n')
+    docker.chmod(0o755)
+    rc, out = env.run([{'ansible.builtin.include_tasks': 'tasks/config/apply_service.yaml'}],
+                      play_vars={'_config_applied': [], '_wait_seconds': 1, '_wait_poll': 1, '_config_service': {
+                          'name': 'App', 'steps': 'tasks/config/restart_container.yaml', 'container': 'app'}})
+    assert (rc == 0) == ok, out
+    assert (tmp_path / 'calls').read_text().startswith('restart app\n')
+    assert ok or 'App could not be restarted: app did not come back within 1 s' in ' '.join(out.split())
+
+
 def configs():
     for path in sorted((ROOT / 'vars/configs').glob('*.yaml')):
         data = yaml.safe_load(path.read_text())
@@ -215,6 +248,7 @@ def test_every_app_is_complete_and_named_in_the_header():
         assert {o['service'] for o in config.get('owned', [])} <= set(names), app
         for service in config['services']:
             assert {'test', 'apply'} <= set(service) or 'steps' in service, (app, service['name'])
+            assert ('container' in service) == ('restart_container' in service.get('steps', '')), (app, service['name'])
             assert 'restart' not in service.get('apply', '') or 'ready' in service, (app, service['name'])
         own = [config.get('before'), config.get('after'), *(s.get('steps') for s in config['services'])]
         assert all((ROOT / name).is_file() for name in own if name), app
