@@ -45,7 +45,8 @@ class Host:
             target.chmod(0o755)
         self.helpers = tmp_path / 'helpers'
         self.helpers.mkdir()
-        shutil.copy(ROOT / 'files' / 'docker' / 'pull_with_retry.sh', self.helpers / 'pull_with_retry.sh')
+        for name in ('pull_with_retry.sh', 'update_common.sh'):
+            shutil.copy(ROOT / 'files' / 'docker' / name, self.helpers / name)
         (self.helpers / 'get_push_epoch.sh').write_text(
             'get_push_epoch() {\n'
             '  "%s" -c \'import json,os,sys; s=json.load(open(os.environ["DOCKER_STATE"])); '
@@ -170,6 +171,54 @@ def test_unraid_unknown_push_age_holds(tmp_path):
     _, res = h.run('update_unraid.sh', 3, 'web', 'db')
     assert by_name(res)['web']['hold_reason'] == 'push_age_unknown'
     assert h.state['tags']['example/web:latest'] == OLD
+
+
+@pytest.mark.parametrize('broken,state', [('keeps_old', 'running'), ('stopped', 'exited'), ('gone', 'gone')])
+def test_unraid_container_that_was_not_recreated_is_a_failure(tmp_path, broken, state):
+    """update_container ends as a success whatever happened (2026-12-31)."""
+    h = Host(tmp_path, dict(unraid_state(web_push_age_days=30), update_breaks={'web': broken}))
+    r, res = h.run('update_unraid.sh', 0, 'web', 'db')
+    assert r.returncode == 3 and 'web was not recreated' in r.stderr
+    res = by_name(res)
+    assert (res['web']['up_failed'], res['web']['state']) == (True, state)
+    assert res['web']['updated'] is (broken == 'stopped')
+    assert res['db']['updated'] and not res['db']['up_failed'], 'the next one is still updated'
+
+
+@pytest.mark.parametrize('script,state', [('update_unraid.sh', unraid_state), ('update_stack.sh', stack_state)])
+def test_both_scripts_report_the_same_fields(tmp_path, script, state):
+    _, res = Host(tmp_path, state(web_push_age_days=1)).run(script, 3, 'web', 'db')
+    assert [(r['name'], r['old_id'], r['new_id'], r['updated'], r['held'], r['state']) for r in res] == [
+        ('web', 'a' * 12, 'a' * 12, False, True, 'running'), ('db', 'c' * 12, 'd' * 12, True, False, 'running')]
+    assert all(set(r) == {'name', 'image', 'old_id', 'new_id', 'old_tag', 'tag', 'updated', 'pull_failed', 'pull_error',
+                          'up_failed', 'held', 'hold_reason', 'state'} for r in res)
+
+
+# ── tasks/update/docker_results.yaml: the same judgement for both ───────────────────────────────────────────────────
+
+def _one(name, up_failed=False, state='running'):
+    return {'name': name, 'up_failed': up_failed, 'state': state}
+
+
+@pytest.mark.skipif(not PLAYBOOK_BIN, reason='ansible-playbook not installed')
+@pytest.mark.parametrize('runs,kept,says', [
+    ([{'rc': 0, 'stdout': json.dumps([_one('web')]), 'item': 'site'}, {'skipped': True, 'item': 'none'}], 'web', None),
+    ([{'rc': 3, 'stdout': json.dumps([_one('web', True, 'exited'), _one('db')]), 'item': 'site'}], 'web,db',
+     'stack site: web (exited).'),
+    ([{'rc': 3, 'stdout': json.dumps([_one('plex', True, 'gone')])}], 'plex', 'image: plex (gone).'),
+    ([{'rc': 3, 'stdout': '[]', 'item': 'site'}], '', 'stack site: a service without a container.'),
+    ([{'skipped': True}], '', None),
+])
+def test_results_are_kept_before_a_failure_is_judged(tmp_path, runs, kept, says):
+    (tmp_path / 'tasks').symlink_to(ROOT / 'tasks')
+    (tmp_path / 'pb.yaml').write_text(json.dumps([{'hosts': 'localhost', 'gather_facts': False, 'tasks': [{
+        'block': [{'ansible.builtin.include_tasks': 'tasks/update/docker_results.yaml', 'vars': {'_update_runs': runs}}],
+        'always': [{'ansible.builtin.debug': {'msg': "KEPT:{{ docker_update_results | map(attribute='name') | join(',') }}."}}]}]}]))
+    env = {k: v for k, v in os.environ.items() if not k.startswith('ANSIBLE_')}
+    r = subprocess.run([PLAYBOOK_BIN, '-i', 'localhost,', '-c', 'local', 'pb.yaml'], cwd=tmp_path, env=env,
+                       capture_output=True, text=True, timeout=120)
+    assert 'KEPT:%s.' % kept in r.stdout and (r.returncode == 0) is (says is None), r.stdout + r.stderr
+    assert says is None or says in r.stdout, r.stdout
 
 
 # ── a failed pull says why ──────────────────────────────────────────────────────────────────────────────────────────

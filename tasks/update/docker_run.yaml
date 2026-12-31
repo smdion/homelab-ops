@@ -59,14 +59,15 @@
              + _update_containers }}
       register: _unraid_update_raw
       changed_when: true
+      failed_when: _unraid_update_raw.rc not in [0, 3]   # 3 = something was not recreated, judged after the results are kept
       when:
         - _update_containers | length > 0
         - not ansible_check_mode
 
-    - name: Set unRAID update results
-      ansible.builtin.set_fact:
-        docker_update_results: "{{ _unraid_update_raw.stdout | from_json }}"
-      when: _unraid_update_raw is not skipped
+    - name: Keep the results, and fail when something was not recreated
+      ansible.builtin.include_tasks: tasks/update/docker_results.yaml
+      vars:
+        _update_runs: "{{ [_unraid_update_raw] }}"
 
   always:
     - name: Clean up the Docker update scripts

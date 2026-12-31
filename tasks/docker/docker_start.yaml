@@ -1,114 +1,71 @@
 ---
-# Start Docker containers/stacks. Five modes (evaluated in priority order):
-#   1. Selective containers (_docker_selective_containers)
-#   2. Selective stacks (_docker_selective_stacks, docker_stacks hosts)
-#   3. All stacks (docker_stacks hosts)
-#   4a. unRAID Docker API start (docker_run + unraid hosts — DockerClient PHP)
-#   4b. Per-container start (docker_run non-unraid hosts)
+# Start containers again, the counterpart of docker_stop.yaml. What is started, the first that fits:
+#   1. _docker_selective_containers — these containers, on any host
+#   2. a Docker stack host: _docker_selective_stacks, else every stack of the host
+#   3. an unRAID server: the containers docker_stop.yaml stopped (_docker_containers), through unRAID's own Docker client
 # Caller gates with `when:` for check_mode, etc.
 #
 # Optional:
-#   _docker_selective_containers — list; start only these containers (skips all other modes)
-#   _docker_selective_stacks     — list; start only these stacks (skips all-stacks and service/container modes)
-#   _docker_ignore_errors        — bool (default false); set true for safety-net use
-#     All ignore_errors: directives in this file use _docker_ignore_errors so callers
-#     can promote start failures to best-effort (rescue blocks, always blocks) without
-#     changing shared task code.
-#   _docker_wait_ssh             — bool (default false); wait for SSH after start
-# Requires (docker_run modes):
-#   _docker_containers — register from docker_stop.yaml
+#   _docker_selective_containers, _docker_selective_stacks — lists, see above
+#   _docker_ignore_errors — bool (default false): go on when something does not start (rescue and always blocks)
+#   docker_start_delay    — seconds between the three tries (default 15)
+# Sets:
+#   _docker_not_started   — what did not start and why, as text; '' = everything did. For callers with _docker_ignore_errors
 
-- name: Start named containers (selective)
+- name: Start the named containers
   become: true
   ansible.builtin.command:
     argv: "{{ ['docker', 'start'] + _docker_selective_containers }}"
   when: _docker_selective_containers is defined
+  register: _docker_start_named
+  changed_when: true
   ignore_errors: "{{ _docker_ignore_errors | default(false) }}"  # noqa: ignore-errors caller-controlled best-effort switch (see header)
 
-- name: Start Docker compose stacks (selective)
+- name: Start the Compose stacks
   become: true
   community.docker.docker_compose_v2:
     project_src: "{{ stacks_base_path }}/{{ item }}"
     state: present
-  loop: "{{ _docker_selective_stacks }}"
+  loop: "{{ _docker_selective_stacks if _docker_selective_stacks is defined else host_stacks }}"
   when:
     - _docker_selective_containers is not defined
-    - _docker_selective_stacks is defined
     - inventory_hostname in groups["docker_stacks"] | default([])
   retries: 3
-  delay: 15
-  register: _docker_start_selective
-  until: _docker_start_selective is not failed
-  ignore_errors: "{{ _docker_ignore_errors | default(false) }}"
-
-- name: Start all Docker compose stacks
-  become: true
-  community.docker.docker_compose_v2:
-    project_src: "{{ stacks_base_path }}/{{ item }}"
-    state: present
-  loop: "{{ host_stacks }}"
-  when:
-    - _docker_selective_containers is not defined
-    - _docker_selective_stacks is not defined
-    - inventory_hostname in groups["docker_stacks"] | default([])
-  retries: 3
-  delay: 15
+  delay: "{{ docker_start_delay | default(15) }}"
   register: _docker_start_stacks
   until: _docker_start_stacks is not failed
   ignore_errors: "{{ _docker_ignore_errors | default(false) }}"
 
-# --- Mode 4a: unRAID Docker API start (per-container via DockerClient) ---
-- name: Start Docker containers on unRAID via Docker API
-  become: true
-  ansible.builtin.shell: |
-    /usr/bin/php -q -r '
-    require_once "/usr/local/emhttp/plugins/dynamix.docker.manager/include/DockerClient.php";
-    $c = new DockerClient();
-    foreach (array_slice($argv, 1) as $name) {
-      $c->startContainer($name);
-    }
-    ' {{ _docker_containers.stdout_lines | join(' ') }}
-  when:
-    - _docker_selective_containers is not defined
-    - _docker_selective_stacks is not defined
-    - inventory_hostname in groups["docker_run"] | default([])
-    - inventory_hostname in groups["unraid"] | default([])
-    - _docker_containers is defined
-    - _docker_containers.stdout_lines | default([]) | length > 0
-  register: _docker_start_containers
-  retries: 3
-  delay: 15
-  until: _docker_start_containers is not failed
-  ignore_errors: "{{ _docker_ignore_errors | default(false) }}"
-
-# --- Mode 4b: per-container start (non-unRAID docker_run hosts) ---
-- name: Start Docker containers (non-unRAID)
+- name: Start the containers of an unRAID server
   become: true
   ansible.builtin.command:
-    argv: "{{ ['docker', 'start'] + _docker_containers.stdout_lines }}"
+    argv: >-
+      {{ ['/bin/bash', '-c', lookup('ansible.builtin.file', 'files/docker/unraid_switch.sh'), 'unraid_switch', 'start']
+         + _docker_containers.stdout_lines }}
   when:
     - _docker_selective_containers is not defined
     - _docker_selective_stacks is not defined
     - inventory_hostname in groups["docker_run"] | default([])
-    - inventory_hostname not in groups["unraid"] | default([])
     - _docker_containers is defined
     - _docker_containers.stdout_lines | default([]) | length > 0
   register: _docker_start_containers
+  changed_when: true
   retries: 3
-  delay: 15
+  delay: "{{ docker_start_delay | default(15) }}"
   until: _docker_start_containers is not failed
   ignore_errors: "{{ _docker_ignore_errors | default(false) }}"
 
-- name: Wait for SSH after Docker restart
-  ansible.builtin.wait_for:
-    port: 22
-    host: '{{ (ansible_ssh_host | default(ansible_host)) | default(inventory_hostname) }}'
-    search_regex: OpenSSH
-    delay: 10
-    timeout: 300
-  when:
-    - _docker_wait_ssh | default(false)
-    - inventory_hostname in groups["docker_stacks"] | default([])
+- name: Remember what did not start
+  ansible.builtin.set_fact:
+    _docker_not_started: >-
+      {%- set out = [] -%}
+      {%- for start in [_docker_start_named, _docker_start_stacks, _docker_start_containers] -%}
+      {%- for one in start.results | default([start]) if one.failed | default(false) -%}
+      {%- set _ = out.append((one.item ~ ': ' if one.item is defined else '')
+                             ~ (one.stderr | default('', true) | trim or one.msg | default('no message', true))) -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ out | join('; ') }}
 
 # Containers are back up — clear the maintenance marker so a later unexpected
 # outage is no longer masked as intentional. Best-effort: a leftover flag ages
