@@ -1,0 +1,75 @@
+---
+# SWAG's reverse proxy: one site-conf per proxied service, the catch-all, and the public landing page. Written by
+# deploy_app_config.yaml with app=swag.
+#
+# The sites come from the definitions (homelab.proxy.* labels and proxy: of containers, proxy: of hosts and VMs);
+# filter_plugins/service_catalog.py works out where each one runs. nginx loads every *.conf in its folder, so a file there
+# that no definition explains would keep serving a stale route: it is removed, except swag_unmanaged_keep.
+# The landing page (www and the bare domain) is served by SWAG itself, from its /config/www/landing.
+
+swag_site_dir: /opt/swag/nginx/site-confs
+swag_landing_dir: /opt/swag/www/landing
+
+# host_key is this host: containers on it are reached by container name instead of the VM IP (avoids hairpin NAT)
+swag_sites: "{{ container_definitions | swag_proxies(vm_definitions, host_definitions, host_key) }}"
+
+# swagdashboard.conf is not a proxy: it is the swag-dashboard mod's own page (port 81 + swagdashboard.*, LAN-only), read by
+# the Homepage SWAG tile.
+swag_unmanaged_keep: [swagdashboard.conf]
+
+# The catch-all vhost's tarpit (templates/swag/swag_default.conf.j2): the rickroll container, reached at the VIP of the host
+# that runs its stack (its VM IP when it has no VIP) on its published port, both read from its definition instead of being
+# written into the template (remediation #45).
+swag_tarpit: "{{ container_definitions.rickroll | default({}) }}"
+swag_tarpit_role: >-
+  {{ groups['stack_' ~ swag_tarpit.stack | default('')] | default([]) | map('extract', hostvars, 'host_key')
+     | first | default('') }}
+swag_tarpit_host: >-
+  {{ (vip_definitions[swag_tarpit_role] | default({})).vip
+     | default((vm_definitions[swag_tarpit_role] | default({})).vm_ip | default(''), true) }}
+swag_tarpit_port: "{{ ((swag_tarpit.compose | default({})).ports | default(['']) | first | string).split(':')[0] }}"
+
+swag_site_files: >-
+  {%- set files = [] -%}
+  {%- for site in swag_sites -%}
+  {%- set _ = files.append({'src': 'swag/swag_site.conf.j2', 'dest': swag_site_dir ~ '/' ~ site.subdomain ~ '.conf',
+                            'owner': '911', 'group': '911', 'mode': '0664', 'service': 'SWAG', 'site': site}) -%}
+  {%- endfor -%}
+  {{ files }}
+swag_fixed_files:
+  - src: swag/swag_default.conf.j2
+    dest: "{{ swag_site_dir }}/default.conf"
+    owner: "911"
+    group: "911"
+    mode: "0664"
+    service: SWAG
+  - src: swag/swag_landing.conf.j2
+    dest: "{{ swag_site_dir }}/landing.conf"
+    owner: "911"
+    group: "911"
+    mode: "0664"
+    service: SWAG
+  - src: landing/index.html.j2   # a template, so the domain comes from the vault
+    dest: "{{ swag_landing_dir }}/index.html"
+    owner: "911"
+    group: "911"
+    mode: "0644"
+    service: SWAG
+
+app_config:
+  title: "SWAG"
+  log_type: "Local"
+  hosts: stack_proxy   # the host whose definition has the stack SWAG is in (one, tests/static/test_playbook_hosts.py)
+  before: tasks/config/swag_before.yaml
+  folders:
+    - {path: "{{ swag_landing_dir }}", mode: "0755", owner: "911", group: "911"}
+  files: "{{ swag_site_files + swag_fixed_files }}"
+  assets:
+    - {name: landing page, src: files/landing/site/, dest: "{{ swag_landing_dir }}", owner: "911", group: "911"}
+  owned:
+    - {path: "{{ swag_site_dir }}", pattern: "*.conf", keep: "{{ swag_unmanaged_keep }}", service: SWAG}
+  services:
+    - name: SWAG
+      test: docker exec swag nginx -t
+      apply: docker exec swag nginx -s reload
+  after: tasks/config/swag_check.yaml

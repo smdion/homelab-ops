@@ -14,7 +14,7 @@ Each catalog entry:
     swag    — the SWAG site-conf dict consumed by templates/swag/swag_site.conf.j2
     definition / proxy — the raw container definition / proxy entry the entry came from
 
-Semantics mirror the Jinja this replaced in deploy_swag_configs.yaml: a key that
+Semantics mirror the Jinja this replaced in the SWAG deploy: a key that
 is present always wins over a default (Jinja ``default()`` only fires on
 undefined), even when its value is empty.
 
@@ -285,7 +285,7 @@ def _local_target(key, definition, role, local_role, port):
     is blocked (confirmed 2026-09-19 — every widget pointed at the apps VM's own IP
     failed from inside the container, both before and after the IaC cutover). They
     share the external 'homelab' docker network, so address it by container name on
-    its internal port instead — the same rule deploy_swag_configs.yaml already uses
+    its internal port instead — the same rule vars/configs/swag.yaml already uses
     for upstreams on SWAG's host. Returns (None, None) when the rule doesn't apply.
     """
     if not local_role or role != local_role:
