@@ -6,14 +6,14 @@
 # Used for production migration (one-time) and ongoing DR recovery.
 #
 # DR is TWO steps (owner decision D3, 2026-12-22). This playbook restores appdata only. Restore the databases
-# afterwards, each one individually controlled: Restore — Database [Primary MariaDB | Primary PostgreSQL |
-# Secondary PostgreSQL] (templates 55, 54, 56), or Restore — App [Production] (74) for one app.
+# afterwards, each one individually controlled: Restore — Database [Server], or Restore — App [Production] for one app.
 # Every stack of the role must have an archive (tasks/restore/discover_archives.yaml); -e allow_missing=<csv>
 # goes on without the named ones.
 #
-# !! PRODUCTION WARNING: NEVER schedule "DR — Rebuild [Core|Apps|Dev]" (templates 89/107/108). Without vm_name they
-# !! reuse and restore over the PRODUCTION VMs: right for a real disaster, wrong for a test. CI refuses a schedule on
-# !! them (scripts/check_semaphore_templates.py). Rehearse with "Test — DR Rebuild [Core]" (vm_name=test-vm).
+# !! PRODUCTION WARNING: NEVER schedule "DR — Rebuild [VM]". It reuses and restores over the PRODUCTION VMs: right for
+# !! a real disaster, wrong for a test. That takes vm_name AND confirm, both typed by hand: the template pre-fills
+# !! neither, so starting it as it is does nothing. CI refuses a schedule on it (scripts/check_semaphore_templates.py).
+# !! Rehearse with vm_name=test-vm.
 #
 # DR rehearsal (plan §6 / B-DR): with vm_name=test-vm the rebuild runs on a test-pool slot, logs its restores row as
 # operation "dr_rehearsal" (a production rebuild logs "dr_rebuild"; Needs Attention stale_proof watches the
@@ -26,17 +26,17 @@
 # Play 4 (localhost): Rehearsal only (test-pool slot): destroy the slot after a successful rebuild.
 #
 # Usage:
-#   # Production DR rebuild (vm_name derived from role)
-#   ansible-playbook dr_rebuild.yaml -e role=core -e confirm=yes -e deploy_ssh_key=yes -e debug_no_log=yes
-#   ansible-playbook dr_rebuild.yaml -e role=apps -e confirm=yes -e deploy_ssh_key=yes -e debug_no_log=yes
-#   ansible-playbook dr_rebuild.yaml -e role=dev  -e confirm=yes -e deploy_ssh_key=yes -e debug_no_log=yes
+#   # Production DR rebuild (vm_name = the role)
+#   ansible-playbook dr_rebuild.yaml -e role=core -e vm_name=core -e confirm=core -e deploy_ssh_key=yes -e debug_no_log=yes
+#   # Rehearsal on a test-pool slot
+#   ansible-playbook dr_rebuild.yaml -e role=core -e vm_name=test-vm -e confirm=test-vm -e deploy_ssh_key=yes
 #
 # Required extra vars:
-#   role         — stack role name (core, apps, dev)
-#   confirm=yes  — safety gate
+#   role           — stack role name (core, apps, dev)
+#   vm_name        — the VM to rebuild: the role again for the production VM, or test-vm for a rehearsal; nothing else
+#   confirm=<name> — safety gate: the vm_name again (tasks/restore/confirm_target.yaml)
 #
 # Optional extra vars:
-#   vm_name      — VM key from vm_definitions (default: same as role). Override for test VMs.
 #   deploy_ssh_key=yes — install ansible SSH private key on VM
 #   allow_missing — comma-separated stack names that may have no archive (default: every stack must have one)
 #   restore_app  — single app name to selectively extract from archive
@@ -51,28 +51,37 @@
   hosts: localhost
   gather_facts: true
   gather_subset: ['!all', 'date_time']
-  vars_files:
-    - vars/configs/docker_stacks.yaml
   vars:
     maintenance_name: "{{ role | default('DR') | capitalize }}"
     maintenance_type: "Servers"
     maintenance_subtype: "DR Rebuild"
 
   pre_tasks:
-    - name: Assert safety gate
+    # The usage is spelled out in full: extra arguments typed in Semaphore replace the template's own (role=...)
+    - name: Assert role and vm_name are given and belong together
       ansible.builtin.assert:
         that:
-          - confirm | default('no') == 'yes'
-        fail_msg: "Safety gate not set. DR rebuild provisions VMs and restores data. Usage: -e confirm=yes"
+          - role | default('', true) | length > 0
+          - vm_name | default('', true) | length > 0
+          - vm_name | default('', true) in [role | default('', true), 'test-vm']
+        fail_msg: >-
+          Nothing was changed. A DR rebuild needs role=<core|apps|dev> and vm_name=<the same name> for the production VM,
+          or vm_name=test-vm for a rehearsal (got role={{ role | default('nothing', true) }},
+          vm_name={{ vm_name | default('nothing', true) }}).
+          Usage: -e role=core -e vm_name=core -e confirm=core -e deploy_ssh_key=yes
 
-    - name: Default vm_name to role
-      ansible.builtin.set_fact:
-        vm_name: "{{ vm_name | default(role) }}"
+    - name: Refuse a rebuild that does not confirm its VM
+      ansible.builtin.include_tasks: tasks/restore/confirm_target.yaml
+      vars:
+        _confirm_target: "{{ vm_name }}"
+        _confirm_scopes: "vm_name=<name>"
+        _confirm_what: "rebuilds the VM, and overwrites its appdata with the {{ role }} backups:"
 
     - name: Run shared test pre-flight assertions
       ansible.builtin.include_tasks: tasks/vm/pre_test_assertions.yaml
       vars:
         _require_role: true
+        _require_test_slot: "{{ vm_name != role }}"
 
     - name: Auto-detect free vm_index for test-vm pool
       ansible.builtin.include_tasks: tasks/vm/resolve_test_vm_index.yaml
@@ -111,24 +120,12 @@
 
     # ===== DATABASES: NOT PART OF DR (owner decision D3, 2026-12-22) =====
     # DR rebuilds the VM and restores appdata only. Databases are a separate, individually controlled step afterwards:
-    # Restore — Database [Primary MariaDB | Primary PostgreSQL | Secondary PostgreSQL] (templates 55, 54, 56), or
-    # Restore — App [Production] (74) for one app. The shared pipeline (tasks/restore/restore_and_deploy.yaml)
-    # restores no database when these lists are empty. (The old DB step here could never run anyway: remediation #1.)
+    # Restore — Database [Server], or Restore — App [Production] for one app. The shared pipeline
+    # (tasks/restore/restore_and_deploy.yaml) restores no database when these lists are empty.
     - name: Keep DR appdata-only (no database restore in this run)
       ansible.builtin.set_fact:
         _db_archive_map: {}
-        _db_postgres_names: []
-        _db_mariadb_names: []
-        _db_secondary_postgres_names: []
-        _db_postgres_all_names: []
-        _db_mariadb_all_names: []
-        _db_secondary_postgres_all_names: []
-        _db_postgres_container: ""
-        _db_mariadb_container: ""
-        _db_secondary_postgres_container: ""
-        _db_postgres_username: ""
-        _db_mariadb_username: ""
-        _db_secondary_postgres_username: ""
+        _db_restore_servers: []
 
     - name: Verify archive integrity
       ansible.builtin.shell: |
@@ -156,7 +153,7 @@
         - name: Set build failed flag
           ansible.builtin.set_fact:
             build_failed: true
-            _build_detail: "{{ ansible_failed_result.msg | default('check Semaphore logs') }}"
+            _build_detail: "{{ ansible_failed_result.msg | default('stopped at: ' ~ ansible_failed_task.name) }}"
 
       always:
         - name: Send notification (failure only; success deferred to Play 3)
@@ -166,7 +163,6 @@
             discord_operation: "DR Provision"
             discord_status: "failed"
             discord_color: "{{ discord_color_failure }}"
-            discord_url: "{{ semaphore_ext_url }}"
             discord_author: "{{ controller_fqdn }}"
             discord_fields:
               - name: "❌ {{ role }}"
@@ -263,7 +259,6 @@
           ansible.builtin.include_tasks: tasks/vm/bootstrap_vm.yaml
           vars:
             _vm: "{{ hostvars['localhost']._vm }}"
-            _install_docker: "{{ hostvars['localhost']._vm.install_docker | default(true) | bool }}"
           when: hostvars[inventory_hostname]._needs_bootstrap | default(false) or _docker_check.rc != 0
 
         - name: Record bootstrap detail
@@ -272,12 +267,11 @@
             _detail_items:
               - "SSH hardening"
               - "UFW"
-              - "{{ 'Docker' if _lvm.install_docker | default(true) | bool else '' }}"
+              - "{{ 'Docker' if 'docker_host' in _lvm.roles else '' }}"
               - "{{ 'VIP/Keepalived' if (host_roles is defined and inventory_hostname in (host_roles | default({})) and (host_roles[inventory_hostname] | default('')) in (vip_definitions | default({}))) else '' }}"
               - "{{ 'SSH key' if deploy_ssh_key | default(_lvm.deploy_ssh_key | default(false)) | bool else '' }}"
               - "{{ 'NFS server' if _lvm.nfs_exports is defined else '' }}"
               - "{{ 'NFS mounts' if _lvm.nfs_mounts is defined else '' }}"
-              - "{{ 'IP aliases' if _lvm.ip_aliases is defined else '' }}"
               - "{{ 'Ephemeral' if _lvm.vm_name is match('test-vm.*') else 'Permanent' }}"
           ansible.builtin.set_fact:
             _bootstrap_detail: "{{ _detail_items | select | join(', ') }}"
@@ -286,7 +280,7 @@
         - name: Set bootstrap failed flag
           ansible.builtin.set_fact:
             bootstrap_failed: true
-            _bootstrap_detail: "{{ ansible_failed_result.msg | default('check Semaphore logs') }}"
+            _bootstrap_detail: "{{ ansible_failed_result.msg | default('stopped at: ' ~ ansible_failed_task.name) }}"
 
       always:
         - name: Send notification (failure only; success deferred to Play 3)
@@ -296,7 +290,6 @@
             discord_operation: "DR Bootstrap"
             discord_status: "failed"
             discord_color: "{{ discord_color_failure }}"
-            discord_url: "{{ semaphore_ext_url }}"
             discord_author: "{{ controller_fqdn }}"
             discord_fields:
               - name: "❌ {{ role }}"
@@ -348,8 +341,6 @@
   become: true
   gather_facts: true
   gather_subset: ['!all', 'date_time']
-  vars_files:
-    - vars/configs/docker_stacks.yaml
   vars:
     maintenance_name: "{{ role | default('DR') | capitalize }}"
     maintenance_type: "Servers"
@@ -408,7 +399,7 @@
         - name: Set restore failed flag
           ansible.builtin.set_fact:
             _restore_test_failed: true
-            _restore_test_detail: "{{ ansible_failed_result.msg | default('check Semaphore logs') }}{{ (' | ' + ansible_failed_result.stdout | trim) if ansible_failed_result.stdout | default('') | trim | length > 0 else '' }}"
+            _restore_test_detail: "{{ ansible_failed_result.msg | default('stopped at: ' ~ ansible_failed_task.name) }}{{ (' | ' + ansible_failed_result.stdout | trim) if ansible_failed_result.stdout | default('') | trim | length > 0 else '' }}"
 
       always:
         - name: Clean up temp archive
@@ -425,7 +416,6 @@
             discord_detail: >-
               {{ role }}{{ ' (' + restore_app + ')' if restore_app | default('') | length > 0 else '' }}
             discord_color: "{{ discord_color_failure if _restore_test_failed else discord_color_success }}"
-            discord_url: "{{ semaphore_ext_url }}"
             discord_author: "{{ controller_fqdn }}"
             discord_fields:
               - name: "{{ '❌ ' if _restore_test_failed else '✅ ' }}{{ role }}"
@@ -437,8 +427,8 @@
                 value: "{{ _restore_test_detail }}"
               - name: "Next step: databases"
                 value: >-
-                  DR restores appdata only (D3). Restore the databases separately: Restore — Database
-                  [Primary MariaDB | Primary PostgreSQL | Secondary PostgreSQL], or Restore — App [Production].
+                  DR restores appdata only (D3). Restore the databases separately: Restore — Database [Server],
+                  or Restore — App [Production].
 
         - name: Log restore to maintenance table
           ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
@@ -465,7 +455,7 @@
                      (hostvars['localhost']._vm.vm_id | int) <= ((vm_test_slot_base + vm_test_slot_count - 1) | int))
                  else 'dr_rebuild' }}
             restore_status: "{{ 'failed' if _restore_test_failed else 'success' }}"
-            restore_detail: "{{ _restore_test_detail | default('check Semaphore logs') }}"
+            restore_detail: "{{ _restore_test_detail | default('no reason was recorded') }}"
 
         - name: Stop test VM on restore failure (free the slot)
           community.proxmox.proxmox_kvm:
@@ -495,9 +485,8 @@
           ansible.builtin.debug:
             msg: >-
               Appdata restored ({{ hostvars['localhost']._da_summary | default('') }}). DR does not restore databases
-              (owner decision D3). Now run, as needed: Restore — Database [Primary MariaDB] (55),
-              Restore — Database [Primary PostgreSQL] (54), Restore — Database [Secondary PostgreSQL] (56), or
-              Restore — App [Production] (74) for a single app.
+              (owner decision D3). Now run, as needed: Restore — Database [Server] once for each database server, or
+              Restore — App [Production] for a single app.
 
 # ═══════════════════════════════════════════════════════════════════
 # Play 4 — Rehearsal cleanup: destroy the test-pool slot after a SUCCESSFUL rebuild (plan B-DR). A production VM is

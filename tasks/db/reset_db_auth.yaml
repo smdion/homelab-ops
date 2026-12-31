@@ -35,6 +35,7 @@
 
 - name: Wait for MariaDB to stabilize and reset root password
   ansible.builtin.shell: |
+    while IFS= read -r kv; do export "$kv"; done  # DB_PASSWORD, on stdin: sudo logs environment values
     # LinuxServer MariaDB starts briefly for init, stops, then restarts.
     # A single mysqladmin ping can catch the first (ephemeral) startup.
     # Loop until GRANT succeeds — covers both socket readiness and auth reset.
@@ -55,8 +56,9 @@
     done
     echo "timeout — MariaDB never became ready for password reset"
     exit 1
+  args:
+    stdin: "DB_PASSWORD={{ _db_mariadb_password }}"
   environment:
-    DB_PASSWORD: "{{ _db_mariadb_password }}"
     MARIA_CONTAINER: "{{ _db_mariadb_container | default('mariadb') }}"
   become: true
   no_log: "{{ _no_log }}"
@@ -80,9 +82,11 @@
 
 - name: Reset Postgres superuser password to match vault
   ansible.builtin.shell: |
+    while IFS= read -r kv; do export "$kv"; done  # DB_PASSWORD, on stdin: sudo logs environment values
     docker exec "$PG_CONTAINER" psql -U "$PG_USER" -c "ALTER USER $PG_USER WITH PASSWORD '$DB_PASSWORD';"
+  args:
+    stdin: "DB_PASSWORD={{ _db_postgres_password }}"
   environment:
-    DB_PASSWORD: "{{ _db_postgres_password }}"
     PG_CONTAINER: "{{ _db_postgres_container | default('postgres') }}"
     PG_USER: "{{ _db_postgres_username | default('postgres') }}"
   become: true
@@ -92,13 +96,15 @@
 
 - name: Verify MariaDB root auth after password reset
   ansible.builtin.shell: |
+    while IFS= read -r kv; do export "$kv"; done  # DB_PASSWORD, on stdin: sudo logs environment values
     for i in $(seq 1 10); do
       docker exec -e MYSQL_PWD="$DB_PASSWORD" "$MARIA_CONTAINER" mariadb -u root -e "SELECT 1" 2>/dev/null && exit 0
       sleep 2
     done
     docker exec -e MYSQL_PWD="$DB_PASSWORD" "$MARIA_CONTAINER" mariadb -u root -e "SELECT 1"
+  args:
+    stdin: "DB_PASSWORD={{ _db_mariadb_password }}"
   environment:
-    DB_PASSWORD: "{{ _db_mariadb_password }}"
     MARIA_CONTAINER: "{{ _db_mariadb_container | default('mariadb') }}"
   become: true
   changed_when: false

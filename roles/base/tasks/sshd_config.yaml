@@ -1,0 +1,19 @@
+---
+# base role, entry point sshd_config: the SSH hardening lines in one sshd_config file. It does not restart anything:
+# the caller does, when _base_ssh_config is changed.
+# Caller: setup_ansible_user.yaml (unRAID: the copy on the boot drive and the live file). Debian and Ubuntu hosts get a
+# file of their own (ssh.yaml).
+
+- name: Harden SSH configuration
+  become: true
+  ansible.builtin.lineinfile:  # noqa: risky-file-permissions created only on the unRAID boot drive (FAT: the mount sets them)
+    path: "{{ base_sshd_config_path }}"
+    regexp: "{{ item.regexp }}"
+    line: "{{ item.line }}"
+    create: "{{ base_sshd_config_create | default(omit) }}"
+    state: present
+    # Validated (plan B4, LR-S9): each edit is checked with sshd -t against the edited copy before it replaces
+    # the live file, so a broken sshd_config never lands and sshd is never restarted onto it.
+    validate: "{{ base_sshd_bin }} -t -f %s"
+  loop: "{{ base_sshd_settings + base_sshd_extra_settings }}"
+  register: _base_ssh_config

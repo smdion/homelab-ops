@@ -18,7 +18,8 @@
         login_password: "{{ vault_logging_db_password }}"
         login_db: "{{ vault_logging_db_name }}"
         # backup_level 'offline' rows are rsync runs to the offline NAS (backup_offline.yaml): their size is what that
-        # run transferred, not the size of a backup, so a small one is normal and never an anomaly.
+        # run transferred, not the size of a backup, so a small one is normal and never an anomaly. Hosts and
+        # applications that were removed don't count (estate_hosts, v_removed_apps: setup_attention.yaml).
         query: >-
           SELECT b.application, b.hostname, b.file_size,
                  ROUND(avg_tbl.avg_size, 2) AS avg_size
@@ -35,6 +36,9 @@
             SELECT MAX(id) FROM backups GROUP BY application, hostname
           )
           AND b.file_size < avg_tbl.avg_size * %s / 100
+          AND b.hostname IN (SELECT hostname FROM estate_hosts)
+          AND NOT EXISTS (SELECT 1 FROM v_removed_apps ra WHERE ra.hostname = b.hostname
+                          AND ra.backup_level = b.backup_level AND ra.application = b.application)
         positional_args:
           - "{{ health_backup_size_min_pct }}"
       register: _size_anomaly_raw

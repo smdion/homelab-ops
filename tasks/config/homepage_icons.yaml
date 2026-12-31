@@ -1,0 +1,44 @@
+---
+# Keep a copy of every icon the tiles use in homepage_dir/icons (the container's /app/public/icons) and point the tiles at
+# it: the icon CDN answered 404 at random. An icon that cannot be downloaded keeps its CDN address, so nothing here can
+# fail a deploy. Reads and sets _tiles; sets _icon_download and _icons_missing for homepage_after.yaml.
+
+# Game tiles carry their Steam app id: Steam's icon is the last resort for a game no icon set has.
+- name: Look up the Steam icons of the game tiles
+  ansible.builtin.uri:
+    url: "https://api.steamcmd.net/v1/info/{{ item }}"
+    return_content: true
+    timeout: 20
+  loop: "{{ _tiles | homepage_steam_appids }}"
+  register: _steam_info
+  failed_when: false  # no answer: no Steam icon for that game
+  delegate_to: localhost
+  become: false
+
+# An existing file is kept. Otherwise its origins are tried in order, and only a complete download moves into place. File
+# names match [a-z0-9._-] (homepage_icon_sources).
+- name: Download the icons the tiles use
+  ansible.builtin.shell: |
+    mkdir -p {{ homepage_icon_dir | quote }} && cd {{ homepage_icon_dir | quote }} || exit 1
+    {% for i in _tiles | homepage_icon_sources(_steam_info.results | default([]) | homepage_steam_icons) %}
+    [ -s '{{ i.file }}' ] || { {% for u in i.urls %}{ curl -fsSL --max-time 20 -o '{{ i.file }}.part' '{{ u }}' && mv '{{ i.file }}.part' '{{ i.file }}' && echo 'NEW {{ i.file }}'; } || {% endfor %}rm -f '{{ i.file }}.part'; }
+    {% endfor %}
+    chmod 644 ./* 2>/dev/null || true
+  args:
+    executable: /bin/bash
+  register: _icon_download
+  changed_when: "'NEW ' in _icon_download.stdout"
+  failed_when: false  # what is on disk decides, below
+
+- name: List the icons on disk
+  ansible.builtin.find:
+    paths: "{{ homepage_icon_dir }}"
+    size: "1"
+  register: _icon_files
+
+- name: Point the tiles at them
+  ansible.builtin.set_fact:
+    _tiles: "{{ _tiles | homepage_localize_icons(_on_disk) }}"
+    _icons_missing: "{{ _tiles | homepage_icon_sources | map(attribute='file') | difference(_on_disk) }}"
+  vars:
+    _on_disk: "{{ _icon_files.files | map(attribute='path') | map('basename') | list }}"

@@ -2,16 +2,16 @@
 # Category: Restore
 # Schedule: none
 # Restore database dumps from backup.
-# Safety-gated with confirm=yes. Supports restoring a single DB
-# on a shared instance, or all DBs. Creates pre-restore safety backup by default.
+# Restores one DB of a shared instance, or all of them when asked by name (restore_db=all); a run that names neither is
+# refused (tasks/restore/confirm_target.yaml). Creates pre-restore safety backup by default.
 # Sends notification and logs result to restores table.
 #
 # Required extra vars:
-#   hosts_variable      — inventory group to target (pre-filled by Semaphore environment)
-#   confirm=yes         — safety gate (omit for dry-run)
+#   hosts_variable      — the database server: db_primary_mariadb, db_primary_postgres or db_secondary_postgres
+#   restore_db=<name>   — the database to restore, or all for every database of the instance
+#   confirm=<name>      — safety gate: the restore_db name; with restore_db=all the hosts_variable (e.g. db_primary_postgres)
 #
 # Optional extra vars:
-#   restore_db=<name>       — restore a single DB on a shared instance (default: all DBs)
 #   restore_date=YYYY-MM-DD — restore from a specific date's backup (default: latest)
 #   skip_pre_backup=yes     — skip pre-restore safety backup
 #   allow_missing=<csv>     — databases that may have no dump; they are left out (default: a missing dump fails)
@@ -19,11 +19,11 @@
 # After a DR rebuild this is the separate second step (owner decision D3): dr_rebuild restores appdata only.
 #
 # Usage:
-#   ansible-playbook restore_databases.yaml -e hosts_variable=db_primary_postgres
-#   ansible-playbook restore_databases.yaml -e hosts_variable=db_primary_postgres -e confirm=yes
-#   ansible-playbook restore_databases.yaml -e hosts_variable=db_primary_mariadb -e confirm=yes -e restore_db=filerun
-#   ansible-playbook restore_databases.yaml -e hosts_variable=db_primary_postgres -e confirm=yes -e restore_db=authentik -e restore_date=2026-02-20
-#   ansible-playbook restore_databases.yaml -e hosts_variable=db_primary_postgres -e confirm=yes -e skip_pre_backup=yes
+#   ansible-playbook restore_databases.yaml -e hosts_variable=db_primary_mariadb -e restore_db=filerun -e confirm=filerun
+#   ansible-playbook restore_databases.yaml -e hosts_variable=db_primary_postgres -e restore_db=authentik -e confirm=authentik -e restore_date=2026-02-20
+#   ansible-playbook restore_databases.yaml -e hosts_variable=db_primary_postgres -e restore_db=all -e confirm=db_primary_postgres
+#   # Dry run: shows which dump files would be restored
+#   ansible-playbook restore_databases.yaml -e hosts_variable=db_primary_mariadb -e restore_db=filerun -e confirm=filerun --check
 
 - name: Resolve database target host
   hosts: localhost
@@ -54,12 +54,12 @@
     config_file: "{{ hosts_variable }}"
 
   pre_tasks:
-    - name: Assert confirm is set
-      ansible.builtin.assert:
-        that: confirm | default('no') == 'yes'
-        fail_msg: >-
-          Restore operations require -e confirm=yes.
-          Run without it first for a dry-run that shows which files would be restored.
+    - name: Refuse a restore that does not name and confirm its target
+      ansible.builtin.include_tasks: tasks/restore/confirm_target.yaml
+      vars:
+        _confirm_target: "{{ hosts_variable if restore_db | default('', true) == 'all' else restore_db | default('', true) }}"
+        _confirm_scopes: "restore_db=<name> (or restore_db=all, confirmed with {{ hosts_variable }})"
+        _confirm_what: "overwrites {{ 'every live database of' if restore_db | default('', true) == 'all' else 'the live database' }}"
 
     - name: Assert sufficient disk space on target
       ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml
@@ -78,9 +78,18 @@
       ansible.builtin.set_fact:
         restore_failed: false
         combined_results: []
-        _restore_db_list: "{{ [restore_db] if restore_db | default('') | length > 0 else db_names }}"
+        _restore_db_list: "{{ db_names if restore_db == 'all' else [restore_db] }}"
+        # The run's own folder (roadmap G15). The safety dumps stay in backup_tmp_dir: they must outlive the run.
+        _restore_run_dir: "{{ backup_tmp_dir | regex_replace('/+$', '') }}/restore_{{ ansible_facts.date_time.iso8601_basic_short }}"
 
     - block:
+        - name: Create the run's own temp folder
+          become: true
+          ansible.builtin.file:
+            path: "{{ _restore_run_dir }}"
+            state: directory
+            mode: "0700"
+
         # Shared discovery (tasks/restore/discover_archives.yaml, plan PR 2): the newest dump per database (or the one
         # of restore_date), "DBs n/n" with the file picked for each, and a clear failure for any database without a
         # dump, unless -e allow_missing=<csv> names it (those are then left out of this restore).
@@ -97,33 +106,6 @@
           ansible.builtin.set_fact:
             _restore_db_list: "{{ _restore_db_list | select('in', _da_db_map) | list }}"
 
-        - name: Create pre-restore safety backup
-          ansible.builtin.include_tasks: tasks/restore/pre_restore_safety_dump.yaml
-          vars:
-            _safety_db_list: "{{ _restore_db_list }}"
-            _safety_container: "{{ db_container_name }}"
-            _safety_username: "{{ db_username }}"
-            _safety_password: "{{ db_password | default('') }}"
-            _safety_dest_dir: "{{ backup_tmp_dir }}"
-            _safety_ext: "{{ backup_ext | default('sql.gz') }}"
-            _safety_is_postgres: "{{ is_postgres | default(false) }}"
-            _safety_is_mariadb: "{{ is_mariadb | default(false) }}"
-          when:
-            - not (skip_pre_backup | default(false) | bool)
-            - not ansible_check_mode
-
-        - name: Copy backup files to target host
-          ansible.builtin.copy:
-            mode: "0600"
-            src: "{{ _da_db_map[item] }}"
-            dest: "{{ backup_tmp_dir }}/restore_{{ item }}.{{ backup_ext | default('sql') }}"
-          loop: "{{ _restore_db_list }}"
-          become: true
-          when: not ansible_check_mode
-
-        # NOTE: Multi-DB restores are not atomic. If restore fails mid-list,
-        # earlier DBs are already restored. Pre-restore backups exist for manual recovery.
-
         - name: Stop dependent containers
           ansible.builtin.command:
             argv: "{{ ['docker', 'stop'] + db_container_deps[item] }}"
@@ -134,54 +116,14 @@
             - db_container_deps[item] | default([]) | length > 0
             - not ansible_check_mode
 
-        # Roles first (idempotent: creates only missing roles, never changes an existing one), so a dump with
-        # OWNER TO <role> restores onto a server that lacks the role. Skipped when allow_missing named the file.
-        - name: Copy the PostgreSQL roles file to target host
-          ansible.builtin.copy:
-            mode: "0600"
-            src: "{{ _da_pg_roles_map[db_container_name] }}"
-            dest: "{{ backup_tmp_dir }}/restore_pg_roles.sql.gz"
-          become: true
-          when:
-            - is_postgres | default(false) | bool
-            - db_container_name in _da_pg_roles_map
-            - not ansible_check_mode
-
-        - name: Restore PostgreSQL roles
-          ansible.builtin.include_tasks: tasks/db/db_restore_pg_roles.yaml
+        - name: Restore the databases
+          ansible.builtin.include_tasks: tasks/db/db_restore_set.yaml
           vars:
-            _db_container: "{{ db_container_name }}"
-            _db_username: "{{ db_username }}"
-            _db_source_file: "{{ backup_tmp_dir }}/restore_pg_roles.sql.gz"
-          when:
-            - is_postgres | default(false) | bool
-            - db_container_name in _da_pg_roles_map
-            - not ansible_check_mode
-
-        - name: Restore databases
-          ansible.builtin.include_tasks: tasks/db/db_restore.yaml
-          loop: "{{ _restore_db_list }}"
-          vars:
-            _db_name: "{{ item }}"
-            _db_container: "{{ db_container_name }}"
-            _db_username: "{{ db_username }}"
-            _db_password: "{{ db_password | default('') }}"
-            _db_source_file: "{{ backup_tmp_dir }}/restore_{{ item }}.{{ backup_ext | default('sql') }}"
-            _db_is_postgres: "{{ is_postgres | default(false) }}"
-            _db_is_mariadb: "{{ is_mariadb | default(false) }}"
-          when: not ansible_check_mode
-
-        - name: Validate restored databases
-          ansible.builtin.include_tasks: tasks/db/db_count.yaml
-          loop: "{{ _restore_db_list }}"
-          vars:
-            _db_name: "{{ item }}"
-            _db_container: "{{ db_container_name }}"
-            _db_username: "{{ db_username }}"
-            _db_password: "{{ db_password | default('') }}"
-            _db_is_postgres: "{{ is_postgres | default(false) }}"
-            _db_is_mariadb: "{{ is_mariadb | default(false) }}"
-          when: not ansible_check_mode
+            _set_server: "{{ db_server }}"
+            _set_dumps: "{{ _da_db_map }}"
+            _set_dir: "{{ _restore_run_dir }}"
+            _set_roles: "{{ _da_pg_roles_map[db_container_name] | default('') }}"  # none when allow_missing named the file
+            _set_safety_dir: "{{ '' if skip_pre_backup | default(false) | bool else backup_tmp_dir }}"
 
         - name: Start dependent containers
           ansible.builtin.command:
@@ -192,20 +134,6 @@
             - db_container_deps is defined
             - db_container_deps[item] | default([]) | length > 0
             - not ansible_check_mode
-
-        - name: Clean up temp files on target
-          ansible.builtin.file:
-            path: "{{ backup_tmp_dir }}/restore_{{ item }}.{{ backup_ext | default('sql') }}"
-            state: absent
-          loop: "{{ _restore_db_list }}"
-          become: true
-
-        - name: Clean up the PostgreSQL roles file on target
-          ansible.builtin.file:
-            path: "{{ backup_tmp_dir }}/restore_pg_roles.sql.gz"
-            state: absent
-          become: true
-          when: is_postgres | default(false) | bool
 
         - name: Collect restore results
           ansible.builtin.set_fact:
@@ -227,6 +155,7 @@
         - name: Set restore failed flag
           ansible.builtin.set_fact:
             restore_failed: true
+            _restore_reason: "{{ ansible_failed_result.msg | default('stopped at: ' ~ ansible_failed_task.name) }}"
 
         - name: Restart dependent containers on failure (safety net)
           ansible.builtin.command:
@@ -239,12 +168,18 @@
             - db_container_deps[item] | default([]) | length > 0
 
       always:
+        - name: Remove the run's own temp folder
+          become: true
+          ansible.builtin.file:
+            path: "{{ _restore_run_dir }}"
+            state: absent
+
         - name: Build combined notification fields for restore results
           ansible.builtin.set_fact:
             _restore_discord_fields: >-
               {{ (_restore_discord_fields | default([])) +
                  [{'name': ('❌ ' if restore_failed else '✅ ') + item.db_name,
-                   'value': 'FAILED' if restore_failed else (item.table_count | string + ' tables'),
+                   'value': 'the run failed, check this database' if restore_failed else (item.table_count | string + ' tables'),
                    'inline': true}] }}
           loop: "{{ combined_results }}"
           when: combined_results | length > 0
@@ -256,7 +191,6 @@
             discord_operation: "Restore"
             discord_status: "{{ 'failed' if restore_failed else 'successful' }}"
             discord_color: "{{ discord_color_failure if restore_failed else discord_color_success }}"
-            discord_url: "{{ backup_url }}"
             discord_fields: "{{ _restore_discord_fields }}"
           when: combined_results | length > 0
 
@@ -267,9 +201,8 @@
             discord_name: "{{ backup_name }}"
             discord_operation: "Restore"
             discord_status: "failed"
-            discord_detail: "check Semaphore logs"
+            discord_detail: "stopped before a database was restored"
             discord_color: "{{ discord_color_failure }}"
-            discord_url: "{{ backup_url }}"
 
         - name: Log restore results to MariaDB
           ansible.builtin.include_tasks: tasks/restore/log_restore.yaml
@@ -297,7 +230,7 @@
             restore_subtype: "{{ backup_subtype }}"
             restore_operation: "restore"
             restore_status: "failed"
-            restore_detail: "Restore failed — check Semaphore logs"
+            restore_detail: "{{ _restore_reason | default('stopped before a database was restored') | truncate(250) }}"
 
         # The unhandled-failure row above is keyed on backup_name, which a run that gets through never writes (it logs
         # "<db>-db" per database), so it stayed a failed_restore item for good. A run with results clears it.

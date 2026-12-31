@@ -4,7 +4,7 @@
 # Checks: Every guest a Proxmox backup job to a PBS storage covers has a snapshot newer than the job's schedule allows
 #         (36 h for a daily job, the longest gap of a weekday schedule plus 12 h; filter_plugins/pbs_backup_age.py).
 # Reads:  _pve_apis (tasks/pve/resolve_pve_api.yaml: the cluster VIP and every standalone node), _parked_hosts
-#         (setup_state.yaml), pbs_backup_age_max_hours (vars/configs/health.yaml)
+#         (setup_state.yaml), pbs_backup_age_max_hours (group_vars/all/40_health.yaml)
 # Sets:   _pba_endpoints, _pba_plan; the pbs_backup_age row in play1_health_results; maintenance_failed on a check error
 
 # ── CHECK 23b: PBS backup age (the PVE side of CHECK 23) ──────────────────────
@@ -50,26 +50,13 @@
                                                               'detail': _pba_plan.row.detail | truncate(500)})] }}
 
     - name: Send alert for stale PBS backups
-      ansible.builtin.include_tasks: tasks/common/notify.yaml
-      when:
-        - _pba_plan.row.status != 'ok'
-        - _hc.action == 'alert'
+      ansible.builtin.include_tasks: tasks/health/alert_on_change.yaml
       vars:
-        _hc: "{{ [play1_health_results | last] | health_alert_plan(_prev_health | default([]), controller_fqdn) | first }}"
-        discord_name: "PBS"
-        discord_operation: "Backup Age"
-        discord_status: "warning"
-        discord_detail: >-
-          {{ _pba_plan.row.value }} — newest snapshot missing or older than the job allows{{
-             (' — new: ' ~ _hc.new_items | join(', ')) | truncate(500, true) if _hc.new_items else '' }}
-        discord_color: "{{ discord_color_warning }}"
-        discord_author: "{{ controller_fqdn }}"
-        discord_fields:
-          - name: "Guests"
-            value: "{{ _pba_plan.stale | join('\n') | truncate(1000) }}"
-        discord_footer:
-          text: "Health Check"
-        discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+        _alert_name: "PBS"
+        _alert_operation: "Backup Age"
+        _alert_detail: "{{ _pba_plan.row.value }}"
+        _alert_field: "Guests"
+        _alert_lines: "{{ _pba_plan.stale }}"
 
   rescue:
     - name: Record PBS backup age check error

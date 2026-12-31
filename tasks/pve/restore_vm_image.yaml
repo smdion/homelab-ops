@@ -1,0 +1,182 @@
+---
+# Restore a VM's nightly image to a new VM beside it: off, without autostart, its network cables pulled (docs: restore
+# design, "The playbooks afterwards"; roadmap B7). The VM it was made from is only looked at, never touched.
+#
+# Proxmox API only: no SSH, no Semaphore, no logging database. Runs on the controller. In check mode everything is read
+# and decided, and nothing is restored.
+#
+# The cables are pulled by the restore call itself, so the copy never exists with a live network, not even when the run
+# is cut off. The network cards keep their addresses: after a swap the VM is the same one to the router.
+#
+# Expects:
+#   _pve      — tasks/pve/resolve_pve_api.yaml
+#   _ri_vmid  — the VMID the image was made from
+#   _ri_name  — the name the VM must have in the image. A VMID can have been another guest at the time
+# Optional:
+#   restore_date             — an image of this day (YYYY-MM-DD) or this one (YYYY-MM-DD_HHMMSS); default: the newest
+#   restore_timeout_minutes  — how long the restore may take (default 180)
+#   _ri_as         — {vmid, name}: the restored VM gets these (a rehearsal: a test slot). Default: a number beside the
+#                    VM, and <name>-restored
+#   _ri_memory_mb  — give the restored VM this much memory, and refuse when the Proxmox node cannot spare it
+# Sets:
+#   _ri_image   {volid, stamp, size, ...} (filter_plugins/vm_image.py: vm_image)
+#   _ri_new     the VMID of the restored VM; _ri_node the Proxmox node it was restored on
+
+- name: Read the guests of the cluster
+  ansible.builtin.include_tasks: tasks/pve/pve_api_call.yaml
+  vars:
+    pve_api_path: "/api2/json/cluster/resources?type=vm"
+
+- name: Keep the guests
+  ansible.builtin.set_fact:
+    _ri_guests: "{{ _pve_api_result.json.data }}"
+
+- name: Pick the Proxmox node to restore on
+  ansible.builtin.include_tasks: tasks/pve/resolve_pve_node.yaml
+  vars:
+    _vm: {pve_target_node: auto}
+
+- name: Keep the node
+  ansible.builtin.set_fact:
+    _ri_node: "{{ _vm_resolved_node }}"
+
+# 4 GB stay free on the node, for what runs there
+- name: Refuse when the node cannot spare the memory
+  ansible.builtin.assert:
+    that: _ri_free_mb | int > _ri_memory_mb | int + 4096
+    fail_msg: >-
+      The copy needs {{ _ri_memory_mb }} MB of memory, and {{ _ri_node }}, the Proxmox node with the most room, has
+      {{ _ri_free_mb }} MB free. Nothing was changed.
+    quiet: true
+  vars:
+    _ri_node_now: "{{ _pve_nodes.json.data | selectattr('node', 'equalto', _ri_node) | first }}"
+    _ri_free_mb: "{{ ((_ri_node_now.maxmem - _ri_node_now.mem) / 1048576) | int }}"
+  when: _ri_memory_mb is defined
+
+# The list is slow while PBS is busy (Proxmox gives up after 30 seconds with HTTP 596), so it is asked more than once
+- name: Read the images on PBS
+  ansible.builtin.uri:
+    url: "{{ _pve.base }}/nodes/{{ _ri_node }}/storage/{{ pve_cluster.backup_job_defaults.storage }}/content?content=backup&vmid={{ _ri_vmid }}"
+    headers:
+      Authorization: "{{ _pve.auth }}"
+    validate_certs: false
+    timeout: 60
+  register: _ri_content
+  retries: "{{ vm_image_retries | default(5) | int }}"
+  delay: "{{ vm_image_delay | default(15) | int }}"
+  until: _ri_content.status | default(0) == 200
+  failed_when: false  # judged below, with its own message
+  check_mode: false
+  no_log: "{{ _no_log }}"
+
+- name: Stop when the images cannot be read
+  ansible.builtin.assert:
+    that: _ri_content.status | default(0) == 200
+    fail_msg: >-
+      Proxmox could not list the images on PBS (HTTP {{ _ri_content.status | default('?') }}). Nothing was changed.
+      Is the PBS VM on redemption running?
+    quiet: true
+
+- name: Pick the image
+  ansible.builtin.set_fact:
+    _ri_image: "{{ _ri_content.json.data | vm_image(_ri_vmid, restore_date | default('')) }}"
+
+- name: Refuse without an image
+  ansible.builtin.assert:
+    that: _ri_image.volid | length > 0
+    fail_msg: >-
+      There is no usable image of {{ _ri_name }} (VM {{ _ri_vmid }}){{ ' of ' ~ restore_date if restore_date | default('', true) else '' }}.
+      Usable: {{ _ri_image.days | join(', ') or 'none' }}.
+      {{ 'Not usable: ' ~ (_ri_image.unusable | join(', ')) ~ '.' if _ri_image.unusable else '' }} Nothing was changed.
+    quiet: true
+
+- name: Read the settings inside the image
+  ansible.builtin.include_tasks: tasks/pve/pve_api_call.yaml
+  vars:
+    pve_api_path: "/api2/json/nodes/{{ _ri_node }}/vzdump/extractconfig?volume={{ _ri_image.volid | urlencode }}"
+
+- name: Keep the settings inside the image
+  ansible.builtin.set_fact:
+    _ri_config: "{{ _pve_api_result.json.data | vm_image_config }}"
+  no_log: "{{ _no_log }}"
+
+- name: Refuse an image of another VM
+  ansible.builtin.assert:
+    that: _ri_config.name | default('') == _ri_name
+    fail_msg: >-
+      The image {{ _ri_image.volid }} is of '{{ _ri_config.name | default('(unnamed)') }}', not of {{ _ri_name }}.
+      Nothing was changed.
+    quiet: true
+
+- name: Read the free space
+  ansible.builtin.include_tasks: tasks/pve/pve_api_call.yaml
+  vars:
+    pve_api_path: "/api2/json/nodes/{{ _ri_node }}/storage/{{ _pve.storage }}/status"
+
+- name: Refuse when the copy may not fit
+  ansible.builtin.assert:
+    that: _pve_api_result.json.data.avail | int > _ri_image.size | int
+    fail_msg: >-
+      {{ _ri_name }} needs up to {{ _ri_image.size | int | human_readable }} on {{ _pve.storage }}, and
+      {{ _pve_api_result.json.data.avail | int | human_readable }} is free. Nothing was changed.
+    quiet: true
+
+- name: Pick the number and the name of the restored VM
+  ansible.builtin.set_fact:
+    _ri_new: "{{ _ri_as.vmid if _ri_as is defined else _ri_vmid | vm_beside_id(_ri_guests) }}"
+    _ri_new_name: "{{ _ri_as.name if _ri_as is defined else _ri_name ~ '-restored' }}"
+
+- name: Refuse when no number is free
+  ansible.builtin.assert:
+    that: _ri_new | int > 0
+    fail_msg: "Every VMID from 50 up in the hundred of {{ _ri_vmid }} is taken. Delete an old copy first. Nothing was changed."
+    quiet: true
+
+- name: Show what is restored
+  ansible.builtin.debug:
+    msg: >-
+      {{ _ri_name }} from the image of {{ _ri_image.stamp }}{{ '' if _ri_image.verified else ' (not verified by PBS yet)' }}
+      to VM {{ _ri_new }} ({{ _ri_new_name }}) on {{ _ri_node }}: off, network cables pulled.
+      {{ 'Skipped: ' ~ (_ri_image.unusable | join(', ')) ~ '.' if _ri_image.unusable else '' }}
+
+- name: Restore the image
+  when: not ansible_check_mode
+  block:
+    # Without `unique`, so the network cards keep their addresses. Settings given here win over the ones in the image.
+    # Without `force`, so Proxmox itself refuses when the number was taken in the meantime.
+    - name: Start the restore
+      ansible.builtin.include_tasks: tasks/pve/pve_api_call.yaml
+      vars:
+        pve_api_path: "/api2/json/nodes/{{ _ri_node }}/qemu"
+        pve_api_method: POST
+        pve_api_body: >-
+          {{ {'vmid': _ri_new, 'archive': _ri_image.volid, 'storage': _pve.storage, 'start': 0,
+              'name': _ri_new_name, 'onboot': 0, 'protection': 0}
+             | combine({'memory': _ri_memory_mb | int, 'balloon': 0} if _ri_memory_mb is defined else {})
+             | combine(_ri_config | vm_nets(false)) }}
+
+    - name: Wait for the restore
+      ansible.builtin.include_tasks: tasks/pve/wait_task.yaml
+      vars:
+        _wt_upid: "{{ _pve_api_result.json.data }}"
+        _wt_label: "restore of {{ _ri_name }} to VM {{ _ri_new }}"
+        _wt_timeout: "{{ (restore_timeout_minutes | default(180) | int) * 60 }}"
+        _wt_delay: "{{ vm_image_delay | default(15) | int }}"
+
+    - name: Read the settings of the restored VM
+      ansible.builtin.include_tasks: tasks/pve/pve_api_call.yaml
+      vars:
+        pve_api_path: "/api2/json/nodes/{{ _ri_node }}/qemu/{{ _ri_new }}/config"
+
+    - name: Check the restored VM cannot reach the network
+      ansible.builtin.assert:
+        that:
+          - _pve_api_result.json.data | vm_live_nets | length == 0
+          - _pve_api_result.json.data.onboot | default(0) | int == 0
+          - _pve_api_result.json.data.name | default('') == _ri_new_name
+        fail_msg: >-
+          VM {{ _ri_new }} was restored, but not as asked (plugged in:
+          {{ _pve_api_result.json.data | vm_live_nets | join(', ') or 'nothing' }}, autostart
+          {{ _pve_api_result.json.data.onboot | default(0) }}, name {{ _pve_api_result.json.data.name | default('?') }}).
+          Do NOT start it: it has the address of {{ _ri_name }}.
+        quiet: true

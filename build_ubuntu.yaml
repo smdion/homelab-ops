@@ -33,10 +33,11 @@
 #   vm_state=revert   — revert to a named snapshot, restart VM, wait for SSH
 #   snapshot_name     — required when vm_state is snapshot or revert
 #   confirm=yes       — safety gate, required for vm_state=absent (destroy)
-#   role=core|apps|dev — run restore test after build (snapshot → restore → verify → revert)
+#   role=core|apps|dev — run restore test after build (snapshot → restore → verify → revert); only with vm_name=test-vm
 #   vm_cleanup=no     — keep test VM after build (default: auto-destroy test VMs)
 #   restore_app=<name> — single app from archive (with role)
-#   deploy_ssh_key=yes|no — inject SSH key for cross-host operations; overrides the definition's deploy_ssh_key
+#   deploy_ssh_key=yes|no — inject SSH key for cross-host operations; overrides the definition's deploy_ssh_key (a test
+#                       slot has none there and gets the key with role: its restore copies from other hosts)
 #   bootstrap_upgrade=true — on an existing VM, also apt dist-upgrade (a re-run otherwise only converges config;
 #                            a VM created by this run is always upgraded, then rebooted if a reboot is needed)
 #   skip_dbs=<csv>    — exclude DBs from restore (with role)
@@ -56,6 +57,11 @@
     maintenance_subtype: "Build"
 
   pre_tasks:
+    - name: Refuse a choice without a value
+      ansible.builtin.include_tasks: tasks/common/refuse_empty_vars.yaml
+      vars:
+        _not_empty: [vm_name, role]
+
     - name: Assert vm_name is defined and exists in vm_definitions
       ansible.builtin.assert:
         that:
@@ -64,6 +70,13 @@
         fail_msg: >-
           vm_name '{{ vm_name | default('undefined') }}' not found in vm_definitions.
           Valid names: {{ vm_definitions.keys() | list | join(', ') }}
+
+    # Before anything is built: with role, plays 3 to 5 restore over vm_name and revert it to a snapshot
+    - name: Refuse a restore test on anything but a test-pool slot
+      ansible.builtin.include_tasks: tasks/vm/pre_test_assertions.yaml
+      vars:
+        _require_test_slot: true
+      when: role is defined and (vm_state | default('present')) == 'present'
 
     - name: Pre-resolve PVE API for test-vm slot detection
       ansible.builtin.include_tasks: tasks/pve/resolve_pve_api.yaml
@@ -106,13 +119,6 @@
         pre_playbook: "build_ubuntu.yaml"
         pre_hostname: "{{ controller_fqdn }}"
 
-    # Fail fast: the post-build check only runs once the VM exists (the ledgr-test3 build, 2026-12-02)
-    - name: Check the inventory before creating the VM
-      ansible.builtin.include_tasks: tasks/vm/inventory_before_build.yaml
-      vars:
-        _ib_name: "{{ vm_name }}"
-      when: _vm_state == 'present'
-
   tasks:
     - name: Initialize build state
       ansible.builtin.set_fact:
@@ -123,7 +129,7 @@
     # For present: provision_vm.yaml sets _vm_actual_node after cloning.
     - name: Query cluster resources for actual VM node
       ansible.builtin.uri:
-        url: "https://{{ _pve.api_host }}:{{ pve_api_port }}/api2/json/cluster/resources?type=vm"
+        url: "{{ _pve.base }}/cluster/resources?type=vm"
         method: GET
         headers:
           Authorization: "{{ _pve.auth }}"
@@ -186,7 +192,7 @@
         # ═════════════════════════════════════════════════════════
         - name: Create VM snapshot
           ansible.builtin.uri:
-            url: "https://{{ _pve.api_host }}:{{ pve_api_port }}/api2/json/nodes/{{ _vm_actual_node }}/qemu/{{ _vm.vm_id }}/snapshot"
+            url: "{{ _pve.base }}/nodes/{{ _vm_actual_node }}/qemu/{{ _vm.vm_id }}/snapshot"
             method: POST
             headers:
               Authorization: "{{ _pve.auth }}"
@@ -196,6 +202,7 @@
               vmstate: 0
             validate_certs: false
           register: _snapshot_task
+          changed_when: true
           no_log: "{{ _no_log }}"
           when: _vm_state == 'snapshot' and not ansible_check_mode
 
@@ -227,12 +234,13 @@
 
         - name: Revert VM to snapshot
           ansible.builtin.uri:
-            url: "https://{{ _pve.api_host }}:{{ pve_api_port }}/api2/json/nodes/{{ _vm_actual_node }}/qemu/{{ _vm.vm_id }}/snapshot/{{ snapshot_name }}/rollback"
+            url: "{{ _pve.base }}/nodes/{{ _vm_actual_node }}/qemu/{{ _vm.vm_id }}/snapshot/{{ snapshot_name }}/rollback"
             method: POST
             headers:
               Authorization: "{{ _pve.auth }}"
             validate_certs: false
           register: _rollback_task
+          changed_when: true
           no_log: "{{ _no_log }}"
           when: _vm_state == 'revert' and not ansible_check_mode
 
@@ -276,7 +284,7 @@
         - name: Set build failed flag
           ansible.builtin.set_fact:
             build_failed: true
-            _build_detail: "{{ ansible_failed_result.msg | default('check Semaphore logs') }}"
+            _build_detail: "{{ ansible_failed_result.msg | default('stopped at: ' ~ ansible_failed_task.name) }}"
 
       always:
         - name: Send notification (failure only; success deferred to Play 2)
@@ -286,13 +294,12 @@
             discord_operation: "Provision"
             discord_status: "failed"
             discord_color: "{{ discord_color_failure }}"
-            discord_url: "{{ semaphore_ext_url }}"
             discord_author: "{{ controller_fqdn }}"
             discord_fields:
               - name: "❌ {{ _vm.vm_name }}"
                 value: "{{ _vm.vm_ip }}"
                 inline: true
-              - name: "Proxmox Node"
+              - name: "Proxmox node"
                 value: "{{ _vm_actual_node | default(_vm_resolved_node) }}"
                 inline: true
               - name: "Detail"
@@ -370,7 +377,6 @@
           ansible.builtin.include_tasks: tasks/vm/bootstrap_vm.yaml
           vars:
             _vm: "{{ hostvars['localhost']._vm }}"
-            _install_docker: "{{ hostvars['localhost']._vm.install_docker | default(true) | bool }}"
 
         - name: Record bootstrap detail (what this run changed on the VM)
           vars:
@@ -394,13 +400,12 @@
               - "SSH hardening"
               - "UFW"
               - "{{ 'Desktop env' if _lvm.install_desktop | default(false) else '' }}"
-              - "{{ 'Docker' if _lvm.install_docker | default(true) | bool else '' }}"
-              - "{{ 'VIP/Keepalived' if (host_roles is defined and inventory_hostname in (host_roles | default({})) and (host_roles[inventory_hostname] | default('')) in (vip_definitions | default({}))) else '' }}"
-              - "{{ 'SSH key' if deploy_ssh_key | default(_lvm.deploy_ssh_key | default(false)) | bool else '' }}"
+              - "{{ 'Docker' if 'docker_host' in _lvm.roles else '' }}"
+              - "{{ 'VIP/Keepalived' if host_vip else '' }}"
+              - "{{ 'SSH key' if deploy_ssh_key | default(_lvm.deploy_ssh_key | default(role is defined)) | bool else '' }}"
               - "{{ 'Rebooted' if _reboot_needed | default(false) | bool and _bootstrap_first | default(false) | bool else '' }}"
               - "{{ 'NFS server' if _lvm.nfs_exports is defined else '' }}"
               - "{{ 'NFS mounts' if _lvm.nfs_mounts is defined else '' }}"
-              - "{{ 'IP aliases' if _lvm.ip_aliases is defined else '' }}"
               - "{{ 'VNC :' ~ _lvm.vnc_display if _lvm.vnc_display is defined else '' }}"
               - "{{ 'Ephemeral' if _lvm.vm_name is match('test-vm.*') else 'Permanent' }}"
           ansible.builtin.set_fact:
@@ -410,7 +415,7 @@
         - name: Set bootstrap failed flag
           ansible.builtin.set_fact:
             bootstrap_failed: true
-            _bootstrap_detail: "{{ ansible_failed_result.msg | default('check Semaphore logs') }}"
+            _bootstrap_detail: "{{ ansible_failed_result.msg | default('stopped at: ' ~ ansible_failed_task.name) }}"
 
       always:
         - name: Send notification (combined build + bootstrap result)
@@ -420,7 +425,6 @@
             discord_operation: "Bootstrap"
             discord_status: "{{ 'failed' if bootstrap_failed else 'successful' }}"
             discord_color: "{{ discord_color_failure if bootstrap_failed else discord_color_success }}"
-            discord_url: "{{ semaphore_ext_url }}"
             discord_author: "{{ hostvars['localhost'].controller_fqdn }}"
             discord_fields:
               - name: "{{ '❌ ' if bootstrap_failed else '✅ ' }}{{ hostvars['localhost']._vm.vm_name }}"
@@ -429,7 +433,7 @@
               - name: "Hostname"
                 value: "{{ hostvars['localhost']._vm.vm_hostname }}"
                 inline: true
-              - name: "Proxmox Node"
+              - name: "Proxmox node"
                 value: "{{ hostvars['localhost']._vm_actual_node | default(hostvars['localhost']._vm_resolved_node) }}"
                 inline: true
               - name: "Role"
@@ -479,8 +483,6 @@
 - name: Prepare restore test
   hosts: localhost
   gather_facts: false
-  vars_files:
-    - vars/configs/docker_stacks.yaml
   vars:
     maintenance_name: "{{ role | default('DR') | capitalize }}"
     maintenance_type: "Servers"
@@ -526,18 +528,18 @@
               {%- set _mounts = [] -%}
               {%- for m in _vm.nfs_mounts | default([]) -%}
               {%-   set _src = m.src
-                      | replace(vault_core_vip, _core_tvip)
-                      | replace(vault_apps_vip, _apps_tvip)
-                      | replace(vault_dev_vip, _dev_tvip) -%}
+                      | replace(vip_definitions.core.vip, _core_tvip)
+                      | replace(vip_definitions.apps.vip, _apps_tvip)
+                      | replace(vip_definitions.dev.vip, _dev_tvip) -%}
               {%-   set _ = _mounts.append(m | combine({'src': _src})) -%}
               {%- endfor -%}
               {%- set _exports = [] -%}
               {%- for e in _vm.nfs_exports | default([]) -%}
               {%-   set _cl = e.clients
-                      | replace(vault_prod_lan_subnet, vault_test_vlan_subnet)
-                      | replace(vault_core_vip, _core_tvip)
-                      | replace(vault_apps_vip, _apps_tvip)
-                      | replace(vault_dev_vip, _dev_tvip) -%}
+                      | replace(host_ips.dev, vault_test_vlan_subnet)
+                      | replace(vip_definitions.core.vip, _core_tvip)
+                      | replace(vip_definitions.apps.vip, _apps_tvip)
+                      | replace(vip_definitions.dev.vip, _dev_tvip) -%}
               {%-   set _ = _exports.append(e | combine({'clients': _cl})) -%}
               {%- endfor -%}
               {{ _vm
@@ -554,32 +556,13 @@
           vars:
             discover_stacks: "{{ _stacks }}"
             discover_host: "{{ source_host | default(role | default('')) }}"
-            discover_db_configs:
-              - vars/configs/db_primary_postgres.yaml
-              - vars/configs/db_primary_mariadb.yaml
-              - vars/configs/db_secondary_postgres.yaml
+            discover_db_of_stacks: true
 
-        # The per-engine facts tasks/restore/restore_and_deploy.yaml reads (one scope entry per in-scope DB config)
-        - name: Set the per-engine database facts
+        - name: Set the database facts tasks/restore/restore_and_deploy.yaml reads
           ansible.builtin.set_fact:
             _db_archive_map: "{{ _da_db_map }}"
             _db_pg_roles_map: "{{ _da_pg_roles_map }}"   # roles first (tasks/db/db_restore_pg_roles.yaml)
-            _db_postgres_all_names: "{{ _scope_pg.names | default([]) | difference(_da_skip) }}"
-            _db_mariadb_all_names: "{{ _scope_ma.names | default([]) | difference(_da_skip) }}"
-            _db_secondary_postgres_all_names: "{{ _scope_sp.names | default([]) | difference(_da_skip) }}"
-            _db_postgres_names: "{{ _da_db_map | list | intersect(_scope_pg.names | default([])) }}"
-            _db_mariadb_names: "{{ _da_db_map | list | intersect(_scope_ma.names | default([])) }}"
-            _db_secondary_postgres_names: "{{ _da_db_map | list | intersect(_scope_sp.names | default([])) }}"
-            _db_postgres_container: "{{ _scope_pg.container | default('') }}"
-            _db_mariadb_container: "{{ _scope_ma.container | default('') }}"
-            _db_secondary_postgres_container: "{{ _scope_sp.container | default('') }}"
-            _db_postgres_username: "{{ _scope_pg.username | default('') }}"
-            _db_mariadb_username: "{{ _scope_ma.username | default('') }}"
-            _db_secondary_postgres_username: "{{ _scope_sp.username | default('') }}"
-          vars:
-            _scope_pg: "{{ _da_db_scope | selectattr('config', 'search', 'db_primary_postgres') | first | default({}) }}"
-            _scope_ma: "{{ _da_db_scope | selectattr('config', 'search', 'db_primary_mariadb') | first | default({}) }}"
-            _scope_sp: "{{ _da_db_scope | selectattr('config', 'search', 'db_secondary_postgres') | first | default({}) }}"
+            _db_restore_servers: "{{ _da_db_servers }}"
 
         - name: Verify archive integrity
           ansible.builtin.shell: |
@@ -593,7 +576,7 @@
         # ===== SNAPSHOT CLEAN STATE =====
         - name: Get existing Proxmox snapshots for test VM
           ansible.builtin.uri:
-            url: "https://{{ _pve.api_host }}:{{ pve_api_port }}/api2/json/nodes/{{ _vm_actual_node }}/qemu/{{ _vm.vm_id }}/snapshot"
+            url: "{{ _pve.base }}/nodes/{{ _vm_actual_node }}/qemu/{{ _vm.vm_id }}/snapshot"
             method: GET
             headers:
               Authorization: "{{ _pve.auth }}"
@@ -603,12 +586,13 @@
 
         - name: Delete existing pre-test snapshot if present
           ansible.builtin.uri:
-            url: "https://{{ _pve.api_host }}:{{ pve_api_port }}/api2/json/nodes/{{ _vm_actual_node }}/qemu/{{ _vm.vm_id }}/snapshot/pre-test-restore"
+            url: "{{ _pve.base }}/nodes/{{ _vm_actual_node }}/qemu/{{ _vm.vm_id }}/snapshot/pre-test-restore"
             method: DELETE
             headers:
               Authorization: "{{ _pve.auth }}"
             validate_certs: false
           register: _old_snapshot_delete
+          changed_when: true
           no_log: "{{ _no_log }}"
           when: _vm_snapshots.json.data | selectattr('name', 'equalto', 'pre-test-restore') | list | length > 0
 
@@ -624,7 +608,7 @@
 
         - name: Wait for VM lock to clear after snapshot delete
           ansible.builtin.uri:
-            url: "https://{{ _pve.api_host }}:{{ pve_api_port }}/api2/json/nodes/{{ _vm_actual_node }}/qemu/{{ _vm.vm_id }}/status/current"
+            url: "{{ _pve.base }}/nodes/{{ _vm_actual_node }}/qemu/{{ _vm.vm_id }}/status/current"
             method: GET
             headers:
               Authorization: "{{ _pve.auth }}"
@@ -638,7 +622,7 @@
 
         - name: Create pre-test snapshot (post-bootstrap clean state)
           ansible.builtin.uri:
-            url: "https://{{ _pve.api_host }}:{{ pve_api_port }}/api2/json/nodes/{{ _vm_actual_node }}/qemu/{{ _vm.vm_id }}/snapshot"
+            url: "{{ _pve.base }}/nodes/{{ _vm_actual_node }}/qemu/{{ _vm.vm_id }}/snapshot"
             method: POST
             headers:
               Authorization: "{{ _pve.auth }}"
@@ -648,6 +632,7 @@
               vmstate: 0
             validate_certs: false
           register: _pretest_snapshot
+          changed_when: true
           no_log: "{{ _no_log }}"
 
         # Play 5 rolls back to this snapshot: a restore test must not start without it
@@ -663,7 +648,7 @@
         - name: Set restore prep failed flag
           ansible.builtin.set_fact:
             _restore_prep_failed: true
-            _restore_prep_detail: "{{ ansible_failed_result.msg | default('check Semaphore logs') }}"
+            _restore_prep_detail: "{{ ansible_failed_result.msg | default('stopped at: ' ~ ansible_failed_task.name) }}"
 
       always:
         - name: Stop test VM on restore prep failure (free the slot)
@@ -686,7 +671,7 @@
 
         - name: Fail play if restore prep failed
           ansible.builtin.fail:
-            msg: "Restore prep failed: {{ _restore_prep_detail | default('check Semaphore logs') }}"
+            msg: "Restore prep failed: {{ _restore_prep_detail | default('no reason was recorded') }}"
           when: _restore_prep_failed | default(false)
 
 # ═══════════════════════════════════════════════════════════════════
@@ -697,8 +682,6 @@
   become: true
   gather_facts: true
   gather_subset: ['!all', 'date_time']
-  vars_files:
-    - vars/configs/docker_stacks.yaml
   vars:
     maintenance_name: "{{ role | default('DR') | capitalize }}"
     maintenance_type: "Servers"
@@ -756,7 +739,7 @@
         - name: Set restore test failed flag
           ansible.builtin.set_fact:
             _restore_test_failed: true
-            _restore_test_detail: "{{ ansible_failed_result.msg | default('check Semaphore logs') }}{{ (' | ' + ansible_failed_result.stdout | trim) if ansible_failed_result.stdout | default('') | trim | length > 0 else '' }}"
+            _restore_test_detail: "{{ ansible_failed_result.msg | default('stopped at: ' ~ ansible_failed_task.name) }}{{ (' | ' + ansible_failed_result.stdout | trim) if ansible_failed_result.stdout | default('') | trim | length > 0 else '' }}"
 
       always:
         - name: Clean up temp restore archive on test VM
@@ -773,7 +756,6 @@
             discord_detail: >-
               {{ source_host | default(role | default('unknown')) }}{{ ' (' + restore_app + ')' if restore_app | default('') | length > 0 else '' }}
             discord_color: "{{ discord_color_failure if _restore_test_failed else discord_color_success }}"
-            discord_url: "{{ semaphore_ext_url }}"
             discord_author: "{{ controller_fqdn }}"
             discord_fields:
               - name: "Source"
@@ -797,7 +779,7 @@
             restore_subtype: "Appdata"
             restore_operation: "test_restore"
             restore_status: "{{ 'failed' if _restore_test_failed else 'success' }}"
-            restore_detail: "{{ _restore_test_detail | default('check Semaphore logs') }}"
+            restore_detail: "{{ _restore_test_detail | default('no reason was recorded') }}"
 
 # ═══════════════════════════════════════════════════════════════════
 # Play 5 — Revert to clean state after restore test
@@ -831,12 +813,13 @@
 
         - name: Revert to pre-test snapshot
           ansible.builtin.uri:
-            url: "https://{{ _pve.api_host }}:{{ pve_api_port }}/api2/json/nodes/{{ _vm_actual_node }}/qemu/{{ _vm.vm_id }}/snapshot/pre-test-restore/rollback"
+            url: "{{ _pve.base }}/nodes/{{ _vm_actual_node }}/qemu/{{ _vm.vm_id }}/snapshot/pre-test-restore/rollback"
             method: POST
             headers:
               Authorization: "{{ _pve.auth }}"
             validate_certs: false
           register: _pretest_rollback
+          changed_when: true
           no_log: "{{ _no_log }}"
 
         # Was a fixed 20 s pause: a failed or slow rollback then went on to delete the snapshot it needed
@@ -850,12 +833,13 @@
 
         - name: Delete pre-test snapshot
           ansible.builtin.uri:
-            url: "https://{{ _pve.api_host }}:{{ pve_api_port }}/api2/json/nodes/{{ _vm_actual_node }}/qemu/{{ _vm.vm_id }}/snapshot/pre-test-restore"
+            url: "{{ _pve.base }}/nodes/{{ _vm_actual_node }}/qemu/{{ _vm.vm_id }}/snapshot/pre-test-restore"
             method: DELETE
             headers:
               Authorization: "{{ _pve.auth }}"
             validate_certs: false
           register: _pretest_snapshot_delete
+          changed_when: true
           no_log: "{{ _no_log }}"
 
         - name: Wait for the pre-test snapshot delete task
@@ -868,7 +852,7 @@
 
     - name: Fail if restore test failed
       ansible.builtin.fail:
-        msg: "Restore test failed: {{ hostvars[_vm.vm_hostname]._restore_test_detail | default('check Semaphore logs') }}"
+        msg: "Restore test failed: {{ hostvars[_vm.vm_hostname]._restore_test_detail | default('no reason was recorded') }}"
       when: >-
         role is defined and (vm_state | default('present')) == 'present' and
         (hostvars[_vm.vm_hostname]._restore_test_failed | default(false))

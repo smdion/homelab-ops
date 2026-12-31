@@ -180,8 +180,8 @@ def test_semaphore_check_superseded_build():
                            {'template_id': 9, 'id': 90, 'status': 'success'}])
     assert row == {'check_name': 'semaphore_tasks', 'status': 'ok', 'value': '0 failed',
                    'detail': '1 failed since last check, all superseded by later successful runs: Build — Ubuntu [VM]'}
-    assert _ids(v['new_failures']) == [100]          # still alerted
-    assert v['open_failures'] == []
+    assert _ids(v['new_failures']) == [100]
+    assert v['open_failures'] == []                  # nothing to alert
 
 
 def test_semaphore_check_open_and_user_names():
@@ -215,7 +215,7 @@ def _maint(failures, successes=None):
 def test_maintenance_check_rows():
     row, v = _maint([])
     assert row == {'check_name': 'failed_maintenance', 'status': 'ok', 'value': '0 failed', 'detail': 'no failures'}
-    assert v['failed_maintenance_lines'] == []
+    assert v['failed_maintenance_open'] == []
 
     f1, f2 = _m('Docker', 'h1', 'Prune', '08:00'), _m('PVE', 'h2', 'Cleanup', '08:00')
     for f in (f1, f2):
@@ -225,7 +225,7 @@ def test_maintenance_check_rows():
     assert row == {'check_name': 'failed_maintenance', 'status': 'warning', 'value': '1 failed',
                    'detail': 'PVE on h2 (Local/Cleanup) (1 more superseded by later successful runs: Docker on h1 '
                              '(Local/Prune))'}
-    assert v['failed_maintenance_lines'] == [f1['line'], f2['line']]   # both still alerted
+    assert [f['line'] for f in v['failed_maintenance_open']] == [f2['line']]   # only this one is alerted
 
     row, _ = _maint([f1], [s1])
     assert row == {'check_name': 'failed_maintenance', 'status': 'ok', 'value': '0 failed',
@@ -241,3 +241,12 @@ def test_check_files_use_the_shared_rule():
     assert "unsuperseded_failures(_successes, ['application', 'hostname', 'type', 'subtype'], 'ts')" in maint
     assert 'ansible.builtin.uri' not in sem, 'CHECK 1 reads the Semaphore DB, not the API (its last-20 window)'
     assert "t.status = 'error'" in sem and "t.status = 'success'" in sem
+
+
+def test_only_open_failures_are_alerted():
+    """2026-12-27: a health run alerted a failure 80 minutes old whose re-run had already succeeded."""
+    for path, fact in (('01_semaphore_tasks', 'open_failures'), ('04_failed_maintenance', 'failed_maintenance_open')):
+        block = yaml.safe_load((ROOT / ('tasks/health/%s.yaml' % path)).read_text())[0]['block']
+        (alert,) = [t for t in block if t.get('ansible.builtin.include_tasks') == 'tasks/common/notify.yaml']
+        assert alert['when'] == fact + ' | length > 0'
+        assert alert.get('loop', '{{ %s }}' % fact) == '{{ %s }}' % fact

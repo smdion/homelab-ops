@@ -10,13 +10,14 @@
 - block:
     - name: "Count tables — {{ _db_name }}"
       ansible.builtin.shell: |
+        while IFS= read -r kv; do export "$kv"; done  # DB_PASSWORD, on stdin: sudo logs environment values
         {% if _db_is_postgres | default(false) | bool %}
         docker exec {{ _db_container }} psql -U {{ _db_username }} -t -c "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public';" "{{ _db_name }}"
         {% elif _db_is_mariadb | default(false) | bool %}
         docker exec -e MYSQL_PWD="$DB_PASSWORD" {{ _db_container }} mysql -u {{ _db_username }} -sN -e "SELECT count(*) FROM information_schema.tables WHERE table_schema = '{{ _db_name }}';"
         {% endif %}
-      environment:
-        DB_PASSWORD: "{{ _db_password | default('') }}"
+      args:
+        stdin: "DB_PASSWORD={{ _db_password | default('') }}"
       register: _db_count_result
       become: true
       changed_when: false

@@ -1,28 +1,49 @@
 ---
 # Category: Deploy
-# Schedule: none
-# Deploys the unRAID User Scripts whose content is a file in this repo: every entry of the host's
-# unraid_host.user_scripts (vars/definitions/hosts.yaml) that has a `src`. Today these are redemption's
-# "Memory Management Flags" and "Restart Services" (plan PR 20c). liberty's scripts are rendered by their own
-# playbooks (deploy_fast_check, deploy_pia_port_forward, deploy_download_cleaner).
+# Schedule: 12h
+# Deploys every entry of the unRAID User Scripts plugin: a host's unraid_host.user_scripts in vars/definitions/hosts.yaml.
+#   src: <file>   the entry's script is that file (redemption's two)
+#   job: <name>   the entry needs more than a script: vars/configs/user_scripts/<name>.yaml lists its directories, files,
+#                 templates, config with secrets and entries. tasks/host/unraid_user_script_job.yaml has the format.
+#                 liberty: fast_check, pia_port_forward, download_cleaner
+# A new one: write the job file, name it in hosts.yaml, run scripts/gen_definitions.py, deploy, set the schedule.
 #
-# Writes the script only. It never runs it, and never sets the schedule: the User Scripts plugin rewrites its schedule
-# files itself, so the schedule is set by hand in the plugin to the `frequency` in hosts.yaml. The weekly
-# Maintain — Monitoring [Sync] run reports a schedule or content that differs.
+# Never sets the schedule: the plugin rewrites its schedule files itself, so it is set once by hand in the plugin, to the
+# `frequency` / `cron` in hosts.yaml. Maintain — Homelab [Weekly Check] reports one that differs.
+#
+# A job may run its script once at the end: the PIA job refreshes the forwarded port, and the download cleaner lists what it
+# would delete. The PIA refresh is why Semaphore runs this twice a day, on both servers: a merged change to a script is
+# therefore live within twelve hours.
 #
 # Required extra vars:
-#   hosts_variable — inventory group/host to target (use "redemption")
+#   hosts_variable — inventory group/host to target: unraid (both), liberty or redemption
+# Optional extra vars:
+#   user_script    — only the entry with this name (with its whole job, when it has one)
 #
 # Usage:
-#   ansible-playbook deploy_unraid_user_scripts.yaml -e hosts_variable=redemption
+#   ansible-playbook deploy_unraid_user_scripts.yaml -e hosts_variable=unraid
+#   ansible-playbook deploy_unraid_user_scripts.yaml -e hosts_variable=liberty -e user_script=pia-port-forward
 
 - name: Deploy unRAID User Scripts
   hosts: "{{ hosts_variable }}"
   gather_facts: false
+  vars_files:
+    - vars/configs/download_base.yaml   # the fast_check job renders its probes from the real download rules
+  vars:
+    _user_scripts: >-
+      {{ unraid_host_user_scripts[inventory_hostname_short] | dict2items
+         | selectattr('key', 'in', [user_script] if user_script is defined else unraid_host_user_scripts[inventory_hostname_short])
+         | list }}
   tasks:
-    - name: Deploy each User Scripts entry that has a file in the repo
+    - name: Check that the entry exists
+      ansible.builtin.assert:
+        that: _user_scripts | length > 0
+        fail_msg: "{{ inventory_hostname_short }} has no User Scripts entry named {{ user_script | default('') }} in vars/definitions/hosts.yaml"
+        quiet: true
+
+    - name: Deploy each entry that is one file
       ansible.builtin.include_tasks: tasks/host/unraid_user_script.yaml
-      loop: "{{ unraid_host_user_scripts[inventory_hostname_short] | dict2items | selectattr('value.src', 'defined') }}"
+      loop: "{{ _user_scripts | selectattr('value.src', 'defined') }}"
       loop_control:
         loop_var: _user_script
         label: "{{ _user_script.key }}"
@@ -31,11 +52,8 @@
         _user_script_title: "{{ _user_script.value.title | default(_user_script.key) }}"
         _user_script_content: "{{ lookup('ansible.builtin.file', _user_script.value.src) }}"
 
-# ═══════════════════════════════════════════════════════════════════
-# Monitoring — register / clean up in Beszel + Dozzle (best effort, see tasks/monitoring/monitoring_hook.yaml)
-# ═══════════════════════════════════════════════════════════════════
-- name: "Sync monitoring (Beszel + Dozzle)"
-  ansible.builtin.import_playbook: _sync_monitoring.yaml
-  vars:
-    playbook_name: "deploy_unraid_user_scripts.yaml"
-    beszel_hook_prune: false
+    - name: Deploy each job
+      ansible.builtin.include_tasks: tasks/host/unraid_user_script_job.yaml
+      loop: "{{ _user_scripts | selectattr('value.job', 'defined') | map(attribute='value.job') | unique }}"
+      loop_control:
+        loop_var: _job

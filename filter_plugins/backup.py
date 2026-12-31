@@ -3,16 +3,20 @@
 archive_pick is the newest-archive choice of tasks/restore/discover_archives.yaml (plan PR 2; it replaced
 db_archive_map and the discovery blocks copied in dr_rebuild, build_ubuntu, test_backup_restore and restore_app).
 backup_prune_candidates is new logic (offline retention, backup_offline.yaml). db_container_deps derives the
-restore stop list of each database server config (plan Phase 1 PR 6); stack_db_dependents is the same list for the
-backup of one stack. All have direct unit tests.
+restore stop list of each database server (plan Phase 1 PR 6); stack_db_dependents is the same list for the
+backup of one stack. db_server_names and db_servers_in_stacks read the list of database servers
+(vars/definitions/db_servers.yaml). app_backup_parts lists what a restore of one app needs (tasks/restore/find_run.yaml),
+app_restore_plan what it touches on the app's host (tasks/restore/restore_one_app.yaml).
+All have direct unit tests.
 
 Pure Python with no Ansible imports.
 
 Usage (Ansible):
     {{ _da_stack_found.results | archive_pick(allow_missing) }}
     {{ _old_files.files | backup_prune_candidates(_all_files.files, 4) }}
-    {{ app_definitions | db_container_deps('db_primary_postgres', db_container_name, container_definitions,
+    {{ app_definitions | db_container_deps('db_primary_postgres', 'postgres', container_definitions,
                                             stack_roles, host_definitions) }}
+    {{ db_servers | db_servers_in_stacks(['databases'], container_definitions) }}
 """
 
 import os
@@ -140,13 +144,29 @@ def _hosts_of(stack, containers, stack_roles, host_definitions):
             if isinstance(d, dict) and set(d.get('unraid_containers') or []) & set(containers)}
 
 
+def db_server_names(app_definitions, db_config):
+    """The databases of one database server: the db_names of every app whose db_config is ``db_config``, sorted."""
+    return sorted({db for app in (app_definitions or {}).values()
+                   if isinstance(app, dict) and app.get('db_config') == db_config
+                   for db in app.get('db_names') or []})
+
+
+def db_servers_in_stacks(db_servers, stacks, container_definitions):
+    """The names of the database servers whose container belongs to one of ``stacks``, in db_servers order.
+
+    A server without a container definition (postgres-immich, a hand-made unRAID template) is in no stack.
+    """
+    return [name for name, server in (db_servers or {}).items()
+            if ((container_definitions or {}).get(server['db_container_name']) or {}).get('stack') in (stacks or [])]
+
+
 def db_container_deps(app_definitions, db_config, db_container_name, container_definitions, stack_roles,
                       host_definitions, db_on=None):
     """{db name: [containers to stop around its restore]} for one database server (restore_databases.yaml).
 
     Plan Phase 1, PR 6: derived instead of hand-kept. Every db_name of every app whose db_config is `db_config` maps to
     the app's containers when the app runs on the same host as the database container, else to [] (a cross-host app
-    is handled by restore_hosts.yaml -e with_databases=yes). The database container's host comes from its stack
+    is handled by restore_app.yaml). The database container's host comes from its stack
     (container_definitions + stack_roles), or from `db_on` (a host key) for a container with no definition
     (postgres-immich, a hand-made unRAID template).
     """
@@ -170,27 +190,94 @@ def db_container_deps(app_definitions, db_config, db_container_name, container_d
 def stack_db_dependents(stack, db_servers, app_definitions, container_definitions, stack_roles, host_definitions):
     """The containers to stop while ``stack`` is down for its archive, because their database server is in it.
 
-    db_servers -- {db config: database container name} (the combined_db_configs files)
+    db_servers -- vars/definitions/db_servers.yaml
 
     Same derivation as the restore stop lists (db_container_deps), so only apps on the database's own host. Containers
     of the stack itself are left out: they stop with it. Empty for a stack without a database server.
     """
     own = {c for c, d in (container_definitions or {}).items() if isinstance(d, dict) and d.get('stack') == stack}
     out = []
-    for config, container in (db_servers or {}).items():
-        if container in own:
-            deps = db_container_deps(app_definitions, config, container, container_definitions, stack_roles,
-                                     host_definitions)
-            out += [c for containers in deps.values() for c in containers if c not in own]
+    for name in db_servers_in_stacks(db_servers, [stack], container_definitions):
+        deps = db_container_deps(app_definitions, name, db_servers[name]['db_container_name'], container_definitions,
+                                 stack_roles, host_definitions)
+        out += [c for containers in deps.values() for c in containers if c not in own]
     return sorted(set(out))
+
+
+def app_backup_parts(app_name, app_definitions, db_servers, host=''):
+    """What a restore of one app needs from one backup run: [{kind, name, host}], for backup_run (backup_names.py).
+
+    The archive of its stack, or of all containers (docker_run) for an app on unRAID, which has no stack; none for an app
+    with appdata_dir none. Each of its databases, and the roles file of a PostgreSQL server.
+
+    host -- where the app runs. A dump is looked for on any host: its name holds the database server.
+    """
+    app = (app_definitions or {}).get(app_name)
+    if not isinstance(app, dict):
+        raise ValueError('app_backup_parts: %r is not in app_definitions' % app_name)
+    out = []
+    if app.get('appdata_dir') != 'none':
+        out.append({'kind': 'appdata', 'name': app.get('stack') or 'docker_run', 'host': host})
+    if app.get('db_names'):
+        server = db_servers[app['db_config']]
+        container = server['db_container_name']
+        out += [{'kind': 'database', 'name': '%s.%s' % (container, db), 'host': ''} for db in app['db_names']]
+        if server['is_postgres']:
+            out.append({'kind': 'dbroles', 'name': container, 'host': ''})
+    return out
+
+
+def app_restore_plan(app_name, app_definitions, container_definitions, stack_root, unraid_root):
+    """What a restore of one app touches on its host, from the definitions: no container has to exist or run.
+
+    stack_root  -- the folder that holds the app folders of a compose stack (docker_appsdir)
+    unraid_root -- the same on unRAID, for an app without a stack
+
+    Returns {stack, containers, paths, health_url, health_status, health_timeout}:
+      stack      -- its compose stack, stopped as a whole; '' = stop only ``containers`` (unRAID, and an app that keeps
+                    everything in its database: appdata_dir none)
+      containers -- the names of its own containers, which must run after the restore
+      paths      -- its folders: the homelab.backup.paths labels, else the root and appdata_dir (or the app's name).
+                    Empty with appdata_dir none
+      health_*   -- its homelab.restore.health_* labels, and the longest homelab.health_timeout (0 = none)
+    """
+    app = (app_definitions or {}).get(app_name)
+    if not isinstance(app, dict):
+        raise ValueError('app_restore_plan: %r is not in app_definitions' % app_name)
+    own = _app_containers(app_name, app, container_definitions)
+    names, labels = [], []
+    for key in own:
+        compose = ((container_definitions or {}).get(key) or {}).get('compose') or {}
+        # as roles/docker_stacks/templates/compose.j2; a container without a definition is an unRAID one, by its name
+        default = key.replace('_', '-') if compose else key
+        names.append(str(compose.get('container_name') or compose.get('service_name') or default))
+        labels.append(compose.get('labels') or {})
+
+    def label(name):
+        return next((str(found[name]) for found in labels if found.get(name)), '')
+
+    paths = []
+    if app.get('appdata_dir') != 'none':
+        paths = sorted({p.strip() for found in labels
+                        for p in str(found.get('homelab.backup.paths') or '').split(',') if p.strip()})
+        root = stack_root if app.get('stack') else unraid_root
+        paths = paths or ['%s/%s' % (str(root).rstrip('/'), app.get('appdata_dir') or app_name)]
+    return {'stack': app.get('stack', '') if paths else '', 'containers': names, 'paths': paths,
+            'health_url': label('homelab.restore.health_url'),
+            'health_status': label('homelab.restore.health_status') or '200',
+            'health_timeout': max([int(found.get('homelab.health_timeout') or 0) for found in labels] or [0])}
 
 
 class FilterModule(object):
     def filters(self):
         return {
+            'app_backup_parts': app_backup_parts,
+            'app_restore_plan': app_restore_plan,
             'archive_pick': archive_pick,
             'backup_prune_candidates': backup_prune_candidates,
             'share_floor_violations': share_floor_violations,
+            'db_server_names': db_server_names,
+            'db_servers_in_stacks': db_servers_in_stacks,
             'db_container_deps': db_container_deps,
             'stack_db_dependents': stack_db_dependents,
         }

@@ -1,0 +1,27 @@
+---
+# unRAID: a list of every file on the shares, one compressed file on the Backup share of the server itself, named like
+# every other backup. After a lost disk it says which files were there.
+#
+# Called by tasks/backup/host.yaml with every config backup, after the archive is stored; not in check mode. The script
+# makes a list only when this month has none yet, so a missed week does not skip a month.
+# Sets: _backup_cleanup_failed when the list could not be made (the backup itself is fine; the host still fails)
+
+- name: List every file on the unRAID shares
+  block:
+    - name: Make this month's list
+      become: true
+      ansible.builtin.script:
+        cmd: >-
+          files/backup/unraid_file_index.sh
+          {{ '/mnt/user/Backup' | backup_path(inventory_hostname | backup_name('inventory', 'file_index',
+                                                                               ansible_facts.date_time.epoch, 'txt.gz')) }}
+        executable: /bin/bash
+      register: _file_index
+      changed_when: "'files listed' in _file_index.stdout"
+
+  rescue:
+    - name: Remember that the list is missing (the run fails at its end)
+      ansible.builtin.set_fact:
+        _backup_cleanup_failed: >-
+          {{ [_backup_cleanup_failed | default(''), 'list every file on the shares (' ~ last_failure | default('no reason given') ~ ')']
+             | select | join('; ') }}

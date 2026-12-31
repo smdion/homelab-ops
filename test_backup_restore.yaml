@@ -19,7 +19,7 @@
 # it). A failed run reverts the slot to its pre-test snapshot and keeps it, as before.
 #
 # Optional extra vars:
-#   vm_name          — key in vm_definitions (default: test-vm)
+#   vm_name          — key in vm_definitions (default: test-vm); anything but a test-pool slot is refused
 #   vm_index         — test-vm slot 0..9; auto-detected (lowest non-running slot) if omitted
 #   test_apps        — comma-separated subset of app_definitions keys (default: all)
 #   deploy_ssh_key   — =yes to install ansible SSH key on VM (for cross-host delegate_to)
@@ -31,8 +31,6 @@
   hosts: localhost
   gather_facts: true
   gather_subset: ['!all', 'date_time']
-  vars_files:
-    - vars/configs/docker_stacks.yaml
   vars:
     maintenance_name: "Docker"
     maintenance_type: "Servers"
@@ -47,6 +45,7 @@
       ansible.builtin.include_tasks: tasks/vm/pre_test_assertions.yaml
       vars:
         _require_source_host: true
+        _require_test_slot: true
 
     - name: Run standard pre-flight assertions for test_backup_restore
       ansible.builtin.include_tasks: tasks/common/pre_task_assertions.yaml
@@ -99,13 +98,8 @@
         # The roles file of each PostgreSQL server the test apps use (tasks/db/db_dump_pg_roles.yaml): applied before
         # their databases, so an app database owned by its own role (zipline) restores on the fresh test VM.
         discover_pg_roles_containers: >-
-          {%- set out = [] -%}
-          {%- for cfg in _test_apps | map('extract', app_definitions) | map(attribute='db_config', default='')
-                         | select | unique -%}
-          {%-   set c = lookup('ansible.builtin.file', 'vars/configs/' ~ cfg ~ '.yaml') | from_yaml -%}
-          {%-   if c.is_postgres | default(false) -%}{%- set _ = out.append(c.db_container_name) -%}{%- endif -%}
-          {%- endfor -%}
-          {{ out | unique }}
+          {{ _test_apps | map('extract', app_definitions) | map(attribute='db_config', default='') | select | unique
+             | map('extract', db_servers) | selectattr('is_postgres') | map(attribute='db_container_name') | list }}
 
     - name: Build the per-app stack archive map and the DB archive map
       ansible.builtin.set_fact:
@@ -150,7 +144,6 @@
       ansible.builtin.include_tasks: tasks/vm/bootstrap_vm.yaml
       vars:
         _vm: "{{ hostvars['localhost']._vm }}"
-        _install_docker: "{{ hostvars['localhost']._vm.install_docker | default(true) | bool }}"
       when: hostvars[inventory_hostname]._needs_bootstrap | default(false) or _docker_check.rc != 0
 
 # ═══════════════════════════════════════════════════════════════════
@@ -163,7 +156,7 @@
   tasks:
     - name: Get existing Proxmox snapshots for test VM
       ansible.builtin.uri:
-        url: "https://{{ _pve.api_host }}:{{ pve_api_port }}/api2/json/nodes/{{ hostvars['localhost']._vm_actual_node }}/qemu/{{ hostvars['localhost']._vm.vm_id }}/snapshot"
+        url: "{{ _pve.base }}/nodes/{{ hostvars['localhost']._vm_actual_node }}/qemu/{{ hostvars['localhost']._vm.vm_id }}/snapshot"
         method: GET
         headers:
           Authorization: "{{ _pve.auth }}"
@@ -173,17 +166,18 @@
 
     - name: Delete existing pre-test snapshot if present
       ansible.builtin.uri:
-        url: "https://{{ _pve.api_host }}:{{ pve_api_port }}/api2/json/nodes/{{ hostvars['localhost']._vm_actual_node }}/qemu/{{ hostvars['localhost']._vm.vm_id }}/snapshot/pre-test-restore"
+        url: "{{ _pve.base }}/nodes/{{ hostvars['localhost']._vm_actual_node }}/qemu/{{ hostvars['localhost']._vm.vm_id }}/snapshot/pre-test-restore"
         method: DELETE
         headers:
           Authorization: "{{ _pve.auth }}"
         validate_certs: false
+      changed_when: true
       no_log: "{{ _no_log }}"
       when: _vm_snapshots.json.data | selectattr('name', 'equalto', 'pre-test-restore') | list | length > 0
 
     - name: Wait for VM lock to clear after snapshot delete
       ansible.builtin.uri:
-        url: "https://{{ _pve.api_host }}:{{ pve_api_port }}/api2/json/nodes/{{ hostvars['localhost']._vm_actual_node }}/qemu/{{ hostvars['localhost']._vm.vm_id }}/status/current"
+        url: "{{ _pve.base }}/nodes/{{ hostvars['localhost']._vm_actual_node }}/qemu/{{ hostvars['localhost']._vm.vm_id }}/status/current"
         method: GET
         headers:
           Authorization: "{{ _pve.auth }}"
@@ -197,7 +191,7 @@
 
     - name: Create pre-test snapshot (post-bootstrap clean state)
       ansible.builtin.uri:
-        url: "https://{{ _pve.api_host }}:{{ pve_api_port }}/api2/json/nodes/{{ hostvars['localhost']._vm_actual_node }}/qemu/{{ hostvars['localhost']._vm.vm_id }}/snapshot"
+        url: "{{ _pve.base }}/nodes/{{ hostvars['localhost']._vm_actual_node }}/qemu/{{ hostvars['localhost']._vm.vm_id }}/snapshot"
         method: POST
         headers:
           Authorization: "{{ _pve.auth }}"
@@ -206,6 +200,7 @@
           snapname: pre-test-restore
           vmstate: 0
         validate_certs: false
+      changed_when: true
       no_log: "{{ _no_log }}"
 
 # ═══════════════════════════════════════════════════════════════════
@@ -216,8 +211,6 @@
   become: true
   gather_facts: true
   gather_subset: ['!all', 'date_time']
-  vars_files:
-    - vars/configs/docker_stacks.yaml
 
   tasks:
     - name: Assert sufficient disk space on /tmp (staging)
@@ -317,7 +310,6 @@
         discord_status: "{{ 'failed' if _any_failed else 'successful' }}"
         discord_detail: "{{ source_host }}"
         discord_color: "{{ discord_color_failure if _any_failed else discord_color_success }}"
-        discord_url: "{{ semaphore_ext_url }}"
         discord_author: "{{ controller_fqdn }}"
         discord_fields: "{{ _app_discord_fields }}"
 
@@ -364,11 +356,12 @@
 
         - name: Revert to pre-test snapshot
           ansible.builtin.uri:
-            url: "https://{{ _pve.api_host }}:{{ pve_api_port }}/api2/json/nodes/{{ hostvars['localhost']._vm_actual_node }}/qemu/{{ hostvars['localhost']._vm.vm_id }}/snapshot/pre-test-restore/rollback"
+            url: "{{ _pve.base }}/nodes/{{ hostvars['localhost']._vm_actual_node }}/qemu/{{ hostvars['localhost']._vm.vm_id }}/snapshot/pre-test-restore/rollback"
             method: POST
             headers:
               Authorization: "{{ _pve.auth }}"
             validate_certs: false
+          changed_when: true
           no_log: "{{ _no_log }}"
 
         - name: Wait for test VM snapshot rollback to complete
@@ -377,11 +370,12 @@
 
         - name: Delete pre-test snapshot
           ansible.builtin.uri:
-            url: "https://{{ _pve.api_host }}:{{ pve_api_port }}/api2/json/nodes/{{ hostvars['localhost']._vm_actual_node }}/qemu/{{ hostvars['localhost']._vm.vm_id }}/snapshot/pre-test-restore"
+            url: "{{ _pve.base }}/nodes/{{ hostvars['localhost']._vm_actual_node }}/qemu/{{ hostvars['localhost']._vm.vm_id }}/snapshot/pre-test-restore"
             method: DELETE
             headers:
               Authorization: "{{ _pve.auth }}"
             validate_certs: false
+          changed_when: true
           no_log: "{{ _no_log }}"
 
     - name: Destroy the test-pool slot after a fully successful run

@@ -10,11 +10,11 @@
 #
 # Required extra vars:
 #   hosts_variable          — inventory group to target (pre-filled by Semaphore environment)
-#   confirm=yes             — safety gate (without it, shows snapshot info and exits dry-run)
+#   confirm=<name>          — safety gate: the service, stack or role being rolled back (tasks/restore/confirm_target.yaml)
 #
-# Scope selectors:
+# Scope selectors (one is required, except for a --check dry run):
 #   stack=<name>            — rollback a single stack (auto-resolves host)
-#   app=<name>              — rollback a single app's stack (resolves via app_definitions)
+#   app=<name>              — rollback a single app's stack (resolves via app_definitions); confirm names the stack
 #   rollback_stack=<name>   — alias for stack (backward compatibility)
 #   rollback_service=<name> — rollback a single service within a stack
 #   role=<name>             — rollback all stacks in a role (auto-resolves host)
@@ -23,29 +23,26 @@
 #   with_backup=yes         — also restore appdata from backup + auto-detect DB dependencies
 #
 # Usage:
-#   ansible-playbook rollback_docker.yaml -e hosts_variable=docker_stacks --limit <hostname> -e confirm=yes
-#   ansible-playbook rollback_docker.yaml -e hosts_variable=docker_stacks -e stack=auth -e confirm=yes
-#   ansible-playbook rollback_docker.yaml -e hosts_variable=docker_stacks -e stack=auth -e with_backup=yes -e confirm=yes
+#   ansible-playbook rollback_docker.yaml -e hosts_variable=docker_stacks -e stack=proxy -e confirm=proxy
+#   ansible-playbook rollback_docker.yaml -e hosts_variable=docker_stacks -e stack=proxy -e with_backup=yes -e confirm=proxy
 #
 #   # Rollback all stacks in a role — images + appdata + DB
 #   ansible-playbook rollback_docker.yaml -e hosts_variable=docker_stacks \
-#     -e role=core -e with_backup=yes -e confirm=yes
+#     -e role=core -e with_backup=yes -e confirm=core
 #
 #   # Rollback one service (image-only)
 #   ansible-playbook rollback_docker.yaml -e hosts_variable=docker_stacks \
-#     --limit <hostname> -e rollback_service=seerr -e confirm=yes
+#     --limit <hostname> -e rollback_service=seerr -e confirm=seerr
 #
 #   # Dry run — show snapshot info without rolling back
 #   ansible-playbook rollback_docker.yaml -e hosts_variable=docker_stacks \
-#     --limit <hostname>
+#     --limit <hostname> --check
 
 - name: Roll back Docker containers
   hosts: "{{ hosts_variable }}"
   serial: 1
   gather_facts: true
   gather_subset: ['!all', 'date_time', 'hardware']
-  vars_files:
-    - "vars/configs/{{ config_file }}.yaml"
   vars:
     config_file: "{{ hosts_variable }}"
 
@@ -77,10 +74,9 @@
       become: true
       ansible.builtin.slurp:
         src: "{{ stacks_base_path }}/{{ item }}/.rollback_snapshot.json"
-      loop: "{{ stack_assignments[inventory_hostname] | default([]) }}"
+      loop: "{{ host_stacks }}"
       register: _snapshot_stacks_raw
       check_mode: false
-      when: inventory_hostname in (stack_assignments | default({}))
       ignore_errors: true  # pre-flight probe — snapshot file may not exist for all stacks
 
     - name: Merge stack snapshots and build service map (stack mode)
@@ -109,13 +105,12 @@
           {{ _snapshot_ts_map | default({})
              | combine({item.item: (item.content | b64decode | from_json).timestamp | default('')}) }}
       loop: "{{ _snapshot_stacks_raw.results | default([]) | selectattr('content', 'defined') | list }}"
-      when: inventory_hostname in (stack_assignments | default({}))
 
     - name: Assert rollback snapshot exists
       ansible.builtin.assert:
         that: rollback_snapshot is defined and rollback_snapshot.containers | length > 0
         fail_msg: >
-          No rollback snapshot found. Run Update — Docker Stacks [Containers] first
+          No rollback snapshot found. Run Update — Docker [Containers] first
           to create a snapshot before attempting rollback.
 
     - name: Show snapshot info
@@ -146,12 +141,18 @@
              | map('extract', _service_stack_map | default({}))
              | select('defined') | unique | list }}
 
-    - name: Assert confirm for destructive operation
-      ansible.builtin.assert:
-        that: confirm | default('') == 'yes'
-        fail_msg: >
-          Safety gate: pass -e confirm=yes to proceed.
-          Omit it to dry-run (shows snapshot contents without rolling back).
+    # After the snapshot info, so a refused run still shows what could be rolled back
+    - name: Refuse a rollback that does not name and confirm its target
+      ansible.builtin.include_tasks: tasks/restore/confirm_target.yaml
+      vars:
+        _confirm_target: "{{ rollback_service | default('', true) or stack | default('', true) or role | default('', true) }}"
+        _confirm_scopes: "stack=<name>, app=<name>, role=<name> or rollback_service=<name>"
+        _confirm_what: "puts back the previous images{{ ' and the backed-up data' if with_backup | default('') == 'yes' else '' }} of"
+        _confirm_hosts: >-
+          {{ stack_assignments | dict2items | selectattr('value', 'contains', stack) | map(attribute='key')
+             | select('in', ansible_play_hosts_all) | list
+             if rollback_service is not defined and stack is defined and role is not defined
+             else [] }}
       when: not ansible_check_mode
 
   tasks:
@@ -161,7 +162,23 @@
         _rollback_detail: ""
         _rollback_backups_used: []
 
+    # As restore_hosts.yaml (roadmap G15). The safety dumps go to _restore_tmp_base: they must outlive the run.
+    - name: Set the run's own temp folder
+      ansible.builtin.set_fact:
+        _restore_tmp_base: "{{ backup_tmp_dir }}"
+        backup_tmp_dir: "{{ backup_tmp_dir | regex_replace('/+$', '') }}/restore_{{ ansible_facts.date_time.iso8601_basic_short }}"
+      when: with_backup | default('') == 'yes'
+
     - block:
+        - name: Create the run's own temp folder
+          become: true
+          ansible.builtin.file:
+            path: "{{ backup_tmp_dir }}"
+            state: directory
+            mode: "0700"
+            owner: "{{ ansible_facts.user_id | default(omit) }}"
+          when: with_backup | default('') == 'yes'
+
         # ═══════════════════════════════════════════════════════════════════
         # WITH_BACKUP — stop stacks, restore appdata + DBs, then rollback
         # ═══════════════════════════════════════════════════════════════════
@@ -204,6 +221,8 @@
           loop: "{{ _rollback_db_deps | default([]) }}"
           loop_control:
             loop_var: _db_dep
+          vars:
+            _rb_db_vars: "{{ db_servers[_db_dep.value.db_config] }}"
           when:
             - with_backup | default('') == 'yes'
             - _rollback_db_deps | default([]) | length > 0
@@ -230,7 +249,6 @@
           args:
             chdir: "{{ stacks_base_path }}/{{ item }}"
           loop: "{{ _rollback_target_stacks }}"
-          when: inventory_hostname in (stack_assignments | default({}))
 
         - name: Wait for containers to stabilize
           ansible.builtin.pause:
@@ -245,7 +263,6 @@
           loop: "{{ _rollback_targets }}"
           register: _container_status
           changed_when: false
-          when: inventory_hostname in (stack_assignments | default({}))
 
         - name: Record rollback detail
           ansible.builtin.set_fact:
@@ -267,6 +284,13 @@
           when: with_backup | default('') == 'yes'
 
       always:
+        - name: Remove the run's own temp folder
+          become: true
+          ansible.builtin.file:
+            path: "{{ backup_tmp_dir }}"
+            state: absent
+          when: "'/restore_' in backup_tmp_dir"
+
         - name: Send notification
           ansible.builtin.include_tasks: tasks/common/notify.yaml
           vars:
@@ -274,17 +298,16 @@
             discord_operation: "Rollback"
             discord_status: "{{ 'failed' if rollback_failed else 'successful' }}"
             discord_color: "{{ discord_color_failure if rollback_failed else discord_color_rollback }}"
-            discord_url: "{{ backup_url }}"
             discord_fields:
               - name: "{{ '❌ ' if rollback_failed else '✅ ' }}Services"
                 value: "{{ _rollback_targets | join(', ') }}"
                 inline: true
-              - name: "Snapshot Date"
+              - name: "Snapshot date"
                 value: "{{ rollback_snapshot.timestamp }}"
                 inline: true
               - name: "Detail"
                 value: "{{ _rollback_detail | default('') }}"
-              - name: "Backups Restored"
+              - name: "Backups restored"
                 value: >-
                   {{ 'not requested (image rollback only)' if with_backup | default('') != 'yes'
                      else ((_rollback_backups_used | join(', '))

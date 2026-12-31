@@ -11,7 +11,7 @@
    A member `env:` key or an `env_extra` line that redefines one of the stack's globals (TZ, PUID, ...) is
    flagged too: the .env would carry the key twice, and which copy compose takes is not something to rely on.
 
-2. One proxy name used by two catalog entries. deploy_swag_configs.yaml writes each entry to
+2. One proxy name used by two catalog entries. deploy_app_config.yaml (app=swag) writes each entry to
    <subdomain>.conf, so a second entry with the same subdomain overwrites the first file (cleanuparr did this
    with its labels and its proxy: block until homelab.proxy.complex was set, #21); an alias equal to another
    entry's subdomain or alias is a duplicate nginx server_name. The entries come from
@@ -90,9 +90,8 @@ def _stack_conflicts(stack, stack_def, members):
 def env_conflicts(containers, stacks):
     errors = []
     for stack, stack_def in stacks.items():
-        if (stack_def or {}).get("generate_env"):
-            members = [(n, d or {}) for n, d in containers.items() if (d or {}).get("stack") == stack]
-            errors += _stack_conflicts(stack, stack_def, members)
+        members = [(n, d or {}) for n, d in containers.items() if (d or {}).get("stack") == stack]
+        errors += _stack_conflicts(stack, stack_def or {}, members)
     return errors
 
 

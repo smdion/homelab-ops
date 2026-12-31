@@ -1,0 +1,35 @@
+---
+# docker_stacks role: which containers of the staged config still belong to another stack of this host. Their `stack:`
+# in the definitions changed since the last deploy. Changes nothing. Included by deploy_one.yaml.
+#
+# Only containers of a stack under stacks_base_path count. Any other container with the same name (started by hand, or
+# by a compose project elsewhere) is not ours to remove: docker compose then refuses the name and the deploy fails.
+#
+# Expects _current_stack, _docker_stacks_stage_dir (with the staged docker-compose.yaml.new)
+# Sets    _docker_stacks_moved: [{name, from}]
+
+- name: "Look for containers of another stack — {{ _current_stack }}"
+  become: true
+  ansible.builtin.shell: |
+    set -o pipefail
+    awk '$1 == "container_name:" { gsub(/"/, "", $2); print $2 }' docker-compose.yaml.new | while read -r name; do
+      owner=$(docker inspect --type container --format '{% raw %}{{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.project.working_dir"}}{% endraw %}' "$name" 2>/dev/null) || continue
+      from=${owner%% *}
+      if [ -n "$from" ] && [ "$from" != "{{ _current_stack }}" ] && [ "${owner#* }" = "{{ stacks_base_path }}/$from" ]; then
+        echo "$name $from"
+      fi
+    done
+  args:
+    executable: /bin/bash
+    chdir: "{{ _docker_stacks_stage_dir }}"
+  register: _docker_stacks_owners
+  changed_when: false
+
+- name: "Note the containers that move — {{ _current_stack }}"
+  ansible.builtin.set_fact:
+    _docker_stacks_moved: >-
+      {%- set out = [] -%}
+      {%- for line in _docker_stacks_owners.stdout_lines -%}
+      {%- set _ = out.append({'name': line.split(' ')[0], 'from': line.split(' ')[1]}) -%}
+      {%- endfor -%}
+      {{ out }}

@@ -1,0 +1,55 @@
+---
+# Dump every database server's databases (with_databases=yes), report them and write their manifest. The first play of
+# backup_hosts.yaml (on localhost), before any host is backed up: no archive can hold the dumps up or stop them.
+#
+# Nothing here fails the play, because the play after it would then not back up a single host. The last play of
+# backup_hosts.yaml reads the facts below and fails the run.
+#
+# Expects: db_servers (vars/definitions/db_servers.yaml), config_file, backup_base_dir, ansible_facts.date_time
+# Sets: _db_combined_results     one entry per database
+#       _combined_db_failed      a dump failed
+#       _backup_cleanup_failed   the dumps are stored, but a step after them failed (this one says which)
+#       _log_db_down             the logging database did not answer (log_db_continue, tasks/common/log_db_down.yaml)
+
+- name: Initialize combined DB backup state
+  ansible.builtin.set_fact:
+    _db_combined_results: []
+    _combined_db_failed: false
+
+- name: Run combined database backups (all servers)
+  block:
+    # Each server rescues its own failure (recorded as failed rows + _combined_db_failed) so one
+    # unreachable DB host does not stop the others.
+    - name: Back up all database servers
+      ansible.builtin.include_tasks: tasks/backup/backup_combined_db_group.yaml
+      loop: "{{ db_servers | list }}"
+      loop_control:
+        loop_var: _db_server_name
+
+  rescue:
+    - name: Set combined DB backup failed flag (rescue)
+      ansible.builtin.set_fact:
+        _combined_db_failed: true
+
+- name: Set combined DB failed flag from the results
+  ansible.builtin.set_fact:
+    _combined_db_failed: >-
+      {{ (_combined_db_failed | bool)
+         or (_db_combined_results | selectattr('backup_rc', 'ne', 0) | list | length > 0) }}
+
+- name: Report the dumps
+  block:
+    - name: Report the databases
+      ansible.builtin.include_tasks: tasks/backup/report_combined_db.yaml
+      vars:
+        log_db_continue: true
+
+  rescue:
+    - name: Remember that the report failed (the run fails at its end)
+      ansible.builtin.set_fact:
+        _backup_cleanup_failed: "report the database dumps ({{ last_failure | default('no reason given') }})"
+
+- name: Write down which dumps this run stored
+  ansible.builtin.include_tasks: tasks/backup/write_manifest.yaml
+  vars:
+    _manifest_rows: "{{ _db_combined_results }}"

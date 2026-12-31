@@ -1,8 +1,6 @@
 ---
 # Category: Maintain
-# Schedule: monthly (Logging DB [Cleanup], 1st 5AM: the default failure/stale purge); Purge All and Retention are manual
-# Schedule-exempt: Purge All
-# Schedule-exempt: Retention
+# Schedule: monthly (1st 5AM: the default failure/stale purge); retention and purge_all are chosen by hand
 # Purge failure and stale records from ansible_logging, or prune it to its retention window.
 # Owns ALL ansible_logging cleanup; maintain_semaphore.yaml only cleans Semaphore's own task table.
 # Default run: deletes only SUPERSEDED failures (owner decision 2026-12-09): a failed update, failed maintenance
@@ -10,16 +8,16 @@
 # same key, and never a row of the latest health run. A failure that was never fixed stays, so Needs Attention
 # keeps it and the next health run does not re-alert it. Rule and keys: the "Purge superseded" tasks below.
 # Run ad-hoc after testing phases to clear the noise that a later success has superseded.
-# retention=yes run: prunes rows older than retention_days (vars/configs/health.yaml) from
-# health_checks, maintenance, backups, restores, playbook_runs and alert_log, and download_videos.yaml
-# playbook_runs rows older than download_task_retention_days. Manual only, like the Semaphore cleanup it came from.
+# retention=yes run: prunes rows older than retention_days (group_vars/all/40_health.yaml) from
+# health_checks, maintenance, backups, restores and alert_log. Manual only, like the Semaphore cleanup it came from.
 #
 # Optional extra vars:
 #   retention=yes  — prune past the retention window instead of purging failures
-#   purge_all=yes  — truncate ALL tables (reset after major arch changes): the sql/init.sql tables and the ones
-#                    templates/attention/attention.sql.j2 creates (alert_log, estate_hosts, attention_holds).
-#                    Nothing owner-set is lost: estate_hosts and attention_holds are replaced from the inventory and
-#                    attention_holds (vars/configs/health.yaml) at the start of every health run, and image_updates
+#   purge_all=yes  — truncate ALL tables (reset after major arch changes; left out of the Semaphore form on purpose, give
+#                    it with --extra-args): the sql/init.sql tables and the ones
+#                    templates/attention/attention.sql.j2 creates (alert_log, estate_hosts, estate_apps,
+#                    attention_holds). Nothing owner-set is lost: estate_hosts, estate_apps and attention_holds are
+#                    replaced from the inventory, the AMP host and group_vars/all/40_health.yaml in every health run, and image_updates
 #                    is rebuilt by the next one (which alerts each pending image update once more: its dedup is reset).
 #   confirm=yes    — safety gate, required when purge_all=yes
 
@@ -32,7 +30,6 @@
     maintenance_name: "Logging DB"
     maintenance_type: "Local"
     maintenance_subtype: "{{ 'Retention' if _retention_run | bool else 'Cleanup' }}"
-    maintenance_url: ""
     maintenance_description: >-
       {{ 'Prune ansible_logging rows past retention_days' if _retention_run | bool
          else 'Delete failed/warning records from ansible_logging that a newer success superseded' }}
@@ -85,12 +82,12 @@
             - "TRUNCATE TABLE restores"
             - "TRUNCATE TABLE health_check_state"
             - "TRUNCATE TABLE docker_sizes"
-            - "TRUNCATE TABLE playbook_runs"
             - "TRUNCATE TABLE unifi_devices"
             - "TRUNCATE TABLE image_updates"
             # Created by templates/attention/attention.sql.j2 (the health run), not sql/init.sql
             - "TRUNCATE TABLE alert_log"
             - "TRUNCATE TABLE estate_hosts"
+            - "TRUNCATE TABLE estate_apps"
             - "TRUNCATE TABLE attention_holds"
           loop_control:
             label: "{{ item.split('TABLE ')[1] }}"
@@ -108,7 +105,7 @@
         #                                    latest health run (its 10-minute window, as Needs Attention reads it)
         # A NULL key or timestamp never matches, so such a row is kept. The statements are plain SQL that MariaDB
         # (a DELETE may read its own table in a subquery since 10.3.1) and SQLite both run:
-        # tests/test_logging_db_cleanup.py runs them on sample rows. maintain_health CHECK 4 applies the same rule and key
+        # tests/static/test_logging_db_cleanup.py runs them on sample rows. maintain_health CHECK 4 applies the same rule and key
         # to its failed_maintenance row (filter_plugins/health.py unsuperseded_failures, shared with CHECK 1).
         - name: Find where the latest health run starts (its rows are never purged)
           vars:
@@ -194,28 +191,6 @@
           no_log: "{{ _no_log }}"
 
         # ── retention=yes (moved from maintain_semaphore.yaml, unchanged) ──
-        - name: Prune old download_videos entries from playbook_runs
-          vars:
-            ansible_python_interpreter: "{{ ansible_playbook_python }}"
-          become: false
-          connection: local
-          when:
-            - _retention_run | bool
-            - not ansible_check_mode
-          ansible.mariadb.mariadb_query:
-            login_host: "{{ vault_logging_db_host }}"
-            login_port: "{{ vault_logging_db_port }}"
-            login_user: "{{ vault_logging_db_user }}"
-            login_password: "{{ vault_logging_db_password }}"
-            login_db: "{{ vault_logging_db_name }}"
-            query: >-
-              DELETE FROM playbook_runs
-              WHERE playbook = 'download_videos.yaml'
-              AND timestamp < UTC_TIMESTAMP() - INTERVAL %s DAY
-            positional_args:
-              - "{{ download_task_retention_days }}"
-          no_log: "{{ _no_log }}"
-
         - name: Prune ansible_logging rows past retention days {{ retention_days }}
           vars:
             ansible_python_interpreter: "{{ ansible_playbook_python }}"
@@ -238,7 +213,6 @@
             - "DELETE FROM maintenance WHERE timestamp < UTC_TIMESTAMP() - INTERVAL %s DAY"
             - "DELETE FROM backups WHERE timestamp < UTC_TIMESTAMP() - INTERVAL %s DAY"
             - "DELETE FROM restores WHERE timestamp < UTC_TIMESTAMP() - INTERVAL %s DAY"
-            - "DELETE FROM playbook_runs WHERE timestamp < UTC_TIMESTAMP() - INTERVAL %s DAY"
             - "DELETE FROM alert_log WHERE timestamp < UTC_TIMESTAMP() - INTERVAL %s DAY"
           loop_control:
             label: "{{ item.split('FROM ')[1].split(' WHERE')[0] }}"

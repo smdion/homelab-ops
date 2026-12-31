@@ -304,7 +304,7 @@
           }
         ]
       },
-      "description": "Everything that needs a human, from the v_attention view: non-OK results of the latest health run, pinned containers with a newer release, and hosts whose update runs went stale. Only hosts in the current inventory (estate_hosts), minus the holds in vars/configs/health.yaml (attention_holds). Homepage's Needs Attention tiles read the same view.",
+      "description": "Everything that needs a human, from the v_attention view: non-OK results of the latest health run, pinned containers with a newer release, and hosts whose update runs went stale. Only hosts in the current inventory (estate_hosts), minus the holds in group_vars/all/40_health.yaml (attention_holds). Homepage's Needs Attention tiles read the same view.",
       "gridPos": {
         "h": 8,
         "w": 20,
@@ -2784,7 +2784,7 @@
               },
               "format": "table",
               "rawQuery": true,
-              "rawSql": "SELECT \n  timestamp,\n  playbook,\n  hostname,\n  run_vars\nFROM playbook_runs\nWHERE hostname IN ($hostname)\nAND playbook != 'download_videos.yaml'\nORDER BY id DESC\nLIMIT 50",
+              "rawSql": "SELECT \n  t.start AS timestamp,\n  p.playbook,\n  t.status,\n  t.message,\n  t.arguments AS run_vars\nFROM semaphore.task t\nJOIN semaphore.project__template p ON p.id = t.template_id\nWHERE t.start IS NOT NULL\nAND p.playbook != 'download_videos.yaml'\nORDER BY t.id DESC\nLIMIT 50",
               "refId": "A"
             }
           ],
@@ -2861,7 +2861,7 @@
               },
               "format": "table",
               "rawQuery": true,
-              "rawSql": "SELECT playbook, COUNT(*) as runs FROM playbook_runs WHERE timestamp > UTC_TIMESTAMP() - INTERVAL 30 DAY GROUP BY playbook ORDER BY runs DESC",
+              "rawSql": "SELECT p.playbook, COUNT(*) as runs FROM semaphore.task t JOIN semaphore.project__template p ON p.id = t.template_id WHERE t.start > UTC_TIMESTAMP() - INTERVAL 30 DAY GROUP BY p.playbook ORDER BY runs DESC",
               "refId": "A"
             }
           ],
@@ -3201,7 +3201,7 @@
               },
               "format": "table",
               "rawQuery": true,
-              "rawSql": "SELECT h1.hostname, h1.check_name, h1.check_status, h1.check_value, h1.check_detail, h1.timestamp as last_checked FROM health_checks h1 INNER JOIN ( SELECT hostname, check_name, MAX(timestamp) as max_ts FROM health_checks GROUP BY hostname, check_name ) h2 ON h1.hostname = h2.hostname AND h1.check_name = h2.check_name AND h1.timestamp = h2.max_ts WHERE h1.hostname IN ($hostname) ORDER BY h1.hostname, h1.check_name",
+              "rawSql": "SELECT h1.hostname, h1.check_name, h1.check_status, h1.check_value, h1.check_detail, h1.timestamp as last_checked FROM health_checks h1 INNER JOIN ( SELECT hostname, check_name, MAX(timestamp) as max_ts FROM health_checks WHERE timestamp >= UTC_TIMESTAMP() - INTERVAL 8 DAY GROUP BY hostname, check_name ) h2 ON h1.hostname = h2.hostname AND h1.check_name = h2.check_name AND h1.timestamp = h2.max_ts WHERE h1.hostname IN ($hostname) ORDER BY h1.hostname, h1.check_name",
               "refId": "A"
             }
           ],
@@ -3991,7 +3991,7 @@
         "multi": true,
         "name": "hostname",
         "options": [],
-        "query": "SELECT DISTINCT hostname FROM backups UNION SELECT DISTINCT hostname FROM updates UNION SELECT DISTINCT hostname FROM health_checks ORDER BY hostname",
+        "query": "SELECT DISTINCT hostname FROM backups UNION SELECT DISTINCT hostname FROM updates UNION SELECT DISTINCT hostname FROM health_checks UNION SELECT DISTINCT hostname FROM v_attention ORDER BY hostname",
         "refresh": 2,
         "sort": 1,
         "type": "query"
@@ -4101,7 +4101,7 @@
   },
   "timepicker": {},
   "timezone": "",
-  "title": "Backup, Updates & Health Monitoring Dashboard",
-  "uid": "backup-updates-final",
+  "title": "Homelab Health",
+  "uid": "homelab-health",
   "version": 1
 }

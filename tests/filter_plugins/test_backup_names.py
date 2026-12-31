@@ -44,6 +44,15 @@ def test_name_and_round_trip(args, want):
     assert bn.backup_parse(path) == p
 
 
+@pytest.mark.parametrize('path,want', [
+    ('/backup/core/appdata/core_appdata_infra_2026-12-27_020315.tar.gz', '2026-12-27 02:03'),
+    ('amp_game_Icarus01_2026-12-27_020000.tar.gz', '2026-12-27 02:00'),
+    ('/backup/old_2026-12-27.tar.gz', 'old_2026-12-27.tar.gz'), ('unknown', 'unknown'),
+])
+def test_when_for_alerts(path, want):
+    assert bn.backup_when(path) == want
+
+
 @pytest.mark.parametrize('args', [
     ('10.0.0.5', 'appdata', 'infra', EPOCH), ('', 'appdata', 'infra', EPOCH), ('fe80::1', 'appdata', 'x', EPOCH),
     ('core', 'stuff', 'infra', EPOCH), ('core', 'appdata', '../x', EPOCH), ('core', 'appdata', '', EPOCH),
@@ -98,6 +107,31 @@ def test_database_by_server(tmp_path):
     assert bn.backup_latest(tmp_path, 'database', 'app') == b
     assert bn.backup_latest_each(tmp_path, ['app', 'none'], 'database', server='postgres') == [
         {'item': 'app', 'stdout': a}, {'item': 'none', 'stdout': ''}]
+
+
+def test_manifest_lists_the_run_and_nothing_else(tmp_path):
+    """The run's own files, also a dump taken from another host; not other runs, working folders or older manifests."""
+    archive = 'core_appdata_auth_2026-12-27_020000.tar.gz'
+    dump = 'nas_database_postgres-immich.immich_2026-12-27_020000.sql.gz'
+    for host, kind, name in (('core', 'appdata', archive), ('nas', 'database', dump),
+                             ('core', 'appdata', 'core_appdata_auth_2026-12-20_020000.tar.gz'),
+                             ('core', 'appdata', 'core_appdata_vpn_2026-12-27_020000.tar.gz.partial'),
+                             ('core', 'manifest', 'core_manifest_docker_stacks_2026-12-27_020000.json')):
+        touch(tmp_path / host / kind / name)
+    touch(tmp_path / 'tmp' / archive)
+    rows = [{'file': archive, 'failed': True, 'paths': ['/opt/auth'], 'missing': ['/opt/gone']},
+            {'file_name': dump, 'backup_rc': 0},
+            {'file_name': 'core_database_postgres.mealie_2026-12-27_020000.sql.gz', 'backup_rc': 1}]
+    m = bn.backup_manifest(tmp_path, 'core.example.lan', 'docker_stacks', EPOCH, '2026-12-27_010000', rows)
+    x = '2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881'          # sha256 of the content, "x"
+    assert m == {
+        'format': 1, 'run': '2026-12-27_010000', 'stamp': '2026-12-27_020000', 'host': 'core', 'job': 'docker_stacks',
+        'complete': False, 'failed': ['auth', 'postgres.mealie'],
+        'files': [{'file': archive, 'host': 'core', 'kind': 'appdata', 'name': 'auth', 'size': 1, 'sha256': x,
+                   'paths': ['/opt/auth'], 'missing': ['/opt/gone']},
+                  {'file': dump, 'host': 'nas', 'kind': 'database', 'name': 'postgres-immich.immich', 'size': 1, 'sha256': x}]}
+    empty = bn.backup_manifest(tmp_path, 'core', 'docker_stacks', EPOCH + 1)
+    assert (empty['files'], empty['complete'], empty['run']) == ([], True, '2026-12-27_020001')
 
 
 def test_retention_groups_follow_the_names():

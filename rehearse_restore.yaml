@@ -1,0 +1,210 @@
+---
+# Category: Restore
+# Schedule: none
+# Prove that a VM can be brought back from its nightly Proxmox image: restore the image to a test slot, start it, ask its
+# databases, delete it. The VM that runs is only looked at.
+#
+# The copy has no network, from its first second to its last: its cables are pulled by the restore itself, and it is asked
+# through the Proxmox guest agent. So it cannot meet the VM it was made from, nor act on anything outside, and no firewall
+# rule has to hold for that. What it cannot prove is that the apps can reach each other and the internet.
+#
+# It costs memory on a Proxmox node and space on the storage while it runs. When the run itself is cut off, the copy stays:
+# "Test — Cleanup [VMs]" deletes it.
+#
+# Required extra vars:
+#   vm_name — the VM, by its name in vars/definitions/hosts.yaml (core, apps, dev, amp)
+#
+# Optional extra vars:
+#   restore_date=YYYY-MM-DD — the image of this day, or one image by its stamp (default: the newest)
+#   keep=yes                — leave the copy running, to look at it in the Proxmox console. Delete it afterwards
+#   rehearse_memory_mb      — memory of the copy (default 8192, never more than the VM has)
+#   restore_timeout_minutes — how long the restore may take (default 180)
+#
+# rehearsals_allowed in vars/configs/test_network.yaml switches it off; check mode always works.
+#
+# Semaphore templates:
+#   Test — Restore [VM Image]  (Restore view) — vm_name=core
+
+- name: Rehearse the restore of a VM
+  hosts: localhost
+  gather_facts: true
+  gather_subset: ['!all', 'date_time']
+  vars_files:
+    - vars/configs/test_network.yaml
+
+  pre_tasks:
+    - name: Refuse a VM that has no images
+      ansible.builtin.assert:
+        that: vm_name | default('', true) in _can
+        fail_msg: "Nothing was done: vm_name must be a VM with a nightly image, got '{{ vm_name | default('') }}'. Valid: {{ _can | join(', ') }}."
+        quiet: true
+      vars:
+        _can: >-
+          {{ vm_definitions | dict2items | selectattr('value.vm_name', 'defined') | selectattr('value.backup.pbs', 'defined')
+             | map(attribute='key') | list }}
+
+    - name: Refuse while rehearsals are not allowed
+      ansible.builtin.assert:
+        that: rehearsals_allowed | bool or ansible_check_mode
+        fail_msg: "Nothing was done: rehearsals are not allowed (rehearsals_allowed in vars/configs/test_network.yaml)."
+        quiet: true
+
+    - name: Run standard pre-flight assertions
+      ansible.builtin.include_tasks: tasks/common/pre_task_assertions.yaml
+      vars:
+        pre_playbook: "rehearse_restore.yaml"
+        pre_hostname: "{{ controller_fqdn }}"
+
+  tasks:
+    - name: Resolve Semaphore task URL for notifications
+      ansible.builtin.include_tasks: tasks/common/resolve_semaphore_task.yaml
+
+    - name: Resolve the VM and the start of the message
+      ansible.builtin.set_fact:
+        _rr_vm: "{{ vm_definitions[vm_name] }}"
+        _rr_expect: "{{ vm_definitions[vm_name] | rehearsal_expect(db_servers) }}"
+        _rr_begun: false
+        _rr_failed: false
+        _rr_detail: ""
+        _rr_start: "{{ now().timestamp() | int }}"
+
+    - name: Resolve the Proxmox API
+      ansible.builtin.include_tasks: tasks/pve/resolve_pve_api.yaml
+      vars:
+        _pve_target_node: ""    # the cluster: only its VMs have nightly images
+
+    - name: Rehearse
+      block:
+        - name: Read the guests of the cluster
+          ansible.builtin.include_tasks: tasks/pve/pve_api_call.yaml
+          vars:
+            pve_api_path: "/api2/json/cluster/resources?type=vm"
+
+        - name: Pick a test slot
+          ansible.builtin.set_fact:
+            _rr_slot: "{{ _pve_api_result.json.data | vm_free_slot(vm_test_slot_base, vm_test_slot_count) }}"
+
+        - name: Refuse without a free test slot
+          ansible.builtin.assert:
+            that: _rr_slot | int > 0
+            fail_msg: >-
+              Nothing was done: every test slot (VM {{ vm_test_slot_base }} to {{ vm_test_slot_base + vm_test_slot_count - 1 }}) is
+              taken. "Test — Cleanup [VMs]" deletes the old ones.
+            quiet: true
+
+        - name: Note that there may be a copy to delete from here on
+          ansible.builtin.set_fact:
+            _rr_begun: "{{ not ansible_check_mode }}"
+
+        - name: Restore the image to the test slot
+          ansible.builtin.include_tasks: tasks/pve/restore_vm_image.yaml
+          vars:
+            _ri_vmid: "{{ _rr_vm.vm_id }}"
+            _ri_name: "{{ _rr_vm.vm_name }}"
+            _ri_as:
+              vmid: "{{ _rr_slot }}"
+              name: "test-vm{{ _rr_slot | int - vm_test_slot_base | int }}"    # as vm_definitions names the slot
+            _ri_memory_mb: "{{ [rehearse_memory_mb | default(8192) | int, _rr_vm.vm_memory_mb | int] | min }}"
+
+        - name: Look inside the copy
+          when: not ansible_check_mode
+          block:
+            - name: Note how long the restore took
+              ansible.builtin.set_fact:
+                _rr_restored: "{{ now().timestamp() | int }}"
+
+            - name: Start it and ask its databases
+              ansible.builtin.include_tasks: tasks/pve/look_inside_vm.yaml
+              vars:
+                _li_node: "{{ _ri_node }}"
+                _li_vmid: "{{ _rr_slot }}"
+                _li_expect: "{{ _rr_expect }}"
+
+            - name: Judge what was found
+              ansible.builtin.set_fact:
+                _rr_failed: "{{ not _found.ok }}"
+                _rr_detail: >-
+                  The image of {{ _ri_image.stamp }}, restored in {{ ((_rr_restored | int - _rr_start | int) / 60) | round(0, 'ceil') | int }} minutes:
+                  {{ _found.summary }}.
+                  {{ 'WRONG: ' ~ (_found.problems | join('; ')) ~ '.' if _found.problems else '' }}
+                  {{ 'Also: ' ~ (_found.notes | join('; ')) ~ '.' if _found.notes else '' }}
+              vars:
+                _found: "{{ _li_look | rehearsal_findings(_rr_expect) }}"
+
+      rescue:
+        - name: Say what went wrong
+          ansible.builtin.set_fact:
+            _rr_failed: true
+            _rr_detail: "{{ ansible_failed_result.msg | default('stopped at: ' ~ ansible_failed_task.name) }}"
+
+    - name: Delete the copy
+      when:
+        - _rr_begun | bool
+        - not (keep | default(false) | bool)
+      block:
+        - name: Delete the copy
+          ansible.builtin.include_tasks: tasks/vm/destroy_vm.yaml
+          vars:
+            _destroy_vmid: "{{ _rr_slot }}"
+            _destroy_node: "{{ _ri_node | default('') }}"
+            _destroy_name: "test-vm{{ _rr_slot | int - vm_test_slot_base | int }}"
+      rescue:
+        - name: Say that the copy is still there
+          ansible.builtin.set_fact:
+            _rr_failed: true
+            _rr_detail: >-
+              {{ _rr_detail | trim }} THE COPY WAS NOT DELETED: VM {{ _rr_slot }}
+              ({{ ansible_failed_result.msg | default(ansible_failed_task.name) | trim }})
+
+    - name: Say that the copy was kept
+      ansible.builtin.set_fact:
+        _rr_detail: '{{ _rr_detail | trim }} Kept as asked: VM {{ _rr_slot }}, without a network. "Test — Cleanup [VMs]" deletes it.'
+      when:
+        - _rr_begun | bool
+        - keep | default(false) | bool
+
+    - name: Show the result
+      ansible.builtin.debug:
+        msg: >-
+          {{ _rr_detail | trim if _rr_failed or not ansible_check_mode
+             else 'Check mode, nothing was restored. It would look for '
+                  ~ (_rr_expect.databases | map(attribute='names') | map('length') | sum) ~ ' databases in VM ' ~ _rr_slot ~ '.' }}
+
+    - name: Report the result
+      when: not ansible_check_mode
+      block:
+        - name: Send notification
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
+          vars:
+            discord_name: "VM"
+            discord_operation: "Restore Rehearsal"
+            discord_status: "{{ 'failed' if _rr_failed else 'successful' }}"
+            discord_detail: "{{ vm_name }}"
+            discord_color: "{{ discord_color_failure if _rr_failed else discord_color_success }}"
+            discord_author: "{{ controller_fqdn }}"
+            discord_fields:
+              - name: "{{ '❌ ' if _rr_failed else '✅ ' }}{{ vm_name }}"
+                value: "{{ _rr_detail | trim }}"
+
+        - name: Log the rehearsal to MariaDB
+          ansible.builtin.include_tasks: tasks/restore/log_restore.yaml
+          vars:
+            log_hostname: "{{ _rr_vm.vm_hostname }}"
+            restore_application: "{{ vm_name }}"
+            restore_source_file: "{{ (_ri_image | default({})).volid | default('') }}"
+            restore_type: "Servers"
+            restore_subtype: "Image"
+            restore_operation: "rehearse"
+            restore_status: "{{ 'failed' if _rr_failed else 'success' }}"
+            restore_detail: "{{ _rr_detail | trim | truncate(250) }}"
+
+      always:
+        - name: Fail if the rehearsal failed
+          ansible.builtin.fail:
+            msg: "{{ vm_name }}: {{ _rr_detail | trim }}"
+          when: _rr_failed
+
+    - name: Fail a check mode run that found a reason not to start
+      ansible.builtin.fail:
+        msg: "{{ vm_name }}: {{ _rr_detail | trim }}"
+      when: _rr_failed

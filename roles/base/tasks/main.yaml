@@ -1,0 +1,51 @@
+---
+# base role: what every Debian or Ubuntu guest gets, VM or container, whatever it is for. Entry points (tasks_from):
+#   main         all of it: packages, the update policy, the guest agent, access, the automation private key
+#   access       the user, SSH and logs alone, for hosts that must not get the rest (Proxmox nodes)
+#   updates      the unattended-upgrades policy alone (every OS update run)
+#   logs         the auth log to CrowdSec, the system log to the log server (every OS update run)
+#   sshd_config  the hardening lines in one file (unRAID: the boot copy and the live file)
+# Inputs: meta/argument_specs.yaml. The caller refreshes the apt cache.
+
+- name: Install base packages
+  become: true
+  ansible.builtin.apt:
+    name: "{{ base_packages + ['unattended-upgrades'] + (['qemu-guest-agent'] if base_guest_agent else []) }}"
+    state: present
+
+- name: Install extra apt packages
+  become: true
+  ansible.builtin.apt:
+    name: "{{ base_extra_packages }}"
+    state: present
+  environment:
+    DEBIAN_FRONTEND: noninteractive
+  when: base_extra_packages | length > 0
+
+- name: Set the unattended-upgrades policy (never reboots; update_systems owns reboots)
+  ansible.builtin.include_tasks: updates.yaml
+
+- name: Enable qemu-guest-agent service
+  become: true
+  ansible.builtin.systemd:
+    name: qemu-guest-agent
+    enabled: true
+    state: started
+  when: base_guest_agent
+
+- name: Set up the automation user, SSH and logs
+  ansible.builtin.include_tasks: access.yaml
+
+- name: Set the default editor
+  become: true
+  become_user: "{{ base_user }}"
+  ansible.builtin.lineinfile:
+    path: "/home/{{ base_user }}/.bashrc"
+    line: "export EDITOR={{ base_editor }}"
+    regexp: '^export EDITOR='
+    state: present
+  when: base_editor | length > 0
+
+- name: Deploy the automation SSH private key
+  ansible.builtin.include_tasks: ssh_key.yaml
+  when: base_deploy_ssh_key

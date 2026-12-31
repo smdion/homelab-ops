@@ -91,3 +91,29 @@ def test_dashboard_variable_and_container_match_the_config():
     base = CONFIG['grafana_provisioning_dir'].replace('/opt/', '${APPSDIR}/')
     for sub in ('datasources', 'dashboards'):
         assert '%s/%s:/etc/grafana/provisioning/%s:ro' % (base, sub, sub) in grafana['compose']['volumes']
+
+
+def test_homepage_links_to_the_dashboard():
+    links = re.findall(r'https://grafana\.[^"]*/d/([^"/]+)', (ROOT / 'vars' / 'configs' / 'homepage.yaml').read_text())
+    assert links and set(links) == {REPO['uid']}
+
+
+def test_homepage_and_grafana_show_the_whole_needs_attention_list():
+    """Both read v_attention. Homepage cut it at 12 items; Grafana hides the hosts its host picker does not know."""
+    config = yaml.safe_load((ROOT / 'vars' / 'configs' / 'homepage.yaml').read_text())
+    tile = next(e for e in config['homepage_externals'] if e['name'] == 'Open Items')
+    assert 'limit' not in tile['widget']['mappings']
+    picker = next(v for v in REPO['templating']['list'] if v['name'] == 'hostname')
+    assert 'SELECT DISTINCT hostname FROM v_attention' in picker['query']
+
+
+def test_a_changed_uid_removes_the_old_file_before_its_dashboard():
+    """The shared steps remove what is left in the folder and then reload; only after that can the dashboard go."""
+    config = yaml.safe_load((ROOT / 'vars/configs/grafana.yaml').read_text())['app_config']
+    assert config['owned'][0]['pattern'] == '*.json'
+    assert config['owned'][0]['path'] + '/{{ grafana_dashboard_json.uid }}.json' in [f['dest'] for f in config['files']]
+    assert config['services'][0]['steps'] == 'tasks/config/grafana_reload.yaml'
+    assert config['after'] == 'tasks/config/grafana_check.yaml'
+    check = yaml.safe_load((ROOT / config['after']).read_text())[0]['block']
+    delete = next(t for t in check if t['name'] == 'Delete the dashboards of an earlier uid')
+    assert '_config_leftovers' in delete['loop']

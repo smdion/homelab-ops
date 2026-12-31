@@ -9,12 +9,12 @@ Checks (homelab-docs infrastructure/vmid-scheme.md):
       decimal  XX = VMID hundreds, YY = VMID mod 100   (200 -> 02:00, 700 -> 07:00, 403 -> 04:03)
       hex      XXYY = the VMID as 4 hex digits         (900 -> 03:84, 902 -> 03:86)
     MAC_EXCEPTIONS lists the VMs that keep another MAC, each with its reason
-  * inventory: each entry has exactly one of inventory_groups (non-empty list) or unmanaged (non-empty reason),
-    the static half of maintain_health CHECK 36 (tasks/monitoring/inventory_coverage.yaml checks the live inventory)
   * Beszel: every `beszel: { agent: none }` in vm_definitions and host_definitions carries a non-empty reason
-  * a definition is not both `parked: true` and in inventory group on_demand (left alone vs started for updates)
   * backup: every VM (and every LXC guest in host_definitions) states its backup decision, like beszel:
     { pbs: pool } | { pbs: { schedule, storage } } | { none: "<reason>" }; a Sentinel guest cannot use `pool`
+
+The inventory rules (groups or unmanaged, never parked and on_demand) are in schemas/host_model_v2.schema.json, checked
+by scripts/check_definitions.py.
 
 Usage: python3 scripts/check_vm_definitions.py     (exit 1 with a list when something is wrong)
 """
@@ -127,32 +127,16 @@ def main():
                 f"02:00:00:00:{vmid // 100:02d}:{vmid % 100:02d} or hex 02:00:00:00:{h[:2]}:{h[2:]})"
             )
 
-        # Inventory declaration
-        groups = d.get("inventory_groups")
-        unmanaged = d.get("unmanaged")
-        if "vm_id" in d:
-            if groups is not None and unmanaged is not None:
-                problems.append(f"{name}: has both inventory_groups and unmanaged (pick one)")
-            elif groups is None and unmanaged is None:
-                problems.append(f"{name}: needs inventory_groups: [...] or unmanaged: <reason>")
-            elif groups is not None and (not isinstance(groups, list) or not groups):
-                problems.append(f"{name}: inventory_groups must be a non-empty list")
-            elif unmanaged is not None and not str(unmanaged).strip():
-                problems.append(f"{name}: unmanaged needs a reason")
-
         # Backup decision (every VM)
         if "vm_id" in d:
             problems.extend(_backup_problems(f"vm_definitions.{name}", d))
 
-    # Beszel: agent none needs a reason. Parked and on_demand exclude each other (on_demand = started for its updates,
-    # parked = left alone; tasks/pve/parked_hosts.yaml).
+    # Beszel: agent none needs a reason
     for src, defs in (("vm_definitions", vms), ("host_definitions", hosts)):
         for name, d in defs.items():
             b = d.get("beszel") if isinstance(d, dict) else None
             if isinstance(b, dict) and b.get("agent") == "none" and not str(b.get("reason") or "").strip():
                 problems.append(f"{src}.{name}: beszel agent none needs a reason (beszel: {{ agent: none, reason: ... }})")
-            if isinstance(d, dict) and d.get("parked") is True and "on_demand" in (d.get("inventory_groups") or []):
-                problems.append(f"{src}.{name}: both parked and on_demand (pick one)")
 
     # Backup decision for LXC guests too (host_definitions entries with an lxc: block)
     for name, d in hosts.items():
@@ -165,7 +149,7 @@ def main():
             print(f"  {p}")
         return 1
     print(f"ok: {sum(1 for d in vms.values() if isinstance(d, dict))} VM definition(s): "
-          f"unique VMID/name/MAC/IP, IP + MAC scheme, inventory declared, beszel none reasons, backup decisions")
+          f"unique VMID/name/MAC/IP, IP + MAC scheme, beszel none reasons, backup decisions")
     return 0
 
 

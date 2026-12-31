@@ -25,7 +25,7 @@
 - name: Clear open Needs Attention items
   when:
     - not (skip_db | default(false) | bool)
-    - not ansible_check_mode
+    - not (report_off | default(ansible_check_mode))
     - not (_is_dry_run | default(false) | bool)
   block:
     - name: Find the open items of {{ _ca_application }}
@@ -72,6 +72,7 @@
       delay: 10
       until: _ca_found is succeeded
       changed_when: false
+      ignore_errors: "{{ log_db_continue | default(false) | bool }}"
       no_log: "{{ _no_log }}"
 
     - name: Keep the open items of the hosts this run fixed
@@ -137,3 +138,10 @@
         restore_operation: "{{ _ca_subtype }}"
         restore_status: success
         restore_detail: "{{ _ca_detail | default('cleared by ' ~ (ansible_play_name | default('a later run'))) }}"
+
+# After the block, not in it: it turns skip_db on, and the condition of the block would then skip the rest of it.
+- name: Go on without the logging database
+  ansible.builtin.include_tasks: tasks/common/log_db_down.yaml
+  vars:
+    _log_db_missed: "clearing {{ _ca_application }} on Needs Attention"
+  when: _ca_found is failed

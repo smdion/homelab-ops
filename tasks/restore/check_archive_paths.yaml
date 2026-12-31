@@ -1,0 +1,52 @@
+---
+# Before anything is stopped: is every folder of the app in the archive, and does it fit on the host? Reads the archive
+# once, on the controller. Changes nothing, so it also runs in check mode.
+#
+# Expects:
+#   _check_archive — path of the archive on the controller (made with tar -C /: members without the first slash)
+#   _check_size    — its size in bytes
+#   _check_paths   — the absolute paths that must be in it
+#   _check_tmp     — the folder on this host the archive will be copied to
+
+- name: Look for the app's folders in the archive
+  ansible.builtin.shell: |
+    set -o pipefail
+    {{ _gz_detect }}
+    tar -I "$_gz" -tvf {{ _check_archive | quote }} | awk '
+      BEGIN { for (i = 1; i < ARGC; i++) { want[i] = ARGV[i]; sub(/^\/+/, "", want[i]); sub(/\/+$/, "", want[i]) }
+              n = ARGC - 1; ARGC = 1 }
+      { size = $3; name = $0; mine = 0
+        sub(/^[^ ]+ +[^ ]+ +[0-9]+ +[^ ]+ +[^ ]+ /, "", name); sub(/^\.\//, "", name)
+        for (i = 1; i <= n; i++)
+          if (name == want[i] || index(name, want[i] "/") == 1) { found[i] = 1; mine = 1 }
+        if (mine) bytes += size }
+      END { for (i = 1; i <= n; i++) if (!found[i]) { print "not in it: /" want[i] > "/dev/stderr"; missing = 1 }
+            printf "%.0f\n", bytes; exit missing }
+    ' {{ _check_paths | map('quote') | join(' ') }}
+  args:
+    executable: /bin/bash
+  delegate_to: localhost
+  become: false
+  register: _check_listing
+  changed_when: false
+  failed_when: false  # the next task fails with the reason
+  check_mode: false
+
+- name: Refuse an archive without the app's folders
+  ansible.builtin.assert:
+    that: _check_listing.rc == 0
+    fail_msg: >-
+      {{ _check_archive | basename }} cannot be used:
+      {{ _check_listing.stderr_lines | default([]) | join(', ') or 'it cannot be read' }}. Nothing was changed.
+    quiet: true
+
+# The unpacked data lands beside the live data and both exist until the app runs. The two folders can be on one disk, so
+# each must have room for everything. 1 GB stays free.
+- name: Refuse a restore that does not fit
+  ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml
+  loop: "{{ ([_check_tmp] + (_check_paths | map('dirname') | list)) | unique }}"
+  loop_control:
+    loop_var: _check_folder
+  vars:
+    assert_disk_path: "{{ _check_folder }}"
+    assert_disk_min_gb: "{{ (((_check_listing.stdout | int) + (_check_size | int)) / 1073741824) | round(0, 'ceil') | int + 1 }}"

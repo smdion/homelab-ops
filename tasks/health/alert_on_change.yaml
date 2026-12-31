@@ -1,0 +1,39 @@
+---
+# The ending shared by the Play 1 checks of maintain_health.yaml: send one Discord alert for the row a check just recorded,
+# only when it names an item (host, appliance, template, finding) that was not open on the last run. The same finding
+# on the next run stays quiet, and one item fixed while another breaks still alerts, although the count is the same
+# (filter_plugins/health.py, health_alert_plan). Items are read from the row's detail, so record the row first.
+#
+# Expects (pass via vars: on the include):
+#   _alert_name       the system (title, first half)
+#   _alert_operation  the check (title, second half)
+#   _alert_detail     what is wrong, one line; the new items follow as bullets when others were already known
+#   _alert_field      heading of the list
+#   _alert_lines      the list; empty = nothing is wrong, no alert
+#   _alert_sep        optional: how the list is joined (default: one per line)
+#   _alert_status     optional: warning (default) or failed
+# Reads:  play1_health_results (its last row), _prev_health, controller_fqdn
+# Sets:   nothing
+#
+# Included by: tasks/health/ 02, 08, 23b, 28, 29, 32, 33, 34, 36, 39, 40
+
+- name: Send the alert if it is new
+  ansible.builtin.include_tasks: tasks/common/notify.yaml
+  when:
+    - _alert_lines | length > 0
+    - _hc.action == 'alert'
+  vars:
+    _hc: "{{ [play1_health_results | last] | health_alert_plan(_prev_health | default([]), controller_fqdn) | first }}"
+    discord_name: "{{ _alert_name }}"
+    discord_operation: "{{ _alert_operation }}"
+    discord_status: "{{ _alert_status | default('warning') }}"
+    # Double quotes, so YAML makes the line breaks
+    discord_detail: "{{ _alert_detail }}{{ ('\n**New**\n• ' ~ _hc.new_items | join('\n• ')) | truncate(500) if _hc.new_items else '' }}"
+    discord_color: "{{ discord_color_failure if _alert_status | default('warning') == 'failed' else discord_color_warning }}"
+    discord_author: "{{ controller_fqdn }}"
+    discord_fields:
+      - name: "{{ _alert_field }}"
+        value: "{{ _alert_lines | join(_alert_sep | default('\n')) }}"
+    discord_footer:
+      text: "Health Check"
+    discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"

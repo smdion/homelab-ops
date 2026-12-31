@@ -17,8 +17,8 @@ import sys
 from pathlib import Path
 
 # Playbooks that are not runnable (requirements files, etc.)
-SKIP_FILES = {"requirements.yaml", "galaxy-requirements.yaml", "inventory.yaml", "inventory.example.yaml",
-               "playbook.example.yaml", "_sync_monitoring.yaml"}
+SKIP_FILES = {"requirements.yaml", "galaxy-requirements.yaml", "inventory.yaml", "playbook.example.yaml",
+              "_sync_monitoring.yaml"}
 
 
 def _all_var_names(result: dict) -> set:

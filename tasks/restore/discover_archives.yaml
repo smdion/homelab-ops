@@ -18,16 +18,16 @@
 #                          whenever it is known: several hosts run the same stack (infra). A host without an archive is
 #                          an error, never another host's archive; a stack that moved here is restored with
 #                          -e restore_source_host=<old host>, which wins over this.
-#   discover_db_configs  - vars/configs/db_*.yaml files; a config is in scope when its db_container_name is a
-#                          container of one of discover_stacks (container_definitions[...].stack). Remediation #1:
-#                          this used to grep container_name: lines out of stacks/<s>/docker-compose.yaml, which are
-#                          generation stubs, so no database was ever in scope. Adds the names to discover_db_names.
+#   discover_db_of_stacks - true: also every database of the servers (db_servers) whose container belongs to one of
+#                          discover_stacks (container_definitions[...].stack), next to discover_db_names. Remediation
+#                          #1: this used to grep container_name: lines out of stacks/<s>/docker-compose.yaml, which are
+#                          generation stubs, so no database was ever in scope.
 #   discover_db_names    - database names whose dump is needed (default [])
 #   discover_db_server   - database container the dumps must come from (default: any)
 #   discover_db_exts     - dump extensions to accept (default [sql, sql.gz])
 #   restore_date         - YYYY-MM-DD: only archives of that date (default: newest)
 #   discover_pg_roles_containers - PostgreSQL containers whose roles file (kind dbroles, from
-#                          tasks/db/db_dump_pg_roles.yaml) is needed; the PostgreSQL entries of the database scope are
+#                          tasks/db/db_dump_pg_roles.yaml) is needed; the PostgreSQL servers of _da_db_servers are
 #                          added. A database owned by its own role (zipline) does not restore without it.
 #   allow_missing        - comma-separated stack / database names that may have no archive (default none); a roles
 #                          file is named pg_roles_<container> here
@@ -37,27 +37,24 @@
 #   _archive_files  - picked stack archives, in discover_stacks order (the name the callers already use)
 #   _da_stack_map   - {stack: archive path}
 #   _da_db_map      - {database: dump path}
-#   _da_db_scope    - [{config, container, username, names, is_postgres}] for each in-scope discover_db_configs entry
+#   _da_db_servers  - the names of those servers (db_servers), [] without discover_db_of_stacks
 #   _da_pg_roles_map - {postgres container: roles file path}
 #   _da_summary     - the one-line report
 
 - name: Initialize archive discovery
   ansible.builtin.set_fact:
-    _da_db_scope: []
+    _da_db_servers: >-
+      {{ db_servers | db_servers_in_stacks(discover_stacks | default([]), container_definitions)
+         if discover_db_of_stacks | default(false) | bool else [] }}
     _da_date: "{{ restore_date | default('') | string | trim }}"
     _da_host: "{{ restore_source_host | default(discover_host | default('', true), true) }}"
     _da_skip: "{{ (skip_dbs | default('')).split(',') | map('trim') | reject('equalto', '') | list }}"
 
-- name: Resolve the database scope from the DB configs
-  ansible.builtin.include_tasks: tasks/restore/discover_db_scope_one.yaml
-  loop: "{{ discover_db_configs | default([]) }}"
-  loop_control:
-    loop_var: _da_config
-
 - name: Collect the database names to discover
   ansible.builtin.set_fact:
     _da_db_names: >-
-      {{ ((discover_db_names | default([])) + (_da_db_scope | map(attribute='names') | flatten))
+      {{ ((discover_db_names | default([]))
+          + (_da_db_servers | map('extract', db_servers | default({})) | map(attribute='db_names') | flatten))
          | unique | difference(_da_skip) }}
 
 - name: Find stack archives and database dumps (controller)
@@ -74,8 +71,8 @@
   ansible.builtin.set_fact:
     _da_pg_roles_names: >-
       {{ (((_da_pg_in | from_yaml) if _da_pg_in is string else _da_pg_in) | default([], true)
-          + (_da_db_scope | selectattr('is_postgres', 'defined') | selectattr('is_postgres')
-             | map(attribute='container') | list))
+          + (_da_db_servers | map('extract', db_servers | default({})) | selectattr('is_postgres')
+             | map(attribute='db_container_name') | list))
          | select | unique | list }}
   vars:
     _da_pg_in: "{{ discover_pg_roles_containers | default([]) }}"

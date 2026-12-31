@@ -1,8 +1,9 @@
 ---
-# CHECK 35 — Reboot pending. Play 2 (each SSH host in health_check_groups, minus parked) of maintain_health.yaml, which
+# CHECK 35 — Reboot pending. Play 2 (each SSH host in health_check, minus parked) of maintain_health.yaml, which
 # includes this file and sets the run order.
 # Checks: Pending reboot (tasks/host/reboot_needed.yaml) on ubuntu, ledgr_runners, debian and proxmox hosts.
-# Reads:  _reboot_needed, _reboot_reason (set by reboot_needed.yaml), update_auto_reboot
+# Reads:  _reboot_needed, _reboot_reason (set by reboot_needed.yaml), update_auto_reboot, and the registry
+#         (vars/configs/semaphore_templates.yaml): is the update schedule of this host paused?
 # Sets:   the reboot_required row in host_health_issues (value check_error if the check itself fails)
 
 # ── CHECK 35: Reboot pending ─────────────────────────────────────────────
@@ -29,12 +30,17 @@
               'value': 'pending' if _reboot_needed | bool else 'none',
               'detail': (
                 (_reboot_reason | replace(' -> ', ' → ') ~ '. ' ~ (
-                  'The next update run reboots it.' if update_auto_reboot | default(true) | bool
-                  else 'Auto-reboot is off. Run: update_systems.yaml --limit ' ~ inventory_hostname.split('.')[0] ~ ' -e force_reboot=true'))
+                  'Auto-reboot is off. Run: update_systems.yaml --limit ' ~ inventory_hostname.split('.')[0] ~ ' -e force_reboot=true'
+                  if not update_auto_reboot | default(true) | bool
+                  else 'No scheduled update reaches it (paused, or left out of the job): reboot it by hand.'
+                  if _registry.semaphore_templates | updates_paused(group_names)
+                  else 'The next update run reboots it.'))
                 if _reboot_needed | bool else ''
               )
             }]
           }}
+      vars:
+        _registry: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/vars/configs/semaphore_templates.yaml') | from_yaml }}"
 
   rescue:
     - name: Record reboot-pending check error

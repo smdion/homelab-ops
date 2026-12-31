@@ -1,11 +1,12 @@
 ---
-# Parameterized notification task — sends to Discord and/or Apprise.
+# Parameterized notification task — sends to Discord and records failures and warnings in alert_log.
 # Pass all variables via vars: on the include_tasks call.
 #
 # Standard operational vars (preferred for all playbooks):
 #   discord_name         — system name (Database, Docker, unRAID, etc.)
 #   discord_operation    — operation name (Backup, Verification, Restore, Deploy, etc.)
-#                          Combined with discord_name to auto-build title: "{name} {operation}"
+#                          Combined with discord_name to auto-build title: "{name} {operation}", with a capital on every
+#                          word and names in their own spelling (alert_title). Field names get one on the first word.
 #   discord_status       — "successful", "failed", "partial" or "warning" (a few callers pass "ok")
 #                          Auto-builds description; combine with discord_detail for "Status — detail".
 #                          failed / partial / warning are also recorded in alert_log (below)
@@ -18,8 +19,17 @@
 #   discord_title        — explicit embed title (used when discord_name/discord_operation not set)
 #   discord_description  — explicit embed body text (used when discord_status not set)
 #
+# What happened, said by the alert itself (owner, 2026-12-29: as specific as possible). callback_plugins/change_log.py
+# records per host which steps failed since that host's last alert, and which changed something since one last listed them:
+#   - a failed or partial alert gets a "What failed" field on its own: the step and its error. Never write "check the
+#     Semaphore logs" as a detail (tests/static/test_alert_texts.py)
+#   discord_changes      — true: also list what changed, or say that nothing had to change (runs that set a host up)
+#   discord_run_log      — false: leave the record out, for an alert about something else than this run (the health
+#                          checks set it for their findings)
+#
 # Optional vars — embed content:
-#   discord_url          — clickable link on title (backup/update/maintenance playbooks)
+#   discord_url          — link on the title, only for a downloaded video (it opens the video). Every other alert has
+#                          one link, "View in Semaphore" to its own job (tests/static/test_alert_texts.py)
 #   discord_footer       — dict with 'text' and optional 'icon_url' keys (download_videos per-video)
 #   discord_timestamp    — ISO timestamp (defaults to ansible_facts.date_time.iso8601)
 #
@@ -44,23 +54,18 @@
 # Inherited from playbook scope (no need to pass):
 #   vault_discord_webhook_id, vault_discord_webhook_token — from vars/secrets.yaml; callers that need
 #     a different webhook (e.g., download_videos MeTube channel) override these via vars:
-#   inventory_hostname, ansible_date_time
+#   inventory_hostname, ansible_facts.date_time
 #
 # Size limits: the embed goes through discord_embed_limits (filter_plugins/discord_embed.py) before the post. Discord
 # rejects a whole post with 400 when one part is too long (field value > 1024, description > 4096, > 25 fields, an
 # empty field value, > 6000 in all, ...), so long finding lists are cut with "… +N more" instead of losing the alert.
-# The Task Log field is always kept.
+# The "Task log" field is always kept.
 #
 # Sets:
 #   _notify_delivered    — true when Discord answered 200/204, or when no Discord webhook is configured (nothing
 #                          to deliver: callers that hold state until delivery, e.g. report_image_updates.yaml, then
 #                          behave as before); false when the post failed (any other code, or out of retries) and
 #                          in check mode. Undelivered alerts are marked in their alert_log detail.
-#
-# Optional Apprise vars (from vars/secrets.yaml; both silent if unset):
-#   vault_apprise_urls     — space-separated Apprise URL(s) for CLI mode (pip install apprise required)
-#   vault_apprise_api_url  — Apprise API base URL for API mode (e.g., http://apprise-api:8000)
-#   vault_apprise_api_key  — Apprise API key (default: "ansible")
 #
 # Contract (remediation #29), checked first on every run, check mode and no-webhook runs included, so a caller that
 # forgets a var fails loudly instead of the guarded send below skipping it unseen: a title (discord_name +
@@ -82,6 +87,21 @@
       description {{ 'set' if discord_description is defined else 'missing' }}
     quiet: true
 
+- name: Work out what this run did and what failed (callback_plugins/change_log.py)
+  vars:
+    _notify_log_path: "{{ lookup('ansible.builtin.env', 'ANSIBLE_RUN_LOG') }}"
+    _notify_record: >-
+      {{ ((lookup('ansible.builtin.file', _notify_log_path) | from_json)[inventory_hostname] | default({}))
+         if _notify_log_path | length > 0 and (discord_run_log | default(true) | bool) else {} }}
+  ansible.builtin.set_fact:
+    _notify_fields: >-
+      {{ ((discord_fields | from_json) if (discord_fields is defined and discord_fields is string)
+          else (discord_fields | default([])))
+         | alert_run_fields(_notify_record, discord_status | default(''),
+                            (discord_detail | default('', true)) ~ ' ' ~ (discord_description | default('', true)),
+                            discord_changes | default(false) | bool) }}
+  no_log: "{{ _no_log }}"
+
 - name: Send Discord notification
   community.general.discord:
     username: "{{ discord_username | default('Ansible Bot') }}"
@@ -92,10 +112,9 @@
       - >-
         {{
           {
-            'title': (('⚠️ DRY RUN — ' if (_is_dry_run | default(false) | bool) else '') ~ ((discord_name ~ ' ' ~ discord_operation) if (discord_name is defined and discord_operation is defined) else discord_title)),
+            'title': (('⚠️ DRY RUN — ' if (_is_dry_run | default(false) | bool) else '') ~ ((discord_name ~ ' ' ~ discord_operation) | alert_title if (discord_name is defined and discord_operation is defined) else discord_title)),
             'color': discord_color,
-            'fields': ((discord_fields | from_json) if (discord_fields is defined and discord_fields is string)
-                        else (discord_fields | default([]))),
+            'fields': _notify_fields | alert_headings,
             'timestamp': discord_timestamp | default(ansible_facts.date_time.iso8601),
             'author':
               {'name': discord_author | default(inventory_hostname),
@@ -114,7 +133,7 @@
           | combine({'footer': discord_footer} if discord_footer is defined else {})
           | combine({'image': {'url': discord_image}} if discord_image | default('') | length > 0 else {})
           | discord_embed_limits(
-              [{'name': '🔗 Task Log', 'value': '[View in Semaphore](' ~ _semaphore_task_url ~ ')', 'inline': false}]
+              [{'name': '🔗 Task log', 'value': '[View in Semaphore](' ~ _semaphore_task_url ~ ')', 'inline': false}]
               if _semaphore_task_url | default('') | length > 0 else [])
         }}
   register: _discord_result
@@ -123,14 +142,14 @@
   # 200/204 delivered, and a permanent 4xx (401/403/404 = a revoked or wrong webhook) would fail every retry too,
   # adding 15 s to each alert. `until` must test the HTTP code the module returns (204 on a webhook post), not
   # `is succeeded`: failed_when false makes every attempt "succeeded", so the old condition stopped after the first
-  # try and a rate-limited alert was dropped (tests/test_notify_discord_retry.py).
+  # try and a rate-limited alert was dropped (tests/tasks/test_notify_discord_retry.py).
   retries: 3
   delay: 5
   until: >-
     (_discord_result.http_code | default(-1) | int) >= 200
     and (_discord_result.http_code | default(-1) | int) < 500
     and (_discord_result.http_code | default(-1) | int) != 429
-  # Send from the controller, like the Apprise tasks below — an alert about an unreachable host
+  # Send from the controller: an alert about an unreachable host
   # (failed reboot, dead SSH) must not depend on reaching that host.
   delegate_to: localhost
   become: false                 # runs on the Semaphore runner, which has no sudo; a become play (build_ubuntu Play 2) would fail here
@@ -138,7 +157,7 @@
   # failed_when result decides whether the task failed (the test's permanent-failure case checks this).
   failed_when: false  # notification-guard — notification task; failure must not block playbook
   when:
-    - not ansible_check_mode
+    - not (report_off | default(ansible_check_mode))   # report_off: see log_mariadb.yaml
     - vault_discord_webhook_id is defined
     - vault_discord_webhook_token is defined
   no_log: "{{ _no_log }}"
@@ -149,7 +168,13 @@
   ansible.builtin.set_fact:
     _notify_delivered: >-
       {{ (vault_discord_webhook_id is not defined or vault_discord_webhook_token is not defined)
-         or (not ansible_check_mode and (_discord_result.http_code | default(-1) | int) in [200, 204]) }}
+         or (not (report_off | default(ansible_check_mode)) and (_discord_result.http_code | default(-1) | int) in [200, 204]) }}
+
+# callback_plugins/change_log.py knows this task by its name, and forgets the changes only when this alert listed them.
+- name: Start a new record for the next alert
+  ansible.builtin.set_fact:
+    _notify_told_changes: "{{ discord_changes | default(false) | bool }}"
+  when: discord_run_log | default(true) | bool
 
 # --- Alert log (ansible_logging.alert_log) ---
 # Every failed / partial / warning notification is also recorded with its full content, so the findings aren't only in
@@ -162,9 +187,6 @@
 - name: Record the alert in the logging DB
   vars:
     ansible_python_interpreter: "{{ ansible_playbook_python }}"
-    _alert_fields: >-
-      {{ ((discord_fields | from_json) if (discord_fields is defined and discord_fields is string)
-          else (discord_fields | default([]))) }}
   ansible.mariadb.mariadb_query:
     login_host: "{{ vault_logging_db_host }}"
     login_port: "{{ vault_logging_db_port }}"
@@ -184,7 +206,7 @@
             else '[NOT DELIVERED to Discord: HTTP ' ~ (_discord_result.http_code | default('none')) ~ '] ')
            ~ (discord_detail | default(discord_description | default('')) | string | truncate(2000, true)) }}
       - >-
-        {{ _alert_fields | map(attribute='name', default='') | zip(_alert_fields | map(attribute='value', default=''))
+        {{ _notify_fields | map(attribute='name', default='') | zip(_notify_fields | map(attribute='value', default=''))
            | map('join', ': ') | join(' | ') | truncate(16000, true) }}
       - "{{ _semaphore_task_url | default('') | regex_search('tasks/(\\d+)', '\\1') | default([''], true) | first }}"
   delegate_to: localhost
@@ -192,72 +214,7 @@
   changed_when: false
   failed_when: false  # notification-guard — the alert log must never block or fail the alert
   when:
-    - not ansible_check_mode
+    - not (report_off | default(ansible_check_mode))
     - discord_status | default('') in ['failed', 'partial', 'warning']
     - vault_logging_db_host is defined
-  no_log: "{{ _no_log }}"
-
-# --- Apprise notifications (optional) ---
-# Both tasks are silent if their respective vars are not set in secrets.yaml.
-
-- name: Send Apprise notification (CLI)
-  vars:
-    _apprise_title: >-
-      {{ (discord_name ~ ' ' ~ discord_operation)
-         if (discord_name is defined and discord_operation is defined)
-         else (discord_title | default('Ansible Alert')) }}
-    _apprise_body: >-
-      {{ ((discord_status | capitalize) ~
-          ((' — ' ~ discord_detail) if discord_detail | default('') | length > 0 else ''))
-         if discord_status is defined
-         else (discord_description | default('')) }}
-  ansible.builtin.command:
-    argv:
-      - apprise
-      - --title
-      - "{{ _apprise_title }}"
-      - --body
-      - "{{ _apprise_body }}"
-      - "{{ vault_apprise_urls }}"
-  delegate_to: localhost
-  become: false                 # runs on the Semaphore runner, which has no sudo; a become play (build_ubuntu Play 2) would fail here
-  failed_when: false  # notification-guard — notification task; failure must not block playbook
-  when:
-    - not ansible_check_mode
-    - vault_apprise_urls is defined
-    - vault_apprise_urls | length > 0
-  no_log: "{{ _no_log }}"
-
-- name: Send Apprise notification (API)
-  vars:
-    _apprise_title: >-
-      {{ (discord_name ~ ' ' ~ discord_operation)
-         if (discord_name is defined and discord_operation is defined)
-         else (discord_title | default('Ansible Alert')) }}
-    _apprise_body: >-
-      {{ ((discord_status | capitalize) ~
-          ((' — ' ~ discord_detail) if discord_detail | default('') | length > 0 else ''))
-         if discord_status is defined
-         else (discord_description | default('')) }}
-    _apprise_type: >-
-      {{ 'success' if discord_status | default('') == 'successful'
-         else ('failure' if discord_status | default('') == 'failed'
-         else ('warning' if discord_status | default('') == 'partial'
-         else 'info')) }}
-  ansible.builtin.uri:
-    url: "{{ vault_apprise_api_url }}/notify/{{ vault_apprise_api_key | default('ansible') }}"
-    method: POST
-    body_format: json
-    body:
-      title: "{{ _apprise_title }}"
-      body: "{{ _apprise_body }}"
-      type: "{{ _apprise_type }}"
-    status_code: [200]
-  delegate_to: localhost
-  become: false                 # runs on the Semaphore runner, which has no sudo; a become play (build_ubuntu Play 2) would fail here
-  failed_when: false  # notification-guard — notification task; failure must not block playbook
-  when:
-    - not ansible_check_mode
-    - vault_apprise_api_url is defined
-    - vault_apprise_api_url | length > 0
   no_log: "{{ _no_log }}"

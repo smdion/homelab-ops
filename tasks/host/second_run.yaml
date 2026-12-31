@@ -1,0 +1,33 @@
+---
+# Set the host up a second time and fail if any step changes something again. A host that was just set up matches its
+# definition, so a step that still reports a change either undoes another step or reports a change it did not make.
+# Such a step hides real changes in alerts, and it shows every week in Maintain — Host Config [Check].
+#
+# Caller: apply_role.yaml with -e second_run=yes, right after tasks/host/configure_host.yaml. Not in check mode: there the
+# first round changes nothing, so the second one lists the same differences.
+# Expects: what configure_host.yaml expects, and the change_log callback (ansible.cfg).
+
+- name: Run the handlers of the first round
+  ansible.builtin.meta: flush_handlers
+
+- name: Remember how many steps have changed something
+  ansible.builtin.set_fact:
+    _second_run_before: >-
+      {{ (lookup('ansible.builtin.file', lookup('ansible.builtin.env', 'ANSIBLE_CHANGE_LOG')) | from_json)[inventory_hostname]
+         | default([]) | length }}
+
+- name: Set the host up again
+  ansible.builtin.include_tasks: tasks/host/configure_host.yaml
+
+- name: Run the handlers of the second round
+  ansible.builtin.meta: flush_handlers
+
+- name: The second round changed nothing
+  ansible.builtin.assert:
+    that: _second_run_changes | length == 0
+    fail_msg: "Changed again in a second run: {{ _second_run_changes | join('; ') }}"
+    success_msg: "A second run changes nothing."
+  vars:
+    _second_run_changes: >-
+      {{ ((lookup('ansible.builtin.file', lookup('ansible.builtin.env', 'ANSIBLE_CHANGE_LOG')) | from_json)[inventory_hostname]
+          | default([]))[_second_run_before | int:] }}

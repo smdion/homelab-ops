@@ -1,8 +1,7 @@
 ---
-# docker_stacks role, entry point deploy_one (was deploy_single_stack.yaml in tasks/docker/, plan Phase 2 PR 10): deploy
-# one stack. The role's main.yaml loops it over docker_stacks_list (deploy_stacks.yaml, apply_role.yaml); the restore
-# paths (tasks/restore/restore_and_deploy.yaml, tasks/restore/restore_app_step.yaml) call it directly with
-# include_role tasks_from: deploy_one.
+# docker_stacks role, entry point deploy_one: deploy one stack. The role's main.yaml loops it over docker_stacks_list
+# (deploy_stacks.yaml, apply_role.yaml); the restore paths (tasks/restore/restore_and_deploy.yaml,
+# tasks/restore/restore_app_step.yaml) call it directly with include_role tasks_from: deploy_one.
 # Expects _current_stack (string). Optional: _test_mode (test VM: docker-compose.test.j2 override, skip_start
 # profiles in compose.j2), _unmanaged_override_auto_move (restores). docker_stacks_stage_only / docker_stacks_pull_only
 # default to the dry_run / pull_only extra vars (defaults/main.yaml).
@@ -11,7 +10,7 @@
 # then moves them into place only on success. Originals are preserved on validation failure.
 #
 # Steps: mkdir -> template .env.new -> compose.new -> override.new -> unmanaged-override guard -> validate -> move
-#        -> up -d -> wait (databases)
+#        -> take over containers of another stack -> up -d -> wait (databases)
 #
 # remove_unmanaged_override=yes — move a live docker-compose.override.yaml that the repo does not render aside to
 #   docker-compose.override.yaml.unmanaged-<date> instead of failing (roles/docker_stacks/tasks/guard_unmanaged_override.yaml)
@@ -38,6 +37,7 @@
   when: not (docker_stacks_stage_only | bool)
 
 - name: "Check the live stack directory (stage-only) — {{ _current_stack }}"
+  become: true
   ansible.builtin.stat:
     path: "{{ _docker_stacks_dir }}"
   register: _docker_stacks_dir_stat
@@ -72,19 +72,8 @@
             owner: root
             group: root
             mode: "0600"
+          changed_when: false  # a staging file; "Activate validated config" says whether the live one changed
           no_log: "{{ _no_log }}"
-          when: stack_definitions[_current_stack].generate_env | default(false) | bool
-
-        - name: "Template .env (staging) — {{ _current_stack }}"
-          become: true
-          ansible.builtin.template:
-            src: "{{ playbook_dir }}/stacks/{{ _current_stack }}/env.j2"
-            dest: "{{ _docker_stacks_stage_dir }}/.env.new"
-            owner: root
-            group: root
-            mode: "0600"
-          no_log: "{{ _no_log }}"
-          when: not (stack_definitions[_current_stack].generate_env | default(false) | bool)
       rescue:
         - ansible.builtin.fail:
             msg: "Template .env for stack '{{ _current_stack }}' failed (undefined variable?). Re-run with -e debug_no_log=yes for details."
@@ -109,7 +98,6 @@
           so stack_definitions needs default_network {subnet, ip_range, gateway}, with the static IPs outside ip_range.
         quiet: true
       when:
-        - stack_definitions[_current_stack].generate_compose | default(false) | bool
         - not (stack_definitions[_current_stack].network | default('homelab'))
         - _static_ips | length > 0
 
@@ -121,17 +109,7 @@
         owner: root
         group: root
         mode: "0644"
-      when: stack_definitions[_current_stack].generate_compose | default(false) | bool
-
-    - name: "Copy docker-compose.yaml (staging) — {{ _current_stack }}"
-      become: true
-      ansible.builtin.copy:
-        src: "{{ playbook_dir }}/stacks/{{ _current_stack }}/docker-compose.yaml"
-        dest: "{{ _docker_stacks_stage_dir }}/docker-compose.yaml.new"
-        owner: root
-        group: root
-        mode: "0644"
-      when: not (stack_definitions[_current_stack].generate_compose | default(false) | bool)
+      changed_when: false  # a staging file
 
     - name: "Check for docker-compose.override.j2 — {{ _current_stack }}"
       ansible.builtin.stat:
@@ -158,6 +136,7 @@
         owner: root
         group: root
         mode: "0644"
+      changed_when: false  # a staging file
       when:
         - _test_mode | default(false) | bool
         - _docker_stacks_test_override_j2.stat.exists | default(false)
@@ -170,6 +149,7 @@
         owner: root
         group: root
         mode: "0644"
+      changed_when: false  # a staging file
       when:
         - _docker_stacks_override_j2.stat.exists
         - not (_test_mode | default(false) | bool and _docker_stacks_test_override_j2.stat.exists | default(false))
@@ -198,8 +178,14 @@
       changed_when: false
       when: not ansible_check_mode
 
+    - name: "Find the containers that move here from another stack — {{ _current_stack }}"
+      ansible.builtin.include_tasks: find_moved.yaml
+      when: not ansible_check_mode
+
     # Stage-only report: which services the staged config adds, removes or changes against the live one (a changed
     # service is one docker compose up would recreate). Both renders hold interpolated secrets: no_log.
+    # Settings only: a deploy also pulls, and a newer image replaces a container too, with every container on its network
+    # (2026-12-28: one changed Watchtower setting, but a newer WireGuard image restarted the whole vpn stack).
     - name: "Render the staged config (stage-only) — {{ _current_stack }}"
       become: true
       ansible.builtin.command:
@@ -252,7 +238,11 @@
         msg: >-
           {{ _current_stack }}: {{ _docker_stacks_diff.changed | length }} service(s) would be recreated
           ({{ _docker_stacks_diff.changed | join(', ') or 'none' }}), added: {{ _docker_stacks_diff.added | join(', ') or 'none' }},
-          removed: {{ _docker_stacks_diff.removed | join(', ') or 'none' }}. Live files untouched.
+          removed: {{ _docker_stacks_diff.removed | join(', ') or 'none' }}.
+          {{ 'Moves here from another stack (stopped and created again): '
+             ~ (_docker_stacks_moved | map(attribute='name') | zip(_docker_stacks_moved | map(attribute='from'))
+                | map('join', ' from ') | join(', ')) ~ '.' if _docker_stacks_moved else '' }} Settings only: a newer image also replaces
+          its container and every container that shares its network. Live files untouched.
       when:
         - docker_stacks_stage_only | bool
         - _docker_stacks_diff.changed is defined
@@ -294,28 +284,35 @@
 
 # ─── Live changes from here on: never in a stage-only run (dry_run / pull_only) ───
 
-- name: "Sync custom-cont-init.d scripts — {{ _current_stack }}"
+# custom-cont-init.d = LSIO init scripts, custom-services.d = LSIO s6 services. Root-owned: LSIO warns otherwise.
+- name: "Sync LSIO custom script directories — {{ _current_stack }}"
   become: true
   ansible.posix.synchronize:
-    src: "{{ playbook_dir }}/stacks/{{ _current_stack }}/custom-cont-init.d/"
-    dest: "{{ _docker_stacks_dir }}/custom-cont-init.d/"
+    src: "{{ playbook_dir }}/stacks/{{ _current_stack }}/{{ item }}/"
+    dest: "{{ _docker_stacks_dir }}/{{ item }}/"
     delete: true
     recursive: true
     rsync_opts:
       - "--chmod=F755,D755"
       - "--chown=root:root"
+  loop:
+    - custom-cont-init.d
+    - custom-services.d
   when:
     - not (docker_stacks_stage_only | bool)
-    - (playbook_dir ~ '/stacks/' ~ _current_stack ~ '/custom-cont-init.d') is directory
+    - (playbook_dir ~ '/stacks/' ~ _current_stack ~ '/' ~ item) is directory
 
 - name: "Activate validated config — {{ _current_stack }}"
   become: true
   ansible.builtin.shell: |
-    mv -f {{ _docker_stacks_dir }}/.env.new {{ _docker_stacks_dir }}/.env
-    mv -f {{ _docker_stacks_dir }}/docker-compose.yaml.new {{ _docker_stacks_dir }}/docker-compose.yaml
-    {% if _docker_stacks_override_staged | bool %}
-    mv -f {{ _docker_stacks_dir }}/docker-compose.override.yaml.new {{ _docker_stacks_dir }}/docker-compose.override.yaml
-    {% endif %}
+    for f in .env docker-compose.yaml{{ ' docker-compose.override.yaml' if _docker_stacks_override_staged | bool else '' }}; do
+      cmp -s "$f.new" "$f" || echo "changed: $f"
+      mv -f "$f.new" "$f" || exit 1
+    done
+  args:
+    chdir: "{{ _docker_stacks_dir }}"
+  register: _docker_stacks_activated
+  changed_when: "'changed: ' in _docker_stacks_activated.stdout"
   when:
     - not ansible_check_mode
     - not (docker_stacks_stage_only | bool)
@@ -393,15 +390,17 @@
     mode: "0644"
   loop: "{{ _docker_stacks_fetch_files }}"
   loop_control:
-    label: "{{ item.dest }}"
+    label: "{{ item.dest | replace('${APPSDIR}/', '') }}"
   when:
     - _docker_stacks_fetch_files | length > 0
     - not ansible_check_mode
     - not (docker_stacks_stage_only | bool)
 
-# Files from this repo a container needs (e.g. a script it runs): copy_files: [{src: files/x.py, dest: ${APPSDIR}/...}].
-# A changed copy restarts its container after the stack is up (below), since a bind-mounted script doesn't reload;
-# restart: false on an entry skips that for a file the container runs fresh each time (Tautulli's per-event script).
+# Files from this repo a container needs (e.g. a script it runs): copy_files: [{src: files/<app>/x.py, dest: ${APPSDIR}/...}].
+# A folder works too, with a / at the end of src and dest (Kometa): it is synced in one go, and files that are only on
+# the host stay. A changed copy restarts its container after the stack is up (below), since a bind-mounted script
+# doesn't reload; restart: false on an entry skips that for a file the container runs fresh each time (Tautulli's
+# per-event script).
 - name: "Collect repo copy_files — {{ _current_stack }}"
   ansible.builtin.set_fact:
     _docker_stacks_copy_files: >-
@@ -423,6 +422,8 @@
     group: "{{ docker_pgid | default('1000') }}"
     mode: "0755"
   loop: "{{ _docker_stacks_copy_files | map(attribute='dest') | map('dirname') | unique | list }}"
+  loop_control:
+    label: "{{ item | replace('${APPSDIR}/', '') }}"
   when:
     - _docker_stacks_copy_files | length > 0
     - not ansible_check_mode
@@ -436,14 +437,40 @@
     owner: "{{ docker_puid | default('1000') }}"
     group: "{{ docker_pgid | default('1000') }}"
     mode: "{{ item.mode | default('0644') }}"
-  loop: "{{ _docker_stacks_copy_files }}"
+  loop: "{{ _docker_stacks_copy_files | rejectattr('src', 'search', '/$') | list }}"
   loop_control:
-    label: "{{ item.dest }}"
+    label: "{{ item.dest | replace('${APPSDIR}/', '') }}"
   register: _docker_stacks_copy_result
   when:
     - _docker_stacks_copy_files | length > 0
     - not ansible_check_mode
     - not (docker_stacks_stage_only | bool)
+
+# Compared by content: a fresh checkout gives every file a new time, which must not count as a change.
+- name: "Sync repo folders — {{ _current_stack }}"
+  become: true
+  ansible.posix.synchronize:
+    src: "{{ playbook_dir }}/{{ item.src }}"
+    dest: "{{ item.dest | replace('${APPSDIR}', docker_appsdir) }}"
+    checksum: true
+    times: false
+    rsync_opts:
+      - "--chmod=F644,D755"
+      - "--chown={{ docker_puid | default('1000') }}:{{ docker_pgid | default('1000') }}"
+  loop: "{{ _docker_stacks_copy_files | selectattr('src', 'search', '/$') | list }}"
+  loop_control:
+    label: "{{ item.dest | replace('${APPSDIR}/', '') }}"
+  register: _docker_stacks_sync_result
+  when:
+    - not ansible_check_mode
+    - not (docker_stacks_stage_only | bool)
+
+- name: "Take over containers from their old stack — {{ _current_stack }}"
+  ansible.builtin.include_tasks: take_over.yaml
+  when:
+    - not ansible_check_mode
+    - not (docker_stacks_stage_only | bool)
+    - _docker_stacks_moved | length > 0
 
 - name: "Start stack — {{ _current_stack }}"
   become: true
@@ -463,8 +490,23 @@
   become: true
   ansible.builtin.command: "docker restart {{ item }}"
   loop: >-
-    {{ (_docker_stacks_copy_result.results | default([])) | selectattr('changed', 'defined') | selectattr('changed')
-       | selectattr('item.restart') | map(attribute='item.container') | unique | list }}
+    {{ ((_docker_stacks_copy_result.results | default([])) + (_docker_stacks_sync_result.results | default([])))
+       | selectattr('changed', 'defined') | selectattr('changed') | selectattr('item.restart') | map(attribute='item.container') | unique | list }}
+  register: _docker_stacks_restarted
+  when:
+    - not ansible_check_mode
+    - not (docker_stacks_stage_only | bool)
+
+- name: "Collect what the deploy did to the containers — {{ _current_stack }}"
+  ansible.builtin.set_fact:
+    docker_stacks_deploy_report: >-
+      {{ docker_stacks_deploy_report | default([])
+         + [{'stack': _current_stack,
+             'changes': _docker_stacks_up.actions | default([])
+                        | container_changes(_docker_stacks_restarted.results | default([]) | selectattr('changed', 'defined')
+                                            | selectattr('changed') | map(attribute='item') | list)
+                        + (_docker_stacks_moved | map(attribute='name') | zip(_docker_stacks_moved | map(attribute='from'))
+                           | map('join', ' came from stack ') | list)}] }}
   when:
     - not ansible_check_mode
     - not (docker_stacks_stage_only | bool)

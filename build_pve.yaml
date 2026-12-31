@@ -24,9 +24,6 @@
 #   cluster_join=yes    — join the existing PVE cluster after bootstrap (Play 3: non-interactive `pvecm add --use_ssh`;
 #                         no-op on a node already in this cluster; refuses standalone nodes, the join target, a node
 #                         with guests or in another cluster, and a cluster without quorum). Ceph stays a manual step.
-#                         "Build — PVE [Cluster Join]" passes it; give the node at run time:
-#                         --extra-args '["-e","cluster_join=yes","-e","pve_host=<node group>"]' (extra args replace the
-#                         template's, so repeat cluster_join=yes)
 #   cluster_master      — cluster node to join against (default: homeone)
 #   pve_debian_release  — Debian release codename (default: bookworm)
 
@@ -69,7 +66,11 @@
   tasks:
     # === APT repos: disable enterprise, add no-subscription, remove nag ===
     - name: Enforce no-subscription APT repos
-      ansible.builtin.include_tasks: tasks/pve/pve_repos.yaml
+      ansible.builtin.include_role:
+        name: pve_node
+        tasks_from: repos
+      vars:
+        pve_node_debian_release: "{{ pve_debian_release }}"
 
     # === Full upgrade ===
     - name: Update apt cache and run full upgrade
@@ -84,8 +85,12 @@
       when: _apt_upgrade.stdout_lines is defined
 
     # === Ansible user + SSH hardening ===
-    - name: Ensure the ansible user (sudo, SSH key, SSH hardening)
-      ansible.builtin.include_tasks: tasks/pve/ansible_user.yaml
+    - name: Ensure the ansible user (sudo, SSH key), SSH hardening and logs
+      ansible.builtin.include_role:
+        name: base
+        tasks_from: access
+      vars:
+        base_user: ansible
 
     # === PVE API token (standalone nodes only) ===
     # A joining node gets the cluster's /etc/pve on join, so a token made here would vanish; the cluster's own token
@@ -162,15 +167,16 @@
     _cluster_master: "{{ cluster_master | default('homeone') }}"
     _node_short: "{{ inventory_hostname.split('.')[0] }}"
     _master_host: "{{ (groups[_cluster_master] | default([])) | first | default('') }}"
-    _master_ip: "{{ vault_pve_nodes[_cluster_master] | default('') }}"
+    _master_ip: "{{ (pve_definitions[_cluster_master] | default({})).node_ip | default('') }}"
 
   # Join flow (cluster_join=yes). Assumes: an existing, quorate cluster; the join target (cluster_master, default
-  # homeone) in the inventory as its own group and in vault_pve_nodes; a FRESH node with no guests, the same PVE major
-  # release, and its hostname resolving to its management IP (corosync link 0). Joining replaces the node's /etc/pve
-  # with the cluster's. No root password or fingerprint vault keys: `pvecm add --use_ssh` authenticates with the node's
-  # root SSH key, which this play adds to the cluster-wide /etc/pve/priv/authorized_keys first (the join adds it there
-  # anyway). Ceph is NOT set up: the node sees the cluster's storage.cfg but cannot use the RBD pool until Ceph is
-  # installed on it (pveceph install, then a monitor/OSDs if wanted) — a manual step.
+  # homeone) defined in vars/definitions/hosts.yaml with its own inventory group; a FRESH node with no guests, the
+  # same PVE major release, and its hostname resolving to its management IP (corosync link 0). Joining replaces the
+  # node's /etc/pve with the cluster's. No root password or fingerprint vault keys: `pvecm add --use_ssh`
+  # authenticates with the node's root SSH key, which this play adds to the cluster-wide
+  # /etc/pve/priv/authorized_keys first (the join adds it there anyway). Ceph is NOT set up: the node sees the
+  # cluster's storage.cfg but cannot use the RBD pool until Ceph is installed on it (pveceph install, then a
+  # monitor/OSDs if wanted) — a manual step.
   # Re-run safety: a node already in THIS cluster is a no-op; a node in another cluster, a standalone node, the join
   # target itself, a node with guests, or a cluster without quorum is refused. Never a re-join.
   tasks:
@@ -185,7 +191,6 @@
         - name: Assert cluster join prerequisites
           ansible.builtin.assert:
             that:
-              - vault_pve_vip is defined
               - vault_pve_vrrp_password is defined
               - _master_ip | length > 0
               - _master_host | length > 0
@@ -193,9 +198,9 @@
               - inventory_hostname not in (groups['pve_standalone'] | default([]))
               - not ((pve_definitions[_node_short] | default({})).standalone | default(false) | bool)
             fail_msg: >-
-              Cluster join refused for {{ _node_short }}: needs vault_pve_vip, vault_pve_vrrp_password, the join target
-              {{ _cluster_master }} in vault_pve_nodes and as an inventory group, and a node that is neither standalone
-              nor the join target itself.
+              Cluster join refused for {{ _node_short }}: needs vault_pve_vrrp_password, the join target
+              {{ _cluster_master }} in vars/definitions/hosts.yaml and as an inventory group, and a node that is
+              neither standalone nor the join target itself.
 
         - name: Read the cluster's members and quorum from the join target
           ansible.builtin.command: pvesh get /cluster/status --output-format json
@@ -271,10 +276,10 @@
               register: _key_add
               changed_when: "'added' in _key_add.stdout"
 
-            # The shared scanner (one key type at a time; see files/ssh_keyscan.sh)
+            # The shared scanner (one key type at a time; see files/ssh/ssh_keyscan.sh)
             - name: Read the join target host key
               ansible.builtin.script:
-                cmd: "{{ playbook_dir }}/files/ssh_keyscan.sh {{ _master_ip | quote }} 10 3"
+                cmd: "{{ playbook_dir }}/files/ssh/ssh_keyscan.sh {{ _master_ip | quote }} 10 3"
               register: _master_keys
               changed_when: false
 
@@ -330,7 +335,7 @@
   tasks:
     - name: Query PVE API — verify token works
       ansible.builtin.uri:
-        url: "https://{{ _pve.api_host }}:{{ pve_api_port }}/api2/json/version"
+        url: "{{ _pve.base }}/version"
         method: GET
         headers:
           Authorization: "{{ _pve.auth }}"
@@ -340,7 +345,7 @@
 
     - name: Check cloud-init template exists
       ansible.builtin.uri:
-        url: "https://{{ _pve.api_host }}:{{ pve_api_port }}/api2/json/cluster/resources?type=vm"
+        url: "{{ _pve.base }}/cluster/resources?type=vm"
         method: GET
         headers:
           Authorization: "{{ _pve.auth }}"
@@ -367,10 +372,9 @@
           - ""
           - "Next steps:"
           - "  1. Add API token secret to vars/secrets.yaml (if new)"
-          - "  2. Add node IP to vault_pve_nodes in vars/secrets.yaml"
-          - "  3. Add node to inventory.yaml (pve_standalone or pve group)"
-          - "  4. Define VMs in vm_definitions.yaml with pve_target_node: {{ _pve_target_node }}"
-          - "  5. Run: ansible-playbook build_ubuntu.yaml -e vm_name=<name>"
+          - "  2. Give the node its ip and groups: [pve_standalone] or [pve] in vars/definitions/hosts.yaml, run scripts/gen_definitions.py"
+          - "  3. Define VMs in vm_definitions.yaml with pve_target_node: {{ _pve_target_node }}"
+          - "  4. Run: ansible-playbook build_ubuntu.yaml -e vm_name=<name>"
 
 # ═══════════════════════════════════════════════════════════════════
 # Monitoring — register / clean up in Beszel + Dozzle (best effort, see tasks/monitoring/monitoring_hook.yaml)

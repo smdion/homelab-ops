@@ -22,15 +22,20 @@ health row built from it (failures_health_row), used by CHECK 1 (Semaphore runs,
 (maintenance runs, per application + hostname + type + subtype). It is the rule Needs Attention's failed_run source
 (latest run per template) and the Logging DB Cleanup's "superseded" purge (maintain_logging_db.yaml) already apply.
 
+And the drift checks 32, 33 and 34: beszel_findings, dozzle_findings and semaphore_findings turn what each sync
+reports into one line per kind of difference, and findings_health_row makes the row from those lines.
+
 Usage (Ansible):
     {{ [row] | health_alert_plan(_prev_health, controller_fqdn) | first }}
     {{ issues | health_alert_plan(_prev_health, inventory_hostname) | selectattr('action', 'equalto', 'alert') }}
+    {{ planned_issue | health_alert_text }}
     {{ failures | unsuperseded_failures(successes, ['template_id'], 'id') }}
     {{ failures | failures_health_row(open_failures, 'semaphore_tasks', 'tpl_alias', 'critical') }}
 """
 
 import re
 from collections.abc import Mapping
+from datetime import datetime, timezone
 
 # Status order: a higher rank is worse. Unknown non-ok statuses rank as a warning.
 _RANK = {'ok': 0, 'check_warning': 1, 'warning': 1, 'critical': 2}
@@ -76,13 +81,9 @@ ITEM_RULES = {
                           'item_subs': [(r'^(Old agent: \S+) .*$', r'\1')]},
     'dozzle_agents': {'mode': 'findings', 'sep': '; '},
     'semaphore_templates': {'mode': 'findings', 'sep': '; ', 'labels': _SEMAPHORE_LABELS, 'skip': 'synced '},
-    'inventory_coverage': {'mode': 'list', 'sep': '; '},
     # CHECK 39 (filter_plugins/runner_deps.py): "ansible.mysql: missing, pinned 5.2.1; PyMySQL (pip): 1.1.0, pinned
     # 1.2.3" -> one item per finding; a new pin of the same package is a new item (worth one alert).
     'runner_dependencies': {'mode': 'list', 'sep': '; '},
-    # CHECK 40 (filter_plugins/inventory_model.py): "group pve: x only in the live inventory; host y: ansible_host
-    # differs" -> one item per difference.
-    'inventory_equality': {'mode': 'list', 'sep': '; '},
     # ── Play 2 (per host) ──
     # "2 not running: a (missing), b (exited) | 1 unhealthy: c" -> "not running: a", "not running: b", "unhealthy: c"
     'docker_health': {'mode': 'findings', 'sep': ' | ', 'seg_subs': [(r'^\d+ ', '')],
@@ -251,6 +252,51 @@ def health_alert_plan(current, previous, hostname):
     return out
 
 
+ALERT_ITEMS_MAX = 10
+_LONG_ID_RE = re.compile(r'\b([0-9a-f]{8})-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}\b')
+_ARCHIVED_RE = re.compile(r'^archived: (\d{10})$')
+
+
+def _alert_item(text):
+    """An item as a person reads it: a boot id or UUID by its first 8 characters, a saved crash trace by its time."""
+    m = _ARCHIVED_RE.match(text)
+    if m:
+        saved = datetime.fromtimestamp(int(m.group(1)), timezone.utc)
+        return 'crash trace saved %s' % saved.strftime('%Y-%m-%d %H:%M UTC')
+    return _LONG_ID_RE.sub(r'\1', text)
+
+
+def _bullets(items):
+    lines = ['• ' + _alert_item(i) for i in items[:ALERT_ITEMS_MAX]]
+    return lines + (['… +%d more' % (len(items) - ALERT_ITEMS_MAX)] if len(items) > ALERT_ITEMS_MAX else [])
+
+
+def health_alert_text(issue):
+    """The text of one check in a Discord alert, for an entry of health_alert_plan.
+
+    Short findings stay one line: the detail alone when it already contains the value ("97.6% used of 12867MB"), else
+    "value — detail". Anything longer is the value, one part per line, then one bullet per item. When the check was
+    open before, only what is new is listed, with a count of the rest (all of it is on Needs Attention).
+    """
+    value, detail = (str(issue.get(k) or '') for k in ('value', 'detail'))
+    rule = ITEM_RULES.get(issue.get('check_name')) or {}
+    new = issue.get('new_items') or []
+    items = _split_top(detail, rule.get('sep', '; ')) if rule.get('sep') != ' ' else [detail]
+    one_line = detail if detail and value in detail else ' — '.join(t for t in (value, detail) if t)
+    if not new and (len(items) < 2 or len(one_line) <= 80):
+        return _alert_item(one_line)
+    lines = [] if value and value in detail else [_alert_item(p) for p in _split_top(value, '; ')]
+    if new:
+        every = health_items(detail, issue.get('check_name'))
+        older = len(_readable(every, every)) - len(new)
+        lines += ['**New**'] + _bullets(new)
+        if older > 0:
+            lines.append('%d older, still open' % older)
+    else:
+        lines += _bullets(items)
+    return '\n'.join(lines)
+
+
 def unsuperseded_failures(failures, successes, key, order):
     """The failures that no LATER success of the same job has cleared, in their given order.
 
@@ -342,6 +388,25 @@ def schedule_coverage_split(uncovered, registry_templates):
     return {'missing': missing, 'paused': paused}
 
 
+def updates_paused(registry_templates, group_names):
+    """CHECK 35: True when every OS update job of a host is paused or leaves it out, so no scheduled run will reboot it.
+
+    The jobs are the registry's update_systems.yaml templates whose hosts_variable names one of the host's groups
+    (update_scope=software only updates an application and never reboots). `:!<group>` in the arguments leaves the hosts
+    of that group out. Without any such job: False."""
+    groups = set(group_names or [])
+    named, jobs = False, []
+    for t in registry_templates or []:
+        args = str(t.get('arguments') or '')
+        hosts = re.search(r'hosts_variable=([\w:]+)', args)
+        if (t.get('playbook') == 'update_systems.yaml' and hosts and 'update_scope=software' not in args
+                and set(hosts.group(1).split(':')) & groups):
+            named = True
+            if not set(re.findall(r':!(\w+)', args)) & groups:
+                jobs.append(t)
+    return named and not schedule_coverage_split(jobs, jobs)['missing']
+
+
 def _short(hostname):
     return str(hostname or '').split('.')[0]
 
@@ -365,7 +430,7 @@ def health_owned_checks(hostname, owners, ctx):
 def health_paged_issues(issues, hostname, owners, ctx):
     """O4 'one pager per signal': the issues health itself sends to Discord for one host.
 
-    owners (vars/configs/health.yaml health_alert_owners) maps a check to the pager that owns it:
+    owners (group_vars/all/40_health.yaml health_alert_owners) maps a check to the pager that owns it:
       "<owner>"               the whole check (disk_space: beszel)
       {"<part>": "<owner>"}   only that part of the row (docker_health: {unhealthy: beszel})
     ctx maps each owner to the hosts it covers (see _owner_live). A row of a whole-owned check is dropped. A row with
@@ -402,14 +467,85 @@ def health_paged_issues(issues, hostname, owners, ctx):
     return out
 
 
+def _labelled(pairs):
+    """["<label>: <a>, <b>", ...] for every (label, names, separator) that has names."""
+    return ['%s: %s' % (label, sep.join(str(n) for n in names)) for label, names, sep in pairs if names]
+
+
+def beszel_findings(result):
+    """CHECK 32: the differences files/beszel/beszel_sync.py reports, one line per kind (its JSON result)."""
+    details, counts, state = result['details'], result['counts'], result['health']
+    out = _labelled([('Missing from hub', details['missing'], ', '),
+                     ('Wrong name/address', details['changed'], ', '),
+                     ('In hub, no definition', details['orphans'], ', ')])
+    for label, keys in (('Alerts to fix', ('alert_creates', 'alert_updates', 'alert_deletes')),
+                        ('Network monitors to fix', ('monitor_creates', 'monitor_updates')),
+                        ('Network monitors not in the definitions', ('monitor_extras',))):
+        count = sum(counts.get(k) or 0 for k in keys)
+        if count:
+            out.append('%s: %d' % (label, count))
+    if result['webhook_missing']:
+        out.append('Hub has no Discord notification target')
+    out += ['Down %sh: %s' % (d['hours'], d['name']) for d in state['down']]
+    out += ['Old agent: %s %s (hub %s)' % (o['name'], o['version'], o['hub']) for o in state['outdated']]
+    return out
+
+
+def dozzle_findings(result):
+    """CHECK 33: the differences tasks/monitoring/dozzle_sync.yaml found (_dozzle_result), one line per kind."""
+    out = _labelled([('Missing from the hub', result['missing'], ', '),
+                     ('On the hub, no definition', result['extra'], ', '),
+                     ('Agent not answering from the hub', result['unreachable'], ', '),
+                     ('unRAID agent not named by its FQDN', result['names_drift'], ', '),
+                     ('unRAID agent template unreadable', result['names_unreadable'], ', ')])
+    if result['rules_drift']:
+        out.append('Container alert rules differ from the repo')
+    if result['rules_unmounted']:
+        out.append('Hub has no /data mount, so it cannot load the alert rules')
+    if result.get('refused'):
+        out.append('Agent list fix would be refused: %s' % result['refuse_reason'])
+    return out
+
+
+# CHECK 34: the lists in files/semaphore/semaphore_templates_sync.py's result, in the order of _SEMAPHORE_LABELS, with
+# the separator of each (names use ', '; entries that explain themselves use '; ').
+_SEMAPHORE_LISTS = (('extra', ', '), ('missing', ', '), ('changed', '; '), ('schedules_missing', '; '),
+                    ('schedules_changed', '; '), ('schedules_extra', '; '), ('duplicates', ', '), ('problems', '; '),
+                    ('objects_missing', ', '), ('objects_changed', '; '), ('objects_extra', ', '))
+
+
+def semaphore_findings(result):
+    """CHECK 34: where the live Semaphore project differs from the registry, one line per kind (the sync's JSON result)."""
+    details = result['details']
+    return _labelled([(label, details.get(key), sep)
+                      for label, (key, sep) in zip(_SEMAPHORE_LABELS, _SEMAPHORE_LISTS, strict=True)])
+
+
+def findings_health_row(findings, check_name, synced=()):
+    """The health row of a drift check: check_warning with every finding, else ok "in sync".
+
+    synced  names the check corrected itself (CHECK 34's template descriptions): said in the row, never a finding.
+    """
+    fixed = 'synced %d description(s)' % len(synced)
+    return {'check_name': check_name,
+            'status': 'check_warning' if findings else 'ok',
+            'value': '%d finding(s)' % len(findings) if findings else fixed if synced else 'in sync',
+            'detail': '; '.join(list(findings) + (['%s: %s' % (fixed, ', '.join(synced))] if synced else []))}
+
+
 class FilterModule(object):
     def filters(self):
         return {
-            'health_items': health_items,
+            'beszel_findings': beszel_findings,
+            'dozzle_findings': dozzle_findings,
+            'semaphore_findings': semaphore_findings,
+            'findings_health_row': findings_health_row,
             'health_alert_plan': health_alert_plan,
+            'health_alert_text': health_alert_text,
             'unsuperseded_failures': unsuperseded_failures,
             'failures_health_row': failures_health_row,
             'schedule_coverage_split': schedule_coverage_split,
+            'updates_paused': updates_paused,
             'health_owned_checks': health_owned_checks,
             'health_paged_issues': health_paged_issues,
         }

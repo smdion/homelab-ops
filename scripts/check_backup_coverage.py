@@ -32,6 +32,7 @@ NOT_BACKED_UP = {     # (container, mount source): why
     ("attention-feed-writer", "/opt/attention-feed-writer/requirements.txt"): "deployed from this repo",
     ("amp-feed", "/opt/attention"): "feed files, written again every few minutes",
     ("amp-feed", "/opt/amp-feed/amp_feed.py"): "deployed from this repo",
+    ("pikvm-relay", "/opt/pikvm-relay/pikvm_relay.py"): "deployed from this repo",
     ("code_server", "core"): "NFS mount of another host's /opt, backed up there",
     ("code_server", "apps"): "NFS mount of another host's /opt, backed up there",
     ("code_server", "dev"): "NFS mount of this host's /opt, backed up by its stacks",

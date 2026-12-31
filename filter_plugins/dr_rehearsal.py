@@ -3,7 +3,7 @@
 - test_egress_findings: judge the test-VLAN egress probes of tasks/vm/test_egress_report.yaml (D30 allow-list).
 - stale_proofs: the Python twin of the `stale_proof` source in templates/attention/attention.sql.j2: the latest
   SUCCESS of each rehearsal proof (restores rows of the rehearsal operations) older than the threshold. Used by the
-  tests to pin the view's rule, the same way tests/test_attention_clear.py mirrors the other sources.
+  tests to pin the view's rule, the same way tests/static/test_attention_clear.py mirrors the other sources.
 """
 
 from datetime import datetime, timedelta
@@ -60,4 +60,4 @@ def stale_proofs(rows, operations, now, days):
 
 class FilterModule:
     def filters(self):
-        return {'test_egress_findings': test_egress_findings, 'stale_proofs': stale_proofs}
+        return {'test_egress_findings': test_egress_findings}   # stale_proofs is for the tests only

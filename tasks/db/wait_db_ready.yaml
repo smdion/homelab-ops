@@ -3,23 +3,24 @@
 # Retries docker exec with the engine-specific readiness probe.
 # Implicitly waits for both the container to start and the DB to be ready.
 #
-# Expects (from caller's loaded DB config):
+# Expects (one server of db_servers):
 #   db_container_name, db_username, db_password, db_host
 #   is_postgres / is_mariadb (booleans)
 # Optional:
 #   _db_ready_retries — number of retries (default: 30)
 #   _db_ready_delay   — seconds between retries (default: 5)
 
-- name: "Wait for database to accept connections — {{ db_container_name ~ ' / ' ~ _db_config_file }}"
+- name: "Wait for database to accept connections — {{ db_container_name }}"
   become: true
   ansible.builtin.shell: |
+    while IFS= read -r kv; do export "$kv"; done  # DB_PASSWORD, on stdin: sudo logs environment values
     {% if is_postgres | default(false) | bool %}
     docker exec {{ db_container_name }} pg_isready -U {{ db_username }}
     {% elif is_mariadb | default(false) | bool %}
     docker exec {{ db_container_name }} mysqladmin ping -u {{ db_username }} --password="$DB_PASSWORD" --silent
     {% endif %}
-  environment:
-    DB_PASSWORD: "{{ db_password | default('') }}"
+  args:
+    stdin: "DB_PASSWORD={{ db_password | default('') }}"
   delegate_to: "{{ db_host }}"
   register: _db_ready
   retries: "{{ _db_ready_retries | default(30) }}"

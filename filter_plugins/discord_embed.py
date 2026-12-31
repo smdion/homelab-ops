@@ -12,6 +12,8 @@ instead of letting the post fail:
   - fields past 25 are dropped and the last kept slot says how many ("…" / "+N more fields");
   - while the embed total is over 6000 the last caller field is dropped (counted in that same marker); if
     that is not enough the description is cut.
+And two things for the reader: a field value that is a long one-line list becomes one bullet per part (as_lines), and
+titles and field names are capitalized the same way in every alert (alert_title, alert_headings).
 Lengths are counted in UTF-16 code units (what a JavaScript client counts), which is never less than the
 number of characters, so the result is within the limits whichever way Discord counts.
 
@@ -19,8 +21,10 @@ Pure Python with no Ansible imports.
 
 Usage (Ansible):
     {{ embed | discord_embed_limits(extra_fields) }}
-  extra_fields are appended after the caller's fields and always kept (notify.yaml's Task Log link).
+  extra_fields are appended after the caller's fields and always kept (notify.yaml's "Task log" link).
 """
+
+import re
 
 TITLE_MAX = 256
 DESCRIPTION_MAX = 4096
@@ -31,6 +35,7 @@ AUTHOR_MAX = 256
 FIELDS_MAX = 25
 TOTAL_MAX = 6000
 EMPTY = '—'
+WALL_MIN = 150   # a one-line list longer than this is a wall of text in Discord
 
 
 def _ulen(text):
@@ -68,10 +73,25 @@ def _non_empty(text, limit):
     return text if text.strip() else EMPTY
 
 
+def as_lines(text):
+    """A long one-line list ("a; b; c" or "a | b | c", three parts or more) with one bullet per part.
+
+    A text with line breaks was laid out by its caller and stays as it is, and so does anything short. A separator
+    inside brackets does not split.
+    """
+    if not isinstance(text, str) or '\n' in text or len(text) <= WALL_MIN:
+        return text
+    for sep in (r'\s\|\s', r';\s'):
+        parts = [p.strip() for p in re.split(sep + r'(?![^(\[]*[)\]])', text) if p.strip()]
+        if len(parts) >= 3:
+            return '\n'.join('• ' + p for p in parts)
+    return text
+
+
 def _field(field):
     field = dict(field) if isinstance(field, dict) else {'value': field}
     out = {'name': _non_empty(field.get('name'), FIELD_NAME_MAX),
-           'value': _non_empty(field.get('value'), FIELD_VALUE_MAX)}
+           'value': _non_empty(as_lines(field.get('value')), FIELD_VALUE_MAX)}
     if 'inline' in field:
         out['inline'] = bool(field['inline'])
     return out
@@ -132,8 +152,41 @@ def discord_embed_limits(embed, extra_fields=None):
     return out
 
 
+# Names that are not written with just a capital in front. Hosts are spelled as in Guacamole (hosts.yaml).
+_SPELLING = {n.lower(): n for n in (
+    'AMP', 'ansible-core', 'B2', 'BGW-Syslog', 'DB', 'DR', 'FreshJams', 'HomeOne', 'iVentoy', 'LXC', 'MariaDB', 'NAS', 'NPM',
+    'PBS', 'PDM', 'PiKVM', 'PVE', 'SSH', 'SWAG', 'UniFi', 'unRAID', 'VM', 'VPS')}
+_SMALL_WORDS = {'a', 'an', 'and', 'at', 'by', 'for', 'from', 'in', 'of', 'on', 'or', 'the', 'to', 'vs', 'with'}
+
+
+def _capital(word):
+    if word.lower() in _SPELLING:
+        return _SPELLING[word.lower()]
+    return word if word != word.lower() else word[:1].upper() + word[1:]
+
+
+def alert_title(text):
+    """The title of an alert with a capital on every word: "core Host Setup" -> "Core Host Setup", "amp" -> "AMP"."""
+    words = str(text).split(' ')
+    return ' '.join(w if i and w in _SMALL_WORDS else _capital(w) for i, w in enumerate(words))
+
+
+def alert_headings(fields):
+    """The fields with a capital on the first word of each name, after its emoji: "✅ zipline" -> "✅ Zipline"."""
+    out = []
+    for field in fields:
+        words = str(field.get('name') or '').split(' ')
+        first = next((i for i, w in enumerate(words) if w[:1].isalpha()), None)
+        if first is not None:
+            words[first] = _capital(words[first])
+        out.append(dict(field, name=' '.join(words)))
+    return out
+
+
 class FilterModule(object):
     def filters(self):
         return {
+            'alert_title': alert_title,
+            'alert_headings': alert_headings,
             'discord_embed_limits': discord_embed_limits,
         }

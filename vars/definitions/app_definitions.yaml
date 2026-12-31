@@ -9,7 +9,7 @@
 #   stack      — compose stack this app lives in (used for archive discovery + scope resolution)
 #
 # Optional fields (apps with external DB dependencies):
-#   db_config  — vars file to load for DB engine config (e.g., db_primary_postgres)
+#   db_config  — the database server: its name in db_servers.yaml (e.g., db_primary_postgres)
 #   db_names   — list of database names to back up / restore
 #
 # Optional fields (all apps):
@@ -20,14 +20,16 @@
 #                 or extracts the rest of its stack (used for the dev-stack Ledgr apps,
 #                 whose stack also runs code-server).
 #
+#   db_host    — inventory_hostname of the DB container host. Required when the app's databases are not on the host
+#                its stack runs on (tests/static/test_app_definitions.py): without it the database work runs on the app's host.
+#
 # Optional fields (docker_run / selective restore):
 #   containers — list of Docker containers to stop/start during restore
-#   db_host    — inventory_hostname of the DB container host (cross-host delegation)
 
 # --- docker_stacks apps (have a compose stack) ---
 app_definitions:
   authentik:
-    stack: auth
+    stack: authentik
     appdata_dir: authentik_worker
     # Both containers use the authentik DB; only `authentik` carries the restore label, so the worker is named here
     # for the derived db_container_deps (restore_databases.yaml stops both around a restore of the authentik DB).
@@ -35,21 +37,23 @@ app_definitions:
     db_config: db_primary_postgres
     db_names: [authentik]
   crowdsec:
-    stack: auth
+    stack: proxy
     db_config: db_primary_postgres
     db_names: [crowdsec]
   seerr:
-    stack: media
+    stack: seerr
     appdata_dir: jellyseerr   # legacy name kept on rename (see container_definitions seerr)
     db_config: db_primary_postgres
     db_names: [jellyseerr]
   airtrail:
-    stack: apps
+    stack: airtrail
     db_config: db_primary_postgres
+    db_host: "{{ vault_db_host_primary }}"
     db_names: [airtrail]
   mealie:
-    stack: apps
+    stack: mealie
     db_config: db_primary_postgres
+    db_host: "{{ vault_db_host_primary }}"
     db_names: [mealie]
   # The Ledgr apps keep everything in Postgres on core: DB-only restores (appdata_dir: none), so a restore never
   # stops or extracts the dev stack, which also runs code-server.

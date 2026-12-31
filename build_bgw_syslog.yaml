@@ -8,22 +8,19 @@
 # removes it; its old CSVs stay in /var/log/udmp/ and in the CT's PBS backups.
 #
 # The CT is a managed host like the VMs:
-#   Play 0 (localhost) stops the build in pre-flight unless inventory.yaml matches its definition
-#                      (tasks/vm/inventory_before_build.yaml; skipped while parked)
 #   Play 1 (sentinel)  host bridge, the CT (create, pinned MACs, nesting, start), its weekly PBS backup job (created
 #                      only when missing: host_definitions.bgw_syslog.backup), its Proxmox firewall (bgw_ct_firewall:
 #                      inbound DROP except SSH/ICMP from the management LAN, Beszel from the hub, syslog from the
 #                      BGW; node firewall kept off, datacenter switch on), and the bootstrap that needs
 #                      `pct exec` because nothing else can reach a fresh CT: sudo, the ansible user with the vault
 #                      SSH key, passwordless sudo
-#   Play 2 (the CT)    over SSH as ansible, like any host: tasks/host/ssh_hardening.yaml (incl. the CrowdSec SSH log
-#                      forward), packages, the unattended-upgrades policy (tasks/host/unattended_upgrades_policy.yaml: never
-#                      reboots, update_systems owns reboots), rsyslog files (and the udmp-monitor removal), the Beszel agent
-#                      (tasks/monitoring/beszel_agent_binary.yaml), health check. On a first bootstrap (CT created, or the ansible
+#   Play 2 (the CT)    over SSH as ansible, like any host: the base role's ssh entry point (incl. the CrowdSec SSH
+#                      log forward), packages, the unattended-upgrades policy (base role, updates: never reboots,
+#                      update_systems owns reboots), rsyslog files (and the udmp-monitor removal), the Beszel agent
+#                      (beszel_agent role), health check. On a first bootstrap (CT created, or the ansible
 #                      user created, by this run) it also upgrades every package and reboots the CT if needed, as
 #                      bootstrap_vm does for a new VM; -e bootstrap_upgrade=true forces that on a re-run.
-#   Play 3 (localhost) tasks/vm/post_build.yaml: Beszel + Dozzle, the UniFi client record, SSH known_hosts and the
-#                      inventory check (host_definitions.bgw_syslog.inventory_groups)
+#   Play 3 (localhost) tasks/vm/post_build.yaml: Beszel + Dozzle, the UniFi client record and SSH known_hosts
 # Afterwards update_systems (Wednesday, ubuntu:debian), maintain_health and maintain_known_hosts reach it as a normal
 # inventory host (`debian` group).
 #
@@ -45,18 +42,8 @@
 #   - USB NIC (bgw_bridge_port) plugged into sentinel and cabled to the BGW
 #   - BGW syslog target set to the CT's BGW-side IP (configured on the BGW; survives rebuilds)
 #
-# Required vault vars: vault_ansible_user_ssh_pubkey, vault_docker_beszel_key, vault_vm_core_ip
+# Required vault vars: vault_ansible_user_ssh_pubkey, vault_docker_beszel_key
 # Config: vars/configs/bgw_syslog.yaml · Templates: templates/bgw_syslog/
-
-- name: Build BGW syslog collector — inventory check before anything is built
-  hosts: localhost
-  gather_facts: false
-  tasks:
-    - name: Check the inventory before building the CT
-      ansible.builtin.include_tasks: tasks/vm/inventory_before_build.yaml
-      vars:
-        _ib_name: bgw_syslog
-      when: not (host_definitions.bgw_syslog.parked | default(false) | bool)
 
 - name: Build BGW syslog collector — host bridge, CT and bootstrap
   hosts: sentinel
@@ -285,7 +272,7 @@
         state: directory
         mode: "0700"
 
-    # The sudoers line matches tasks/host/ssh_hardening.yaml, which rewrites the file with its comment over SSH in Play 2
+    # The sudoers line matches roles/base/tasks/access.yaml, which rewrites the file with its comment over SSH in Play 2
     - name: Stage the bootstrap files
       ansible.builtin.copy:
         content: "{{ item.content }}"
@@ -318,7 +305,7 @@
         --perms 0600 --user ansible --group ansible
       when: (_boot_cmp.results | selectattr('item.name', 'equalto', 'authorized_keys') | first).stdout == 'differ'
 
-    # Only when the file is missing: once present, tasks/host/ssh_hardening.yaml owns it (with its comment), so a re-run
+    # Only when the file is missing: once present, roles/base/tasks/access.yaml owns it (with its comment), so a re-run
     # does not flip it back and forth
     - name: Check whether the CT has the ansible sudoers file
       ansible.builtin.command: pct exec {{ bgw_ct_vmid }} -- test -f /etc/sudoers.d/ansible
@@ -360,7 +347,6 @@
   vars_files:
     - vars/configs/bgw_syslog.yaml
   vars:
-    _beszel: {}                          # no extra_filesystems (tasks/monitoring/beszel_agent_binary.yaml reads this)
     _bootstrap: "{{ _ct_first_bootstrap | default(false) | bool or bootstrap_upgrade | default(false) | bool }}"
     _ct_files:
       - { src: 10-bgw.conf.j2, dest: /etc/rsyslog.d/10-bgw.conf, mode: "0644", service: rsyslog }
@@ -376,27 +362,25 @@
         gather_subset: ['!all', 'min']
 
     # === Same baseline as the VMs ===
-    - name: Harden SSH, passwordless sudo, forward SSH auth logs to CrowdSec
-      ansible.builtin.include_tasks: tasks/host/ssh_hardening.yaml
-      vars:
-        _ssh_user: ansible
-        _ssh_service_name: ssh
-
-    - name: Install packages
+    - name: Refresh the apt cache
       ansible.builtin.apt:
-        name: "{{ bgw_ct_packages + ['unattended-upgrades'] }}"
-        state: present
         update_cache: true
         cache_valid_time: 3600
+      changed_when: false   # changes nothing in the CT; keeps it out of the notification's change list
+
+    - name: Packages, update policy, user, SSH and logs
+      ansible.builtin.include_role:
+        name: base
+      vars:
+        base_user: ansible
+        base_packages: "{{ bgw_ct_packages }}"
+        base_guest_agent: false
 
     - name: Upgrade all packages (first bootstrap, or -e bootstrap_upgrade=true)
       ansible.builtin.apt:
         upgrade: dist
         update_cache: true
       when: _bootstrap | bool
-
-    - name: Set the unattended-upgrades policy (never reboots; update_systems owns reboots)
-      ansible.builtin.include_tasks: tasks/host/unattended_upgrades_policy.yaml
 
     # === Collector ===
     - name: Ensure collector directories exist
@@ -463,7 +447,8 @@
 
     # Same agent as every other binary host (adopts the one the pct-exec build installed)
     - name: Install the Beszel monitoring agent
-      ansible.builtin.include_tasks: tasks/monitoring/beszel_agent_binary.yaml
+      ansible.builtin.include_role:
+        name: beszel_agent
 
     # === First bootstrap: reboot if the upgrade asks for it (same detection as update_systems and CHECK 35) ===
     - name: Check whether a reboot is needed

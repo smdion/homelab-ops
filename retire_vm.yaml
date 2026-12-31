@@ -8,7 +8,7 @@
 #     shared by the VM and the LXC path); the checklist names the extra entries to delete from vars/configs/guacamole.yaml
 #   * its PBS backups (only with retire_backups=delete — recovery data is kept by default)
 #   * its protection flag (vm_protection), cleared just before the delete
-#   * its SSH known_hosts entries (name, FQDN, IP) on every health_check_groups host and the controller
+#   * its SSH known_hosts entries (name, FQDN, IP) on every health_check host and the controller
 # An LXC guest (a host_definitions key with an `lxc:` block, e.g. bgw_syslog) is retired the same way through its
 # node's API (Play 2): protection cleared, the CT stopped and destroyed (purged from backup jobs, so its vzdump job goes
 # too), its PBS backups only with retire_backups=delete, its UniFi fixed IP + DNS record cleared, its known_hosts
@@ -51,7 +51,6 @@
     maintenance_name: "VM Retire"
     maintenance_type: "Appliances"
     maintenance_subtype: "Maintenance"
-    maintenance_url: ""
     _guac_host: "{{ vm_definitions.apps.vm_hostname }}"
     _guac_db_user: "{{ guacamole_db_user }}"
     _guac_db_name: "{{ guacamole_db_name }}"
@@ -102,7 +101,7 @@
         - name: Set the VM facts
           ansible.builtin.set_fact:
             _vm: "{{ vm_definitions[vm_name] }}"
-            _api_base: "https://{{ _pve.api_host }}:{{ pve_api_port }}/api2/json"
+            _api_base: "{{ _pve.base }}"
             _api_auth: "{{ _pve.auth }}"
             # The live name the guest at the VMID must have before anything is changed
             _expect_live: "{{ expect_live_name | default(vm_definitions[vm_name].vm_name | default(vm_name)) }}"
@@ -210,6 +209,7 @@
               protection: 0
             validate_certs: false
           when: (retire_apply | bool) and _cluster_vm | length > 0
+          changed_when: true
           no_log: "{{ _no_log }}"
 
         - name: Remove the HA resource and destroy the VM
@@ -241,6 +241,7 @@
           loop_control:
             label: "{{ item.volid }}"
           when: (retire_apply | bool) and retire_backups == 'delete'
+          changed_when: true
           no_log: "{{ _no_log }}"
 
         - name: Remove the VM's Guacamole connections and user groups
@@ -259,23 +260,11 @@
             unifi_vm_names: ["{{ vm_name }}"]
           when: _vm.vm_mac is defined
 
-        # Inverse of the build-time inventory check (tasks/monitoring/inventory_coverage.yaml): which groups still list the VM.
-        - name: Find the inventory groups that still list the VM
-          ansible.builtin.set_fact:
-            _retire_inv_groups: >-
-              {{ groups | dict2items
-                 | rejectattr('key', 'in', ['all', 'ungrouped'])
-                 | selectattr('value', 'contains', groups['all'] | select('match', '^' ~ vm_name ~ '([.]|$)') | first | default('-'))
-                 | map(attribute='key') | list }}
-
         - name: Checklist for what a run cannot remove
           ansible.builtin.debug:
             msg: |
               Still to do for {{ vm_name }} (repo/vault/outside the repo):
-                * remove the {{ vm_name }} entry from vars/definitions/hosts.yaml and run scripts/gen_definitions.py (its ha block goes with it; also any registry template)
-                * inventory.yaml: {{ ('remove ' ~ (_vm.vm_hostname | default(vm_name)) ~ ' from groups ' ~ _retire_inv_groups | join(', ')
-                    ~ ' (vault-encrypted; same procedure as the vault keys below). Until then maintain_health CHECK 36 flags it once the definition is gone')
-                    if _retire_inv_groups | length > 0 else 'not in any group (nothing to remove)' }}
+                * remove the {{ vm_name }} entry from vars/definitions/hosts.yaml and run scripts/gen_definitions.py (its ha block, its inventory groups and its host_model.inventory.group_order places go with it; also any registry template)
                 * remove its Semaphore template from vars/configs/semaphore_templates.yaml, then run Deploy — Semaphore [Templates] with semaphore_prune=true
                 * remove vault keys vault_{{ vm_name }}_* from vars/secrets.yaml: never ansible-vault edit from a script or a
                   non-interactive shell (it once rewrote the vault so it no longer decrypted). Edit from an interactive
@@ -296,32 +285,15 @@
             maintenance_failed: true
 
       always:
-        - name: Send notification
-          ansible.builtin.include_tasks: tasks/common/notify.yaml
-          when: (retire_apply | bool) or maintenance_failed
+        - name: Finish (alert, log, fail on failure)
+          ansible.builtin.include_tasks: tasks/common/maintenance_finish.yaml
           vars:
-            discord_name: "{{ maintenance_name }}"
-            discord_operation: "Retire"
-            discord_status: "{{ 'failed' if maintenance_failed else 'successful' }}"
-            discord_detail: "{{ vm_name | default('?') }}"
-            discord_color: "{{ discord_color_failure if maintenance_failed else discord_color_success }}"
-            discord_url: "{{ maintenance_url }}"
-
-        - name: Log to MariaDB
-          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
-          when: retire_apply | bool
-          vars:
-            log_table: maintenance
-            log_application: "{{ maintenance_name }}"
-            log_hostname: "{{ vm_name | default('?') }}"
-            log_type: "{{ maintenance_type }}"
-            log_subtype: "{{ maintenance_subtype }}"
-            log_status: "{{ 'failed' if maintenance_failed else 'success' }}"
-
-        - name: Fail play if retire failed
-          ansible.builtin.fail:
-            msg: "VM retire failed — see notification for details"
-          when: maintenance_failed
+            finish_host: "{{ vm_name | default('?') }}"
+            finish_operation: "Retire"
+            finish_notify: "{{ retire_apply | bool }}"
+            finish_log: "{{ retire_apply | bool }}"
+            finish_what: "VM retire"
+            finish_changes: true
 
 # ═══════════════════════════════════════════════════════════════════
 # LXC guest — the same retire for a CT (host_definitions entry with an lxc: block), through its node's API
@@ -337,7 +309,6 @@
     maintenance_name: "VM Retire"
     maintenance_type: "Appliances"
     maintenance_subtype: "Maintenance"
-    maintenance_url: ""
     _guac_host: "{{ vm_definitions.apps.vm_hostname }}"
     _guac_db_user: "{{ guacamole_db_user }}"
     _guac_db_name: "{{ guacamole_db_name }}"
@@ -472,6 +443,7 @@
               protection: 0
             validate_certs: false
           when: (retire_apply | bool) and _ct_live | length > 0
+          changed_when: true
           no_log: "{{ _no_log | default(true) }}"
 
         - name: Stop the CT
@@ -482,6 +454,7 @@
               Authorization: "{{ _ct.auth | trim }}"
             validate_certs: false
           when: (retire_apply | bool) and (_ct_live.status | default('')) == 'running'
+          changed_when: true
           no_log: "{{ _no_log | default(true) }}"
 
         - name: Wait for the CT to stop
@@ -506,6 +479,7 @@
               Authorization: "{{ _ct.auth | trim }}"
             validate_certs: false
           register: _ct_destroy
+          changed_when: true
           when: (retire_apply | bool) and _ct_live | length > 0
           no_log: "{{ _no_log | default(true) }}"
 
@@ -535,6 +509,7 @@
           loop_control:
             label: "{{ item.1.volid }}"
           when: (retire_apply | bool) and retire_backups == 'delete'
+          changed_when: true
           no_log: "{{ _no_log | default(true) }}"
 
         - name: Remove the CT's Guacamole connections and user groups
@@ -551,26 +526,16 @@
             unifi_vm_names: ["{{ vm_name }}"]
           when: host_definitions[vm_name].unifi is defined
 
-        - name: Find the inventory groups that still list the CT
-          ansible.builtin.set_fact:
-            _retire_inv_groups: >-
-              {{ groups | dict2items
-                 | rejectattr('key', 'in', ['all', 'ungrouped', 'parked'])
-                 | selectattr('value', 'contains', groups['all'] | select('match', '^' ~ _ct.hostname ~ '([.]|$)') | first | default('-'))
-                 | map(attribute='key') | list }}
-
         - name: Checklist for what a run cannot remove
           ansible.builtin.debug:
             msg: |
               Still to do for {{ vm_name }} (repo/vault/outside the repo):
-                * remove the {{ vm_name }} entry from vars/definitions/host_definitions.yaml and its vars/configs file; the next
+                * remove the {{ vm_name }} entry (and its host_model.inventory.group_order places) from vars/definitions/hosts.yaml,
+                  run scripts/gen_definitions.py, and delete its vars/configs file; the next
                   Beszel sync (template 138/145, or any build/retire hook) then prunes its hub system
-                * inventory.yaml: {{ ('remove ' ~ _ct.hostname ~ ' from groups ' ~ _retire_inv_groups | join(', ')
-                    ~ ' (vault-encrypted: never ansible-vault edit from a script; interactive terminal or VaultLib on a copy)')
-                    if _retire_inv_groups | length > 0 else 'not in any group (nothing to remove)' }}
                 * remove its build template from vars/configs/semaphore_templates.yaml, then run Deploy — Semaphore [Templates] with semaphore_prune=true
                 * host-side pieces of its build on {{ _ct.node }} (bgw-syslog: /etc/network/interfaces.d/vmbr_bgw + ifreload -a, the USB NIC)
-                * remove its vault keys the same way as the inventory (bgw-syslog has none of its own)
+                * remove its vault keys: interactive terminal or VaultLib on a copy, never a scripted ansible-vault edit (bgw-syslog has none of its own)
                 * SSH known_hosts entries ({{ _retire_kh_names | join(', ') }}): removed by the next play of this run{{ '' if retire_apply | bool else ' (report only)' }}
                 * UniFi fixed IP + DNS record (MAC {{ _ct.mac or '-' }}): {{
                     ((_unifi_sync | default({}))['items'] | default([]) | map(attribute='action') | first | default('no unifi block — nothing managed'))
@@ -587,32 +552,15 @@
             maintenance_failed: true
 
       always:
-        - name: Send notification
-          ansible.builtin.include_tasks: tasks/common/notify.yaml
-          when: (retire_apply | bool) or maintenance_failed | default(false)
+        - name: Finish (alert, log, fail on failure)
+          ansible.builtin.include_tasks: tasks/common/maintenance_finish.yaml
           vars:
-            discord_name: "{{ maintenance_name }}"
-            discord_operation: "Retire"
-            discord_status: "{{ 'failed' if maintenance_failed | default(false) else 'successful' }}"
-            discord_detail: "{{ vm_name | default('?') }} (LXC)"
-            discord_color: "{{ discord_color_failure if maintenance_failed | default(false) else discord_color_success }}"
-            discord_url: "{{ maintenance_url }}"
-
-        - name: Log to MariaDB
-          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
-          when: retire_apply | bool
-          vars:
-            log_table: maintenance
-            log_application: "{{ maintenance_name }}"
-            log_hostname: "{{ vm_name | default('?') }}"
-            log_type: "{{ maintenance_type }}"
-            log_subtype: "{{ maintenance_subtype }}"
-            log_status: "{{ 'failed' if maintenance_failed | default(false) else 'success' }}"
-
-        - name: Fail play if retire failed
-          ansible.builtin.fail:
-            msg: "LXC retire failed — see notification for details"
-          when: maintenance_failed | default(false)
+            finish_host: "{{ vm_name | default('?') }}"
+            finish_operation: "Retire"
+            finish_notify: "{{ retire_apply | bool }}"
+            finish_log: "{{ retire_apply | bool }}"
+            finish_what: "LXC retire"
+            finish_changes: true
 
 # ═══════════════════════════════════════════════════════════════════
 # SSH known_hosts — drop the retired VM's host keys (short name, FQDN, IP) everywhere maintain_known_hosts.yaml put
@@ -620,13 +568,9 @@
 # that VM fail host-key checks. Report only without retire_apply. Runs only when the retire play above succeeded.
 # ═══════════════════════════════════════════════════════════════════
 - name: Remove the retired VM from SSH known_hosts
-  hosts: "{{ (health_check_groups + ['localhost']) | join(':') }}"
+  hosts: health_check:localhost
   gather_facts: false
   ignore_unreachable: true
-  # hosts: above is templated before any host exists, where group_vars are not available. Only health_groups.yaml,
-  # never health.yaml: vars_files outrank per-group/host overrides of the health_* thresholds.
-  vars_files:
-    - vars/configs/health_groups.yaml
   vars:
     retire_apply: false
     _kh_vm: "{{ vm_definitions[vm_name] }}"

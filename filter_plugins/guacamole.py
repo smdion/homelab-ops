@@ -214,13 +214,34 @@ def guac_group_ids(lines):
 
 
 def guac_current_connections(lines):
-    """psql 'id|name|protocol|group' lines -> {name: {id, protocol, group}} ("Parse current connections")."""
-    out = {}
-    for line in lines:
-        if '|' in line:
-            parts = line.split('|')
-            out[parts[1]] = {'id': _to_int(parts[0]), 'protocol': parts[2], 'group': parts[3]}
-    return out
+    """psql 'id|name|protocol|group' lines -> [{id, name, protocol, group}] ("Parse current connections")."""
+    rows = [line.split('|') for line in lines if '|' in line]
+    return [{'id': _to_int(r[0]), 'name': r[1], 'protocol': r[2], 'group': r[3]} for r in rows]
+
+
+def guac_orphans(rows, connections):
+    """The connections in the database ([{name, group, ...}]) that no definition produces.
+
+    A connection is its group plus its name: "Sentinel" in PiKVM and "Sentinel" in SSH are two.
+    """
+    desired = {(c['group'], c['name']) for c in connections}
+    return [r for r in rows if (r['group'], r['name']) not in desired]
+
+
+def guac_connection_changes(connections, current):
+    """What the sync is about to do, for the alert: "new in PiKVM: A, B; moved to SSH: C", or '' when it moves and adds none.
+
+    connections -- _desired_connections; current -- guac_current_connections. A changed parameter is not named here:
+    the passwords and keys among them never leave the database.
+    """
+    there = {(c['group'], c['name']) for c in current}
+    movable = {c['name'] for c in guac_orphans(current, connections)}   # as guac_connections_sql finds them
+    new, moved = {}, {}
+    for c in connections:
+        if (c['group'], c['name']) not in there:
+            (moved if c['name'] in movable else new).setdefault(c['group'], []).append(c['name'])
+    return '; '.join('%s %s: %s' % (what, group, ', '.join(sorted(names)))
+                     for what, found in (('new in', new), ('moved to', moved)) for group, names in sorted(found.items()))
 
 
 def guac_group_user_groups(connections, admin_groups):
@@ -280,6 +301,7 @@ def _connection_params(conn, ssh_defaults):
             rows.append(('command', conn['command']))
     if protocol == 'vnc' and conn.get('password'):
         rows.append(('password', conn['password']))
+    rows += list(conn.get('parameters', {}).items())    # any other Guacamole parameter, by its own name
     return rows
 
 
@@ -290,12 +312,14 @@ def guac_connections_sql(connections, group_ids, ssh_defaults):
     group_ids    -- _group_ids ({group name: id}, after the missing groups were created)
     ssh_defaults -- guacamole_ssh_defaults (username, private_key, enable_sftp, sftp_root_directory)
 
-    Per connection: find it by name in any group; move it to its group and set its protocol, or create it; then delete
-    its parameters and insert the desired ones.
+    Per connection: find it by name in its group, else in a group where no desired connection has that name (it moved);
+    set its group and protocol, or create it; then delete its parameters and insert the desired ones.
     """
     blocks = []
     for conn in connections:
         name, gid, protocol = _lit(conn['name']), _group_id(group_ids, conn['group']), _lit(conn['protocol'])
+        taken = sorted({int(_group_id(group_ids, c['group'])) for c in connections if c['name'] == conn['name']} - {int(gid)})
+        not_taken = f"\n    AND (parent_id IS NULL OR parent_id NOT IN ({', '.join(map(str, taken))}))" if taken else ''
         params = '\n\n'.join(_param(k, v) for k, v in _connection_params(conn, ssh_defaults))
         blocks.append(f"""DO $$
 DECLARE
@@ -303,7 +327,8 @@ DECLARE
 BEGIN
   SELECT connection_id INTO conn_id
   FROM guacamole_connection
-  WHERE connection_name = {name}
+  WHERE connection_name = {name}{not_taken}
+  ORDER BY (parent_id = {gid}) DESC NULLS LAST, connection_id
   LIMIT 1;
 
   IF conn_id IS NOT NULL THEN
@@ -385,6 +410,58 @@ END $$;
     return '\n'.join(blocks)
 
 
+def guac_groups_sql(names):
+    """SQL that creates these connection groups at the top level (the sync passes only the missing ones)."""
+    return '\n'.join('INSERT INTO guacamole_connection_group (connection_group_name, type)\n'
+                     f"VALUES ({_lit(n)}, 'ORGANIZATIONAL') ON CONFLICT DO NOTHING;" for n in names)
+
+
+def guac_delete_group_sql(name):
+    """SQL that deletes a top-level connection group, only while it is empty (a group takes its connections with it)."""
+    return ('DELETE FROM guacamole_connection_group g\n'
+            f'WHERE g.parent_id IS NULL AND g.connection_group_name = {_lit(name)}\n'
+            '  AND NOT EXISTS (SELECT 1 FROM guacamole_connection c WHERE c.parent_id = g.connection_group_id)\n'
+            '  AND NOT EXISTS (SELECT 1 FROM guacamole_connection_group s WHERE s.parent_id = g.connection_group_id);')
+
+
+def guac_user_groups_sql(names):
+    """SQL that makes sure each user group exists (its entity and its user_group row)."""
+    return '\n'.join(f"""INSERT INTO guacamole_entity (name, type)
+VALUES ({_lit(n)}, 'USER_GROUP') ON CONFLICT (type, name) DO NOTHING;
+INSERT INTO guacamole_user_group (entity_id)
+SELECT entity_id FROM guacamole_entity WHERE name = {_lit(n)} AND type = 'USER_GROUP'
+ON CONFLICT (entity_id) DO NOTHING;""" for n in names)
+
+
+def guac_group_permissions_sql(group_user_groups, group_ids):
+    """SQL that grants READ on each connection group to its user groups ({connection group: [user groups]})."""
+    return '\n'.join(f"""INSERT INTO guacamole_connection_group_permission (entity_id, connection_group_id, permission)
+SELECT e.entity_id, {_group_id(group_ids, group)}, 'READ' FROM guacamole_entity e
+WHERE e.type = 'USER_GROUP' AND e.name IN ({','.join(_lit(u) for u in users)})
+ON CONFLICT DO NOTHING;""" for group, users in group_user_groups.items() if users)
+
+
+# The scripts above rewrite rows that are already right, so "a statement ran" says nothing. A checksum of every table
+# they write, taken before and after in the same psql run, tells whether anything is different now.
+_STATE_TABLES = ['guacamole_connection', 'guacamole_connection_parameter', 'guacamole_connection_permission',
+                 'guacamole_connection_group', 'guacamole_connection_group_permission', 'guacamole_entity',
+                 'guacamole_user_group']
+_STATE_SQL = ("SELECT 'state:' || md5(concat_ws('|', "
+              + ', '.join(f"'{t}', (SELECT string_agg(t::text, ',' ORDER BY t::text) FROM {t} t)"
+                          for t in _STATE_TABLES) + '));')
+
+
+def guac_report_change(sql):
+    """The script with the checksum before and after it; guac_changed reads the two from psql's output."""
+    return f'{_STATE_SQL}\n{sql}\n{_STATE_SQL}\n'
+
+
+def guac_changed(stdout):
+    """Whether a guac_report_change script changed anything. Output without both checksums counts as changed."""
+    states = re.findall(r'\bstate:([0-9a-f]{32})\b', stdout or '')
+    return len(states) != 2 or states[0] != states[1]
+
+
 # ── tasks/guacamole/guacamole_retire.yaml ───────────────────────────────────────
 
 
@@ -432,8 +509,16 @@ class FilterModule(object):
             'guac_rewrite_self': guac_rewrite_self,
             'guac_group_ids': guac_group_ids,
             'guac_current_connections': guac_current_connections,
+            'guac_orphans': guac_orphans,
+            'guac_connection_changes': guac_connection_changes,
             'guac_group_user_groups': guac_group_user_groups,
             'guac_connections_sql': guac_connections_sql,
             'guac_permissions_sql': guac_permissions_sql,
+            'guac_groups_sql': guac_groups_sql,
+            'guac_delete_group_sql': guac_delete_group_sql,
+            'guac_user_groups_sql': guac_user_groups_sql,
+            'guac_group_permissions_sql': guac_group_permissions_sql,
+            'guac_report_change': guac_report_change,
+            'guac_changed': guac_changed,
             'guac_retire_plan': guac_retire_plan,
         }

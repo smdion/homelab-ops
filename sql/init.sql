@@ -110,7 +110,7 @@ CREATE TABLE IF NOT EXISTS health_check_state (
   CONSTRAINT single_row CHECK (id = 1)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
--- Docker disk usage — one row per host per maintain_docker run
+-- Docker disk usage — one row per host per maintain_cleanup run
 CREATE TABLE IF NOT EXISTS docker_sizes (
   id            INT AUTO_INCREMENT PRIMARY KEY,
   hostname      VARCHAR(255) NOT NULL,
@@ -143,18 +143,6 @@ CREATE TABLE IF NOT EXISTS unifi_devices (
   INDEX idx_device_name (device_name),
   INDEX idx_timestamp (timestamp),
   UNIQUE INDEX idx_daily_dedup (device_name, device_mac, log_date)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
-
--- Playbook run audit log — one row per invocation (per target host for distributed playbooks)
-CREATE TABLE IF NOT EXISTS playbook_runs (
-  id          INT AUTO_INCREMENT PRIMARY KEY,
-  playbook    VARCHAR(255) NOT NULL,
-  hostname    VARCHAR(255) NOT NULL,
-  run_vars    TEXT,
-  timestamp   DATETIME     NOT NULL,
-  INDEX idx_playbook  (playbook),
-  INDEX idx_hostname  (hostname),
-  INDEX idx_timestamp (timestamp)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 -- Available image updates for version-pinned containers (proactive "a newer release

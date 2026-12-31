@@ -1,88 +1,52 @@
 ---
-# OS-level provisioning for non-VM (host_definitions) hosts — the equivalent of
-# bootstrap_vm.yaml's OS layer, but for hosted/external servers that aren't
-# Proxmox VMs (apply_role.yaml's OS layer only runs for _target_is_vm hosts).
-# Generic and reusable — inert (no-op) for any host_definitions entry that
-# doesn't define these optional fields.
+# Set up a host that is not a Proxmox VM: its definition's `roles` list decides what is applied. The counterpart of
+# tasks/vm/bootstrap_vm.yaml. Caller: apply_role.yaml, which sets become: true.
+#
+# Today that is the VPS, a public machine: what differs there from a VM on the LAN is in group_vars/vps.yaml. Its
+# firewall rules are not managed yet, so this never touches UFW.
 #
 # Expects:
-#   _host — the host_definitions entry for this host
-#
-# Optional fields on _host:
-#   apt_repos  — list of {key_name, key_url, entry}: adds a dearmored keyring +
-#                a signed-by apt source before installing packages.
-#   packages   — list of apt package names to ensure present.
-#   routes     — list of {to, via[, dev]}: static routes, persisted via a
-#                per-route systemd oneshot unit (survives reboot).
-#   file_edits — list of {path, regexp, line}: idempotent lineinfile edits to
-#                existing files (e.g. patching a third-party app's config that
-#                this repo doesn't otherwise own/template in full).
+#   _host    — the host_definitions entry for this host
+#   vm_user  — the user Ansible connects as
 
-- name: Ensure apt keyrings directory exists
-  ansible.builtin.file:
-    path: /etc/apt/keyrings
-    state: directory
-    mode: "0755"
-  when: _host.apt_repos | default([]) | length > 0
+# A Proxmox node does not list base: it must not get unattended upgrades (roles/pve_node).
+- name: Set up the operating system
+  when: "'base' in _host.roles"
+  block:
+    - name: Refresh the apt cache
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+      changed_when: false   # a cache refresh changes nothing on the host
 
-- name: Add apt repository signing keys  # noqa: command-instead-of-module key is dearmored through gpg; get_url cannot do that
-  ansible.builtin.shell:
-    cmd: "curl -fsSL {{ item.key_url }} | gpg --dearmor > /etc/apt/keyrings/{{ item.key_name }}"
-    creates: "/etc/apt/keyrings/{{ item.key_name }}"
-  loop: "{{ _host.apt_repos | default([]) }}"
-  loop_control:
-    label: "{{ item.key_name }}"
+    - name: Packages, update policy, user and SSH
+      ansible.builtin.include_role:
+        name: base
+      vars:
+        base_user: "{{ vm_user }}"
+        base_extra_packages: "{{ _host.extra_apt_packages | default([]) }}"
 
-- name: Add apt repository sources
-  ansible.builtin.apt_repository:
-    repo: "{{ item.entry }}"
-    filename: "{{ item.key_name | regex_replace('\\.gpg$', '') }}"
-    state: present
-  loop: "{{ _host.apt_repos | default([]) }}"
-  loop_control:
-    label: "{{ item.entry }}"
-  register: _apt_repos_added
+- name: Docker engine, daemon defaults, docker group
+  ansible.builtin.include_role:
+    name: docker_host
+  vars:
+    docker_host_user: "{{ vm_user }}"
+  when: "'docker_host' in _host.roles"
 
-- name: Ensure packages are installed
-  ansible.builtin.apt:
-    name: "{{ _host.packages }}"
-    state: present
-    update_cache: "{{ _apt_repos_added is changed }}"
-  when: _host.packages | default([]) | length > 0
-
-- name: Render static-route systemd units
-  ansible.builtin.template:
-    src: templates/host-route.service.j2
-    dest: "/etc/systemd/system/host-route-{{ item.to | regex_replace('[/.]', '-') }}.service"
-    mode: "0644"
-  loop: "{{ _host.routes | default([]) }}"
-  loop_control:
-    label: "{{ item.to }}"
-  register: _host_route_units
-
-- name: Enable and start static-route units
-  ansible.builtin.systemd:
-    name: "host-route-{{ item.item.to | regex_replace('[/.]', '-') }}.service"
-    enabled: true
-    state: started
-    daemon_reload: "{{ item is changed }}"
-  loop: "{{ _host_route_units.results | default([]) }}"
-  loop_control:
-    label: "{{ item.item.to }}"
-  when: _host.routes | default([]) | length > 0
-
-- name: Apply file edits
-  ansible.builtin.lineinfile:
-    path: "{{ item.path }}"
-    regexp: "{{ item.regexp }}"
-    line: "{{ item.line }}"
-    state: present
-  loop: "{{ _host.file_edits | default([]) }}"
-  loop_control:
-    label: "{{ item.path }}"
+# The WireGuard container named in the definition has a pinned address, and its stack a network with a fixed gateway.
+- name: CrowdSec firewall bouncer and its route to core
+  ansible.builtin.include_role:
+    name: crowdsec_bouncer
+  vars:
+    _crowdsec_bouncer_tunnel: "{{ container_definitions[_host.crowdsec_bouncer.tunnel] }}"
+    crowdsec_bouncer_lapi_address: "{{ host_ips.core }}"
+    crowdsec_bouncer_tunnel_address: "{{ _crowdsec_bouncer_tunnel.compose.static_ip }}"
+    crowdsec_bouncer_bridge_address: "{{ stack_definitions[_crowdsec_bouncer_tunnel.stack].default_network.gateway }}"
+  when: "'crowdsec_bouncer' in _host.roles"
 
 - name: Install the Beszel monitoring agent (binary hosts)
-  ansible.builtin.include_tasks: tasks/monitoring/beszel_agent_binary.yaml
+  ansible.builtin.include_role:
+    name: beszel_agent
   vars:
-    _beszel: "{{ _host.beszel | default({}) }}"
+    beszel_agent_extra_filesystems: "{{ (_host.beszel | default({})).extra_filesystems | default('') }}"
   when: (_host.beszel | default({})).agent | default('none') == 'binary'

@@ -1,0 +1,118 @@
+---
+# The NUT client (upsmon) of a Proxmox node: it switches the node off cleanly when the UPS runs low. Installed, set up and
+# restarted when its files change, then proven: the UPS can be read, and the server lists this node as a client.
+# Settings: group_vars/all/72_nut.yaml. Which UPS: pve_node.ups in hosts.yaml. Mode none, or null (undecided), leaves the
+# node alone.
+#
+# Reads:  pve_definitions, host_ips, nut_* (group_vars/all)
+
+- name: Find the UPS this node follows
+  vars:
+    _node: "{{ pve_definitions[inventory_hostname.split('.')[0]] }}"
+    _ups: "{{ _node.ups | default({}) }}"
+    _monitor: "{{ _ups.monitor | default('', true) }}"
+  ansible.builtin.set_fact:
+    _pve_node_nut_mode: "{{ _ups.mode | default('none', true) }}"
+    _pve_node_nut_monitor: "{{ _monitor }}"
+    _pve_node_nut_ups: "{{ _monitor.partition('@')[0] }}"
+    _pve_node_nut_server: "{{ host_ips[_monitor.partition('@')[2]] | default('') }}"
+    _pve_node_nut_node_ip: "{{ _node.node_ip }}"
+
+- name: Set up the NUT client
+  when: _pve_node_nut_mode == 'netclient'
+  # nut_become is false only in tests/tasks/test_nut_client.py (a scratch root)
+  become: "{{ nut_become }}"
+  block:
+    - name: Refuse a UPS server that is not in hosts.yaml
+      ansible.builtin.assert:
+        that: _pve_node_nut_server | length > 0
+        fail_msg: >-
+          pve_node.ups.monitor '{{ _pve_node_nut_monitor }}': the part after '@' must be a host key of vars/definitions/hosts.yaml
+          with an ip (host_ips)
+        quiet: true
+
+    - name: Look whether the NUT client is installed
+      ansible.builtin.command: dpkg-query -W -f='${Status}' {{ nut_client_package }}
+      register: _pve_node_nut_pkg
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Install the NUT client
+      ansible.builtin.apt:
+        name: "{{ nut_client_package }}"
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+      when: "'install ok installed' not in _pve_node_nut_pkg.stdout"
+
+    # A dry run on a node without the package has no folder to compare
+    - name: Look for the NUT config folder
+      ansible.builtin.stat:
+        path: "{{ nut_root }}{{ nut_conf_dir }}"
+      register: _pve_node_nut_dir
+
+    - name: Write nut.conf
+      ansible.builtin.template:
+        src: nut.conf.j2
+        dest: "{{ nut_root }}{{ nut_conf_dir }}/nut.conf"
+        owner: "{{ nut_conf_owner }}"
+        group: "{{ nut_conf_group }}"
+        mode: "{{ nut_conf_mode }}"
+        backup: true
+      register: _pve_node_nut_conf
+      when: _pve_node_nut_dir.stat.exists
+
+    # No diff and no log: the file holds the password of the UPS server's account.
+    - name: Write upsmon.conf
+      ansible.builtin.template:
+        src: upsmon.conf.j2
+        dest: "{{ nut_root }}{{ nut_conf_dir }}/upsmon.conf"
+        owner: "{{ nut_conf_owner }}"
+        group: "{{ nut_conf_group }}"
+        mode: "{{ nut_conf_mode }}"
+        backup: true
+      diff: false
+      no_log: true
+      register: _pve_node_nut_upsmon
+      when: _pve_node_nut_dir.stat.exists
+
+    - name: Enable the NUT client, and restart it on a change
+      ansible.builtin.systemd:
+        name: "{{ nut_client_service }}"
+        enabled: true
+        state: "{{ 'restarted' if _pve_node_nut_conf.changed or _pve_node_nut_upsmon.changed else 'started' }}"
+      when: _pve_node_nut_dir.stat.exists
+
+    - name: Read the UPS through the server
+      ansible.builtin.command: upsc {{ _pve_node_nut_ups }}@{{ _pve_node_nut_server }} ups.status
+      register: _pve_node_nut_upsc
+      changed_when: false
+      failed_when: false
+
+    # The server lists the node once its upsmon has logged in, a few seconds after a restart.
+    - name: Ask the server which nodes follow the UPS
+      ansible.builtin.shell: |
+        set -o pipefail
+        timeout 5 bash -c 'exec 3<>/dev/tcp/{{ _pve_node_nut_server }}/{{ nut_server_port }}; printf "LIST CLIENT {{ _pve_node_nut_ups }}\r\n" >&3; timeout 3 cat <&3' \
+          | awk '$1 == "CLIENT" {print $3}'
+      args:
+        executable: /bin/bash
+      register: _pve_node_nut_clients
+      changed_when: false
+      failed_when: false
+      retries: "{{ nut_verify_retries }}"
+      delay: "{{ nut_verify_delay }}"
+      until: _pve_node_nut_clients is skipped or _pve_node_nut_node_ip in _pve_node_nut_clients.stdout_lines
+
+    - name: Fail when this node would not notice a power failure
+      ansible.builtin.assert:
+        that:
+          - _pve_node_nut_upsc.rc == 0
+          - _pve_node_nut_node_ip in _pve_node_nut_clients.stdout_lines
+        fail_msg: >-
+          This node would not notice a power failure:
+          {{ 'the UPS ' ~ _pve_node_nut_monitor ~ ' cannot be read (' ~ (_pve_node_nut_upsc.stderr | default('', true) | trim) ~ ')' if _pve_node_nut_upsc.rc != 0
+             else 'the server of ' ~ _pve_node_nut_monitor ~ ' does not list it as a client' }}
+        success_msg: "Follows {{ _pve_node_nut_monitor }}, status {{ _pve_node_nut_upsc.stdout }}"
+      when: not ansible_check_mode

@@ -5,8 +5,8 @@
 # Supports both Proxmox VMs (vm_definitions) and non-VM hosts (host_definitions).
 # Layers: OS -> Network -> Docker -> Application -> Verification.
 # Basic VMs (no stacks) get OS + Network only; Docker/Application/Verification auto-skipped.
-# Non-VM hosts skip the VM Network/VIP layers, but get their own generic OS layer
-# (tasks/host/bootstrap_host.yaml — apt repos/packages/routes, all opt-in per host);
+# Non-VM hosts (the VPS) skip the VM Network/VIP layers, but get the same roles for the OS and Docker
+# (tasks/host/bootstrap_host.yaml: base, docker_host, crowdsec_bouncer);
 # Docker/Application layers apply normally for both.
 #
 # Play 1 (localhost): Validate inputs, look up definition(s), determine scope.
@@ -19,7 +19,7 @@
 #   ansible-playbook apply_role.yaml                          # all roles with stacks
 #   ansible-playbook apply_role.yaml -e role=core             # single VM role
 #   ansible-playbook apply_role.yaml -e role=vps              # hosted server (non-VM)
-#   ansible-playbook apply_role.yaml -e role=core -e stack=auth
+#   ansible-playbook apply_role.yaml -e role=core -e stack=proxy
 #   ansible-playbook apply_role.yaml -e role=core -e skip_stacks=yes
 #   ansible-playbook apply_role.yaml -e dry_run=true           # dry-run all roles
 #
@@ -29,10 +29,11 @@
 #   debug_no_log=yes     — show template output in logs
 #   dry_run=true         — resolve scope only, skip apply
 #   resize=yes           — enable Hardware layer (PVE resize + reboot)
-#   stack=<name>         — deploy only this stack (e.g. -e stack=auth)
+#   stack=<name>         — deploy only this stack (e.g. -e stack=proxy)
 #   skip_bootstrap=yes   — skip OS + Network layers
 #   skip_stacks=yes      — skip Application layer
 #   skip_verify=yes      — skip Verification layer
+#   second_run=yes       — set the host up twice; fail if the second round still changes something (not the stacks)
 
 # ═══════════════════════════════════════════════════════════════════
 # Play 1 — Resolve: validate inputs, look up VM definition(s), add targets
@@ -41,10 +42,8 @@
   hosts: localhost
   gather_facts: true
   gather_subset: ['!all', 'date_time']
-  vars_files:
-    - vars/configs/docker_stacks.yaml
   vars:
-    maintenance_name: "Docker"
+    maintenance_name: "Hosts"
     maintenance_type: "Servers"
     maintenance_subtype: "Apply Role"
 
@@ -97,13 +96,10 @@
   become: true
   gather_facts: true
   gather_subset: ['!all', 'date_time', 'hardware']
-  vars_files:
-    - vars/configs/docker_stacks.yaml
   vars:
-    maintenance_name: "Docker"
+    maintenance_name: "Hosts"
     maintenance_type: "Servers"
     maintenance_subtype: "Apply Role"
-    _no_log: "{{ not (debug_no_log | default(false) | bool) and (ansible_verbosity | default(0) | int < 3) }}"
 
   tasks:
     - name: Resolve Semaphore task URL for notifications
@@ -140,39 +136,15 @@
             tasks_from: preflight
           when: _target_is_docker_vm | bool
 
-        # ===== OS + NETWORK LAYERS =====
-        - name: Apply OS + Network layers (bootstrap)
-          ansible.builtin.include_tasks: tasks/vm/bootstrap_vm.yaml
-          vars:
-            _vm: "{{ _target_vm }}"
-            _install_docker: "{{ _target_is_docker_vm }}"
-          when:
-            - _target_is_vm | bool
-            - not (skip_bootstrap | default(false) | bool)
+        # ===== OS + NETWORK + DOCKER LAYERS (skip_bootstrap leaves only Docker) =====
+        - name: Set the host up as its definition says
+          ansible.builtin.include_tasks: tasks/host/configure_host.yaml
 
-        # ===== OS LAYER (non-VM hosts) =====
-        - name: Apply host-level OS provisioning (non-VM hosts)
-          ansible.builtin.include_tasks: tasks/host/bootstrap_host.yaml
-          vars:
-            _host: "{{ _target_vm }}"
+        - name: Set it up a second time, which must change nothing
+          ansible.builtin.include_tasks: tasks/host/second_run.yaml
           when:
-            - not (_target_is_vm | bool)
-            - not (skip_bootstrap | default(false) | bool)
-
-        # ===== DOCKER LAYER =====
-        - name: Ensure shared Docker network exists
-          community.docker.docker_network:
-            name: "{{ docker_network_name }}"
-            state: present
-          when:
-            - _target_is_docker_vm | bool
-            - _target_role in vm_definitions
-
-        - name: Install boot recovery for containers on a shared (service:) network
-          ansible.builtin.include_tasks: tasks/docker/docker_netns_recovery.yaml
-          when:
-            - _target_is_docker_vm | bool
-            - inventory_hostname in groups["docker_stacks"] | default([])
+            - second_run | default(false) | bool
+            - not ansible_check_mode
 
         # ===== APPLICATION + VERIFICATION LAYERS (roles/docker_stacks, the deploy_stacks.yaml path) =====
         # skip_stacks=yes deploys nothing but still verifies; skip_verify=yes skips the checks.
@@ -193,34 +165,28 @@
             msg: "Hardware resize not yet implemented — requires PVE API drift detection."
           when: resize | default(false) | bool
 
-        - name: Record success
-          ansible.builtin.set_fact:
-            _apply_detail: >-
-              Reconciled {{ _target_role }}:
-              {{ _target_stacks | join(', ') or 'OS+Network only' }}
-
       rescue:
         - name: Set apply failed flag
           ansible.builtin.set_fact:
             _apply_failed: true
-            _apply_detail: "{{ ansible_failed_result.msg | default('', true) | ternary(ansible_failed_result.msg, ansible_failed_task.name | default('check Semaphore logs')) }}"
+            _apply_detail: "{{ ansible_failed_result.msg | default('stopped at: ' ~ ansible_failed_task.name, true) }}"
 
       always:
         - name: Send notification
           ansible.builtin.include_tasks: tasks/common/notify.yaml
           vars:
-            discord_name: "{{ maintenance_name }}"
-            discord_operation: "Apply Role"
+            _deployed: >-
+              {{ [] if (skip_stacks | default(false) | bool) or not (_target_is_docker_vm | bool)
+                 else [stack] if stack is defined else _target_stacks }}
+            discord_name: "{{ _target_role }}"
+            discord_operation: "Host Setup"
             discord_status: "{{ 'failed' if _apply_failed else 'successful' }}"
             discord_color: "{{ discord_color_failure if _apply_failed else discord_color_success }}"
-            discord_url: "{{ semaphore_ext_url }}"
-            discord_author: "{{ controller_fqdn }}"
-            discord_fields:
-              - name: "{{ '❌ ' if _apply_failed else '✅ ' }}{{ _target_role }}"
-                value: "{{ _target_vm.vm_name | default(_target_vm.vm_hostname) }}"
-                inline: true
-              - name: "Detail"
-                value: "{{ _apply_detail }}"
+            discord_changes: true
+            discord_fields: >-
+              {{ [{'name': ('❌ ' if _apply_failed else '✅ ') ~ 'Stacks',
+                   'value': docker_stacks_deploy_report | default([]) | stack_deploy_lines | alert_lines
+                            or 'none deployed of: ' ~ (_deployed | join(', '))}] if _deployed else [] }}
           when: not ansible_check_mode
 
         - name: Log to MariaDB

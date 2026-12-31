@@ -21,6 +21,13 @@ _is_semaphore: "{{ _semaphore_task_id | string | length > 0 }}"
 # Prefers pigz (parallel gzip) for speed, falls back to gzip. Change here to switch all backup/restore/verify.
 _gz_detect: '_gz=$(command -v pigz >/dev/null 2>&1 && echo pigz || echo gzip)'
 stacks_base_path: "/opt/stacks"    # Docker Compose project root on all docker_stacks hosts
+# This host's own entry: its key in hosts.yaml, its definition, its Docker stacks in deploy order, its VIP. The inventory
+# sets them for every host in hosts.yaml; these defaults are for hosts added during a run (a test VM gets those of its
+# role from tasks/common/resolve_scope.yaml) and for localhost.
+host_key: ''
+host_definition: {}
+host_stacks: []
+host_vip: {}
 
 # Docker maintenance marker — tasks/docker/docker_stop.yaml writes this host flag when a
 # playbook intentionally stops containers (backups, restores, rollback) and
@@ -36,9 +43,29 @@ backup_tmp_dir: "/backup"          # override if host uses a different staging d
 # filter_plugins/backup_names.py (backup_name, backup_path); none is written by hand.
 backup_file: "{{ inventory_hostname | backup_name(backup_subtype, config_file, ansible_facts.date_time.epoch, backup_ext | default('')) }}"
 backup_tmp_file: "{{ backup_tmp_dir }}/{{ backup_file }}"
-backup_url: "https://{{ inventory_hostname.split('.')[0] }}.{{ vault_domain_ext }}"
 backup_type: "Servers"             # override to "Appliances" for purpose-built gear
+backup_kind: host                  # how backup_hosts.yaml backs the host up (its header has the list); set per group
 update_type: "Servers"             # override to "Appliances" for purpose-built gear
+
+# ── The job a run does ──
+# config_file names it (Semaphore's environment passes it) and is part of the backup's name; a name that fits nothing
+# stops the run (tasks/common/assert_config_file.yaml). Its settings (backup_name, update_name, ...) are in one of:
+#   - group_vars/<group>.yaml, as plain settings with platform_config: one backup and one update job (PiKVM, AMP, ...);
+#   - group_vars/<group>.yaml, under platform_jobs: several jobs, or one that must not touch the host's other runs
+#     (unRAID, the Docker stacks);
+#   - vars/configs/<config_file>.yaml: a job of hosts from several groups (ubuntu_os, docker) or of one database server.
+# The lines below are for platform_jobs: the chosen job's settings under the names the playbooks read. A setting the job
+# does not have stays undefined, and so do all of them in a play that runs no job. Plain settings and files win over
+# them. An update delay can be changed for one run with -e update_delay_days=0.
+platform_job: "{{ (platform_jobs | default({}))[config_file | default('')] | default({}) }}"
+src_raw_files: "{{ platform_job.src_raw_files }}"
+backup_name: "{{ platform_job.backup_name }}"
+backup_description: "{{ platform_job.backup_description }}"
+backup_subtype: "{{ platform_job.backup_subtype }}"
+update_name: "{{ platform_job.update_name }}"
+update_description: "{{ platform_job.update_description }}"
+update_subtype: "{{ platform_job.update_subtype }}"
+update_delay_days: "{{ platform_job.update_delay_days }}"
 
 # Database engine flags — all default false; db_*.yaml sets only the true flag
 is_postgres: false
@@ -49,6 +76,12 @@ rsync_timeout: 300               # default for appdata/DB archive transfers
 
 # NFS standard port — used by bootstrap_vm, backup_offline, verify checks
 nfs_port: 2049
+
+# The log server: every host sends its system log there over UDP (owner, 2026-12-28: liberty's built-in unRAID log server
+# for now, a real one later). Read by the base role, the unRAID settings check and the UniFi report, so moving it is a
+# change here plus the two web UIs those reports name.
+log_server_ip: "{{ host_ips.liberty }}"
+log_server_port: 514
 
 # Beszel monitoring (see homelab-docs infrastructure/monitoring.md). The hub runs on the VPS and connects OUT to each
 # agent on this port; it arrives from its WireGuard address, so VM firewalls allow the port from that source only.
@@ -65,11 +98,19 @@ restic_keep_monthly: 3
 # backup_offsite.yaml sets this rule on the bucket every run.
 b2_days_from_hiding_to_deleting: 7
 
+# The error of the step that failed last on this host (callback_plugins/change_log.py), '' without one. For a rescue that
+# records one failed item of several, so the alert gives each item its own reason.
+last_failure: >-
+  {{ (((lookup('ansible.builtin.file', lookup('ansible.builtin.env', 'ANSIBLE_RUN_LOG')) | from_json)[inventory_hostname]
+       | default({})).failures | default([]) | map(attribute='reason') | list | last | default('')) | truncate(200)
+     if lookup('ansible.builtin.env', 'ANSIBLE_RUN_LOG') else '' }}
+
 # Discord embed colors (decimal integers)
 discord_color_success: 32768
 discord_color_failure: 16711680
 discord_color_warning: 16753920
+discord_color_rollback: 16776960   # rollback_docker.yaml
 # Discord embed images — the bot avatar / author icon and the thumbnail every alert carries
-# (tasks/common/notify.yaml, and scripts that post on their own, e.g. files/pia_wg_rotate.py)
+# (tasks/common/notify.yaml, and scripts that post on their own, e.g. files/pia/pia_wg_rotate.py)
 discord_icon_default: "https://raw.githubusercontent.com/imagegenius/templates/main/unraid/img/semaphore.png"
 discord_thumbnail_default: "https://craftassets.unraid.net/uploads/discord/notify-normal.png"

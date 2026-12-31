@@ -1,0 +1,77 @@
+---
+# UniFi Protect (UNVR): have the console make its backup and download it, over its API. Called by backup_hosts.yaml, not
+# in check mode. The file lands on the controller, at backup_tmp_file; backup_hosts.yaml stores it from there and
+# deletes the controller's run folder at the end.
+#
+# The UNVR does NOT support x-api-key. Auth flow:
+#   1. POST /api/auth/login → TOKEN cookie + X-CSRF-Token header
+#   2. POST /proxy/protect/api/backups → trigger backup (returns metadata with id)
+#   3. GET  /proxy/protect/api/backup/{id} → download backup as application/zip
+#
+# Expects (group_vars/unifi_protect.yaml): unifi_protect_api_*_path
+
+- name: Login to UNVR Protect API
+  ansible.builtin.uri:
+    url: "https://{{ inventory_hostname }}{{ unifi_protect_api_login_path }}"
+    method: POST
+    body_format: json
+    body:
+      username: "{{ vault_unvr_user }}"
+      password: "{{ vault_unvr_password }}"
+    validate_certs: false  # UNVR uses a self-signed cert
+    status_code: 200
+  register: _unvr_login
+  changed_when: false
+  delegate_to: localhost
+  no_log: true
+
+- name: Use the UniFi Protect API and save its backup and camera list
+  delegate_to: localhost
+  vars:
+    _unvr_headers:
+      Cookie: "{{ _unvr_login.cookies_string }}"
+      X-CSRF-Token: "{{ _unvr_login.x_updated_csrf_token | default(_unvr_login.x_csrf_token, true) | default('') }}"
+  block:
+    - name: Trigger UNVR backup
+      ansible.builtin.uri:
+        url: "https://{{ inventory_hostname }}{{ unifi_protect_api_backup_trigger_path }}"
+        method: POST
+        validate_certs: false
+        headers: "{{ _unvr_headers }}"
+        status_code: 200
+      register: _unvr_backup
+      changed_when: false   # the answer is the backup file; nothing on the UNVR changes
+      no_log: "{{ _no_log }}"  # the session cookie and CSRF token are in the request
+
+    - name: Create the run-scoped temp directory on the controller
+      ansible.builtin.file:
+        mode: "0755"
+        state: directory
+        path: "{{ backup_tmp_dir }}"
+
+    - name: Download UNVR backup file
+      ansible.builtin.uri:
+        url: "https://{{ inventory_hostname }}{{ unifi_protect_api_backup_download_path }}/{{ _unvr_backup.json.id }}"
+        method: GET
+        dest: "{{ backup_tmp_file }}"
+        mode: "0600"
+        validate_certs: false
+        headers: "{{ _unvr_headers }}"
+        status_code: 200
+      no_log: "{{ _no_log }}"  # the session cookie and CSRF token are in the request
+
+    - name: Export Unifi Protect camera inventory
+      ansible.builtin.uri:
+        url: "https://{{ inventory_hostname }}{{ unifi_protect_api_cameras_path }}"
+        method: GET
+        validate_certs: false
+        headers: "{{ _unvr_headers }}"
+        status_code: 200
+      register: _protect_cameras
+      no_log: "{{ _no_log }}"  # the session cookie and CSRF token are in the request
+
+- name: Save camera inventory to controller
+  ansible.builtin.include_tasks: tasks/backup/store_text.yaml
+  vars:
+    _store_text: "{{ _protect_cameras.json | to_nice_json }}"
+    _store_file: "{{ inventory_hostname | backup_name('inventory', 'protect_cameras', ansible_facts.date_time.epoch) }}"

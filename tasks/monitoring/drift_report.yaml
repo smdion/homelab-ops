@@ -1,0 +1,50 @@
+---
+# End of a report-only drift check: warn on Discord when something differs (Semaphore runs only), and log the result as
+# a maintenance row. A warning row stays on Needs Attention until a later run finds no drift.
+#
+# Vars (pass via vars: on the include):
+#   _drift_name     system name, for the alert title and the row (e.g. "Authentik")
+#   _drift_subtype  the check, for the alert title and the row (e.g. "Config Drift")
+#   _drift_items    what differs: a list, empty when everything matches
+#   _drift_what     what the count means, e.g. "setting(s) differ from the definitions"
+#   _drift_help     what to do about it, one or two sentences
+# Optional:
+#   _drift_type     the row's type: Servers (default) or Appliances
+#   _drift_lines    lines to show in the alert (default: _drift_items)
+#   _drift_fields   more embed fields, placed before the help (default: [])
+#   _drift_skipped  true when the check could not run: nothing is logged (default: false)
+
+- name: "Warn on Discord — {{ _drift_name ~ ' ' ~ _drift_subtype }}"
+  ansible.builtin.include_tasks: tasks/common/notify.yaml
+  when:
+    - _drift_items | length > 0
+    - _is_semaphore | default(false)
+  vars:
+    discord_name: "{{ _drift_name }}"
+    discord_operation: "{{ _drift_subtype }}"
+    discord_status: "partial"
+    discord_detail: "{{ _drift_items | length }} {{ _drift_what }}"
+    discord_color: "{{ discord_color_warning }}"
+    discord_author: "{{ controller_fqdn | default('controller') }}"
+    _drift_lines_field:
+      name: "⚠️ Drift"
+      value: "{{ _drift_lines | default(_drift_items) | join('\n') | truncate(1000) }}"
+      inline: false
+    _drift_help_field:
+      name: "Detail"
+      value: "{{ _drift_help }}"
+      inline: false
+    discord_fields: "{{ [_drift_lines_field] + (_drift_fields | default([])) + [_drift_help_field] }}"
+
+- name: "Log the result — {{ _drift_name ~ ' ' ~ _drift_subtype }}"
+  ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
+  when:
+    - not (_drift_skipped | default(false) | bool)
+    - not (report_off | default(ansible_check_mode))
+  vars:
+    log_table: maintenance
+    log_application: "{{ _drift_name }}"
+    log_hostname: "{{ controller_fqdn }}"
+    log_type: "{{ _drift_type | default('Servers') }}"
+    log_subtype: "{{ _drift_subtype }}"
+    log_status: "{{ 'warning' if _drift_items | length > 0 else 'success' }}"

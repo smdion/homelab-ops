@@ -1,20 +1,27 @@
 ---
 # Verify test VLAN isolation from production networks.
-# Confirms firewall zone policies ("Block Test to Internal") are working:
+# Confirms from a test VM that UniFi's firewall closes the test network (the rules: vars/configs/test_network.yaml):
 #   - PVE VIP must be unreachable (ping + TCP {{ pve_api_port }})
 #   - Public DNS must be REACHABLE
 #
 # Skips cleanly on non-VLAN hosts (production VMs).
 #
 # Requires:
-#   vars/secrets.yaml loaded (vault_pve_vip)
-#   _vm — the current VM definition (must have vm_vlan_tag for VLAN hosts)
+#   pve_vip, pve_api_port (group_vars/all/30_pve_platform.yaml)
+#   _vm — the current VM definition (must have vm_vlan_tag for VLAN hosts; a test-pool slot without one fails)
 # Sets:
 #   _network_isolation_summary — human-readable verification result
 
 - name: Check if host is on test VLAN
   ansible.builtin.set_fact:
-    _is_vlan_host: "{{ _vm.vm_vlan_tag is defined }}"
+    _is_vlan_host: "{{ _vm.vm_vlan_tag | default('', true) | string | length > 0 }}"
+
+# A test slot without its tag sits in the production network: that is the breach itself, not a reason to skip
+- name: Fail when a test-pool slot has no VLAN tag
+  ansible.builtin.assert:
+    that: not ((_vm.vm_id | default(0) | int) >= (vm_test_slot_base | int) and (_vm.vm_id | default(0) | int) < ((vm_test_slot_base + vm_test_slot_count) | int))
+    fail_msg: "NETWORK ISOLATION BREACH — test slot {{ _vm.vm_id }} has no VLAN tag (is vault_test_vlan_id set?)."
+  when: not (_is_vlan_host | bool)
 
 - name: Skip isolation check on non-VLAN hosts
   ansible.builtin.set_fact:
@@ -26,14 +33,14 @@
   block:
     - name: Ping PVE VIP (expect failure)
       ansible.builtin.command:
-        cmd: ping -c 1 -W 3 {{ vault_pve_vip }}
+        cmd: ping -c 1 -W 3 {{ pve_vip }}
       register: _ping_pve
       failed_when: false  # expect-failure — test verifying a connection should fail
       changed_when: false
 
     - name: TCP connect to PVE VIP, expect failure — port {{ pve_api_port }}
       ansible.builtin.shell:
-        cmd: timeout 5 bash -c 'echo > /dev/tcp/{{ vault_pve_vip }}/{{ pve_api_port }}' 2>/dev/null
+        cmd: timeout 5 bash -c 'echo > /dev/tcp/{{ pve_vip }}/{{ pve_api_port }}' 2>/dev/null
         executable: /bin/bash
       register: _tcp_pve
       failed_when: false  # expect-failure — test verifying a connection should fail
@@ -68,16 +75,16 @@
         that:
           - _ping_blocked | bool
         fail_msg: >-
-          NETWORK ISOLATION BREACH — PVE VIP ({{ vault_pve_vip }}) responds to ping
-          from test VLAN. Check Unifi zone policy "Block Test to Internal".
+          NETWORK ISOLATION BREACH — PVE VIP ({{ pve_vip }}) responds to ping
+          from test VLAN. setup_test_network.yaml names the firewall rule that lets it through.
 
     - name: Assert PVE VIP is not reachable — port {{ pve_api_port }}
       ansible.builtin.assert:
         that:
           - _tcp_blocked | bool
         fail_msg: >-
-          NETWORK ISOLATION BREACH — PVE VIP ({{ vault_pve_vip }}):{{ pve_api_port }} is reachable
-          from test VLAN. Check Unifi zone policy "Block Test to Internal".
+          NETWORK ISOLATION BREACH — PVE VIP ({{ pve_vip }}):{{ pve_api_port }} is reachable
+          from test VLAN. setup_test_network.yaml names the firewall rule that lets it through.
 
     - name: Set isolation summary fact
       ansible.builtin.set_fact:

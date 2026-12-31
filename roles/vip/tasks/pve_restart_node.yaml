@@ -1,0 +1,32 @@
+---
+# One node's turn in the rolling keepalived restart (looped by pve.yaml over the nodes whose config changed).
+#
+# Every changed node runs this file for every turn, in step with the others, so what one turn finds out is known to all
+# before the next one starts. Only the node whose turn it is acts, and only when no turn before it failed.
+#
+# Reads:  _vip_turn (the node whose turn it is), vip_address, vip_wait_seconds
+# Sets:   _vip_restarted (true: healthy on the new config), _vip_restart_error (why not). Never fails here: pve.yaml
+#         puts the old config back first.
+
+- name: "Restart keepalived and check this node — {{ _vip_turn }}"
+  become: true
+  ansible.builtin.script:
+    cmd: "keepalived_restart_check.sh {{ vip_address }} {{ vip_wait_seconds | int }}"
+  register: _vip_restart
+  changed_when: true
+  failed_when: false  # judged by the next task
+  when:
+    - inventory_hostname == _vip_turn
+    - ansible_play_hosts_all | map('extract', hostvars, '_vip_restart_error') | select('defined') | select | list | length == 0
+
+# As facts: every later turn overwrites _vip_restart with a skipped result.
+- name: "Record how it went — {{ _vip_turn }}"
+  ansible.builtin.set_fact:
+    _vip_restarted: "{{ _vip_restart.rc | default(1) == 0 }}"
+    _vip_restart_error: >-
+      {{ '' if _vip_restart.rc | default(1) == 0
+         else [_vip_restart.stderr | default(''), _vip_restart.stdout | default(''), _vip_restart.msg | default('')]
+              | map('trim') | select | first | default('the restart could not be run') }}
+  when:
+    - inventory_hostname == _vip_turn
+    - _vip_restart is not skipped

@@ -1,0 +1,111 @@
+---
+# beszel_agent role: the Beszel monitoring agent as a systemd service, for hosts without Docker (PVE nodes, PBS, PDM, AMP,
+# iVentoy, ...). Same layout as the official install script, so it adopts the agents already running on
+# the PVE nodes without changing behavior: a `beszel` user, the binary in /opt/beszel-agent, a hardened
+# unit, and a daily self-update timer (the agent stays on the latest release by itself — deliberately
+# not version-pinned, see homelab-docs infrastructure/monitoring.md).
+#
+# Callers: tasks/vm/bootstrap_vm.yaml (VMs) and tasks/host/bootstrap_host.yaml (non-VM hosts) when the definition has
+# `beszel.agent: binary`, and build_bgw_syslog.yaml. Inputs: meta/argument_specs.yaml.
+# Firewall (VMs only) is handled by bootstrap_vm's UFW layer, not here.
+# Idempotent: re-running changes nothing unless the unit templates or the vault key changed.
+
+- name: Ensure the beszel service user exists
+  become: true
+  ansible.builtin.user:
+    name: beszel
+    system: true
+    shell: /usr/sbin/nologin
+    create_home: false
+
+- name: Ensure the agent directory exists
+  become: true
+  ansible.builtin.file:
+    path: /opt/beszel-agent
+    state: directory
+    owner: beszel
+    group: beszel
+    mode: "0755"
+
+- name: Check whether the agent binary is already installed
+  become: true
+  ansible.builtin.stat:
+    path: /opt/beszel-agent/beszel-agent
+    get_checksum: false
+  register: _beszel_agent_binary
+
+# The first install is a fixed release checked against its sha256 (beszel_agent_first_install, group_vars/all/50_beszel.yaml).
+# A host that already has an agent is never touched here: the update timer keeps it on the latest release.
+- name: Install the agent binary (only when absent — the update timer keeps it current afterwards)
+  become: true
+  when: not _beszel_agent_binary.stat.exists
+  vars:
+    _beszel_agent_arch: "{{ 'arm64' if ansible_facts.architecture in ['aarch64', 'arm64'] else 'amd64' }}"
+    _beszel_agent_archive: "/opt/beszel-agent/beszel-agent_linux_{{ _beszel_agent_arch }}.tar.gz"
+  block:
+    - name: Download the agent release and verify its checksum
+      ansible.builtin.get_url:
+        url: "https://github.com/henrygd/beszel/releases/download/v{{ beszel_agent_first_install.version }}/beszel-agent_linux_{{ _beszel_agent_arch }}.tar.gz"
+        dest: "{{ _beszel_agent_archive }}"
+        checksum: "sha256:{{ beszel_agent_first_install.sha256[_beszel_agent_arch] }}"
+        mode: "0644"
+
+    - name: Unpack the agent binary
+      ansible.builtin.unarchive:
+        src: "{{ _beszel_agent_archive }}"
+        dest: /opt/beszel-agent
+        remote_src: true
+        owner: beszel
+        group: beszel
+        mode: "0755"
+      when: not ansible_check_mode   # check mode downloads nothing to unpack
+
+    - name: Remove the downloaded archive
+      ansible.builtin.file:
+        path: "{{ _beszel_agent_archive }}"
+        state: absent
+
+- name: Install the agent unit (carries the hub public key)
+  become: true
+  ansible.builtin.template:
+    src: beszel-agent.service.j2
+    dest: /etc/systemd/system/beszel-agent.service
+    mode: "0644"
+  register: _beszel_agent_unit
+  no_log: true
+
+- name: Install the daily self-update units
+  become: true
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    mode: "0644"
+  loop:
+    - beszel-agent-update.service
+    - beszel-agent-update.timer
+  register: _beszel_agent_update_units
+
+- name: Reload systemd when a unit changed
+  become: true
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when: _beszel_agent_unit.changed or (_beszel_agent_update_units.changed | default(false))
+
+- name: Enable and start the agent (restart only if its unit changed)
+  become: true
+  ansible.builtin.systemd:
+    name: beszel-agent
+    enabled: true
+    state: "{{ 'restarted' if _beszel_agent_unit.changed else 'started' }}"
+
+- name: Enable the daily update timer
+  become: true
+  ansible.builtin.systemd:
+    name: beszel-agent-update.timer
+    enabled: true
+    state: started
+
+- name: Wait for the agent to listen
+  ansible.builtin.wait_for:
+    port: "{{ beszel_agent_port }}"
+    timeout: 30

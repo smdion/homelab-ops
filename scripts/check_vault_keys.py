@@ -8,9 +8,10 @@
    outside the repo (`external_consumers`) or as an optional key (`optional`).
 3. No key listed twice in the example.
 4. Naming: example keys match vault_<area>_<name> (lower case, digits, underscores), apart from `legacy_names`.
-5. Encrypted at rest: the committed vars/secrets.yaml and inventory.yaml (git HEAD, not the working files, which CI
-   replaces with the examples) start with the $ANSIBLE_VAULT; header, so a decrypted vault (manage_vault -e
-   action=decrypt, or an editor) can never be committed.
+5. Encrypted at rest: the committed vars/secrets.yaml (git HEAD, not the working file, which CI replaces with the
+   example) starts with the $ANSIBLE_VAULT; header, so a decrypted vault (scripts/vault.sh decrypt, or an
+   editor) can never be committed.
+6. inventory.yaml is the plugin source and nothing else: a hand-written one would publish real host names.
 
 Plan PR 3 (audit fixes; remediation #13 and the vault findings of 2026-12-09). Exit 1 with one line per problem.
 """
@@ -25,7 +26,9 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 EXAMPLE = "vars/secrets.yaml.example"
 ALLOWLIST = "vars/vault_allowlist.yaml"
-ENCRYPTED = ["vars/secrets.yaml", "inventory.yaml"]
+ENCRYPTED = ["vars/secrets.yaml"]
+INVENTORY = "inventory.yaml"
+INVENTORY_SOURCE = {"plugin": "homelab_definitions"}
 VAULT_HEADER = b"$ANSIBLE_VAULT;"
 KEY_REF = re.compile(r"\bvault_[a-z0-9_]*[a-z0-9]\b")
 EXAMPLE_KEY = re.compile(r"^#?\s*(vault_[A-Za-z0-9_]+):", re.M)
@@ -47,8 +50,8 @@ def tracked_files(root):
 def committed_bytes(root, rel):
     """The committed content of rel (git HEAD), else the file on disk (no git: tests).
 
-    CI copies the examples over vars/secrets.yaml and inventory.yaml before the checks run, so the working files there
-    are plain text on purpose; what must never happen is a plain-text vault in a commit.
+    CI copies the example over vars/secrets.yaml before the checks run, so the working file there is plain text on
+    purpose; what must never happen is a plain-text vault in a commit.
     """
     try:
         return subprocess.run(["git", "-C", str(root), "show", f"HEAD:{rel}"], check=True, capture_output=True).stdout
@@ -111,6 +114,15 @@ def check(root):
         if content is not None and not content.startswith(VAULT_HEADER):
             problems.append(f"{rel}: committed without encryption (no $ANSIBLE_VAULT; header): "
                             "never commit a decrypted vault")
+
+    content = committed_bytes(root, INVENTORY)
+    try:
+        source = yaml.safe_load(content) if content is not None else INVENTORY_SOURCE
+    except yaml.YAMLError:
+        source = None
+    if source != INVENTORY_SOURCE:
+        problems.append(f"{INVENTORY}: must hold only `plugin: homelab_definitions`; hosts and groups go in "
+                        "vars/definitions/hosts.yaml")
     return problems
 
 

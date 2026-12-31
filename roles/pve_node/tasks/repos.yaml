@@ -1,0 +1,190 @@
+---
+# pve_node role, entry point repos: the APT repositories of a Proxmox VE node. Disables the enterprise repos, adds the
+# no-subscription repo, and installs the nag removal script with an APT hook.
+# Callers: main.yaml, and build_pve.yaml, which upgrades the node between this and the rest.
+
+# A release that is not listed here stops the run before any repo file is touched: a guess would point the node at the
+# wrong Ceph version. After a Proxmox major upgrade, add the release.
+- name: Set the known Debian releases
+  ansible.builtin.set_fact:
+    _pve_node_releases:
+      bookworm: { ceph: ceph-reef, previous: "" }
+      trixie: { ceph: ceph-squid, previous: bookworm }
+
+- name: Assert the Debian release is known
+  ansible.builtin.assert:
+    that: pve_node_debian_release in _pve_node_releases
+    fail_msg: >-
+      Debian release '{{ pve_node_debian_release }}' is not in the list of roles/pve_node/tasks/repos.yaml
+      ({{ _pve_node_releases | join(', ') }}). No repo file was changed. Add it with its Ceph repo name.
+
+# === Disable enterprise repos ===
+# PVE 8 (Bookworm) uses .list format, PVE 9 (Trixie) uses .sources (DEB822).
+# Only disable files with active enterprise stanzas — skip files that are
+# already fully commented out or that contain no-subscription content.
+- name: Find potential enterprise repo files
+  become: true
+  ansible.builtin.find:
+    paths: /etc/apt/sources.list.d
+    patterns:
+      - "pve-enterprise.*"
+      - "ceph.*"
+    file_type: file
+  register: _pve_node_enterprise_files
+
+- name: Read DEB822 repo file content
+  become: true
+  ansible.builtin.slurp:
+    src: "{{ item.path }}"
+  loop: "{{ _pve_node_enterprise_files.files | selectattr('path', 'search', '\\.sources$') | list }}"
+  loop_control:
+    label: "{{ item.path | basename }}"
+  register: _pve_node_sources_content
+
+- name: Disable enterprise repos (.sources — DEB822 format)
+  become: true
+  ansible.builtin.lineinfile:
+    path: "{{ item.item.path }}"
+    regexp: '^Enabled:'
+    line: "Enabled: false"
+    insertafter: '^Components:'
+    state: present
+  loop: "{{ _pve_node_sources_content.results }}"
+  loop_control:
+    label: "{{ item.item.path | basename }}"
+  when:
+    - (item.content | b64decode) is search('(?m)^Types:')
+    - (item.content | b64decode) is search('enterprise')
+
+- name: Disable enterprise repos (.list — legacy format)
+  become: true
+  ansible.builtin.replace:
+    path: "{{ item.path }}"
+    regexp: '^(deb\s.*enterprise)'
+    replace: '# \1'
+  loop: "{{ _pve_node_enterprise_files.files | selectattr('path', 'search', '\\.list$') | list }}"
+  loop_control:
+    label: "{{ item.path | basename }}"
+
+# === Replace enterprise ceph with no-subscription ===
+# PVE installs ceph packages as dependencies even on standalone nodes.
+# Cluster nodes get a no-subscription ceph source during install, but
+# standalone nodes only get the enterprise source. Replace it so ceph
+# packages can receive updates on all PVE hosts.
+# The file is written whole, so a stanza of the previous release cannot stay in it.
+- name: Ensure ceph no-subscription repo (replace enterprise if present)
+  become: true
+  ansible.builtin.copy:
+    content: |
+      Types: deb
+      URIs: http://download.proxmox.com/debian/{{ _pve_node_releases[pve_node_debian_release].ceph }}
+      Suites: {{ pve_node_debian_release }}
+      Components: no-subscription
+      Signed-By: /usr/share/keyrings/proxmox-archive-keyring.gpg
+    dest: /etc/apt/sources.list.d/ceph.sources
+    owner: root
+    group: root
+    mode: "0644"
+
+# === Add no-subscription repo ===
+# Nodes upgraded from PVE 8→9 may already have a DEB822 .sources file
+# (e.g. proxmox.sources) providing the no-subscription repo. If so, remove
+# the legacy .list file to avoid duplicate source warnings. Otherwise,
+# template the .list file for fresh installs that don't have one yet.
+- name: Check for existing PVE no-subscription DEB822 source
+  become: true
+  ansible.builtin.shell:
+    cmd: grep -rl 'pve-no-subscription' /etc/apt/sources.list.d/*.sources 2>/dev/null || true
+  register: _pve_node_nosub_deb822_raw
+  changed_when: false
+  check_mode: false   # without it a dry run finds nothing and reports a file it would never write
+
+- name: Set DEB822 no-subscription fact
+  ansible.builtin.set_fact:
+    _pve_node_nosub_deb822_exists: "{{ _pve_node_nosub_deb822_raw.stdout | trim | length > 0 }}"
+
+- name: Remove duplicate pve-no-subscription.list (DEB822 source exists)
+  become: true
+  ansible.builtin.file:
+    path: /etc/apt/sources.list.d/pve-no-subscription.list
+    state: absent
+  when: _pve_node_nosub_deb822_exists
+
+- name: Template no-subscription repo (no DEB822 source found)
+  become: true
+  ansible.builtin.template:
+    src: pve-no-subscription.list.j2
+    dest: /etc/apt/sources.list.d/pve-no-subscription.list
+    owner: root
+    group: root
+    mode: "0644"
+  when: not _pve_node_nosub_deb822_exists
+
+# === Clean up stale repo files from PVE 8→9 upgrade ===
+# .bak and .disabled extensions are ignored by apt but are clutter.
+# Disabled .sources files pointing to the previous Debian release are stale.
+- name: Find stale repo files (.bak, .disabled, .dpkg-dist, pve-test)
+  become: true
+  ansible.builtin.find:
+    paths: /etc/apt/sources.list.d
+    patterns:
+      - "*.bak"
+      - "*.disabled"
+      - "*.dpkg-dist"
+      - "pve-test.*"
+    file_type: file
+  register: _pve_node_stale_repo_files
+
+- name: Remove stale repo files
+  become: true
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ _pve_node_stale_repo_files.files }}"
+  loop_control:
+    label: "{{ item.path | basename }}"
+
+- name: Find disabled .sources files for previous release
+  become: true
+  ansible.builtin.shell:
+    cmd: >-
+      grep -rlP '^Enabled:\s*(false|no|0)' /etc/apt/sources.list.d/*.sources 2>/dev/null
+      | xargs -r grep -l 'Suites:.*{{ _pve_node_releases[pve_node_debian_release].previous }}'
+      || true
+  register: _pve_node_stale_sources_raw
+  changed_when: false
+  when: _pve_node_releases[pve_node_debian_release].previous | length > 0
+
+- name: Remove disabled sources for previous release
+  become: true
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ (_pve_node_stale_sources_raw.stdout_lines | default([])) }}"
+  loop_control:
+    label: "{{ item | basename }}"
+
+# === Remove subscription nag ===
+- name: Template nag removal script
+  become: true
+  ansible.builtin.template:
+    src: pve-remove-nag.sh.j2
+    dest: /usr/local/bin/pve-remove-nag.sh
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Run nag removal script
+  become: true
+  ansible.builtin.command: /usr/local/bin/pve-remove-nag.sh
+  changed_when: false
+
+- name: Install APT hook for nag removal after updates
+  become: true
+  ansible.builtin.copy:
+    content: |
+      DPkg::Post-Invoke { "/usr/local/bin/pve-remove-nag.sh"; };
+    dest: /etc/apt/apt.conf.d/no-nag-script
+    owner: root
+    group: root
+    mode: "0644"

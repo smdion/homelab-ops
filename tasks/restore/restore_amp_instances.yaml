@@ -1,0 +1,127 @@
+---
+# Restore AMP game servers from backup: one (amp_instance_filter), or every one that has a backup (restore_host). Called
+# by restore_hosts.yaml for the hosts of the amp group.
+#
+# Per instance (restore_single_amp_instance.yaml): tests the archive first (nothing is touched if it is corrupt), stops
+# the instance, moves its data to a pre-restore copy, extracts. Then (amp_restore_finish.yaml) starts only the instances
+# that were running before plus the restored ones, and keeps each pre-restore copy until its instance runs and the AMP
+# panel port answers; otherwise it puts the copy back. (Plan B1: LR-S17, LR-S20b)
+#
+# Every archive is looked up before the first instance is touched. Check mode does that and says what it would restore.
+#
+# Expects (group_vars/amp.yaml): amp_home, amp_user, amp_web_port, rsync_timeout_amp
+# Optional: amp_instance_filter, restore_date
+# Needs root for more than the tasks that say so: the caller applies become: true
+# Sets: _amp_restore_results — [{instance, archive, failed, reason, ...}]
+#       _amp_restore_notes   — what the alert has to say besides the game servers it lists
+
+- name: Find the archive of each game server
+  ansible.builtin.set_fact:
+    _amp_archives: >-
+      {{ backup_base_dir | backup_latest_each(_names, 'game', host=inventory_hostname, date=_day) }}
+    _amp_restore_notes: >-
+      {{ ['no backup from ' ~ _day ~ ', so left as they are: ' ~ (_have | difference(_names) | sort | join(', '))]
+         if _have | difference(_names) | length > 0 else [] }}
+  vars:
+    _day: "{{ restore_date | default('', true) }}"
+    _one: "{{ amp_instance_filter | default('', true) }}"
+    # Every game server that has a backup of any day: one without a backup of restore_date is named, not passed over
+    _have: >-
+      {{ [_one] if _one else (backup_base_dir | backup_files('game', host=inventory_hostname) | map(attribute='name') | unique | list) }}
+    _names: >-
+      {{ [_one] if _one
+         else (backup_base_dir | backup_files('game', host=inventory_hostname, date=_day)
+               | map(attribute='name') | unique | sort | list) }}
+
+- name: Refuse a restore without an archive
+  ansible.builtin.assert:
+    that:
+      - _amp_archives | length > 0
+      - _without | length == 0
+    fail_msg: >-
+      Nothing was changed: no AMP backup of {{ _without | join(', ') or 'any game server' }} on
+      {{ inventory_hostname_short }}{{ ' from ' ~ restore_date if restore_date | default('', true) else '' }}.
+    quiet: true
+  vars:
+    _without: "{{ _amp_archives | selectattr('stdout', 'eq', '') | map(attribute='item') | list }}"
+
+- name: Record which instances are running before the restore
+  ansible.builtin.include_tasks: tasks/restore/amp_running_instances.yaml
+
+# A panel that is down before the restore says nothing about a restored game server afterwards
+- name: Look at the AMP panel before the restore
+  become: true
+  ansible.builtin.shell: |
+    set -o pipefail
+    if timeout 5 bash -c '< /dev/tcp/127.0.0.1/{{ amp_web_port }}' 2>/dev/null; then echo up; else echo down; fi
+    # The game server that is the panel itself: the one with that port in its URL
+    sudo -u {{ amp_user }} ampinstmgr list 2>/dev/null \
+      | awk '/^Instance Name/ {name = $NF} /^URL/ && $NF ~ /:{{ amp_web_port }}\/?$/ {print name}'
+  args:
+    executable: /bin/bash
+  register: _amp_panel_look
+  changed_when: false
+  check_mode: false
+
+- name: Remember the panel
+  ansible.builtin.set_fact:
+    _amp_panel_was_up: "{{ _amp_panel_look.stdout_lines[0] == 'up' }}"
+    _amp_panel: "{{ _amp_panel_look.stdout_lines[1:] }}"
+
+- name: Say which game servers have no backup of that day
+  ansible.builtin.debug:
+    msg: "{{ _amp_restore_notes | join('; ') }}"
+  when: _amp_restore_notes | length > 0
+
+- name: Say what this run would restore (check mode)
+  ansible.builtin.debug:
+    msg: >-
+      Would restore {{ item.item }} ({{ 'running' if item.item in _amp_running_before else 'stopped' }} now)
+      from {{ item.stdout | basename }}
+  loop: "{{ _amp_archives }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: ansible_check_mode
+
+- name: Restore AMP instance
+  ansible.builtin.include_tasks: tasks/restore/restore_single_amp_instance.yaml
+  loop: "{{ _amp_archives | map(attribute='item') | list }}"
+  loop_control:
+    loop_var: _amp_instance
+  vars:
+    _restore_archive_map: "{{ dict(_amp_archives | map(attribute='item') | zip(_amp_archives | map(attribute='stdout'))) }}"
+  when: not ansible_check_mode
+
+- name: Start, verify, and clean up or roll back
+  when: not ansible_check_mode
+  block:
+    - name: Finish the restore
+      ansible.builtin.include_tasks: tasks/restore/amp_restore_finish.yaml
+  rescue:
+    # Restored, but not known to work: never report such a game server as restored, and say where its previous data is.
+    # _amp_rollback is there once the check was made: then only the ones that did not pass it are in doubt.
+    - name: Mark the game servers that were not finished as failed
+      ansible.builtin.set_fact:
+        _amp_restore_results: >-
+          {%- set out = [] -%}
+          {%- for r in _amp_restore_results -%}
+          {%-   if r.failed or (_amp_checked | bool and r.instance not in _amp_rollback) -%}
+          {%-     set _ = out.append(r) -%}
+          {%-   else -%}
+          {%-     set _ = out.append(r | combine({'failed': true, 'reason':
+                    ('the check failed and the way back stopped' if _amp_checked | bool else 'restored, but the run stopped before its check')
+                    ~ (', the previous data is or was in ' ~ r.pre_restore if r.pre_restore else '') ~ ': ' ~ _why})) -%}
+          {%-   endif -%}
+          {%- endfor -%}
+          {{ out }}
+      vars:
+        _why: "{{ ansible_failed_result.msg | default('stopped at: ' ~ ansible_failed_task.name) }}"
+
+    - name: Start the game servers that were running (best effort)
+      become: true
+      ansible.builtin.shell: sudo su -l {{ amp_user }} -c 'ampinstmgr StartInstance {{ item }}'
+      args:
+        executable: /bin/bash
+      loop: "{{ _amp_running_before }}"
+      changed_when: true
+      failed_when: false  # the results above already say that the run failed

@@ -1,0 +1,45 @@
+---
+# Refuse to go on with a cluster node unless every cluster node is online and Ceph has all its copies. Changes nothing.
+#
+# Why: with one node down the cluster is still quorate, so the quorum check passes, but Ceph is left with the minimum
+# number of copies. Updating a second node (a Ceph package update restarts its OSD) or rebooting it then stops the shared
+# storage, and every guest on it.
+#
+# Called by update_systems.yaml before a cluster node is touched, and by tasks/update/reboot.yaml right before the node
+# goes into maintenance mode. A short disturbance (an OSD that is just starting) gets a minute to pass; an answer that
+# cannot be read counts as not whole. The rule itself: cluster_reboot_blockers (filter_plugins/pve_ha.py).
+#
+# Optional vars: pve_cluster_whole_retries (default 6), pve_cluster_whole_delay (seconds, default 10)
+# Sets:          _cluster_whole
+
+- name: Read the state of the cluster nodes and of Ceph
+  ansible.builtin.shell: |
+    set -eu
+    nodes=$(timeout 30 pvesh get /cluster/status --output-format json)
+    ceph=null
+    if command -v ceph >/dev/null 2>&1; then ceph=$(timeout 30 ceph status --format json); fi
+    printf '{"nodes": %s, "ceph": %s}\n' "$nodes" "$ceph"
+  become: true
+  register: _cluster_whole
+  changed_when: false
+  failed_when: false  # judged below: unreadable is a reason to stop, with its own message
+  check_mode: false
+  retries: "{{ pve_cluster_whole_retries | default(6) | int }}"
+  delay: "{{ pve_cluster_whole_delay | default(10) | int }}"
+  until: >-
+    _cluster_whole.rc == 0
+    and (_cluster_whole.stdout | from_json).nodes
+        | cluster_reboot_blockers((_cluster_whole.stdout | from_json).ceph, ansible_facts.hostname) | length == 0
+
+- name: Stop when the cluster cannot miss another node
+  ansible.builtin.fail:
+    msg: >-
+      {{ inventory_hostname }} is left alone, the cluster cannot miss another node now:
+      {{ ((_cluster_whole.stdout | from_json).nodes
+          | cluster_reboot_blockers((_cluster_whole.stdout | from_json).ceph, ansible_facts.hostname) | join('; '))
+         if _cluster_whole.rc == 0
+         else ('its state cannot be read: ' ~ (_cluster_whole.stderr | default('') | trim | truncate(200))) }}
+  when: >-
+    _cluster_whole.rc != 0
+    or (_cluster_whole.stdout | from_json).nodes
+       | cluster_reboot_blockers((_cluster_whole.stdout | from_json).ceph, ansible_facts.hostname) | length > 0

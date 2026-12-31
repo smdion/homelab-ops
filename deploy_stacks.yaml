@@ -3,7 +3,9 @@
 # Schedule: none
 # Deploy Docker stacks from Git to target hosts.
 # Templates .env from vault, copies compose files, validates, and starts stacks.
-# Stacks deploy in stack_assignments order — databases before auth, etc.
+# Stacks deploy in the order of the host's definition (host_stacks) — databases before auth, etc.
+# A container whose `stack:` changed is taken over from its old stack (stopped, removed, created again; its data stays), and
+# a run over all stacks of a host clears a stack the host no longer has.
 # Hosts deploy one at a time; a failed host is recorded and the run goes on to the next host, then fails at the end
 # listing every failed host.
 #
@@ -18,7 +20,7 @@
 #
 # Usage:
 #   ansible-playbook deploy_stacks.yaml -e hosts_variable=docker_stacks --limit core.example.com
-#   ansible-playbook deploy_stacks.yaml -e hosts_variable=docker_stacks -e stack=auth
+#   ansible-playbook deploy_stacks.yaml -e hosts_variable=docker_stacks -e stack=proxy
 #   ansible-playbook deploy_stacks.yaml -e hosts_variable=docker_stacks -e app=authentik
 #   ansible-playbook deploy_stacks.yaml -e hosts_variable=docker_stacks -e role=core
 #
@@ -34,14 +36,12 @@
   hosts: "{{ hosts_variable }}"
   gather_facts: false   # gathered in pre_tasks, where an unreachable host is recorded instead of ending the run
   serial: 1
-  vars_files:
-    - vars/configs/{{ config_file }}.yaml
   vars:
     config_file: "{{ hosts_variable }}"
+    log_db_continue: true   # serial: 1: a logging database that is down must not leave the later hosts undeployed
     maintenance_name: "Docker"
     maintenance_type: "Servers"
     maintenance_subtype: "{{ 'Validate Deploy' if (dry_run | default(false) | bool) else ('Pull Images' if (pull_only | default('') == 'yes') else 'Deploy') }}"
-    _no_log: "{{ not (debug_no_log | default(false) | bool) and (ansible_verbosity | default(0) | int < 3) }}"
     # dry_run / pull_only render and validate into a temp dir only (roles/docker_stacks/tasks/deploy_one.yaml)
     _deploy_stage_only: "{{ (dry_run | default(false) | bool) or (pull_only | default('') == 'yes') }}"
 
@@ -79,27 +79,19 @@
                  | combine({inventory_hostname.split('.')[0]: 100}) }}
           when: _role_injected | default(false)
 
-        - name: Assert host has a role assignment
+        - name: Assert the host has stacks
           ansible.builtin.assert:
-            that:
-              - inventory_hostname in host_roles
+            that: host_stacks | length > 0
             fail_msg: >-
-              {{ inventory_hostname }} is not in host_roles (derived from vm_definitions + host_definitions).
-              Add a definitions entry with stacks defined for this host's role.
-
-        - name: Assert role is valid (exists in stack_roles)
-          ansible.builtin.assert:
-            that:
-              - host_roles[inventory_hostname] in stack_roles
-            fail_msg: >-
-              host_roles[{{ inventory_hostname }}] = '{{ host_roles[inventory_hostname] }}'
-              which is not a valid key in stack_roles.
-              Valid roles: {{ stack_roles.keys() | list | join(', ') }}
+              {{ inventory_hostname }} has no Docker stacks: see docker_stacks.stacks in its entry in vars/definitions/hosts.yaml.
+              A host added for this run takes them from -e role=, one of {{ stack_roles.keys() | list | join(', ') }}.
 
         # Plan O7: daemon.json log defaults on every Docker stack host (the VMs and the VPS). Never restarts dockerd;
         # it applies at the next dockerd start. Dry runs and pull-only runs leave the host untouched.
         - name: Set the Docker daemon log defaults
-          ansible.builtin.include_tasks: tasks/docker/daemon_config.yaml
+          ansible.builtin.include_role:
+            name: docker_host
+            tasks_from: daemon_config
           when:
             - not _deploy_stage_only | bool
             - not ansible_check_mode
@@ -108,14 +100,6 @@
           ansible.builtin.include_role:
             name: docker_stacks
             tasks_from: preflight
-
-        - name: Assert host has stack assignments
-          ansible.builtin.assert:
-            that: inventory_hostname in stack_assignments
-            fail_msg: >-
-              No stack_assignments entry for {{ inventory_hostname }}.
-              Check host_roles and stack_roles in vars/definitions/vm_definitions.yaml.
-          when: stack is not defined
 
         - name: Assert sufficient disk space on target
           ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml
@@ -140,24 +124,27 @@
   tasks:
     - name: Initialize deploy state
       ansible.builtin.set_fact:
-        deploy_failed: false
+        maintenance_failed: false
         _deploy_detail: ""
         _deploy_stacks: >-
           {{ [stack] if stack is defined
-             else stack_assignments[inventory_hostname] }}
+             else host_stacks }}
 
     - block:
         - name: Ensure shared Docker network exists
-          community.docker.docker_network:
-            name: "{{ docker_network_name }}"
-            state: present
-          become: true
+          ansible.builtin.include_role:
+            name: docker_host
+            tasks_from: network
+          vars:
+            docker_host_network: "{{ docker_network_name }}"
           when:
-            - host_roles[inventory_hostname] in vm_definitions
+            - host_definition.vm_id is defined    # our VMs; the VPS stacks have their own networks
             - not (_deploy_stage_only | bool)
 
         - name: Install boot recovery for containers on a shared (service:) network
-          ansible.builtin.include_tasks: tasks/docker/docker_netns_recovery.yaml
+          ansible.builtin.include_role:
+            name: docker_host
+            tasks_from: netns_recovery
           when:
             - inventory_hostname in groups["docker_stacks"] | default([])
             - not (_deploy_stage_only | bool)
@@ -176,13 +163,14 @@
             _deploy_detail: >-
               {{ ('Stacks ' ~ ('validated' if (dry_run | default(false) | bool) else 'pulled') ~ ', nothing live changed: '
                   ~ (docker_stacks_stage_report | default(_deploy_stacks) | join('; ')))
-                 if (_deploy_stage_only | bool) else ('Stacks deployed: ' ~ (_deploy_stacks | join(', '))) }}
+                 if (_deploy_stage_only | bool)
+                 else (docker_stacks_deploy_report | default([]) | stack_deploy_lines | alert_lines) }}
 
       rescue:
         - name: Set deploy failed flag
           ansible.builtin.set_fact:
-            deploy_failed: true
-            _deploy_detail: "{{ ansible_failed_result.msg | default('check Semaphore logs') }}"
+            maintenance_failed: true
+            _deploy_detail: "{{ ansible_failed_result.msg | default('stopped at: ' ~ ansible_failed_task.name) }}"
 
       always:
         - name: Send notification
@@ -190,11 +178,11 @@
           vars:
             discord_name: "{{ maintenance_name }}"
             discord_operation: "{{ maintenance_subtype }}"
-            discord_status: "{{ 'failed' if deploy_failed else 'successful' }}"
-            discord_color: "{{ discord_color_failure if deploy_failed else discord_color_success }}"
-            discord_url: "{{ semaphore_ext_url }}"
+            discord_status: "{{ 'failed' if maintenance_failed else 'successful' }}"
+            discord_color: "{{ discord_color_failure if maintenance_failed else discord_color_success }}"
+            discord_changes: "{{ not (_deploy_stage_only | bool) }}"
             discord_fields:
-              - name: "{{ '❌ ' if deploy_failed else '✅ ' }}Stacks"
+              - name: "{{ '❌ ' if maintenance_failed else '✅ ' }}Stacks"
                 value: "{{ _deploy_stacks | join(', ') }}"
                 inline: true
               - name: "Detail"
@@ -208,13 +196,13 @@
             log_hostname: "{{ inventory_hostname }}"
             log_type: "{{ maintenance_type }}"
             log_subtype: "{{ maintenance_subtype }}"
-            log_status: "{{ 'failed' if deploy_failed else 'success' }}"
+            log_status: "{{ 'failed' if maintenance_failed else 'success' }}"
 
         - name: Record the deploy failure (the run fails at the end; later hosts still deploy)
           ansible.builtin.set_fact:
             _deploy_host_failed: true
             _deploy_host_failure: "{{ _deploy_detail }}"
-          when: deploy_failed
+          when: maintenance_failed
 
 # ═══════════════════════════════════════════════════════════════════
 # Monitoring — register / clean up in Beszel + Dozzle (best effort, see tasks/monitoring/monitoring_hook.yaml)
@@ -233,15 +221,22 @@
   hosts: "{{ hosts_variable }}"
   gather_facts: false
   tasks:
-    - name: Fail when a host failed its deploy
+    - name: Fail when a host failed its deploy or the logging database went away
       run_once: true
       ansible.builtin.fail:
-        msg: "Deploy failed on {{ _failed_hosts | length }} host(s): {{ _failed_hosts | join(' | ') }}"
+        msg: >-
+          {{ ((['Deploy failed on ' ~ (_failed_hosts | length) ~ ' host(s): ' ~ (_failed_hosts | join(' | '))]
+               if _failed_hosts else [])
+              + (['The logging database did not answer; nothing was logged from here on: ' ~ (_not_logged | join(' | '))]
+                 if _not_logged else [])) | join('. ') }}
       vars:
+        _not_logged: >-
+          {{ query('inventory_hostnames', hosts_variable) | map('extract', hostvars, '_log_db_down')
+             | select('defined') | list }}
         _failed_hosts: >-
           {%- set out = [] -%}
           {%- for h in query('inventory_hostnames', hosts_variable) if hostvars[h]._deploy_host_failed | default(false) -%}
             {%- set _ = out.append(h ~ ': ' ~ (hostvars[h]._deploy_host_failure | default('failed'))) -%}
           {%- endfor -%}
           {{ out }}
-      when: _failed_hosts | length > 0
+      when: _failed_hosts | length > 0 or _not_logged | length > 0

@@ -29,6 +29,16 @@ gen = _load('gen_definitions', 'scripts/gen_definitions.py')
 SCHEMA = json.loads((ROOT / 'scripts' / 'schemas' / 'host_model_v2.schema.json').read_text())
 
 
+def test_a_guacamole_entry_needs_a_known_group_and_its_own_name():
+    good = [('core', {'name': 'Core', 'group': 'SSH'}), ('screen', {'name': 'Core', 'group': 'Desktops'})]
+    assert check.guacamole_problems(good, ['SSH', 'Desktops']) == []
+    problems = check.guacamole_problems([*good, ('new', {'name': 'New', 'group': 'Docker'}),
+                                         ('other', {'name': 'Core', 'group': 'SSH'})], ['SSH', 'Desktops'])
+    assert len(problems) == 2
+    assert "new is in group 'Docker'" in problems[0]
+    assert "core and other are both named 'Core' in SSH" in problems[1]
+
+
 @pytest.fixture(scope='module')
 def model():
     return gen.load_model(ROOT)
@@ -71,7 +81,7 @@ def test_pr6_files_are_gone_and_derived_is_loaded():
 def test_stale_generated_file_is_caught(model):
     changed = copy.deepcopy(model)
     first = next(iter(changed['hosts']))
-    changed['hosts'][first]['groups'] = ['changed-for-the-test']
+    changed['hosts'][first]['hostname'] = 'changed-for-the-test'
     assert gen.render(changed) != gen.render(model)
 
 
@@ -86,13 +96,13 @@ def test_d9_no_guacamole_in_pve_definitions():
 # ── profiles and the one ip (D2) ─────────────────────────────────────────────────────────────────────────────────
 
 def test_profile_applied_own_fields_win():
-    m = {'profiles': {'p': {'pve_guest': {'cores': 8, 'memory_mb': 4096}, 'base': {'install_docker': False}}},
+    m = {'profiles': {'p': {'pve_guest': {'cores': 8, 'memory_mb': 4096}, 'base': {'install_desktop': False}}},
          'hosts': {'r': {'hostname': 'r', 'platform': 'pve_vm', 'profile': 'p', 'roles': ['pve_guest', 'base'],
                          'pve_guest': {'vmid': 9, 'cores': 2}}}}
     r = dv.resolve_profiles(m)['hosts']['r']
     assert 'profile' not in r and 'profiles' not in dv.resolve_profiles(m)
     assert r['pve_guest'] == {'cores': 2, 'memory_mb': 4096, 'vmid': 9}
-    assert r['base'] == {'install_docker': False}
+    assert r['base'] == {'install_desktop': False}
     assert m['hosts']['r']['pve_guest'] == {'vmid': 9, 'cores': 2}, 'input not mutated'
 
 
@@ -115,10 +125,46 @@ def test_proxy_upstream_ip_from_host_ip():
 
 def test_runner_profile_reaches_vm_definitions():
     vm = yaml.safe_load((ROOT / 'vars/definitions/vm_definitions.yaml').read_text())['vm_definitions']
-    runners = [k for k, e in vm.items() if 'ledgr_runners' in (e.get('inventory_groups') or [])]
+    hosts = yaml.safe_load((ROOT / 'vars/definitions/hosts.yaml').read_text())['host_model']['hosts']
+    runners = [k for k, e in hosts.items() if 'ledgr_runners' in (e.get('groups') or [])]
     assert len(runners) == 4
     for k in runners:
         assert vm[k]['vm_cores'] == 8 and vm[k]['node_version'] == '{{ ledgr_node_version }}'
+
+
+# ── thresholds (plan O3): page -> beszel.alerts here, the health_* half in test_inventory_model.py ─────────────────
+
+def test_threshold_pages_become_beszel_alerts():
+    v = dv.definitions_views(dv.resolve_profiles({
+        'profiles': {'p': {'thresholds': {'cpu': {'page': False, 'load_multiplier': 3}}}},
+        'hosts': {
+            'vm': {'hostname': 'vm', 'platform': 'pve_vm', 'roles': ['pve_guest'], 'profile': 'p',
+                   'pve_guest': {'vmid': 9}, 'beszel': {'agent': 'binary'}},
+            'nas': {'hostname': 'nas', 'platform': 'appliance', 'roles': [],
+                    'beszel': {'agent': 'binary', 'alerts': {'Temperature': 95}},
+                    'thresholds': {'memory': {'warn': 95, 'page': 95}, 'disk': {'warn': 70}}},
+            'bare': {'hostname': 'bare', 'platform': 'appliance', 'roles': [], 'thresholds': {'disk': {'page': 90}}}}}))
+    assert v['vm_definitions']['vm']['beszel'] == {'agent': 'binary', 'alerts': {'CPU': False}}
+    assert v['host_definitions']['nas']['beszel']['alerts'] == {'Temperature': 95, 'Memory': 95}
+    assert 'beszel' not in v['host_definitions']['bare']
+
+
+def test_real_thresholds_warn_no_later_than_page(model):
+    shared = yaml.safe_load((ROOT / 'group_vars/all/38_monitoring_thresholds.yaml').read_text())['monitoring_thresholds']
+    for key, e in dv.resolve_profiles(model)['hosts'].items():
+        for kind in ('disk', 'memory'):
+            levels = {**shared[kind], **e.get('thresholds', {}).get(kind, {})}
+            assert levels['page'] is False or levels['warn'] <= levels['page'], (key, kind)
+
+
+def test_schema_thresholds():
+    bz = {'agent': 'binary'}
+    ok = {'disk': {'warn': 70, 'page': 80}, 'memory': {'page': False}, 'cpu': {'page': False, 'load_multiplier': 2.5}}
+    assert _errors(_one(thresholds=ok, beszel={**bz, 'alerts': {'Temperature': 95}})) == []
+    assert _errors(_one(thresholds={'disk': {'page': False}})), 'maintain_health needs a number for critical'
+    assert _errors(_one(thresholds={'disk': {'warn': 101}})) and _errors(_one(thresholds={'swap': {'warn': 5}}))
+    for name in ('Disk', 'Memory', 'CPU'):
+        assert _errors(_one(beszel={**bz, 'alerts': {name: 95}})), name
 
 
 # ── schema rules ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -128,9 +174,9 @@ def _errors(doc):
 
 
 def _one(**host):
-    base = {'hostname': 'h1', 'platform': 'pve_vm', 'roles': []}
+    base = {'hostname': 'h1', 'platform': 'pve_vm', 'roles': [], 'groups': ['ubuntu']}
     base.update(host)
-    return {'hosts': {'h1': base}}
+    return {'hosts': {'h1': {k: v for k, v in base.items() if v is not None}}}
 
 
 def test_schema_accepts_minimal_host():
@@ -147,6 +193,34 @@ def test_schema_block_needs_its_role():
 
 def test_schema_rejects_unknown_field():
     assert _errors(_one(vm_cores=4))
+
+
+def test_schema_rejects_a_misspelled_firewall_or_nfs_key():
+    """`source:` for `src:` used to pass, and the port was then open to everyone."""
+    def firewall(rule):
+        return _errors(_one(roles=['firewall'], firewall={'rules': [rule]}))
+
+    def nfs(mount):
+        return _errors(_one(roles=['nfs'], nfs={'mounts': [mount]}))
+
+    rule = {'port': '80', 'src': '192.0.2.0/24', 'proto': 'tcp', 'comment': 'x'}
+    mount = {'src': 'h:/x', 'path': '/x', 'opts': 'ro'}
+    assert firewall(rule) == [] and nfs(mount) == []
+    assert firewall({'port': '80', 'source': '192.0.2.0/24'})
+    assert firewall({**rule, 'proto': 'TCP'})
+    assert nfs({'src': 'h:/x', 'path': '/x', 'options': 'ro'})
+
+
+def test_the_firewall_and_nfs_roles_know_the_keys_of_the_schema():
+    props = SCHEMA['$defs']['host']['properties']
+
+    def spec(role, option):
+        options = yaml.safe_load((ROOT / 'roles' / role / 'meta' / 'argument_specs.yaml').read_text())
+        return set(options['argument_specs']['main']['options'][option]['options'])
+
+    assert spec('firewall', 'firewall_rules') == set(props['firewall']['properties']['rules']['items']['properties'])
+    for key in ('exports', 'mounts'):
+        assert spec('nfs', 'nfs_' + key) == set(props['nfs']['properties'][key]['items']['properties'])
 
 
 def test_schema_rejects_unknown_role():
@@ -225,10 +299,10 @@ def test_schema_ha_keys():
 
 
 def test_vip_and_test_offset():
-    vip = {'router_id': 52, 'instance': 'DOCKER_CORE', 'address': '{{ vault_core_vip }}', 'test_offset': '50'}
+    vip = {'router_id': 52, 'instance': 'DOCKER_CORE', 'address': '192.0.2.50', 'test_offset': '50'}
     v = dv.definitions_views(_v2(core={'hostname': 'core', 'platform': 'pve_vm', 'roles': ['vip'], 'vip': vip}))
     assert v['vip_definitions'] == {'core': {'vrrp_router_id': 52, 'vrrp_instance': 'DOCKER_CORE',
-                                             'vip': '{{ vault_core_vip }}'}}
+                                             'vip': '192.0.2.50'}}
     assert v['docker_test_vip_offsets'] == {'core': '50'}
     assert _errors(_one(roles=['vip'], vip=vip)) == []
     no_offset = {k: x for k, x in vip.items() if k != 'test_offset'}
@@ -238,13 +312,17 @@ def test_vip_and_test_offset():
 
 def test_host_ips_literal_only_and_pve_node_report_fields():
     node = {'hostname': 'n1', 'platform': 'bare_metal', 'roles': ['pve_node'], 'ip': '10.0.0.10',
-            'pve_node': {'wol_mac': 'aa:bb:cc:dd:ee:01', 'ups': {'mode': None, 'monitor': None}}}
+            'pve_node': {'wol_mac': 'aa:bb:cc:dd:ee:01', 'ups': {'mode': None, 'monitor': None}, 'offline_cpus': [4, 5]}}
     v = dv.definitions_views(_v2(
         n1=node, t={'hostname': 't', 'platform': 'pve_vm', 'roles': [], 'ip': '{{ vault_x }}'}))
     assert v['host_ips'] == {'n1': '10.0.0.10'}, 'templated ips stay out (they template only in their own plays)'
     assert v['pve_definitions']['n1']['wol_mac'] == 'aa:bb:cc:dd:ee:01'
     assert v['pve_definitions']['n1']['ups'] == {'mode': None, 'monitor': None}
+    assert v['pve_definitions']['n1']['offline_cpus'] == [4, 5]
     assert _errors({'hosts': {'n1': node}}) == []
+    bad = copy.deepcopy(node)
+    bad['pve_node']['offline_cpus'] = [0]
+    assert _errors({'hosts': {'n1': bad}}), 'CPU 0 cannot be switched off'
     bad = copy.deepcopy(node)
     bad['pve_node']['ups'] = {'mode': 'maybe'}
     assert _errors({'hosts': {'n1': bad}})
@@ -256,7 +334,7 @@ def test_repo_vip_router_ids_unique_and_no_hand_kept_pool_list():
     views = dv.definitions_views(dv.resolve_profiles(gen.load_model(ROOT)), 'l', 'e')
     ids = [x['vrrp_router_id'] for x in views['vip_definitions'].values()]
     assert len(ids) == len(set(ids)) == 3
-    assert yaml.safe_load((ROOT / 'vars/configs/pve_platform.yaml').read_text()).get('pve_pool_exclude_vmids') is None
+    assert yaml.safe_load((ROOT / 'group_vars/all/30_pve_platform.yaml').read_text()).get('pve_pool_exclude_vmids') is None
 
 
 def test_views_do_not_mutate_input(model):
@@ -326,11 +404,10 @@ def test_check_vm_definitions_accepts_parked_from_hosts_model(tmp_path, monkeypa
     assert _run_check_vm(tmp_path, monkeypatch, model) == 0, capsys.readouterr().out
 
 
-def test_check_vm_definitions_refuses_parked_and_on_demand(tmp_path, monkeypatch, capsys):
-    vm, ct = copy.deepcopy(_PARKED_VM), copy.deepcopy(_PARKED_CT)
-    vm['groups'] = ['ubuntu', 'on_demand']
-    ct['groups'] = ['debian', 'on_demand']
-    assert _run_check_vm(tmp_path, monkeypatch, _v2(idle=vm, logs=ct)) == 1
-    out = capsys.readouterr().out
-    assert 'vm_definitions.idle: both parked and on_demand' in out
-    assert 'host_definitions.logs: both parked and on_demand' in out
+def test_schema_a_vm_has_groups_or_an_unmanaged_reason():
+    """Outside the inventory nothing updates or checks a VM (the Ledgr runners and iVentoy, found 2026-12-01)."""
+    def vm(groups=None, unmanaged=None):
+        return _errors(_one(roles=['pve_guest'], pve_guest={'vmid': 1}, groups=groups, unmanaged=unmanaged))
+    assert vm(groups=['ubuntu']) == [] and vm(unmanaged='never built') == []
+    assert vm() and vm(groups=[]) and vm(unmanaged=' ')
+    assert vm(groups=['ubuntu'], unmanaged='never built')

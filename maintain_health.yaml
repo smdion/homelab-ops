@@ -11,22 +11,20 @@
 #                      appliance reachability, schedule coverage,
 #                      Beszel + Dozzle monitoring drift, Semaphore template + schedule drift, inventory coverage,
 #                      runner dependencies vs the pins, generated vs live inventory, PBS backup age (PVE API),
-#                      weekly (PVE API): stale VM snapshots, unused VM disks, VM right-sizing; UniFi device health
+#                      UniFi device health
 # Play 2 (SSH hosts):  Per-host system metrics — disk, memory, CPU, journal errors,
 #                      OOM kills, Docker health, Docker image updates, SMART disk health,
 #                      PVE cluster quorum, Ceph health, APT repo health (PVE only),
 #                      SSL certificate expiry, NTP sync, DNS resolution, unRAID array,
-#                      PBS datastore, PBS task errors (weekly), ZFS pool, BTRFS health, known_hosts completeness,
+#                      PBS datastore, ZFS pool, BTRFS health, known_hosts completeness,
 #                      reboot pending, hardware resilience (bare metal: hardware watchdog, crash capture, crash records),
 #                      database backup coverage (Docker hosts)
 # Play 3 (localhost):  Aggregate findings, unreachable host alerting,
 #                      alerts per host, image-update alerts, DB logging, save state
 #
-# The weekly checks (CHECK 42-45, maintain_pve.yaml Plays 3, 4, 6 and 7 until remediation #32) run in the first run
-# a week after their last result (tasks/health/setup_weekly_checks.yaml) and write maintenance rows, not
-# health_checks rows, exactly as they did in maintain_pve.
+# The weekly Proxmox and PBS checks (CHECK 42-45) are in maintain_weekly_check.yaml.
 #
-# Hosts covered by Play 2: defined by health_check_groups in vars/configs/health_groups.yaml
+# Hosts covered by Play 2: the health_check group (vars/definitions/hosts.yaml, host_model.inventory.group_children)
 # Appliances (pikvm, unifi_network, unifi_protect) — covered via stale backup detection + UniFi API
 #
 # Required variables (vars/secrets.yaml):
@@ -35,7 +33,7 @@
 #   vault_logging_db_host, vault_logging_db_port, vault_logging_db_user, vault_logging_db_password, vault_logging_db_name
 #   vault_domain_local, vault_domain_ext
 #
-# Threshold variables (vars/configs/health.yaml — all have defaults; overridable per group/host):
+# Threshold variables (group_vars/all/40_health.yaml — all have defaults; overridable per group/host):
 #   health_disk_warn_pct, health_disk_crit_pct, health_mem_warn_pct
 #   health_cpu_load_multiplier, health_journal_errors_max
 #   health_oom_kills_max, health_backup_stale_days
@@ -54,11 +52,11 @@
   vars_files:
     - vars/configs/semaphore_templates.yaml
   vars:
+    discord_run_log: false   # the alerts of single checks leave the record alone; the last alert of the run tells it
     project_id: "{{ semaphore_project_id }}"
     maintenance_name: "Semaphore"
     maintenance_type: "Local"
     maintenance_subtype: "Health Check"
-    maintenance_url: "{{ semaphore_ext_url }}"
     maintenance_description: "Scheduled health monitoring checks"
 
   pre_tasks:
@@ -123,29 +121,11 @@
     - name: CHECK 34 — Semaphore templates and schedules vs the git registry
       ansible.builtin.include_tasks: tasks/health/34_semaphore_templates.yaml
 
-    - name: CHECK 36 — Inventory coverage of the VM definitions
-      ansible.builtin.include_tasks: tasks/health/36_inventory_coverage.yaml
-
     - name: CHECK 39 — Runner dependencies vs the pins
       ansible.builtin.include_tasks: tasks/health/39_runner_dependencies.yaml
 
-    - name: CHECK 40 — Generated inventory vs the live inventory
-      ansible.builtin.include_tasks: tasks/health/40_inventory_equality.yaml
-
     - name: CHECK 23b — PBS backup age (newest snapshot per guest a backup job covers)
       ansible.builtin.include_tasks: tasks/health/23b_pbs_backup_age.yaml
-
-    - name: Load when the weekly checks last ran (setup)
-      ansible.builtin.include_tasks: tasks/health/setup_weekly_checks.yaml
-
-    - name: CHECK 42 — Stale VM snapshots (weekly)
-      ansible.builtin.include_tasks: tasks/health/42_pve_stale_snapshots.yaml
-
-    - name: CHECK 43 — Unused VM disks (weekly)
-      ansible.builtin.include_tasks: tasks/health/43_pve_unused_disks.yaml
-
-    - name: CHECK 44 — PVE right-sizing (weekly)
-      ansible.builtin.include_tasks: tasks/health/44_pve_rightsize.yaml
 
     - name: CHECK 29 — UniFi device health
       ansible.builtin.include_tasks: tasks/health/29_unifi_device_health.yaml
@@ -154,25 +134,24 @@
 # PLAY 2 — SSH HOSTS: SYSTEM METRICS
 # ═══════════════════════════════════════════════════════════════════════════════
 - name: Check health — gather per-host metrics
-  hosts: "{{ health_check_groups | join(':') }}:!parked"
+  hosts: health_check:!parked
   # Facts are gathered as the first task: it doubles as the SSH probe
   gather_facts: false
   ignore_unreachable: true
   # Every task of this play gets at most 120 s (logic review LR-S1). Before, one hung probe (a journalctl, smartctl or
   # df that never returns) held the whole run until Semaphore killed it, and no row was written. A task that runs out
   # of time fails, and every remote probe sits in a block whose rescue records check_error, so that host's other
-  # checks still run (tests/test_health_probes.py). The slowest probe in the 12-25 runs took 10 s; the image-update
+  # checks still run (tests/tasks/test_health_probes.py). The slowest probe in the 12-25 runs took 10 s; the image-update
   # check (~125 s) sets its own limit. A gather-facts probe that runs out of time fails the host, which Play 3 then
   # reports as unreachable.
   timeout: 120
-  vars_files:
-    # hosts: above is templated before any host exists, where group_vars are not available: health_check_groups must
-    # come from vars_files. Only health_groups.yaml: listing health.yaml here would put every health_* threshold above
-    # group_vars/<group> and inventory overrides (both files are also loaded through group_vars/all).
-    - vars/configs/health_groups.yaml
-    # CHECK 14: what each Docker host should run (stack_assignments, unRAID unraid_containers);
-    # CHECK 41: combined_db_configs
-    - vars/configs/docker_stacks.yaml
+  # Never load health.yaml through vars_files: that outranks the group_vars/<group> and inventory overrides of the
+  # health_* thresholds.
+  vars:
+    # The checks Beszel does on this host: health_left_to_beszel, when its agent runs here (tasks/health/setup_state.yaml)
+    _left_to_beszel: >-
+      {{ health_left_to_beszel
+         if inventory_hostname_short in (hostvars['localhost']._beszel_hosts | default([])) else [] }}
   tasks:
 
     # ignore_unreachable does NOT stop an unreachable host: Ansible marks the task ignored and carries on, so the local
@@ -196,12 +175,15 @@
 
     - name: CHECK 9 — Disk space
       ansible.builtin.include_tasks: tasks/health/09_disk_space.yaml
+      when: "'disk_space' not in _left_to_beszel"
 
     - name: CHECK 10 — Memory pressure
       ansible.builtin.include_tasks: tasks/health/10_memory.yaml
+      when: "'memory' not in _left_to_beszel"
 
     - name: CHECK 11 — CPU load average
       ansible.builtin.include_tasks: tasks/health/11_cpu_load.yaml
+      when: "'cpu_load' not in _left_to_beszel"
 
     - name: CHECK 12 — Journal errors
       ansible.builtin.include_tasks: tasks/health/12_journal_errors.yaml
@@ -245,14 +227,14 @@
     - name: CHECK 23 — PBS datastore health
       ansible.builtin.include_tasks: tasks/health/23_pbs_datastore.yaml
 
-    - name: CHECK 45 — PBS task errors (weekly)
-      ansible.builtin.include_tasks: tasks/health/45_pbs_task_errors.yaml
-
     - name: CHECK 24 — ZFS pool health
       ansible.builtin.include_tasks: tasks/health/24_zfs_pool.yaml
 
     - name: CHECK 25 — BTRFS filesystem health
       ansible.builtin.include_tasks: tasks/health/25_btrfs_health.yaml
+
+    - name: CHECK 26 — UPS
+      ansible.builtin.include_tasks: tasks/health/26_ups.yaml
 
     - name: CHECK 27 — Docker host /opt orphan entries
       ansible.builtin.include_tasks: tasks/health/27_opt_orphans.yaml
@@ -272,6 +254,12 @@
     - name: CHECK 41 — Database backup coverage
       ansible.builtin.include_tasks: tasks/health/41_db_backup_coverage.yaml
 
+    - name: Sync what this host has to back up now (Needs Attention)
+      ansible.builtin.include_tasks: tasks/health/sync_estate_apps.yaml
+      when: >-
+        inventory_hostname in (groups['docker_stacks'] | default([]) + groups['docker_run'] | default([])
+                               + groups['amp'] | default([]))
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # PLAY 3 — LOCALHOST: AGGREGATE, ALERT, LOG, SAVE STATE
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -283,10 +271,10 @@
     maintenance_name: "Semaphore"
     maintenance_type: "Local"
     maintenance_subtype: "Health Check"
-    maintenance_url: "{{ semaphore_ext_url }}"
     maintenance_description: "Scheduled health monitoring checks"
+    discord_run_log: false   # as in Play 1
     # Parked hosts (Play 1, tasks/pve/parked_hosts.yaml) were skipped on purpose: not SSH hosts for this run, never unreachable
-    ssh_hosts: "{{ health_check_groups | map('extract', groups) | map('default', []) | flatten | difference(groups['parked'] | default([])) }}"
+    ssh_hosts: "{{ groups['health_check'] | difference(groups['parked'] | default([])) }}"
     _parked: "{{ hostvars['localhost']['_parked_hosts'] | default([]) }}"
 
   tasks:
@@ -353,9 +341,9 @@
         discord_name: "{{ maintenance_name }}"
         discord_operation: "Health"
         discord_status: "failed"
-        discord_detail: "one or more checks encountered an error"
+        discord_run_log: true
+        discord_detail: "the health run could not finish every check"
         discord_color: "{{ discord_color_failure }}"
-        discord_url: "{{ maintenance_url }}"
         discord_author: "{{ controller_fqdn }}"
 
     - name: Log maintenance to MariaDB

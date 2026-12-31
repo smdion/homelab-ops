@@ -81,26 +81,26 @@ def test_unexpected_shape_raises(bad):
         pve_ha.ha_migration_blockers(bad, NODE)
 
 
+def _tasks(name):
+    """Every task of tasks/update/<name>.yaml, those in blocks included."""
+    stack = yaml.safe_load((ROOT / 'tasks' / 'update' / (name + '.yaml')).read_text())
+    while stack:
+        task = stack.pop()
+        for key in ('block', 'rescue', 'always'):
+            stack.extend(task.get(key) or [])
+        yield task
+
+
 def _wait_task():
-    for task in yaml.safe_load((ROOT / 'tasks' / 'update' / 'reboot.yaml').read_text()):
-        if task.get('name') == 'Wait for HA guests to migrate off this node':
-            return task
-    raise AssertionError('tasks/update/reboot.yaml: HA migration wait task not found')
+    found = [t for t in _tasks('reboot') if t.get('name') == 'Wait for HA guests to migrate off this node']
+    assert len(found) == 1
+    return found[0]
 
 
-def test_update_systems_includes_the_reboot_file():
-    """The wait only runs if update_systems.yaml still includes the file, in its update play."""
-    plays = yaml.safe_load((ROOT / 'update_systems.yaml').read_text())
-    found = []
-    for play in plays:
-        stack = list(play.get('tasks') or [])
-        while stack:
-            task = stack.pop()
-            for key in ('block', 'rescue', 'always'):
-                stack.extend(task.get(key) or [])
-            if task.get('ansible.builtin.include_tasks') == 'tasks/update/reboot.yaml':
-                found.append(task)
-    assert len(found) == 1 and 'when' not in found[0]
+def test_the_apt_engine_includes_the_reboot_file():
+    """The wait only runs if the engine of the cluster nodes still includes the file."""
+    found = [t for t in _tasks('apt') if t.get('ansible.builtin.include_tasks') == 'tasks/update/reboot.yaml']
+    assert len(found) == 1 and found[0]['when'] == '_reboot_needed | bool'
 
 
 def test_playbook_wait_uses_the_api_and_the_filter():

@@ -7,6 +7,7 @@ them, so a change to a check's detail format that breaks its item rule fails her
 
 import json
 
+import docker_health
 import health
 import pytest
 import yaml
@@ -42,10 +43,6 @@ def _plan(row, previous, host=CTRL):
     ('unifi_device_health', 'AP Office, Switch 8', ['AP Office', 'Switch 8']),
     ('runner_dependencies', 'ansible.mysql: missing, pinned 5.2.1; PyMySQL (pip): 1.1.0, pinned 1.2.3',
      ['PyMySQL (pip): 1.1.0, pinned 1.2.3', 'ansible.mysql: missing, pinned 5.2.1']),
-    ('inventory_equality', 'group pve: a.lan only in the live inventory; host b.lan: ansible_host differs',
-     ['group pve: a.lan only in the live inventory', 'host b.lan: ansible_host differs']),
-    ('inventory_coverage', 'vm1: not in group ubuntu; vm2: in inventory group docker but has no entry',
-     ['vm1: not in group ubuntu', 'vm2: in inventory group docker but has no entry']),
     ('beszel_monitoring',
      'Missing from hub: a, b; In hub, no definition: old (host1); Alerts to fix: 2; Hub has no Discord notification '
      'target; Down 26h: c; Old agent: d 0.12.1 (hub 0.13.0)',
@@ -199,6 +196,7 @@ def test_health_alert_plan_keeps_order_and_host():
 
 # ── the real call sites ───────────────────────────────────────────────────────
 
+ALERT = 'tasks/health/alert_on_change.yaml'     # the shared ending
 PLAY1 = {
     'tasks/health/02_stale_backups.yaml': 'stale_backup',
     'tasks/health/08_appliance_reachability.yaml': 'appliance_reachable',
@@ -207,9 +205,7 @@ PLAY1 = {
     'tasks/health/32_beszel_drift.yaml': 'beszel_monitoring',
     'tasks/health/33_dozzle_drift.yaml': 'dozzle_agents',
     'tasks/health/34_semaphore_templates.yaml': 'semaphore_templates',
-    'tasks/health/36_inventory_coverage.yaml': 'inventory_coverage',
     'tasks/health/39_runner_dependencies.yaml': 'runner_dependencies',
-    'tasks/health/40_inventory_equality.yaml': 'inventory_equality',
     'tasks/health/23b_pbs_backup_age.yaml': 'pbs_backup_age',
 }
 
@@ -231,11 +227,13 @@ def test_play1_call_site(path, check):
     """Each Play 1 check records its row first, then decides on that row (the last one) with the controller."""
     tasks = _tasks(path)
     names = [t.get('name', '') for t in tasks]
-    alert = next(i for i, t in enumerate(tasks) if t.get('ansible.builtin.include_tasks') == 'tasks/common/notify.yaml')
+    alert = next(i for i, t in enumerate(tasks) if t.get('ansible.builtin.include_tasks') == ALERT)
     record = next(i for i, n in enumerate(names) if n.startswith('Record ') and check in str(tasks[i]))
     assert record < alert, 'the row must be recorded before the alert decides on it'
-    assert "_hc.action == 'alert'" in tasks[alert]['when']
-    expr = call_site(path, '_hc', 'health_alert_plan')
+    assert {'_alert_name', '_alert_operation', '_alert_detail', '_alert_field', '_alert_lines'} <= set(tasks[alert]['vars'])
+    assert set(tasks[alert]['vars']) <= {'_alert_name', '_alert_operation', '_alert_detail', '_alert_field',
+                                         '_alert_lines', '_alert_sep', '_alert_status'}
+    expr = call_site(ALERT, '_hc', 'health_alert_plan')
     earlier = [_row('other', 'warning', 'z')]
     variables = {'controller_fqdn': CTRL,
                  'play1_health_results': earlier + [_row(check, 'critical', 'a, b')],
@@ -247,6 +245,84 @@ def test_play1_call_site(path, check):
     # no state at all (first run, or setup_state failed before setting it): alert
     del variables['_prev_health']
     assert as_data(render(expr, variables))['action'] == 'alert'
+
+
+def _shared_alert(row, lines, prev, **options):
+    """What alert_on_change.yaml passes to notify.yaml for a check's inputs, or None when it sends nothing."""
+    task = _tasks(ALERT)[0]
+    texts = {k: v for k, v in task['vars'].items() if isinstance(v, str)}
+    variables = {'controller_fqdn': CTRL, 'discord_color_warning': 'yellow', 'discord_color_failure': 'red',
+                 'play1_health_results': [row], '_prev_health': prev, '_alert_name': 'Monitoring',
+                 '_alert_operation': 'Drift', '_alert_detail': '2 finding(s)', '_alert_field': 'Findings',
+                 '_alert_lines': lines, **options}
+    if not all(render('{{ %s }}' % cond, variables, texts) for cond in task['when']):
+        return None
+    out = {k: render(v, variables, texts) for k, v in texts.items() if k.startswith('discord_')}
+    return dict(out, value=render(task['vars']['discord_fields'][0]['value'], variables, texts))
+
+
+def test_shared_alert_sends_only_what_is_new():
+    row = _row('beszel_monitoring', 'check_warning', 'Missing from hub: a, b')
+    first = _shared_alert(row, ['Missing from hub: a, b', 'x'], [])
+    assert (first['discord_status'], first['discord_color']) == ('warning', 'yellow')
+    assert first['discord_detail'] == '2 finding(s)' and first['value'] == 'Missing from hub: a, b\nx'
+    known_a = [_prev('beszel_monitoring', 'check_warning', 'Missing from hub: a')]
+    assert _shared_alert(row, ['l'], known_a)['discord_detail'] == '2 finding(s)\n**New**\n• Missing from hub: b'
+    known_both = [_prev('beszel_monitoring', 'check_warning', 'Missing from hub: a, b')]
+    assert _shared_alert(row, ['l'], known_both) is None
+    failed = _shared_alert(row, ['p', 'q'], [], _alert_status='failed', _alert_sep=', ')
+    assert (failed['discord_status'], failed['discord_color'], failed['value']) == ('failed', 'red', 'p, q')
+
+
+def test_shared_alert_needs_lines():
+    """CHECK 29: a warning row (firmware to upgrade) without a disconnected device sends nothing."""
+    assert _shared_alert(_row('unifi_device_health', 'warning', 'AP Office'), [], []) is None
+
+
+# ── the findings of the drift checks (32, 33, 34) ─────────────────────────────
+
+def _beszel_result(**changes):
+    counts = dict.fromkeys(('alert_creates', 'alert_updates', 'alert_deletes', 'monitor_creates', 'monitor_updates',
+                            'monitor_extras'), 0)
+    result = {'details': {'missing': [], 'changed': [], 'orphans': []}, 'counts': counts, 'webhook_missing': False,
+              'health': {'down': [], 'outdated': []}}
+    for key, value in changes.items():
+        result[key] = {**result[key], **value} if isinstance(value, dict) else value
+    return result
+
+
+def test_beszel_findings():
+    assert health.beszel_findings(_beszel_result()) == []
+    assert health.beszel_findings(_beszel_result(
+        details={'missing': ['a', 'b'], 'orphans': ['old (h)']}, counts={'alert_creates': 1, 'alert_deletes': 2,
+                                                                        'monitor_extras': 1},
+        webhook_missing=True, health={'down': [{'name': 'c', 'hours': 26}],
+                                      'outdated': [{'name': 'd', 'version': '0.12.1', 'hub': '0.13.0'}]})) == [
+        'Missing from hub: a, b', 'In hub, no definition: old (h)', 'Alerts to fix: 3',
+        'Network monitors not in the definitions: 1', 'Hub has no Discord notification target', 'Down 26h: c',
+        'Old agent: d 0.12.1 (hub 0.13.0)']
+
+
+def test_semaphore_findings_use_the_labels_the_items_are_read_with():
+    keys = [key for key, _ in health._SEMAPHORE_LISTS]
+    findings = health.semaphore_findings({'details': {key: [key] for key in keys}})
+    assert findings == ['%s: %s' % pair for pair in zip(health._SEMAPHORE_LABELS, keys, strict=True)]
+    row = health.findings_health_row(findings, 'semaphore_templates')
+    assert health.health_items(row['detail'], 'semaphore_templates') == sorted(findings)
+    assert health.semaphore_findings({'details': dict.fromkeys(keys[:8], [])}) == []     # no objects_* lists
+
+
+def test_findings_health_row():
+    def values(*args):
+        row = health.findings_health_row(*args)
+        return row['status'], row['value'], row['detail']
+
+    assert values([], 'dozzle_agents') == ('ok', 'in sync', '')
+    assert values(['a', 'b'], 'dozzle_agents') == ('check_warning', '2 finding(s)', 'a; b')
+    assert values([], 'semaphore_templates', ['P', 'Q']) == (
+        'ok', 'synced 2 description(s)', 'synced 2 description(s): P, Q')
+    assert values(['a'], 'semaphore_templates', ['P']) == (
+        'check_warning', '1 finding(s)', 'a; synced 1 description(s): P')
 
 
 def _host_alert_vars():
@@ -266,6 +342,36 @@ def _render_host(issues, prev, beszel=(), owners=None, ctx=None):
     return new, fields
 
 
+CRASHES = ['archived: 1798111644', 'unclean boot: ended 2026-12-24 11:27 UTC (boot c6e96f76f57f48f8bf65eeb88992ae5b)',
+           'archived: 1798521240', 'watchdog reset: boot 13bbd43c-0bef-44cd-b0a7-6c1b4d6f2e24']
+
+
+def test_alert_text_lists_what_is_new_and_counts_the_rest():
+    """The defiance alert of 2026-12-28 was one paragraph of every record since November, the new ones twice."""
+    row = _row('crash_records', 'critical', '; '.join(CRASHES), '4 crash record(s), 1 unclean boot(s); text in d/crash/x.txt')
+    prev = [_prev('crash_records', 'critical', '; '.join(CRASHES[:2]))]
+    issue = health.health_alert_plan([row], prev, prev[0]['hostname'])[0]
+    assert health.health_alert_text(issue).split('\n') == [
+        '4 crash record(s), 1 unclean boot(s)', 'text in d/crash/x.txt', '**New**',
+        '• crash trace saved 2026-12-29 05:14 UTC', '• watchdog reset: boot 13bbd43c', '2 older, still open']
+    # never open before: every item, none marked as new
+    text = health.health_alert_text(health.health_alert_plan([row], [], 'h')[0]).split('\n')
+    assert text[2:4] == ['• crash trace saved 2026-12-24 11:27 UTC', '• unclean boot: ended 2026-12-24 11:27 UTC (boot c6e96f76)']
+    assert len(text) == 6
+
+
+@pytest.mark.parametrize('value, detail, text', [
+    ('97.6%', '97.6% used of 12867MB', '97.6% used of 12867MB'),
+    ('pending', 'required by package updates', 'pending — required by package updates'),
+    ('pending', '', 'pending'),
+    ('2 gap(s)', 'a; b', '2 gap(s) — a; b'),
+    ('12 gap(s)', '; '.join('gap number %d' % i for i in range(12)),
+     '12 gap(s)\n' + '\n'.join('• gap number %d' % i for i in range(10)) + '\n… +2 more'),
+])
+def test_alert_text_of_a_check_that_was_not_open(value, detail, text):
+    assert health.health_alert_text({'check_name': 'some_check', 'value': value, 'detail': detail}) == text
+
+
 def test_host_alerts_call_site():
     issues = [_row('docker_health', 'critical', '2 not running: web (missing), db (exited)', 'web (missing), db '
                    '(exited) not running'),
@@ -277,12 +383,12 @@ def test_host_alerts_call_site():
             _prev('smart_health', 'critical', 'sda', host='h1.lan')]
     new, fields = _render_host(issues, prev)
     assert [(i['check_name'], i['new_items']) for i in new] == [('docker_health', ['not running: db'])]
-    assert fields[0]['value'].endswith(' — new: not running: db')
+    assert fields[0]['value'].endswith('**New**\n• not running: db\n1 older, still open')
 
-    # first run: every non-ok issue, no "new" suffix
+    # first run: every non-ok issue, nothing marked as new
     new, fields = _render_host(issues, [])
     assert [i['check_name'] for i in new] == ['docker_health', 'disk_space', 'smart_health']
-    assert not any('— new:' in f['value'] for f in fields)
+    assert not any('**New**' in f['value'] for f in fields)
 
     # Beszel-owned metrics on a Beszel host are left to Beszel
     new, _ = _render_host(issues, [], beszel=['h1'])
@@ -291,20 +397,12 @@ def test_host_alerts_call_site():
 
 # ── O4: one pager per signal (health_alert_owners) ────────────────────────────
 
-OWNERS = yaml.safe_load((ROOT / 'vars/configs/health.yaml').read_text())['health_alert_owners']
+OWNERS = yaml.safe_load((ROOT / 'group_vars/all/40_health.yaml').read_text())['health_alert_owners']
 
 
 def _docker_row(stopped=(), unhealthy=()):
-    """The docker_health row CHECK 14 writes, with its parts (tasks/health/14_docker_health.yaml)."""
-    s, u = list(stopped), list(unhealthy)
-    parts = [{'part': 'stopped', 'status': 'critical' if s else 'ok', 'value': (', '.join(s) + ' not running') if s else '',
-              'detail': ('%d not running: %s' % (len(s), ', '.join(s))) if s else ''},
-             {'part': 'unhealthy', 'status': 'critical' if u else 'ok', 'value': (', '.join(u) + ' unhealthy') if u else '',
-              'detail': ('%d unhealthy: %s' % (len(u), ', '.join(u))) if u else ''}]
-    detail = ' | '.join(p['detail'] for p in parts if p['detail'])
-    value = ', '.join(p['value'] for p in parts if p['value'])
-    return {'check_name': 'docker_health', 'status': 'critical' if s or u else 'ok', 'value': value or 'ok',
-            'detail': detail, 'parts': parts}
+    """The docker_health row CHECK 14 writes, with its parts (filter_plugins/docker_health.py)."""
+    return docker_health.docker_health_row(list(stopped), list(unhealthy))
 
 
 def test_owner_map_has_the_owner_decisions():
@@ -402,24 +500,22 @@ def test_recoveries_call_site_skips_owned():
 
 def test_appliance_check_reads_beszel_monitors():
     """O5: CHECK 8's targets are the core tcp 443 monitors (defined once), and it doesn't page while owned."""
-    beszel = yaml.safe_load((ROOT / 'vars/configs/beszel.yaml').read_text())
-    hc = yaml.safe_load((ROOT / 'vars/configs/health.yaml').read_text())
+    beszel = yaml.safe_load((ROOT / 'group_vars/all/50_beszel.yaml').read_text())
+    hc = yaml.safe_load((ROOT / 'group_vars/all/40_health.yaml').read_text())
     targets = as_data(render(hc['appliance_check_hosts'], {'beszel_network_monitors': beszel['beszel_network_monitors']}))
     # (the YAML strings stay unrendered here; Ansible renders vault_domain_local where they are used)
     assert targets == ['udmp.{{ vault_domain_local }}', 'unvr.{{ vault_domain_local }}',
                        'pikvm.{{ vault_domain_local }}']
     notify = next(t for t in _tasks('tasks/health/08_appliance_reachability.yaml')
                   if t.get('name') == 'Send alert for unreachable appliances')
-    gate = [w for w in notify['when'] if 'health_owned_checks' in w]
-    assert len(gate) == 1
-    assert as_data(render('{{ ' + gate[0] + ' }}', {'controller_fqdn': CTRL, 'health_alert_owners': OWNERS,
+    assert as_data(render('{{ ' + notify['when'] + ' }}', {'controller_fqdn': CTRL, 'health_alert_owners': OWNERS,
                                                     '_alert_owner_ctx': {'beszel_hub': '*'}})) is False
 
 
 def test_round_trip_play1_rows():
     """Runs against the rows the previous run wrote: swap A for B, then nothing new, then B and C."""
-    path, check = 'tasks/health/08_appliance_reachability.yaml', 'appliance_reachable'
-    expr = call_site(path, '_hc', 'health_alert_plan')
+    check = 'appliance_reachable'
+    expr = call_site(ALERT, '_hc', 'health_alert_plan')
 
     def run(unreachable, prev):
         row = _row(check, 'critical' if unreachable else 'ok', ', '.join(unreachable),
@@ -440,7 +536,7 @@ def test_round_trip_play1_rows():
 
 # ── Play 2 rows as the real check files build them (PR 162 formats) ───────────
 # The set_fact tasks of a check's block run in order with Ansible's templar on a given probe output (the shell task
-# itself is covered by tests/test_health_probes.py), so the detail parsed here is the one the check writes.
+# itself is covered by tests/tasks/test_health_probes.py), so the detail parsed here is the one the check writes.
 
 def _check_row(path, raw_name, stdout, rc=0, extra=None):
     variables = {'host_health_issues': [], 'health_oom_kills_max': 1, 'health_journal_errors_max': 5}

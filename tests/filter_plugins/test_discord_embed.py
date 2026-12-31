@@ -1,5 +1,5 @@
 """filter_plugins/discord_embed.py (Discord embed limits) and the notify.yaml / report_db_log.yaml expressions
-around it: unit tests. The end-to-end post through the real notify.yaml is in tests/test_notify_discord_retry.py."""
+around it: unit tests. The end-to-end post through the real notify.yaml is in tests/tasks/test_notify_discord_retry.py."""
 
 import discord_embed as de
 import pytest
@@ -21,6 +21,28 @@ def assert_within_limits(embed):
         assert f['name'].strip() and _u16(f['name']) <= 256, f
         assert f['value'].strip() and _u16(f['value']) <= 1024, f
     assert de.embed_total(embed) <= 6000
+
+
+@pytest.mark.parametrize('text, title', [
+    ('core Host Setup', 'Core Host Setup'), ('amp Host Setup', 'AMP Host Setup'), ('Amp DR Provision', 'AMP DR Provision'),
+    ('Unifi Update', 'UniFi Update'), ('unraid Backup', 'unRAID Backup'), ('Monitoring Weekly sync', 'Monitoring Weekly Sync'),
+    ('ledgr-test4 Host Setup', 'Ledgr-test4 Host Setup'), ('Docker Move to core', 'Docker Move to Core')])
+def test_every_title_is_capitalized_the_same_way(text, title):
+    assert de.alert_title(text) == title
+    assert de.alert_title(title) == title
+
+
+def test_field_names_start_with_a_capital():
+    names = ['✅ zipline', '❌ core', 'What changed (2)', '⚠️ Pull failed', '✅ ansible-core', '…', '']
+    got = de.alert_headings([{'name': n, 'value': 'v'} for n in names])
+    assert [f['name'] for f in got] == ['✅ Zipline', '❌ Core', 'What changed (2)', '⚠️ Pull failed', '✅ ansible-core', '…', '']
+
+
+def test_hosts_are_spelled_as_in_guacamole():
+    model = yaml.safe_load((ROOT / 'vars/definitions/hosts.yaml').read_text())['host_model']['hosts']
+    names = {key: h['guacamole']['name'] for key, h in model.items() if h.get('guacamole')}
+    assert len(names) > 10
+    assert {key: de.alert_title(key) for key in names} == names
 
 
 def test_small_embed_unchanged():
@@ -54,6 +76,22 @@ def test_utf16_counting_for_emoji():
 def test_empty_values_and_names_become_dash(value):
     out = de.discord_embed_limits({'fields': [{'name': value, 'value': value}]})
     assert out['fields'] == [{'name': '—', 'value': '—'}]
+
+
+@pytest.mark.parametrize('sep', ['; ', ' | '])
+def test_a_long_one_line_list_becomes_bullets(sep):
+    parts = ['finding %d (one%stwo) %s' % (i, sep, 'x' * 50) for i in range(3)]
+    out = de.discord_embed_limits({'fields': [{'name': 'n', 'value': sep.join(parts)}]})
+    assert out['fields'][0]['value'].split('\n') == ['• ' + p for p in parts]
+
+
+@pytest.mark.parametrize('text', [
+    'a; b; c',                                              # short
+    'x' * 200 + '; y',                                      # two parts: a sentence
+    'first line; ' + 'x' * 200 + '; c\n• laid out; by; hand',  # the caller made lines
+])
+def test_other_texts_keep_their_form(text):
+    assert de.discord_embed_limits({'fields': [{'name': 'n', 'value': text}]})['fields'][0]['value'] == text
 
 
 def test_non_string_value_is_text():

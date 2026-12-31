@@ -1,0 +1,43 @@
+---
+# What every job of checks.yml needs first: Python, the pinned tools and the pinned Ansible collections.
+name: Set up the checks
+description: Python, the pinned CI tools and the pinned Ansible collections
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+      with:
+        python-version: "3.14"   # = the Semaphore v2.20.26 image (Alpine 3.24); keep in step with production
+        cache: pip
+        cache-dependency-path: |
+          .github/requirements-ci.txt
+          requirements.txt
+
+    - name: Install tools
+      shell: bash
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r .github/requirements-ci.txt -r requirements.txt
+        ansible --version
+
+    # The pinned collections are cached by the pin file's hash, so Galaxy is contacted only when a pin changes. A
+    # Galaxy outage or bad response failed CI on unchanged pins (2026-12-23, KeyError 'results' on community.proxmox).
+    - name: Cache Ansible collections
+      id: galaxy-cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: ~/.ansible/collections
+        key: galaxy-${{ hashFiles('galaxy-requirements.yaml') }}
+
+    - name: Install Ansible collections (cache miss only, with retries)
+      if: steps.galaxy-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        # -p: without it ansible-galaxy installs into the first ansible.cfg collections_path, the runner-only /etc/semaphore
+        for attempt in 1 2 3; do
+          ansible-galaxy collection install -r galaxy-requirements.yaml -p ~/.ansible/collections && exit 0
+          echo "Galaxy install attempt $attempt failed; retrying in 30 s"
+          sleep 30
+        done
+        exit 1

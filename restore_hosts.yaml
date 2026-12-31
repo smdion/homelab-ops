@@ -2,52 +2,78 @@
 # Category: Restore
 # Schedule: none
 # Restore config/appdata archives from backup.
-# Three paths: per-stack (docker_stacks), selective app (docker_run), monolithic (full host).
+# Three paths: per stack (docker_stacks), per game server (amp), monolithic (full host). One app, with its databases:
+# restore_app.yaml.
+# Every run names what it overwrites with one scope selector and repeats that name in confirm; without a name nothing
+# is restored (tasks/restore/confirm_target.yaml).
+# A config archive (Proxmox /etc, unRAID /boot, PiKVM) is never unpacked over the running system: it goes to a new
+# folder on the host, whose path the run reports, and you copy back the files you need.
 # Sends notification and logs result to restores table.
 #
 # Required extra vars:
-#   hosts_variable      — inventory group to target (pre-filled by Semaphore environment)
-#   confirm=yes         — safety gate (containers stopped before restore and restarted after)
+#   hosts_variable      — inventory group to target; the settings (config_file) follow from it
+#   confirm=<name>      — safety gate: the stack, role, game server or host being restored (it is stopped meanwhile)
 #
 # Scope selectors:
 #   stack=<name>        — restore a single stack, auto-resolves host (docker_stacks only)
-#   app=<name>          — restore a single app's stack, resolves via app_definitions (docker_stacks only)
+#   app=<name>          — restore a single app's whole stack, resolves via app_definitions; confirm names the stack (docker_stacks only)
 #   role=<name>         — restore all stacks in a role, auto-resolves host (docker_stacks only)
+#   amp_instance_filter=<name> — restore a single game server (amp only)
+#   restore_host=<name> — restore everything of one host, by its short name (e.g. sentinel; on AMP every game server
+#                         that has a backup)
 #
 # Options:
-#   restore_app=<name>  — restore one app from monolithic archive (docker_run only)
-#   with_databases=yes  — coordinated restore: appdata + databases together (cross-host via delegate_to)
+#   restore_date=YYYY-MM-DD — take the backup of this day (default: the newest)
 #
 # Usage:
 #   # Restore a specific stack's appdata
-#   ansible-playbook restore_hosts.yaml -e hosts_variable=docker_stacks -e stack=auth -e confirm=yes
+#   ansible-playbook restore_hosts.yaml -e hosts_variable=docker_stacks -e stack=proxy -e confirm=proxy
 #
 #   # Restore all stacks in a role
-#   ansible-playbook restore_hosts.yaml -e hosts_variable=docker_stacks -e role=core -e confirm=yes
+#   ansible-playbook restore_hosts.yaml -e hosts_variable=docker_stacks -e role=core -e confirm=core
 #
-#   # Restore ONE specific app's appdata (monolithic archive)
-#   ansible-playbook restore_hosts.yaml -e hosts_variable=docker_run --limit <hostname> -e restore_app=sonarr -e confirm=yes
+#   # Restore one AMP game server
+#   ansible-playbook restore_hosts.yaml -e hosts_variable=amp -e amp_instance_filter=Minecraft01 -e confirm=Minecraft01
 #
-#   # COORDINATED RESTORE — appdata + databases together (cross-host via delegate_to)
-#   ansible-playbook restore_hosts.yaml -e hosts_variable=docker_run --limit <hostname> -e restore_app=sonarr -e with_databases=yes -e confirm=yes
+#   # Unpack one Proxmox host's config archive to a folder on that host
+#   ansible-playbook restore_hosts.yaml -e hosts_variable=pve:pve_standalone:pbs -e restore_host=sentinel -e confirm=sentinel
 
 - name: Restore config/appdata from backup
   hosts: "{{ hosts_variable }}"
   gather_facts: true
   gather_subset: ['!all', 'date_time']
   serial: 1
-  vars_files:
-    - vars/configs/{{ config_file }}.yaml
   vars:
-    config_file: "{{ hosts_variable }}"
+    # Named after the group, except for these two (the form of "Restore — Files [Host]" only asks for the group)
+    config_file: "{{ {'pve:pve_standalone:pbs': 'proxmox', 'unraid': 'unraid_os'}[hosts_variable] | default(hosts_variable) }}"
 
   pre_tasks:
+    - name: Refuse a selector without a value
+      ansible.builtin.include_tasks: tasks/common/refuse_empty_vars.yaml
+      vars:
+        _not_empty: [stack, app, role, amp_instance_filter, restore_host]
+
     - name: Resolve restore_stack → stack alias
       ansible.builtin.set_fact:
         stack: "{{ restore_stack }}"
       when:
         - restore_stack is defined
         - stack is not defined
+
+    # A typo must fail: ending every host would look like a successful run that restored nothing
+    - name: Assert restore_host is one of the targeted hosts
+      ansible.builtin.assert:
+        that: restore_host in _play_short_names
+        fail_msg: "restore_host '{{ restore_host }}' is not in {{ hosts_variable }}. Valid: {{ _play_short_names | join(', ') }}"
+      vars:
+        _play_short_names: "{{ ansible_play_hosts_all | map('split', '.') | map('first') | list }}"
+      when: restore_host is defined
+
+    - name: Skip host — not the restore_host
+      ansible.builtin.meta: end_host
+      when:
+        - restore_host is defined
+        - inventory_hostname.split('.')[0] != restore_host
 
     - name: Resolve scope (role injection + stack/role filtering)
       ansible.builtin.include_tasks: tasks/common/resolve_scope.yaml
@@ -57,12 +83,41 @@
         that: inventory_hostname not in groups["unifi_protect"] | default([])
         fail_msg: "UNVR .unf backups require manual restore via the Protect UI"
 
-    - name: Assert confirm for restore
+    # Never ignored: next to restore_host the run would restore the whole host instead of the app
+    - name: Refuse an app, which has its own playbook
       ansible.builtin.assert:
-        that: confirm | default('no') == 'yes'
+        that: restore_app | default('', true) | length == 0
         fail_msg: >-
-          Restore requires -e confirm=yes.
-          Use verify_backups.yaml to inspect archives without restoring.
+          Nothing was changed: one app is restored, with its databases, by restore_app.yaml (Semaphore: Restore — App
+          [Production]) with restore_app={{ restore_app | default('') }}, restore_target=<host> and
+          confirm={{ restore_app | default('') }}.
+        quiet: true
+
+    # Only the selectors that work on this kind of host count: stack on unRAID used to be ignored, and the run restored
+    # everything instead.
+    - name: Refuse a restore that does not name and confirm its target
+      ansible.builtin.include_tasks: tasks/restore/confirm_target.yaml
+      vars:
+        _on_stacks_host: "{{ inventory_hostname in groups['docker_stacks'] | default([]) }}"
+        _on_amp_host: "{{ inventory_hostname in groups['amp'] | default([]) }}"
+        _is_appdata: "{{ backup_subtype | lower == 'appdata' }}"
+        _confirm_target: >-
+          {{ ((stack | default('', true) or role | default('', true)) if _on_stacks_host | bool
+              else amp_instance_filter | default('', true) if _on_amp_host | bool else '')
+             or restore_host | default('', true) }}
+        _confirm_scopes: >-
+          {{ 'stack=<name>, app=<name>, role=<name> or restore_host=<name>' if _on_stacks_host | bool
+             else 'amp_instance_filter=<instance>, or restore_host=<name> for every instance that has a backup' if _on_amp_host | bool
+             else 'restore_host=<name>' }}
+        _confirm_what: >-
+          {{ 'overwrites live data with the backup of' if _is_appdata | bool
+             else 'overwrites the live game server data of' if _on_amp_host | bool
+             else 'unpacks the config archive, into a new folder, of' }}
+        _confirm_hosts: >-
+          {{ stack_assignments | dict2items | selectattr('value', 'contains', stack) | map(attribute='key')
+             | select('in', ansible_play_hosts_all) | list
+             if _on_stacks_host | bool and stack is defined and role is not defined and restore_host is not defined
+             else [] }}
 
     - name: Assert sufficient disk space
       ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml
@@ -104,10 +159,12 @@
         restore_failed: false
         _restore_source_file: "unknown"
         _restore_detail: ""
+        _restore_stopped: ""
         _stack_restore_results: []
+        _amp_restore_results: []
         _target_stacks: >-
-          {{ [stack] if stack is defined
-             else (stack_assignments[inventory_hostname] | default([])) if role is defined
+          {{ [] if inventory_hostname in groups['amp'] | default([])
+             else [stack] if stack is defined
              else (stack_assignments[inventory_hostname] | default([])) if inventory_hostname in groups['docker_stacks'] | default([])
              else [] }}
 
@@ -115,10 +172,25 @@
       ansible.builtin.set_fact:
         _restore_path: >-
           {{ 'stack' if _target_stacks | length > 0
-             else 'app' if restore_app | default('') | length > 0
+             else 'amp' if inventory_hostname in groups['amp'] | default([])
              else 'monolithic' }}
 
+    # As backup_hosts.yaml: two runs never share a file, and a failed run leaves nothing behind (roadmap G15). Owned by
+    # the login user, because rsync writes into it without sudo.
+    - name: Set the run's own temp folder
+      ansible.builtin.set_fact:
+        _restore_tmp_base: "{{ backup_tmp_dir }}"
+        backup_tmp_dir: "{{ backup_tmp_dir | regex_replace('/+$', '') }}/restore_{{ ansible_facts.date_time.iso8601_basic_short }}"
+
     - block:
+        - name: Create the run's own temp folder
+          become: true
+          ansible.builtin.file:
+            path: "{{ backup_tmp_dir }}"
+            state: directory
+            mode: "0700"
+            owner: "{{ ansible_facts.user_id | default(omit) }}"
+
         # ===== PER-STACK PATH (docker_stacks — single stack or role) =====
         - name: Restore stack — {{ _restore_stack_item }}
           ansible.builtin.include_tasks: tasks/restore/restore_single_stack.yaml
@@ -127,14 +199,18 @@
             loop_var: _restore_stack_item
           when: _restore_path == 'stack'
 
-        - name: Set failed flag from per-stack results
-          ansible.builtin.set_fact:
-            restore_failed: "{{ _stack_restore_results | selectattr('failed') | list | length > 0 }}"
-          when: _restore_path == 'stack'
+        # ===== AMP PATH (one game server, or all of them) =====
+        - name: Restore the AMP game servers
+          ansible.builtin.include_tasks:
+            file: tasks/restore/restore_amp_instances.yaml
+            apply:
+              become: true
+          when: _restore_path == 'amp'
 
-        # ===== SELECTIVE APP PATH (docker_run with restore_app) =====
-        - ansible.builtin.include_tasks: tasks/restore/restore_selective_app.yaml
-          when: _restore_path == 'app'
+        # Both record a failure in their results and go on with the next one
+        - name: Set failed flag from the results
+          ansible.builtin.set_fact:
+            restore_failed: "{{ (_stack_restore_results + _amp_restore_results) | selectattr('failed') | list | length > 0 }}"
 
         # ===== MONOLITHIC PATH (full host archive) =====
         - ansible.builtin.include_tasks: tasks/restore/restore_monolithic.yaml
@@ -144,6 +220,8 @@
         - name: Set restore failed flag
           ansible.builtin.set_fact:
             restore_failed: true
+            _restore_detail: "{{ ansible_failed_result.msg | default('stopped at: ' ~ ansible_failed_task.name) }}"
+            _restore_stopped: "{{ ansible_failed_result.msg | default('stopped at: ' ~ ansible_failed_task.name) }}"
 
         - ansible.builtin.include_tasks: tasks/docker/docker_start.yaml
           vars:
@@ -151,90 +229,65 @@
           when: inventory_hostname in groups["docker_stacks"] | default([]) or inventory_hostname in groups["docker_run"] | default([])
 
       always:
-        # ===== REPORTING (per-stack) =====
-        - name: Build per-stack notification fields
-          ansible.builtin.set_fact:
-            _stack_restore_discord_fields: >-
-              {{ (_stack_restore_discord_fields | default([])) +
-                 [{'name': ('❌ ' if item.failed else '✅ ') + item.stack,
-                   'value': 'FAILED' if item.failed else (item.archive | regex_replace('^.*_(\\d{4}-\\d{2}-\\d{2})\\.tar\\.gz$', '\\1')),
-                   'inline': true}] }}
-          loop: "{{ _stack_restore_results }}"
-          when: _restore_path == 'stack'
-
-        - name: Send per-stack notification
-          ansible.builtin.include_tasks: tasks/common/notify.yaml
-          vars:
-            discord_name: "{{ backup_name }}"
-            discord_operation: "Restore"
-            discord_status: >-
-              {{ 'successful' if not (restore_failed | bool)
-                 else ('failed' if (_stack_restore_results | rejectattr('failed') | list | length == 0)
-                       else 'partial') }}
-            discord_detail: "Restore"
-            discord_color: >-
-              {{ discord_color_success if not (restore_failed | bool)
-                 else (discord_color_failure if (_stack_restore_results | rejectattr('failed') | list | length == 0)
-                       else discord_color_warning) }}
-            discord_url: "{{ backup_url }}"
-            discord_fields: "{{ _stack_restore_discord_fields }}"
-          when: _restore_path == 'stack'
-
-        - name: Log per-stack restores to MariaDB
-          ansible.builtin.include_tasks: tasks/restore/log_restore.yaml
-          loop: "{{ _stack_restore_results }}"
-          loop_control:
-            loop_var: _stack_result
-          vars:
-            log_hostname: "{{ inventory_hostname }}"
-            restore_application: "{{ _stack_result.stack }}"
-            restore_source_file: "{{ _stack_result.archive }}"
-            restore_type: "{{ backup_type }}"
-            restore_subtype: "{{ backup_subtype }}"
-            restore_operation: "restore"
-            restore_status: "{{ 'failed' if _stack_result.failed else 'success' }}"
-            restore_detail: >-
-              {{ 'restore failed — check Semaphore logs' if _stack_result.failed
-                 else 'restore of ' + _stack_result.stack }}
-          when: _restore_path == 'stack'
-
-        # ===== REPORTING (single result — app / monolithic) =====
-        - name: Send notification
-          ansible.builtin.include_tasks: tasks/common/notify.yaml
-          vars:
-            discord_name: "{{ backup_name }}"
-            discord_operation: "Restore"
-            discord_status: "{{ 'failed' if restore_failed else 'successful' }}"
-            discord_detail: >-
-              {{ restore_app if restore_app | default('') | length > 0 else '' }}
-            discord_color: "{{ discord_color_failure if restore_failed else discord_color_success }}"
-            discord_url: "{{ backup_url }}"
-            discord_fields:
-              - name: "{{ '❌ ' if restore_failed else '✅ ' }}{{ backup_name }}"
-                value: "{{ 'FAILED' if restore_failed else (_restore_source_file | regex_replace('^.*_(\\d{4}-\\d{2}-\\d{2}).*$', '\\1')) }}"
-                inline: true
-              - name: "Detail"
-                value: "{{ _restore_detail | default('check Semaphore logs') }}"
-          when: _restore_path != 'stack'
-
-        - name: Log restore to MariaDB
-          ansible.builtin.include_tasks: tasks/restore/log_restore.yaml
-          vars:
-            log_hostname: "{{ inventory_hostname }}"
-            restore_application: "{{ restore_app | default(backup_name) }}"
-            restore_source_file: "{{ _restore_source_file }}"
-            restore_type: "{{ backup_type }}"
-            restore_subtype: "{{ backup_subtype }}"
-            restore_operation: "restore"
-            restore_status: "{{ 'failed' if restore_failed else 'success' }}"
-            restore_detail: "{{ _restore_detail | default('check Semaphore logs') }}"
-          when: _restore_path != 'stack'
+        # Before the reporting, so a logging failure cannot leave the archive behind or PiKVM's disk writable
+        - name: Remove the run's own temp folder
+          become: true
+          ansible.builtin.file:
+            path: "{{ backup_tmp_dir }}"
+            state: absent
+          when: "'/restore_' in backup_tmp_dir"
 
         - name: Put PiKVM back in RO mode
           ansible.builtin.raw: ro
           when:
             - inventory_hostname in groups["pikvm"]
             - not ansible_check_mode
+
+        # ===== REPORTING: a line per stack or game server =====
+        - name: Report the stacks
+          ansible.builtin.include_tasks: tasks/restore/report_items.yaml
+          vars:
+            _report_items: "{{ _stack_restore_results }}"
+            _report_key: stack
+          when: _stack_restore_results | length > 0
+
+        - name: Report the AMP game servers
+          ansible.builtin.include_tasks: tasks/restore/report_items.yaml
+          vars:
+            _report_items: "{{ _amp_restore_results }}"
+            _report_key: instance
+            _report_prefix: "{{ backup_name }} — "
+            _report_note: "{{ _amp_restore_notes | default([]) | join('; ') }}"
+          when: _amp_restore_results | length > 0
+
+        # ===== REPORTING: one result (a whole host, or a run that stopped before its first stack or game server) =====
+        - name: Send notification
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
+          vars:
+            discord_name: "{{ backup_name }}"
+            discord_operation: "Restore"
+            discord_status: "{{ 'failed' if restore_failed else 'successful' }}"
+            discord_color: "{{ discord_color_failure if restore_failed else discord_color_success }}"
+            discord_fields:
+              - name: "{{ '❌ ' if restore_failed else '✅ ' }}{{ backup_name }}"
+                value: "{{ 'not restored' if restore_failed else (_restore_source_file | backup_when) }}"
+                inline: true
+              - name: "Detail"
+                value: "{{ _restore_detail | default('no reason was recorded') }}"
+          when: (_stack_restore_results + _amp_restore_results) | length == 0
+
+        - name: Log restore to MariaDB
+          ansible.builtin.include_tasks: tasks/restore/log_restore.yaml
+          vars:
+            log_hostname: "{{ inventory_hostname }}"
+            restore_application: "{{ backup_name }}"
+            restore_source_file: "{{ _restore_source_file }}"
+            restore_type: "{{ backup_type }}"
+            restore_subtype: "{{ backup_subtype }}"
+            restore_operation: "restore"
+            restore_status: "{{ 'failed' if restore_failed else 'success' }}"
+            restore_detail: "{{ _restore_detail | default('no reason was recorded') }}"
+          when: (_stack_restore_results + _amp_restore_results) | length == 0
 
         - name: Fail play if restore failed
           ansible.builtin.fail:

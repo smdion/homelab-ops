@@ -129,7 +129,7 @@ def test_cli_args_repeat_lists():
 
 
 def test_repo_config_shape():
-    cfg = yaml.safe_load((ROOT / 'vars/configs/proxmox_notifications.yaml').read_text())
+    cfg = yaml.safe_load((ROOT / 'group_vars/all/35_proxmox_notifications.yaml').read_text())
     assert {t['severity'] for t in cfg['proxmox_notify_targets']} == {'error', 'warning'}
     assert set(cfg['proxmox_notify_products']) == {'pve', 'pbs'}
     assert not cfg['pve_notify_apply'] and not cfg['pbs_notify_apply'] and not cfg['proxmox_notify_rotate_secret']
@@ -160,7 +160,7 @@ def fill_handlebars(text, note):
     {'title': 'Test notification', 'message': 'hello', 'severity': 'error', 'fields': {}},
 ])
 def test_body_is_a_valid_multipart_discord_post(note):
-    cfg = yaml.safe_load((ROOT / 'vars/configs/proxmox_notifications.yaml').read_text())
+    cfg = yaml.safe_load((ROOT / 'group_vars/all/35_proxmox_notifications.yaml').read_text())
     tmpl = (ROOT / 'templates/proxmox/discord_webhook_body.hbs.j2').read_text()
     rendered = render(tmpl, {'proxmox_notify_boundary': cfg['proxmox_notify_boundary'],
                              'discord_thumbnail_default': 'https://example.invalid/t.png',

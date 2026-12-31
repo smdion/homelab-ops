@@ -6,8 +6,7 @@ exclude_paths:
   - future/
   - .git/
   - vars/secrets.yaml
-  - inventory.yaml
-  - inventory.example.yaml   # INI despite the extension
+  - inventory.yaml   # an inventory plugin source, not a playbook
   - playbook.example.yaml
   - .parse_all_tasks.generated.yaml   # scripts/check_task_parse.py writes and removes it; never linted
 
@@ -20,18 +19,19 @@ extra_vars:
   hosts_variable: ubuntu
   pve_host: sentinel
   restore_target: core
+  app: mariadb
 
-# The repo lints clean and .ansible-lint-ignore is empty; keep it that way.
-# Intentional exceptions use a targeted `# noqa: <rule> <reason>` on the task, never a new ignore line.
+# .ansible-lint-ignore lists the files that broke no-changed-when or risky-shell-pipe when those rules were turned on
+# (2026-12-28). It may only get shorter: a file that is fixed leaves it, and tests/static/test_lint_ignore.py refuses a new
+# line. Intentional exceptions use a targeted `# noqa: <rule> <reason>` on the task.
+#   no-changed-when    needs a real change test for the command; a wrong one hides changes
+#   risky-shell-pipe   pipefail needs bash, and turns a tolerated pipe exit (grep | head) into a failure
 
 # Rules left off on purpose (finding counts measured 2026-12-08, excluding maintain_health.yaml):
 skip_list:
   - yaml[line-length]         # 10: the rest are shell/Jinja one-liners in block scalars (max 250 in .yamllint)
   - name[missing]             # 81: unnamed include/import tasks; naming them is churn without a safety gain
-  - no-changed-when           # 77: each needs a per-command change test; a wrong one hides real changes
   - command-instead-of-shell  # 17: shell->command changes quoting and expansion; needs a runtime check each
-  - risky-shell-pipe          # 106: pipefail would turn tolerated pipe exits (grep|head) into failures,
-  #                             and several targets run /bin/sh (dash, busybox) where pipefail is not portable
 
 warn_list:
   - experimental
@@ -39,3 +39,8 @@ warn_list:
 
 use_default_rules: true
 offline: true
+
+mock_modules:
+  - ansible.mariadb.mariadb_query
+  - ansible.mariadb.mariadb_db
+  - ansible.mariadb.mariadb_user

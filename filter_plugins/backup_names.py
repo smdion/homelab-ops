@@ -21,6 +21,8 @@ its old name: run that script on the folder it was restored to before using it.
 backup_files lists directories, on the controller (filters run there). Python standard library only, no Ansible.
 """
 
+import hashlib
+import json
 import os
 import re
 import time
@@ -39,7 +41,9 @@ KINDS = {
     'database': ('sql.gz', 'sql'),     # dump of one database
     'dbroles': ('sql.gz',),            # roles / grants of one database server
     'images': ('txt',),                # image versions running when the appdata was archived
-    'inventory': ('json', 'txt'),      # lists exported next to a backup (devices, cameras, AMP registry)
+    'inventory': ('json', 'txt.gz'),   # lists exported next to a backup (devices, cameras, AMP registry, unRAID's files)
+    'crash': ('txt',),                 # text of a host's crash records (tasks/host/crash_text.yaml)
+    'manifest': ('json',),             # what one run left behind: backup_manifest below
 }
 
 _NAME_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
@@ -72,10 +76,14 @@ def backup_name(host, kind, name, epoch, ext=''):
     name = str(name)
     if not _NAME_RE.fullmatch(name):
         raise ValueError('backup_name: %r cannot be part of a file name' % name)
+    return '%s_%s_%s_%s.%s' % (backup_host(host), kind, name, backup_stamp(epoch), ext)
+
+
+def backup_stamp(epoch):
+    """The time stamp in the names of a run that started at ``epoch``."""
     if int(epoch) <= 0:
-        raise ValueError('backup_name: no start time')
-    stamp = datetime.fromtimestamp(int(epoch), TIMEZONE).strftime('%Y-%m-%d_%H%M%S')
-    return '%s_%s_%s_%s.%s' % (backup_host(host), kind, name, stamp, ext)
+        raise ValueError('backup_stamp: no start time')
+    return datetime.fromtimestamp(int(epoch), TIMEZONE).strftime('%Y-%m-%d_%H%M%S')
 
 
 def backup_parse(path):
@@ -84,6 +92,14 @@ def backup_parse(path):
     if m and m.group('kind') in KINDS and m.group('ext') in KINDS[m.group('kind')]:
         return m.groupdict()
     return None
+
+
+def backup_when(path):
+    """When a backup was taken, for alerts: '2026-12-27 02:00'. The file's own name when it is not a backup file."""
+    parsed = backup_parse(path)
+    if not parsed:
+        return os.path.basename(str(path))
+    return '%s %s:%s' % (parsed['stamp'][:10], parsed['stamp'][11:13], parsed['stamp'][13:15])
 
 
 def backup_path(base, filename):
@@ -153,12 +169,123 @@ def backup_latest_each(base, names, kind, **kwargs):
     return [{'item': n, 'stdout': backup_latest(base, kind, n, **kwargs)} for n in names or []]
 
 
+def _sha256(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for block in iter(lambda: f.read(1024 * 1024), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def backup_manifest(base, host, job, epoch, run='', rows=None):
+    """What one backup run of ``host`` left under ``base``: the content of its manifest file.
+
+    Read from the share, not from what the run believes it stored: every file whose name carries the run's stamp, also
+    the database dumps such a run takes from other hosts.
+
+    job  -- the config file of the job (docker_stacks, unraid_os, db_primary_mariadb...)
+    run  -- the stamp of the whole run ('' = this host's own). A run over several hosts gives every host its own stamp
+            and all of them the same ``run``: that is what ties an app on one host to its database on another.
+    rows -- the run's results: {file or file_name, failed or backup_rc, paths (in the archive), missing (paths that were
+            not there)}
+
+    Returns {format, run, stamp, host, job, complete, failed: [name], files: [{file, host, kind, name, size, sha256,
+    paths, missing}]}; paths and missing only where a row names them. ``files`` is empty when nothing was stored.
+    """
+    stamp = backup_stamp(epoch)
+    details, failed = {}, []
+    for row in rows or []:
+        filename = str(row.get('file') or row.get('file_name') or '')
+        details[filename] = {k: list(row[k]) for k in ('paths', 'missing') if row.get(k)}
+        if row.get('failed') or row.get('backup_rc'):
+            failed.append((backup_parse(filename) or {'name': filename})['name'])
+    files = []
+    for h in _listdir(str(base)):
+        for kind in KINDS:
+            for filename in _listdir(os.path.join(str(base), h, kind)) if kind != 'manifest' else []:
+                p = backup_parse(filename)
+                if p and (p['host'], p['kind'], p['stamp']) == (h, kind, stamp):
+                    path = os.path.join(str(base), h, kind, filename)
+                    files.append(dict({'file': filename, 'host': h, 'kind': kind, 'name': p['name'],
+                                       'size': os.path.getsize(path), 'sha256': _sha256(path)},
+                                      **details.get(filename, {})))
+    return {'format': 1, 'run': str(run or stamp), 'stamp': stamp, 'host': backup_host(host), 'job': str(job),
+            'complete': not failed, 'failed': sorted(failed), 'files': files}
+
+
+def _manifests(base):
+    """({run: [its files, of all its hosts]}, [names of the manifests that cannot be read]) under ``base``."""
+    runs, broken = {}, []
+    for f in backup_files(base, 'manifest'):
+        try:
+            with open(f['path'], encoding='utf-8') as fh:
+                content = json.load(fh)
+            if content['format'] != 1:
+                raise ValueError('format %r' % content['format'])
+            runs.setdefault(content['run'], []).extend(
+                dict(entry, failed=entry['name'] in content['failed']) for entry in content['files'])
+        except (OSError, ValueError, KeyError, TypeError):
+            broken.append(f['file'])
+    return runs, sorted(broken)
+
+
+def backup_run(base, parts, date=''):
+    """The newest backup run that holds every one of ``parts``, so a restore never mixes two runs.
+
+    Only manifests are read, never dates or file times: the hosts of one run have different stamps, and the nightly
+    dumps of a day are a run of their own.
+
+    parts -- [{kind, name, host}] (backup.py app_backup_parts); host '' = any host
+    date  -- only runs that started on this day (YYYY-MM-DD, or longer: YYYY-MM-DD_HHMMSS names one run)
+
+    Returns {run, files, newer, skipped, broken}:
+      run     -- its stamp, '' when no run holds everything
+      files   -- {kind: {name: {path, file, sha256, failed, paths, missing...}}}; a database is named without its server.
+                 failed: the run stored this file but reported a failure for it (the stack did not start again, say)
+      newer   -- one line per part that a later run also holds: what restoring this run leaves behind
+      skipped -- one line per later run that holds some of the parts and why it was not taken
+      broken  -- manifests that cannot be read
+    """
+    runs, broken = _manifests(base)
+    label = {id(p): '%s %s' % (p['kind'], p['name']) for p in parts}
+    newer, skipped, seen = [], [], set()
+    for run in sorted(runs, reverse=True):
+        found, lacks = {}, []
+        for p in parts:
+            entry = next((e for e in runs[run] if (e['kind'], e['name']) == (p['kind'], p['name'])
+                          and (not p.get('host') or e['host'] == backup_host(p['host']))), None)
+            path = backup_path(base, entry['file']) if entry else ''
+            if not entry:
+                lacks.append('no ' + label[id(p)])
+            elif not os.path.isfile(path):
+                lacks.append('%s is gone from the share' % entry['file'])
+            elif os.path.getsize(path) != entry['size']:
+                lacks.append('%s has another size than the run stored' % entry['file'])
+            else:
+                found[id(p)] = dict(entry, path=path)
+        if found and not lacks and run.startswith(str(date or '').strip()):
+            files = {}
+            for p in parts:
+                name = p['name'].split('.', 1)[-1] if p['kind'] == 'database' else p['name']
+                files.setdefault(p['kind'], {})[name] = found[id(p)]
+            return {'run': run, 'files': files, 'newer': newer, 'skipped': skipped, 'broken': broken}
+        if found and lacks:
+            skipped.append('%s: %s' % (run, ', '.join(lacks)))
+        for p in parts:
+            if id(p) in found and id(p) not in seen:
+                seen.add(id(p))
+                newer.append('%s: %s' % (label[id(p)], run))
+    return {'run': '', 'files': {}, 'newer': newer, 'skipped': skipped, 'broken': broken}
+
+
 class FilterModule(object):
     def filters(self):
         return {
-            'backup_host': backup_host,
+            'backup_run': backup_run,
+            'backup_manifest': backup_manifest,
+            'backup_stamp': backup_stamp,
             'backup_name': backup_name,
-            'backup_parse': backup_parse,
+            'backup_when': backup_when,
             'backup_path': backup_path,
             'backup_files': backup_files,
             'backup_find_each': backup_find_each,

@@ -76,7 +76,7 @@ def _port(text):
 
 
 def _wanted(entry, stacks):
-    """The catalog entry in the shape files/unraid_containers.py reports."""
+    """The catalog entry in the shape files/unraid/unraid_containers.py reports."""
     compose = entry['compose']
     command = compose.get('command')
     return {
@@ -95,7 +95,7 @@ def _wanted(entry, stacks):
 def unraid_catalog_drift(live, stacks_of_host, containers, stacks):
     """One line per difference between one host's containers and the catalog. Names settings, never their values.
 
-    live            files/unraid_containers.py output for the host
+    live            files/unraid/unraid_containers.py output for the host
     stacks_of_host  the host's unraid_host.stacks
     """
     if not isinstance(live, list) or not live:

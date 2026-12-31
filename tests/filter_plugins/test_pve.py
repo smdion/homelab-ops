@@ -1,19 +1,15 @@
-"""filter_plugins/pve.py: equivalence with the original Jinja (maintain_vm_hardware.yaml, maintain_pve_ha.yaml)
-and direct unit tests.
+"""filter_plugins/pve.py: the filters and the call sites that use them (maintain_vm_hardware.yaml, maintain_pve.yaml).
 
-Each equivalence case renders three things on the same inputs and asserts they are equal:
-  the ORIGINAL program (original_jinja.py, verbatim), the playbook's CURRENT call site (read from the YAML),
-  and a direct call of the filter.
+Each case calls the filter, compares the result with the stored one (frozen() in conftest.py), and checks that the
+playbook's own expression (read from the YAML) gives the same on the same inputs.
 Input shapes follow the Proxmox API responses and the definitions files (anonymised).
 """
 
 import copy
 
-import original_jinja as orig
 import pve
 import pytest
 import yaml
-from ansible.errors import AnsibleUndefinedVariable
 from conftest import ROOT, as_data, call_site, render
 
 HW_KEYS = ['cores', 'sockets', 'memory', 'cpu']
@@ -98,19 +94,15 @@ TARGET_NAME_CASES = [[], ['apps', 'pdm'], ['sandbox'], ['desktop'], ['nothing-ma
 
 
 @pytest.mark.parametrize('names', TARGET_NAME_CASES)
-def test_vm_hardware_targets_matches_original(names):
+def test_vm_hardware_targets(names, frozen):
     variables = {'vm_definitions': VM_DEFINITIONS, 'host_definitions': HOST_DEFINITIONS, '_hw_apis': APIS,
                  '_hw_names': names, '_hw_cluster': {'results': CLUSTER_RESULTS}}
-    want = as_data(render(orig.HW_TARGETS, variables))
+    want = frozen(_targets(names))
     assert as_data(render(call_site('maintain_vm_hardware.yaml', '_hw_targets', 'vm_hardware_targets'),
                           variables)) == want
-    assert as_data(_targets(names)) == want
 
 
 def test_vm_hardware_targets_empty_definitions():
-    variables = {'vm_definitions': {}, 'host_definitions': {}, '_hw_apis': APIS, '_hw_names': [],
-                 '_hw_cluster': {'results': []}}
-    assert as_data(render(orig.HW_TARGETS, variables)) == []
     assert pve.vm_hardware_targets({}, {}, APIS, [], []) == []
 
 
@@ -142,27 +134,20 @@ def _plan_vars(flags):
 
 
 @pytest.mark.parametrize('flags', FLAG_CASES)
-def test_vm_hardware_plan_matches_original(flags):
-    variables = _plan_vars(flags)
-    want = as_data(render(orig.HW_PLAN, variables))
-    assert as_data(render(call_site('maintain_vm_hardware.yaml', '_hw_plan', 'vm_hardware_plan'), variables)) == want
-    assert as_data(pve.vm_hardware_plan(_targets(), READS, HW_KEYS, pve.DISK_RE, flags)) == want
+def test_vm_hardware_plan(flags, frozen):
+    want = frozen(pve.vm_hardware_plan(_targets(), READS, HW_KEYS, pve.DISK_RE, flags))
+    assert as_data(render(call_site('maintain_vm_hardware.yaml', '_hw_plan', 'vm_hardware_plan'),
+                          _plan_vars(flags))) == want
 
 
 @pytest.mark.parametrize('flags', FLAG_CASES)
-def test_vm_disk_flag_report_matches_original(flags):
-    variables = _plan_vars(flags)
-    want = as_data(render(orig.HW_DISKS, variables))
+def test_vm_disk_flag_report(flags, frozen):
+    want = frozen(pve.vm_disk_flag_report(_targets(), READS, flags))
     assert as_data(render(call_site('maintain_vm_hardware.yaml', '_hw_disks', 'vm_disk_flag_report'),
-                          variables)) == want
-    assert as_data(pve.vm_disk_flag_report(_targets(), READS, flags)) == want
+                          _plan_vars(flags))) == want
 
 
 def test_vm_hardware_plan_empty():
-    variables = {'_hw_targets': [], '_hw_reads': {'results': []}, '_hw_hw_keys': HW_KEYS, '_hw_disk_re': pve.DISK_RE,
-                 'pve_disk_flags': DISK_FLAGS}
-    assert as_data(render(orig.HW_PLAN, variables)) == []
-    assert as_data(render(orig.HW_DISKS, variables)) == []
     assert pve.vm_hardware_plan([], [], HW_KEYS, pve.DISK_RE, DISK_FLAGS) == []
     assert pve.vm_disk_flag_report([], [], DISK_FLAGS) == []
 
@@ -211,16 +196,15 @@ LEFT_CASES = [
 
 
 @pytest.mark.parametrize('apply,restart,restarted', LEFT_CASES)
-def test_vm_hardware_left_matches_original(apply, restart, restarted):
+def test_vm_hardware_left(apply, restart, restarted, frozen):
     plan = _plan()
     restart_list = [p for p in plan if p['name'] in restarted]
     variables = {'_hw_plan': plan, 'hw_apply': apply, 'hw_restart': restart, '_hw_restart_list': restart_list,
                  'groups': {'all': INVENTORY_ALL}, '_hw_disk_re': pve.DISK_RE, 'pve_disk_flags': DISK_FLAGS}
-    want = as_data(render(orig.HW_LEFT, variables))
-    assert as_data(render(call_site('maintain_vm_hardware.yaml', '_hw_left', 'vm_hardware_left'), variables)) == want
     bool_apply, bool_restart = apply in (True, 'yes'), restart in (True, 'yes')
-    assert as_data(pve.vm_hardware_left(plan, bool_apply, bool_restart, restart_list, INVENTORY_ALL, pve.DISK_RE,
-                                        DISK_FLAGS)) == want
+    want = frozen(pve.vm_hardware_left(plan, bool_apply, bool_restart, restart_list, INVENTORY_ALL, pve.DISK_RE,
+                                       DISK_FLAGS))
+    assert as_data(render(call_site('maintain_vm_hardware.yaml', '_hw_left', 'vm_hardware_left'), variables)) == want
 
 
 def test_vm_hardware_left_unit():
@@ -385,22 +369,19 @@ LXC_CASES = {
 
 
 @pytest.mark.parametrize('case', sorted(LXC_CASES))
-@pytest.mark.parametrize('apply', [False, True])
-def test_lxc_config_plan_and_left_match_original(case, apply):
+def test_lxc_config_plan_and_left(case, frozen):
     targets, cfg_results, job_results, fw_results = _lxc_inputs(**LXC_CASES[case])
     variables = {'_lxc_targets': targets, '_lxc_cfg': {'results': cfg_results}, '_lxc_jobs': {'results': job_results},
                  '_lxc_fw': {'results': fw_results}, '_lxc_apply_keys': APPLY_KEYS, '_lxc_net_keys': NET_KEYS,
-                 '_lxc_fw_rule_keys': RULE_KEYS, 'hw_apply': apply}
-    want = as_data(render(orig.LXC_PLAN, variables))
-    assert as_data(render(call_site('maintain_vm_hardware.yaml', '_lxc_plan', 'lxc_config_plan'), variables)) == want
+                 '_lxc_fw_rule_keys': RULE_KEYS}
     plan = pve.lxc_config_plan(targets, cfg_results, job_results, fw_results, APPLY_KEYS, NET_KEYS, RULE_KEYS)
-    assert as_data(plan) == want
+    want = frozen(plan, 'plan')
+    assert as_data(render(call_site('maintain_vm_hardware.yaml', '_lxc_plan', 'lxc_config_plan'), variables)) == want
 
-    variables['_lxc_plan'] = want
-    want_left = as_data(render(orig.LXC_LEFT, variables))
-    assert as_data(render(call_site('maintain_vm_hardware.yaml', '_lxc_left', 'lxc_config_left'),
-                          variables)) == want_left
-    assert as_data(pve.lxc_config_left(plan, apply)) == want_left
+    for apply in (False, True):
+        want_left = frozen(pve.lxc_config_left(plan, apply), 'left, applied' if apply else 'left')
+        assert as_data(render(call_site('maintain_vm_hardware.yaml', '_lxc_left', 'lxc_config_left'),
+                              dict(variables, _lxc_plan=want, hw_apply=apply))) == want_left
 
 
 def test_lxc_config_plan_unit():
@@ -492,10 +473,9 @@ def _yaml_tasks(path):
 
 
 def _notify_stored_fields(fields):
-    """alert_log.fields as tasks/common/notify.yaml writes it for these discord_fields."""
+    """alert_log.fields as tasks/common/notify.yaml writes it for these discord_fields (a warning adds nothing to them)."""
     task = _yaml_tasks('tasks/common/notify.yaml')['Record the alert in the logging DB']
-    return render(task['ansible.mariadb.mariadb_query']['positional_args'][5], {'discord_fields': fields},
-                  {'_alert_fields': task['vars']['_alert_fields']})
+    return render(task['ansible.mariadb.mariadb_query']['positional_args'][5], {'_notify_fields': fields})
 
 
 def _da_fields(item):
@@ -622,19 +602,14 @@ HA_CURRENT = {
 @pytest.mark.parametrize('resources,current', [
     (HA_RESOURCES, HA_CURRENT), ([], HA_CURRENT), (HA_RESOURCES, {}), ([], {}),
 ])
-def test_ha_resource_plan_matches_original(resources, current):
-    variables = {'ha_resources': resources, '_ha_cur_res': current}
-    want = as_data(render(orig.HA_PLAN, variables))
-    assert as_data(render(call_site('maintain_pve_ha.yaml', '_ha_plan', 'ha_resource_plan'), variables)) == want
-    assert as_data(pve.ha_resource_plan(resources, current)) == want
+def test_ha_resource_plan(resources, current, frozen):
+    frozen(pve.ha_resource_plan(resources, current))
 
 
 def test_ha_resource_plan_real_definitions(repo_vars):
-    current = {'vm:%s' % r['vmid']: {'sid': 'vm:%s' % r['vmid'], 'state': 'started'} for r in repo_vars['ha_resources']}
-    variables = {'ha_resources': repo_vars['ha_resources'], '_ha_cur_res': current}
-    want = as_data(render(orig.HA_PLAN, variables))
-    assert as_data(pve.ha_resource_plan(repo_vars['ha_resources'], current)) == want
-    assert {p['action'] for p in want} == {'ok'}
+    current = {'vm:%s' % r['vmid']: {'sid': 'vm:%s' % r['vmid'], 'state': r['state']} for r in repo_vars['ha_resources']}
+    plan = pve.ha_resource_plan(repo_vars['ha_resources'], current)
+    assert {p['action'] for p in plan} == {'ok'}
 
 
 def test_ha_resource_plan_unit():
@@ -644,6 +619,56 @@ def test_ha_resource_plan_unit():
         ('ct:110', 'delete'), ('CT:120', 'delete'), ('vm:999', 'delete')]
     assert plan[1]['changes'] == {'state': 'started'}
     assert plan[3]['changes'] == {'state': 'stopped', 'max_relocate': 1, 'auto-rebalance': 0}
+
+
+HA_OPTIONS = {'ha': {'shutdown_policy': 'migrate'}, 'crs': {'ha': 'static', 'ha-auto-rebalance': 1}}
+
+
+def _ha_reads(resources, options=None, guests=(400, 401, 602, 700)):
+    """The live HA state as `pvesh get` returns it."""
+    return {'resources': resources, 'guests': [{'vmid': v, 'name': 'vm%d' % v} for v in guests],
+            'options': options or {'ha': {'shutdown_policy': 'migrate'}, 'crs': {'ha': 'static', 'ha-auto-rebalance': 1}}}
+
+
+def test_pve_ha_plan_in_sync(repo_vars):
+    live = [{'sid': 'vm:%s' % r['vmid'], 'state': r['state']} for r in repo_vars['ha_resources']]
+    options = {'ha': repo_vars['ha_options'], 'crs': repo_vars['ha_crs']}
+    reads = _ha_reads(live, options, [r['vmid'] for r in repo_vars['ha_resources']])
+    assert pve.pve_ha_plan(repo_vars['ha_resources'], reads, options) == {
+        'in_sync': True, 'findings': [], 'actions': []}
+
+
+def test_pve_ha_plan_says_what_differs_and_how_to_fix_it():
+    reads = _ha_reads([{'sid': 'vm:400', 'state': 'stopped'}, {'sid': 'vm:602', 'state': 'started'}],
+                      {'ha': {}, 'crs': {'ha': 'basic', 'ha-rebalance-on-start': 1}})
+    wanted = [{'vmid': 400, 'name': 'core'}, {'vmid': 700, 'name': 'amp', 'max_restart': 2}]
+    plan = pve.pve_ha_plan(wanted, reads, HA_OPTIONS)
+    assert plan['findings'] == [
+        'core (vm:400): state stopped (want state started)',
+        'amp (vm:700): not under HA (want state started, max_restart 2)',
+        'vm602 (vm:602): under HA, but without an ha block in hosts.yaml (removed only with ha_prune=true)',
+        'cluster option ha: shutdown_policy not set (want shutdown_policy migrate)',
+        'cluster option crs: ha basic, ha-auto-rebalance not set (want ha static, ha-auto-rebalance 1)']
+    assert [a['argv'][1:] for a in plan['actions']] == [
+        ['set', '/cluster/ha/resources/vm:400', '--state', 'started'],
+        ['create', '/cluster/ha/resources', '--sid', 'vm:700', '--state', 'started', '--max_restart', '2'],
+        ['set', '/cluster/options', '--ha', 'shutdown_policy=migrate'],
+        # a live key that is not in the definitions is written back: pvesh replaces the whole option
+        ['set', '/cluster/options', '--crs', 'ha=static,ha-rebalance-on-start=1,ha-auto-rebalance=1']]
+
+
+def test_pve_ha_plan_removes_only_with_prune():
+    reads = _ha_reads([{'sid': 'vm:602', 'state': 'started'}])
+    assert pve.pve_ha_plan([], reads, HA_OPTIONS)['actions'] == []
+    pruned = pve.pve_ha_plan([], reads, HA_OPTIONS, prune=True)
+    assert [a['argv'] for a in pruned['actions']] == [['pvesh', 'delete', '/cluster/ha/resources/vm:602']]
+    assert not pruned['in_sync']
+
+
+def test_pve_ha_plan_reports_a_defined_guest_that_does_not_exist():
+    plan = pve.pve_ha_plan([{'vmid': 999, 'name': 'gone'}], _ha_reads([]), HA_OPTIONS)
+    assert plan['findings'] == ['gone (vm:999): has an ha block in hosts.yaml, but the cluster has no such guest']
+    assert plan['actions'] == [] and not plan['in_sync']
 
 
 # ── maintain_pve.yaml: resource pool sync ───────────────────────────────────────
@@ -722,48 +747,24 @@ POOL_MEMBER_CASES = {
                     '_public_hosted_pool': {'status': -1, 'failed': False}, '_test_pool': _pool(_m(5))},
 }
 
-_POOL_ORIGINALS = {'production': (orig.POOL_PRODUCTION_VMIDS, orig.POOL_PRODUCTION_NEW_VMIDS),
-                   'hosted': (orig.POOL_HOSTED_VMIDS, orig.POOL_HOSTED_NEW_VMIDS),
-                   'public_hosted': (orig.POOL_PUBLIC_HOSTED_VMIDS, orig.POOL_PUBLIC_HOSTED_NEW_VMIDS),
-                   'test': (orig.POOL_TEST_VMIDS, orig.POOL_TEST_NEW_VMIDS)}
-
-
-def _original_pools(variables):
-    """The nine original expressions, rendered in task order (each task's facts feed the next)."""
-    v = dict(variables)
-    v['_no_tag_vmids'] = render(orig.POOL_NO_TAG_VMIDS, v)
-    v['_public_hosted_vmids'] = render(orig.POOL_PUBLIC_HOSTED_VMIDS, v)
-    v['_test_vmids'] = render(orig.POOL_TEST_VMIDS, v)
-    v['_hosted_vmids'] = render(orig.POOL_HOSTED_VMIDS, v)
-    v['_production_vmids'] = render(orig.POOL_PRODUCTION_VMIDS, v)
-    vmids = {p: v['_%s_vmids' % p] for p in pve.POOLS}
-    new = {p: render(_POOL_ORIGINALS[p][1], v) for p in pve.POOLS}
-    return vmids, new
-
-
-def _same(got, want):
-    """Equal as multisets. production/hosted and every diff went through Ansible's set-based difference, so their
-    order was undefined; the filter returns them sorted."""
-    assert sorted(got) == sorted(want) and got == sorted(got)
-
 
 @pytest.mark.parametrize('members', sorted(POOL_MEMBER_CASES))
 @pytest.mark.parametrize('case', sorted(POOL_CASES))
-def test_pve_pool_vmids_and_new_match_original(case, members):
+def test_pve_pool_vmids_and_new(case, members, frozen):
     variables = dict(POOL_VARS, _vm_configs={'results': copy.deepcopy(POOL_CASES[case])},
                      **copy.deepcopy(POOL_MEMBER_CASES[members]))
-    want_vmids, want_new = _original_pools(variables)
     site = render(call_site('maintain_pve.yaml', '_pool_vmids', 'pve_pool_vmids'), variables)
     direct = pve.pve_pool_vmids(variables['_vm_configs']['results'], POOL_VARS['pve_pool_exclude_vmids'], 800, 899,
                                 1682, 1683)
     assert site == direct and set(site) == set(pve.POOLS)
-    for p in pve.POOLS:
-        _same(site[p], want_vmids[p])
+    frozen(direct, 'vmids')
     variables['_pool_vmids'] = site
+    variables['_pool_members'] = {'results': [dict(variables['_%s_pool' % p], item={'key': p, 'poolid': p})
+                                              for p in pve.POOLS]}
     new_site = render(call_site('maintain_pve.yaml', '_pool_new_vmids', 'pve_pool_new_vmids'), variables)
-    assert new_site == pve.pve_pool_new_vmids(site, {p: variables['_%s_pool' % p] for p in pve.POOLS})
-    for p in pve.POOLS:
-        _same(new_site[p], want_new[p])
+    new = pve.pve_pool_new_vmids(site, {p: variables['_%s_pool' % p] for p in pve.POOLS})
+    assert new_site == new
+    frozen(new, 'new')
 
 
 def test_pve_pool_vmids_real_config(repo_vars):
@@ -771,10 +772,9 @@ def test_pve_pool_vmids_real_config(repo_vars):
     variables = {k: v for k, v in repo_vars.items() if k.startswith('pve_pool_')}
     variables.update(vault_test_vlan_id=1683, _vm_configs={'results': copy.deepcopy(VM_CONFIGS)},
                      **copy.deepcopy(POOL_MEMBER_CASES['typical']))
-    want_vmids, _ = _original_pools(variables)
     site = render(call_site('maintain_pve.yaml', '_pool_vmids', 'pve_pool_vmids'), variables)
-    for p in pve.POOLS:
-        _same(site[p], want_vmids[p])
+    assert site['production'] and site['test'] == [910, 911]
+    assert not set(site['production']) & set(variables['pve_pool_exclude_vmids'])
 
 
 def test_pve_pool_vmids_unit():
@@ -784,10 +784,8 @@ def test_pve_pool_vmids_unit():
     assert pve.pve_pool_vmids([], [], 800, 899, 1682, 1683) == {p: [] for p in pve.POOLS}
 
 
-def test_pve_pool_vmids_missing_failed_is_an_error_as_before():
+def test_pve_pool_vmids_missing_failed_is_an_error():
     bad = [{'item': {'vmid': 1}, 'json': {'data': {'net0': 'virtio=x'}}}]
-    with pytest.raises(AnsibleUndefinedVariable):
-        render(orig.POOL_NO_TAG_VMIDS, dict(POOL_VARS, _vm_configs={'results': bad}))
     with pytest.raises(KeyError):
         pve.pve_pool_vmids(bad, [], 800, 899, 1682, 1683)
 

@@ -1,22 +1,30 @@
 ---
 # Record which AMP instances are running right now (plan B1, LR-S20b).
-# restore_amp.yaml reads this before it touches anything, so that afterwards it starts only the instances that were
-# running (plus the ones it restored), instead of `ampinstmgr startall`, which also started instances that had been
-# stopped on purpose.
+# The AMP restore (restore_amp_instances.yaml) and the AMP backup (tasks/backup/amp.yaml) read this before they touch
+# anything, so that afterwards they start only the instances that were running (plus the restored ones), instead of
+# `ampinstmgr startall`, which also started instances that had been stopped on purpose.
+#
+# A status list that cannot be read stops the run here: taken as "nothing is running", it would leave every game server
+# off afterwards.
 #
 # Required (from caller scope): amp_home, amp_user
 # Sets: _amp_running_before — list of instance names whose AMP status says Running: Yes
 
-- name: List AMP instances that are running before the restore
+- name: List the AMP instances that are running
   become: true
   ansible.builtin.shell: |
     set -o pipefail
     shopt -s nullglob
     status=$(sudo -u {{ amp_user }} ampinstmgr list 2>/dev/null || true)
+    first=$(echo "{{ amp_home }}/.ampdata/instances"/*/)
+    if [ -n "$first" ] && ! grep -q "Running" <<< "$status"; then
+      echo "ampinstmgr list gave no status: cannot tell which ones run" >&2
+      exit 1
+    fi
     for d in "{{ amp_home }}/.ampdata/instances"/*/; do
       n=$(basename "$d")
       if printf '%s\n' "$status" \
-          | awk -v inst="$n" '$0 ~ inst {found=1} found && /Running/{print; exit}' | grep -q "Yes"; then
+          | awk -v inst="$n" '/^Instance Name/ {hit = ($NF == inst)} hit && /^Running/ {print $NF}' | grep -x "Yes" > /dev/null; then
         echo "$n"
       fi
     done

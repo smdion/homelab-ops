@@ -1,6 +1,7 @@
 ---
 # Category: Backup
-# Back up databases from remote Docker containers.
+# Schedule: every night, one run per server — defined in vars/configs/semaphore_templates.yaml.
+# Back up databases from remote Docker containers. No container stops for it.
 # PostgreSQL/MariaDB: SQL dump piped through gzip.
 # Sends notification and logs result to MariaDB.
 #
@@ -137,7 +138,8 @@
             _db_discord_fields: >-
               {{ (_db_discord_fields | default([])) +
                  [{'name': ('❌ ' if item.backup_rc != 0 else '✅ ') + item.db_name,
-                   'value': 'FAILED' if item.backup_rc != 0 else ((item.file_size / 1024 / 1024) | round(2) | string + ' MB'),
+                   'value': 'no backup made' ~ (': ' ~ item.reason if item.reason | default('') else '') if item.backup_rc != 0
+                            else ((item.file_size / 1024 / 1024) | round(2) | string + ' MB'),
                    'inline': true}] }}
           loop: "{{ combined_results }}"
           when: combined_results | length > 0
@@ -155,7 +157,6 @@
               {{ discord_color_success if not (backup_db_failed | bool)
                  else (discord_color_failure if (combined_results | selectattr('backup_rc', 'eq', 0) | list | length == 0)
                        else discord_color_warning) }}
-            discord_url: "{{ backup_url }}"
             discord_fields: "{{ _db_discord_fields }}"
           when: combined_results | length > 0
 
@@ -166,9 +167,8 @@
             discord_name: "{{ backup_name }}"
             discord_operation: "Backup"
             discord_status: "failed"
-            discord_detail: "check Semaphore logs"
+            discord_detail: "stopped before the first database, no backup made"
             discord_color: "{{ discord_color_failure }}"
-            discord_url: "{{ backup_url }}"
 
         - name: Log DB backup results to MariaDB
           ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
@@ -191,7 +191,18 @@
             path: "{{ backup_tmp_dir }}"
           when: "'/run_' in backup_tmp_dir"
 
+        - name: Write down what this run stored
+          ansible.builtin.include_tasks: tasks/backup/write_manifest.yaml
+          vars:
+            _manifest_rows: "{{ combined_results }}"
+          when: not ansible_check_mode
+
         - name: Fail play if backup failed
           ansible.builtin.fail:
             msg: "Database backup failed — see notification for details"
           when: backup_db_failed
+
+        - name: Fail play if the manifest is missing
+          ansible.builtin.fail:
+            msg: "The backup of {{ inventory_hostname }} is done, but a step after it failed: {{ _backup_cleanup_failed }}"
+          when: _backup_cleanup_failed | default('') | length > 0

@@ -1,0 +1,58 @@
+---
+# Docker settings every stack and every host shares (non-secret). The settings of the stacks' own backup and update job
+# are in group_vars/docker_stacks.yaml.
+
+# host → ordered list of its stacks, for a play that asks about other hosts (which host has this stack?). A host's own
+# list is host_stacks. Built from host_roles and stack_roles (vars/definitions/definition_views.yaml).
+stack_assignments: >-
+  {{ dict(
+    host_roles | dict2items | map(attribute='key') | list
+    | zip(
+      host_roles | dict2items | map(attribute='value')
+      | map('extract', stack_roles) | list
+    )
+  ) }}
+
+# ── What compose and .env files get ──
+docker_network_name: "homelab"
+docker_mem_limit: >-
+  {{ '14g' if ansible_facts.memtotal_mb | default(0) | int > 20000
+     else '10g' if ansible_facts.memtotal_mb | default(0) | int > 12000
+     else '6g' if ansible_facts.memtotal_mb | default(0) | int > 6000
+     else '3000m' }}
+docker_tz: "America/Chicago"
+docker_puid: "1000"
+docker_pgid: "1000"
+docker_umask: "022"
+docker_appsdir: "/opt"
+docker_restart: "always"
+
+# Container log rotation (plan O7, audit #75): every compose service without its own `logging:` in
+# container_definitions gets this. The `local` driver rotates and compresses; `docker logs` and Dozzle
+# (Docker API) read it as before. Services that set `logging:` keep theirs (authentik ships to CrowdSec over
+# syslog; homepage and swag cap json-file). Changing this changes every such service config, so each stack
+# recreates those services on its next deploy (docs: monitoring.md, Container logs).
+docker_logging_default:
+  driver: local
+  options:
+    max-size: "20m"
+    max-file: "5"
+
+docker_postgres_user: "postgres"
+docker_postgres_default_db: "postgres"
+docker_adminer_design: "hydra"
+docker_firefox_display_width: 1280
+docker_firefox_display_height: 768
+docker_firefox_secure_connection: 0
+docker_firefox_dark_mode: 1
+docker_firefox_web_audio: 1
+docker_email_host: "smtp.gmail.com"
+docker_email_port: 587
+# The relay itself (mail_relay in container_definitions.yaml) connects to docker_email_host/port above. These are for
+# everything else on the LAN that sends mail: it goes through the relay instead of needing its own Gmail credentials.
+docker_mail_relay_host: "mailrelay.{{ vault_domain_local }}"
+docker_mail_relay_port: 2525
+docker_dozzle_level: "info"
+
+# How long a deploy waits for its containers to be healthy, in seconds (tasks/docker/verify_docker_health.yaml)
+docker_health_poll_timeout: 120

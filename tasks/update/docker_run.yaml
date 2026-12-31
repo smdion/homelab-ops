@@ -1,0 +1,64 @@
+---
+# Update engine `docker_run`: the containers of an unRAID host, through unRAID's own update_container.
+#
+# Called by update_systems.yaml for the docker_run group. A failure lands in that playbook's rescue.
+#
+# Required vars:  update_exclude_containers (generated: vars/definitions/derived_definitions.yaml)
+# Optional vars:  update_delay_days (default 0)
+# Sets:           docker_update_results (list of {name, tag, new_id, updated, pull_failed, ...}, tasks/update/report_docker.yaml)
+
+- name: Update the unRAID containers
+  block:
+    - name: Look for unRAID's update_container script
+      ansible.builtin.stat:
+        path: /usr/local/emhttp/plugins/dynamix.docker.manager/scripts/update_container
+      register: _unraid_update_script
+
+    - name: Fail if update_container script missing
+      ansible.builtin.fail:
+        msg: "unRAID update_container script not found — install the Dynamix Docker Manager plugin"
+      when: not _unraid_update_script.stat.exists
+
+    - name: Deploy the Docker update scripts
+      ansible.builtin.include_tasks: tasks/update/docker_scripts.yaml
+      vars:
+        _update_script: update_unraid.sh
+
+    - name: Enumerate unRAID containers
+      become: true
+      ansible.builtin.shell: |
+        set -o pipefail
+        docker ps --format {% raw %}'{{.Names}}'{% endraw %} {% if update_exclude_containers | length > 0 %}| grep -viE '({{ update_exclude_containers | join("|") }})'{% endif %}
+      args:
+        executable: /bin/bash
+      register: _unraid_containers_raw
+      changed_when: false
+      check_mode: false
+      failed_when: false  # pre-flight probe — Docker may not be running or no containers exist
+
+    # files/docker/update_unraid.sh (plan B5): pull each image once, update through unRAID update_container, hold what
+    # update_delay_days keeps back (tag put back on the running image, LR-S13), print the JSON results.
+    # Run with the command module (stdout = the JSON results, stderr = the log, never mixed).
+    - name: Pull, update, and compare unRAID containers
+      become: true
+      ansible.builtin.command:
+        argv: >-
+          {{ ['/bin/bash', '/tmp/update_unraid.sh', update_delay_days | default(0) | int | string]
+             + _unraid_containers_raw.stdout_lines }}
+      register: _unraid_update_raw
+      changed_when: true
+      when:
+        - _unraid_containers_raw.stdout_lines | default([]) | length > 0
+        - not ansible_check_mode
+
+    - name: Set unRAID update results
+      ansible.builtin.set_fact:
+        docker_update_results: "{{ _unraid_update_raw.stdout | from_json }}"
+      when: _unraid_update_raw is not skipped
+
+  always:
+    - name: Clean up the Docker update scripts
+      ansible.builtin.include_tasks: tasks/update/docker_scripts.yaml
+      vars:
+        _update_script: update_unraid.sh
+        _update_scripts_state: absent

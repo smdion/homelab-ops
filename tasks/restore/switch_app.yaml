@@ -1,0 +1,42 @@
+---
+# Stop or start one app, or look whether it runs. The same choice each time: its whole compose stack, or only its own
+# containers (unRAID, and an app that keeps everything in its database, whose stack runs other things).
+#
+# Expects:
+#   _switch_to — stop, start or check
+#   _app_name, _app_plan — see tasks/restore/restore_one_app.yaml
+# Optional: _docker_ignore_errors (tasks/docker/docker_start.yaml)
+
+- name: "The stack: {{ _switch_to }}"
+  ansible.builtin.include_tasks: "tasks/docker/docker_{{ _switch_to }}.yaml"
+  vars:
+    _docker_selective_stacks: ["{{ _app_plan.stack }}"]
+  when:
+    - _switch_to != 'check'
+    - _app_plan.stack | length > 0
+
+- name: "The app's own containers: {{ _switch_to }}"
+  ansible.builtin.include_tasks: "tasks/docker/docker_{{ _switch_to }}.yaml"
+  vars:
+    _docker_selective_containers: "{{ _app_plan.containers }}"
+  when:
+    - _switch_to != 'check'
+    - _app_plan.stack | length == 0
+
+- name: Look at its containers
+  ansible.builtin.include_tasks: tasks/docker/verify_app_containers.yaml
+  vars:
+    _app_check_containers: "{{ _app_plan.containers }}"
+    _app_check_timeout: "{{ [_app_plan.health_timeout | int, docker_health_poll_timeout | int] | max }}"
+  when: _switch_to == 'check'
+
+- name: Look at its web page
+  ansible.builtin.include_tasks: tasks/docker/verify_app_http.yaml
+  vars:
+    _health_check_urls:
+      - name: "{{ _app_name }}"
+        url: "{{ _app_plan.health_url }}"
+        status_code: "{{ _app_plan.health_status }}"
+  when:
+    - _switch_to == 'check'
+    - _app_plan.health_url | length > 0

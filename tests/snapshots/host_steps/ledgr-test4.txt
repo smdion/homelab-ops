@@ -1,0 +1,58 @@
+command "cloud-init status --wait"
+stat path=/etc/cloud/cloud.cfg.d
+command "while fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1; do sleep 5; done"
+apt cache_valid_time=3600 update_cache=true
+apt name=["python3-pip", "nfs-common", "curl", "htop", "pigz", "unattended-upgrades", "qemu-guest-agent"] state=present
+apt name=<["libasound2t64", "libatk-bridge2.0-0t64", "libatk1.0-0t64", "libatspi2.0-0t64", ... 2f1903bdd34d> state=present
+copy content=46d1f7ffc1fe dest=/etc/apt/apt.conf.d/52homelab-unattended-upgrades group=root mode=0644 owner=root
+systemd enabled=true name=qemu-guest-agent state=started
+apt name=sudo state=present
+user append=true groups=sudo name=tester
+ansible.posix.authorized_key key=made-up-vault_ansible_user_ssh_pubkey state=present user=tester
+copy content=d837ccc550b7 dest=/etc/sudoers.d/tester group=root mode=0440 owner=root validate="/usr/sbin/visudo -cf %s"
+file group=root mode=0755 owner=root path=/run/sshd state=directory
+copy content=e679639d9823 dest=/etc/ssh/sshd_config.d/10-homelab.conf group=root mode=0644 owner=root validate="/usr/sbin/sshd -t -f %s"
+systemd name=ssh state=restarted
+ping
+command <settings=$("/usr/sbin/sshd" -T -f "/etc/ssh/sshd_config") ... 3041a42fed85>
+apt name=rsyslog state=present
+copy content=9d7b3ceb4dd0 dest=/etc/rsyslog.d/60-crowdsec-ssh-forward.conf group=root mode=0644 owner=root
+copy content=829a1dbf0e56 dest=/etc/rsyslog.d/61-log-server.conf group=root mode=0644 owner=root
+systemd name=rsyslog state=restarted
+file group=tester mode=0700 owner=tester path=/home/tester/.ssh state=directory
+copy content=f76b68fedf4b dest=/home/tester/.ssh/id_ed25519 group=tester mode=0600 owner=tester
+copy content=3a821e1ac3bd dest=/home/tester/.ssh/config group=tester mode=0600 owner=tester
+community.general.ufw port=22 proto=tcp rule=allow
+community.general.ufw comment="Beszel hub -> agent" port=45876 proto=tcp rule=allow src=PRIVATE-IP
+community.general.ufw default=deny direction=incoming state=enabled
+command "ufw show added"
+user create_home=false name=beszel shell=/usr/sbin/nologin system=true
+file group=beszel mode=0755 owner=beszel path=/opt/beszel-agent state=directory
+stat path=/opt/beszel-agent/beszel-agent
+get_url dest=/opt/beszel-agent/beszel-agent_linux_amd64.tar.gz mode=0644 url=https://github.com/henrygd/beszel/releases/download/v0.21.2/beszel-agent_linux_amd64.tar.gz
+unarchive dest=/opt/beszel-agent group=beszel mode=0755 owner=beszel remote_src=true src=/opt/beszel-agent/beszel-agent_linux_amd64.tar.gz
+file path=/opt/beszel-agent/beszel-agent_linux_amd64.tar.gz state=absent
+copy content=cfc98700863c dest=/etc/systemd/system/beszel-agent.service mode=0644
+copy content=de6f3b741e6a dest=/etc/systemd/system/beszel-agent-update.service mode=0644
+copy content=004f73750794 dest=/etc/systemd/system/beszel-agent-update.timer mode=0644
+systemd daemon_reload=true
+systemd enabled=true name=beszel-agent state=restarted
+systemd enabled=true name=beszel-agent-update.timer state=started
+wait_for port=45876 timeout=30
+apt name=["git", "xz-utils", "build-essential", "python3"] state=present
+stat path=/opt/node-v26.15.1-linux-x64/bin/node
+get_url dest=/tmp/node-v26.15.1-linux-x64.tar.xz mode=0644 url=https://nodejs.org/dist/v26.15.1/node-v26.15.1-linux-x64.tar.xz
+raw "test -e /opt/node-v26.15.1-linux-x64/bin/node"
+file dest=/usr/local/bin/node force=true src=/opt/node-v26.15.1-linux-x64/bin/node state=link
+file dest=/usr/local/bin/npm force=true src=/opt/node-v26.15.1-linux-x64/bin/npm state=link
+file dest=/usr/local/bin/npx force=true src=/opt/node-v26.15.1-linux-x64/bin/npx state=link
+find excludes=["node-v26.15.1-linux-x64", "node-v26.15.1-linux-x64.tar.xz"] file_type=any paths=["/opt", "/tmp"] patterns=["node-v*-linux-x64", "node-v*-linux-x64.tar.xz"]
+command <if [ "$(/usr/local/bin/pnpm --version 2>/dev/null || true)" = "PRIVATE-IP" ]; th ... ff0d139ca579>
+apt name=postgresql-16 state=present
+copy content=bb76897f103b dest=/etc/postgresql/16/main/conf.d/90-test-db.conf group=postgres mode=0644 owner=postgres
+lineinfile line=auto path=/etc/postgresql/16/main/start.conf regexp=^\s*(auto|manual|disabled)\s*$
+systemd daemon_reload=true enabled=true name=postgresql state=started
+systemd daemon_reload=true enabled=true name=postgresql@16-main state=started
+systemd name=postgresql@16-main state=restarted
+command "pg_isready -h 127.0.0.1 -p 5432"
+command <while IFS= read -r kv; do export "$kv"; done  # PG_PW, on stdin: sudo logs envir ... b010a61b08cd> executable=/bin/bash stdin=PG_PW=ledgr-ci-placeholder

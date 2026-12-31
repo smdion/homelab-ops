@@ -1,0 +1,86 @@
+---
+# Deploy one User Scripts job: the files its scripts need, then the entries that run them.
+#
+# Expects (pass via vars: on the include):
+#   _job   the file name in vars/configs/user_scripts/, without .yaml. It sets user_script_job:
+#            dirs       [{path, owner, group}]                       created 0755
+#            files      [{src, dest, mode (0644), owner, group}]     copied in this order; src from the repo root
+#            templates  [{src, dest}]                                0644
+#            secrets    [{content, dest, owner, group}]              0600, never shown
+#            entries    {name: script text}                          the entries of the User Scripts plugin
+#            run        {argv, changed_text}                         run once at the end, to prove or reconcile (optional)
+# Sets:   user_script_job and the job file's own variables
+#
+# Included by: deploy_unraid_user_scripts.yaml
+
+- name: Load the job ({{ _job }})
+  ansible.builtin.include_vars:
+    file: "{{ playbook_dir }}/vars/configs/user_scripts/{{ _job }}.yaml"
+
+- name: Create its directories
+  become: true
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    mode: "0755"
+    owner: "{{ item.owner | default(omit) }}"
+    group: "{{ item.group | default(omit) }}"
+  loop: "{{ user_script_job.dirs }}"
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Copy its files
+  become: true
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/{{ item.src }}"
+    dest: "{{ item.dest }}"
+    mode: "{{ item.mode | default('0644') }}"
+    owner: "{{ item.owner | default(omit) }}"
+    group: "{{ item.group | default(omit) }}"
+  loop: "{{ user_script_job.files }}"
+  loop_control:
+    label: "{{ item.dest }}"
+
+- name: Render its templates
+  become: true
+  ansible.builtin.template:
+    src: "{{ playbook_dir }}/{{ item.src }}"
+    dest: "{{ item.dest }}"
+    mode: "0644"
+  loop: "{{ user_script_job.templates | default([]) }}"
+  loop_control:
+    label: "{{ item.dest }}"
+
+- name: Write its secrets
+  become: true
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    mode: "0600"
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+  loop: "{{ user_script_job.secrets | default([]) }}"
+  no_log: true
+
+- name: Register its User Scripts entries
+  ansible.builtin.include_tasks: tasks/host/unraid_user_script.yaml
+  loop: "{{ user_script_job.entries | dict2items }}"
+  loop_control:
+    loop_var: _entry
+    label: "{{ _entry.key }}"
+  vars:
+    _user_script_name: "{{ _entry.key }}"
+    _user_script_content: "{{ _entry.value }}"
+
+- name: Run it once
+  become: true
+  ansible.builtin.command:
+    argv: "{{ user_script_job.run.argv }}"
+  register: _user_script_run
+  changed_when: user_script_job.run.changed_text is defined and user_script_job.run.changed_text in _user_script_run.stdout
+  when: user_script_job.run is defined
+
+- name: Show what it printed
+  ansible.builtin.debug:
+    msg: "{{ _user_script_run.stdout_lines | default(['(skipped in check mode)']) }}"
+  when: user_script_job.run is defined

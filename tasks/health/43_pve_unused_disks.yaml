@@ -1,18 +1,15 @@
 ---
-# CHECK 43 — Unused (detached) VM disks (weekly). Play 1 (localhost) of maintain_health.yaml, which includes this
+# CHECK 43 — Unused (detached) VM disks. Play 1 (localhost) of maintain_weekly_check.yaml, which includes this
 # file and sets the run order.
 # Checks: QEMU VMs (templates left out) whose config has unusedN keys: disks present in storage but not attached to
 #         any bus (scsi/ide/virtio/sata), common after disk detaches or partial provisioning. Through the PVE API.
-#         Was maintain_pve.yaml Play 6 until remediation #32; moved unchanged. Runs only when due
-#         (tasks/health/setup_weekly_checks.yaml: weekly). It writes no health_checks row: its result is the
-#         "Proxmox / Unused Disk Check" maintenance row on the controller, as before, which Needs Attention reads, and
-#         a Discord warning on every run that finds one.
-# Reads:  _weekly_due (setup_weekly_checks.yaml), pve_api_base / pve_api_auth (vars/configs/pve_platform.yaml)
+#         It writes no health_checks row: its result is the "Proxmox / Unused Disk Check" maintenance row on the
+#         controller, which Needs Attention reads, and a Discord warning on every run that finds one.
+# Reads:  pve_api_base / pve_api_auth (group_vars/all/30_pve_platform.yaml)
 # Sets:   _cluster_vms, _vm_configs, _unused_disks, _unused_disk_msg; the maintenance row; maintenance_failed on a
 #         check error
 
-- name: Check for unused VM disks (weekly)
-  when: _weekly_due[_wc_application ~ '|' ~ _wc_subtype ~ '|' ~ controller_fqdn] | default(false) | bool
+- name: Check for unused VM disks
   vars:
     _wc_application: "Proxmox"
     _wc_type: "Appliances"
@@ -33,6 +30,7 @@
 
     # NOTE: Looped API calls use uri directly — include_tasks + loop + register
     # does not capture per-iteration results in .results[] the way uri does.
+    # A guest of a node that is off comes without `template` and `name`, and cannot be read: leave it out.
     - name: Get config for each QEMU VM
       ansible.builtin.uri:
         url: "{{ pve_api_base }}/nodes/{{ item.node }}/qemu/{{ item.vmid }}/config"
@@ -41,9 +39,11 @@
           Authorization: "{{ pve_api_auth }}"
         validate_certs: false
       register: _vm_configs
+      check_mode: false
       loop: >-
         {{ _cluster_vms.json.data
            | selectattr('type', 'equalto', 'qemu')
+           | selectattr('template', 'defined')
            | rejectattr('template', 'equalto', 1)
            | list }}
       loop_control:
@@ -82,10 +82,9 @@
         discord_status: "warning"
         discord_detail: "{{ _unused_disks | length }} VM(s) have unused detached disks"
         discord_color: "{{ discord_color_warning }}"
-        discord_url: "{{ semaphore_ext_url }}"
         discord_author: "{{ controller_fqdn }}"
         discord_fields:
-          - name: "VMs with Unused Disks"
+          - name: "VMs with unused disks"
             value: "{{ _unused_disk_msg | trim }}"
 
     - name: Log unused disk check to MariaDB

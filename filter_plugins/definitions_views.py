@@ -16,12 +16,14 @@ v2 shape (validated by scripts/schemas/host_model_v2.schema.json, after resolve_
         "platform": "pve_vm" | "pve_lxc" | "bare_metal" | "cloud" | "appliance" | "external",
         "unmanaged": "<reason>",             # optional: never built / hand-built; builds and syncs skip it
         "parked": true, "parked_reason": "<reason>",  # optional: off on purpose and left alone (never on_demand)
-        "groups": [...],                     # today's inventory_groups (transitional, PR 8 derives them)
-        "roles": [...],                      # what is converged or reported on the machine
+        "groups": [...],                     # its inventory groups (inventory_model.py); in no view
+        "roles": [...],                      # what the setup does on the machine; not listed = not applied
         # one settings block per role (only the roles listed in roles:)
         "pve_guest": {...}, "pve_lxc": {...}, "pve_hardware": {...}, "pve_node": {...},
-        "base": {...}, "firewall": {...}, "nfs": {...}, "vip": {...},
+        "base": {...}, "firewall": {...}, "nfs": {...}, "vip": {...}, "crowdsec_bouncer": {...},
         "node_runtime": {...}, "postgres_test": {...}, "docker_stacks": {...}, "unraid_host": {...},
+        "thresholds": {"disk": {"warn", "page"}, "memory": {"warn", "page"}, "cpu": {"page", "load_multiplier"}},
+                                             # optional: exceptions to group_vars/all/38_monitoring_thresholds.yaml
         # registrations, read by the localhost reconcilers across all hosts (unchanged shapes)
         "beszel": {...}, "dozzle": {...}, "guacamole": {...}, "unifi": {...}, "proxy": {...} | [...], "backup": {...},
     }}}
@@ -45,14 +47,15 @@ import copy
 
 ROLE_ORDER = [
     'pve_guest', 'pve_lxc', 'pve_hardware', 'pve_node', 'base', 'firewall', 'docker_host', 'nfs', 'vip',
-    'node_runtime', 'postgres_test', 'docker_stacks', 'unraid_host',
+    'crowdsec_bouncer', 'node_runtime', 'postgres_test', 'docker_stacks', 'iventoy', 'unraid_host',
 ]
-ROLE_BLOCKS = [r for r in ROLE_ORDER if r != 'docker_host']   # docker_host has no settings yet
+ROLE_BLOCKS = [r for r in ROLE_ORDER if r not in ('docker_host', 'iventoy')]   # these two have no settings
 REGISTRATIONS = ['beszel', 'dozzle', 'guacamole', 'unifi', 'proxy', 'backup']
+PAGE_ALERTS = {'cpu': 'CPU', 'memory': 'Memory', 'disk': 'Disk'}   # thresholds.<kind>.page -> beszel.alerts.<name>
 
 # vm_definitions field -> v2 path. Identity fields map to a one-element path; role settings to (block, field).
 VM_FIELDS = {
-    'vm_ip': ('ip',), 'vm_mac': ('mac',), 'unmanaged': ('unmanaged',), 'inventory_groups': ('groups',),
+    'vm_ip': ('ip',), 'vm_mac': ('mac',), 'unmanaged': ('unmanaged',), 'roles': ('roles',),
     'parked': ('parked',), 'parked_reason': ('parked_reason',),
     'vm_id': ('pve_guest', 'vmid'), 'vm_name': ('pve_guest', 'name'), 'vm_cores': ('pve_guest', 'cores'),
     'vm_sockets': ('pve_guest', 'sockets'), 'vm_memory_mb': ('pve_guest', 'memory_mb'),
@@ -63,7 +66,7 @@ VM_FIELDS = {
     'vm_vlan_tag': ('pve_guest', 'vlan_tag'), 'vm_gateway': ('pve_guest', 'gateway'),
     'vnc_display': ('pve_guest', 'vnc_display'),
     'deploy_ssh_key': ('base', 'deploy_ssh_key'), 'extra_apt_packages': ('base', 'extra_packages'),
-    'install_docker': ('base', 'install_docker'), 'install_desktop': ('base', 'install_desktop'),
+    'install_desktop': ('base', 'install_desktop'), 'editor': ('base', 'editor'),
     'ufw_rules': ('firewall', 'rules'),
     'nfs_exports': ('nfs', 'exports'), 'nfs_mounts': ('nfs', 'mounts'),
     'node_version': ('node_runtime', 'node_version'), 'pnpm_version': ('node_runtime', 'pnpm_version'),
@@ -71,10 +74,9 @@ VM_FIELDS = {
     'stacks': ('docker_stacks', 'stacks'),
 }
 HOST_FIELDS = {
-    'inventory_groups': ('groups',),
+    'roles': ('roles',),
     'parked': ('parked',), 'parked_reason': ('parked_reason',),   # tasks/pve/parked_hosts.yaml reads parked: true
-    'apt_repos': ('base', 'apt_repos'), 'packages': ('base', 'packages'), 'routes': ('base', 'routes'),
-    'file_edits': ('base', 'file_edits'),
+    'extra_apt_packages': ('base', 'extra_packages'), 'crowdsec_bouncer': ('crowdsec_bouncer',),
     'unraid_containers': ('unraid_host', 'containers'),
     'stacks': ('docker_stacks', 'stacks'),
     'lxc': ('pve_lxc',),            # the whole block
@@ -87,6 +89,7 @@ PVE_FIELDS = {
     'api_user': ('pve_node', 'api_user'), 'api_token_id': ('pve_node', 'api_token_id'),
     'api_token_secret': ('pve_node', 'api_token_secret'), 'storage': ('pve_node', 'storage'),
     'wol_mac': ('pve_node', 'wol_mac'), 'ups': ('pve_node', 'ups'),   # PR 16: reported by maintain_pve (pve_cluster)
+    'offline_cpus': ('pve_node', 'offline_cpus'),
 }
 VIP_FIELDS = {'vrrp_router_id': 'router_id', 'vrrp_instance': 'instance', 'vip': 'address'}
 
@@ -103,6 +106,20 @@ def _derived_fqdn(entry):
 # ── Views ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 
+def _registrations(e):
+    """The host's registrations; its thresholds' page levels become the Beszel alerts of the same name (plan O3).
+
+    The other half of `thresholds` (what maintain_health reads) reaches the host as inventory variables:
+    inventory_model.py HEALTH_THRESHOLDS.
+    """
+    out = {r: copy.deepcopy(e[r]) for r in REGISTRATIONS if r in e}
+    pages = {alert: e['thresholds'][kind]['page'] for kind, alert in PAGE_ALERTS.items()
+             if 'page' in e.get('thresholds', {}).get(kind, {})}
+    if pages and 'beszel' in out:
+        out['beszel']['alerts'] = {**out['beszel'].get('alerts', {}), **pages}
+    return out
+
+
 def _vm_view(e):
     out = {'vm_hostname': _derived_fqdn(e)}
     for f, path in VM_FIELDS.items():
@@ -113,9 +130,7 @@ def _vm_view(e):
             cur = cur[p]
         else:
             out[f] = copy.deepcopy(cur)
-    for r in REGISTRATIONS:
-        if r in e:
-            out[r] = copy.deepcopy(e[r])
+    out.update(_registrations(e))
     return out
 
 
@@ -130,9 +145,7 @@ def _host_view(e):
                 out[f] = block
         elif path[0] in e and path[1] in e[path[0]]:
             out[f] = copy.deepcopy(e[path[0]][path[1]])
-    for r in REGISTRATIONS:
-        if r in e:
-            out[r] = copy.deepcopy(e[r])
+    out.update(_registrations(e))
     # D2: a host's ip is stored once; its proxy entries take it as upstream_ip unless they set their own.
     if 'proxy' in out and 'ip' in e:
         for p in (out['proxy'] if isinstance(out['proxy'], list) else [out['proxy']]):
@@ -193,7 +206,7 @@ def definitions_views(v2, domain_local=None, domain_ext=None):
         b = _ha_block(e)
         if b is not None:
             # vmid, name, then the block as written (state + the optional max_relocate, max_restart, failback,
-            # auto-rebalance that maintain_pve_ha passes to pvesh). Host order = HA order (quirk 5).
+            # auto-rebalance that tasks/pve/pve_ha.yaml passes to pvesh). Host order = HA order (quirk 5).
             ha.append(dict({'vmid': b.get('vmid'), 'name': k}, **b['ha']))
 
     standalone = {k for k, p in pve.items() if p.get('standalone')}
@@ -228,8 +241,7 @@ def definitions_views(v2, domain_local=None, domain_ext=None):
 
 
 class FilterModule:
+    """No filters: the scripts and tests import this module. Ansible warns about a file here without this class."""
+
     def filters(self):
-        return {
-            'definitions_views': definitions_views,
-            'resolve_profiles': resolve_profiles,
-        }
+        return {}

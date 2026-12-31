@@ -1,0 +1,56 @@
+---
+# Report the dumps of combined_db.yaml: one alert for all, one MariaDB row per database. Called by combined_db.yaml.
+#
+# Expects: _db_combined_results, _combined_db_failed
+
+- name: Send combined DB backup notification
+  ansible.builtin.include_tasks: tasks/common/notify.yaml
+  vars:
+    _db_good: "{{ _db_combined_results | selectattr('backup_rc', 'eq', 0) | list | length }}"
+    discord_name: "Database"
+    discord_operation: "Backup"
+    discord_author: "Databases"
+    discord_status: >-
+      {{ 'successful' if not (_combined_db_failed | bool) else ('failed' if _db_good | int == 0 else 'partial') }}
+    discord_color: >-
+      {{ discord_color_success if not (_combined_db_failed | bool)
+         else (discord_color_failure if _db_good | int == 0 else discord_color_warning) }}
+    discord_fields: >-
+      {%- set out = [] -%}
+      {%- for item in _db_combined_results -%}
+        {%- set _ = out.append({
+              'name': ('✅ ' if item.backup_rc == 0 else '❌ ') ~ item.db_name,
+              'value': ((item.file_size / 1024 / 1024) | round(2) ~ ' MB') if item.backup_rc == 0
+                       else 'no backup made' ~ (': ' ~ item.reason if item.reason | default('') else ''),
+              'inline': true}) -%}
+      {%- endfor -%}
+      {{ out }}
+  when: _db_combined_results | length > 0
+
+- name: Send combined DB unhandled failure notification
+  ansible.builtin.include_tasks: tasks/common/notify.yaml
+  vars:
+    discord_name: "Database"
+    discord_operation: "Backup"
+    discord_status: "failed"
+    discord_detail: "stopped before the first database, no backup made"
+    discord_color: "{{ discord_color_failure }}"
+  when:
+    - _combined_db_failed | bool
+    - _db_combined_results | length == 0
+
+- name: Log combined DB backup results to MariaDB
+  ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
+  loop: "{{ _db_combined_results }}"
+  loop_control:
+    loop_var: _db_result
+  vars:
+    log_table: backups
+    log_application: "{{ _db_result.db_name }}-db"
+    log_hostname: "{{ _db_result.db_host }}"
+    log_file_name: "{{ ('FAILED_' if _db_result.backup_rc != 0 else '') + _db_result.file_name }}"
+    log_file_size: "{{ (_db_result.file_size / 1024 / 1024) | round(2) if _db_result.backup_rc == 0 else 0 }}"
+    log_backup_level: "db"
+    # the DB config values, recorded per row (the configs are no longer loaded into play scope)
+    backup_type: "{{ _db_result.backup_type | default('Servers', true) }}"  # every db_* config says Servers
+    backup_subtype: "{{ _db_result.backup_subtype | default('Database', true) }}"

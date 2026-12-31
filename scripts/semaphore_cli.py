@@ -39,7 +39,7 @@ DEFAULT_SEMAPHORE_DB = "semaphore"
 VIEW_MAP = {
     "Backup": 2, "Update": 3, "Maintain": 4, "Download": 5,
     "Verify": 6, "Restore": 7, "Rollback": 7, "Test": 7,
-    "Deploy": 8, "Build": 8, "Apply": 8, "DR": 8,
+    "Deploy": 8, "Build": 8, "Apply": 8, "Retire": 8, "DR": 8,
     "Setup": 9, "Manage": 9,
 }
 
@@ -261,6 +261,8 @@ def cmd_task_run(args, config):
         payload["arguments"] = args.extra_args
     if args.message:
         payload["message"] = args.message
+    if args.branch:
+        payload["git_branch"] = args.branch
     # Semaphore 2.10+ reads the Ansible run options from "params" only. Top-level dry_run/diff/debug/limit are
     # silently ignored: until 2026-12-24 every "--dry-run" here ran for real, and "--limit" looked "dropped".
     params = {}
@@ -282,6 +284,12 @@ def cmd_task_run(args, config):
         api_post(f"{base}/{task['id']}/stop", config)
         print(f"Error: task {task['id']} was created without check mode (params={task.get('params')!r}); "
               "stop requested. Nothing else was sent.", file=sys.stderr)
+        sys.exit(3)
+    # Same for the branch: a test of unmerged code must not quietly run main instead.
+    if args.branch and task.get("git_branch") != args.branch:
+        api_post(f"{base}/{task['id']}/stop", config)
+        print(f"Error: task {task['id']} was created for branch {task.get('git_branch')!r}, not {args.branch!r}; "
+              "stop requested.", file=sys.stderr)
         sys.exit(3)
 
     if not (args.wait or args.tail):
@@ -798,6 +806,8 @@ def build_parser():
                           help="Check mode (sent as params.dry_run; the task is stopped if the server drops it)")
     task_run.add_argument("--diff", action="store_true", help="Diff mode")
     task_run.add_argument("--limit", help="Limit pattern, comma-separated hosts or groups (sent as params.limit)")
+    task_run.add_argument("--branch", help="Run this git branch instead of the template's (sent as git_branch; the task "
+                                           "is stopped if the server drops it)")
     task_run.add_argument("--wait", action="store_true",
                           help="Wait for completion")
     task_run.add_argument("--tail", action="store_true",

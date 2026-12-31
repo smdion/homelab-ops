@@ -1,0 +1,38 @@
+---
+# Refuse a restore, rollback or DR run that does not say what it overwrites (roadmap G11 + G12).
+# Two checks: the run names a target (no name must never mean "everything"), and confirm repeats that name. A bare
+# confirm=yes is refused: it says nothing about the target, and it used to be pre-filled in the Semaphore templates.
+# scripts/check_semaphore_templates.py keeps confirm out of those templates.
+#
+# Expects (pass via vars: on the include):
+#   _confirm_target — the name of what this run overwrites; '' when the run names nothing
+#   _confirm_scopes — the extra vars that name a target, for the message
+#   _confirm_what   — what the run does, for the message (e.g. "restores the appdata of")
+# Optional:
+#   _confirm_hosts  — the hosts that name means, when it can mean several (infra runs on two hosts): more than one is
+#                     refused
+
+- name: Refuse a run that names no target
+  ansible.builtin.assert:
+    that: _confirm_target | string | trim | length > 0
+    fail_msg: >-
+      Nothing was changed: this run does not say what to overwrite.
+      Name it with {{ _confirm_scopes }}, and repeat the name in confirm=<name>.
+    quiet: true
+
+- name: Refuse a target that is on more than one host
+  ansible.builtin.assert:
+    that: _confirm_hosts | default([]) | length <= 1
+    fail_msg: >-
+      Nothing was changed: {{ _confirm_target | string | trim }} is on {{ _confirm_hosts | default([]) | join(' and ') }}.
+      Pick one with role=<name> or --limit.
+    quiet: true
+
+- name: Refuse a run whose confirm does not repeat the target
+  ansible.builtin.assert:
+    that: confirm | default('') | string | trim == _confirm_target | string | trim
+    fail_msg: >-
+      Nothing was changed. This run {{ _confirm_what }} {{ _confirm_target | string | trim }}.
+      To go ahead, add -e confirm={{ _confirm_target | string | trim }}
+      (got confirm={{ confirm | default('') | string | trim or 'nothing' }}).
+    quiet: true

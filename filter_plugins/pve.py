@@ -546,7 +546,7 @@ def pve_pool_new_vmids(pool_vmids, pool_results):
     return out
 
 
-# ── maintain_pve_ha.yaml ────────────────────────────────────────────────────────
+# ── tasks/pve/pve_ha.yaml ───────────────────────────────────────────────────────
 
 _HA_KEYS = ('max_relocate', 'max_restart', 'failback', 'auto-rebalance')
 
@@ -556,10 +556,10 @@ def _jinja_sort_key(value):
 
 
 def ha_resource_plan(ha_resources, current):
-    """Create / set / ok / delete plan for the HA resources (task "Compute the HA resource plan").
+    """Create / set / ok / delete plan for the HA resources.
 
     ha_resources -- derived from the hosts.yaml ha blocks [{vmid, name, state, max_relocate, max_restart, failback, auto-rebalance}]
-    current      -- _ha_cur_res: {sid: live resource dict} ('vm:<vmid>' sids)
+    current      -- {sid: live resource dict} ('vm:<vmid>' sids)
 
     Returns [{sid, name, action: create|set|ok|delete, changes}] in definition order, then one delete per live
     sid that is not defined (sorted). Values compare as strings; state defaults to 'started'.
@@ -584,6 +584,60 @@ def ha_resource_plan(ha_resources, current):
     return out
 
 
+def _settings(values):
+    return ', '.join('%s %s' % kv for kv in values.items())
+
+
+def pve_ha_plan(ha_resources, reads, options, prune=False):
+    """What differs between the cluster's HA settings and the definitions, and the pvesh calls that put it right.
+
+    ha_resources -- see ha_resource_plan
+    reads        -- the JSON of `pvesh get`: {resources: /cluster/ha/resources, options: /cluster/options,
+                    guests: /cluster/resources --type vm}
+    options      -- {ha: {...}, crs: {...}}: the wanted keys of these two datacenter options; other live keys stay
+    prune        -- also plan the removal of HA entries that are not in the definitions
+
+    Returns {in_sync, findings: [text], actions: [{label, argv}]}. A defined guest that the cluster does not have is
+    a finding without an action.
+    """
+    live = {r['sid']: r for r in reads['resources']}
+    guests = {str(g['vmid']): g.get('name', '') for g in reads['guests'] if 'vmid' in g}
+    findings, actions = [], []
+
+    def act(label, *argv):
+        actions.append({'label': label, 'argv': ['pvesh'] + [str(a) for a in argv]})
+
+    for p in ha_resource_plan(ha_resources, live):
+        vmid = p['sid'].split(':')[-1]
+        who = '%s (%s)' % (p['name'] or guests.get(vmid) or 'unknown guest', p['sid'])
+        flags = [a for k, v in p['changes'].items() for a in ('--%s' % k, v)]
+        if p['action'] == 'create' and vmid not in guests:
+            findings.append('%s: has an ha block in hosts.yaml, but the cluster has no such guest' % who)
+        elif p['action'] == 'create':
+            findings.append('%s: not under HA (want %s)' % (who, _settings(p['changes'])))
+            act('put %s under HA' % who, 'create', '/cluster/ha/resources', '--sid', p['sid'], *flags)
+        elif p['action'] == 'set':
+            was = {k: live[p['sid']].get(k, 'not set') for k in p['changes']}
+            findings.append('%s: %s (want %s)' % (who, _settings(was), _settings(p['changes'])))
+            act('set %s to %s' % (who, _settings(p['changes'])), 'set', '/cluster/ha/resources/%s' % p['sid'], *flags)
+        elif p['action'] == 'delete':
+            findings.append('%s: under HA, but without an ha block in hosts.yaml%s'
+                            % (who, '' if prune else ' (removed only with ha_prune=true)'))
+            if prune:
+                act('take %s out of HA' % who, 'delete', '/cluster/ha/resources/%s' % p['sid'])
+
+    for name, wanted in options.items():
+        now = reads['options'].get(name) or {}
+        diff = {k: v for k, v in wanted.items() if str(now.get(k)) != str(v)}
+        if diff:
+            was = {k: now.get(k, 'not set') for k in diff}
+            findings.append('cluster option %s: %s (want %s)' % (name, _settings(was), _settings(diff)))
+            # pvesh replaces the whole option: write the live keys back with the wanted ones over them
+            act('set cluster option %s to %s' % (name, _settings(diff)), 'set', '/cluster/options', '--%s' % name,
+                ','.join('%s=%s' % kv for kv in dict(now, **wanted).items()))
+    return {'in_sync': not findings, 'findings': findings, 'actions': actions}
+
+
 class FilterModule(object):
     def filters(self):
         return {
@@ -595,7 +649,7 @@ class FilterModule(object):
             'lxc_config_plan': lxc_config_plan,
             'lxc_config_left': lxc_config_left,
             'drift_alert_plan': drift_alert_plan,
-            'ha_resource_plan': ha_resource_plan,
+            'pve_ha_plan': pve_ha_plan,
             'pve_pool_vmids': pve_pool_vmids,
             'pve_pool_new_vmids': pve_pool_new_vmids,
         }

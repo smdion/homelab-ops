@@ -1,0 +1,55 @@
+---
+# Fail unless every named container runs, is healthy where it has a health check, and did not restart between two looks.
+# Strict, and about these containers only: verify_docker_health.yaml looks at the whole host and warns.
+#
+# Expects:
+#   _app_check_containers — container names (empty = nothing to check)
+# Optional:
+#   _app_check_timeout    — seconds they get to become healthy (default: docker_health_poll_timeout)
+#   _app_check_delay      — seconds between two looks (default 10)
+#   _app_check_intro      — how the error message starts (default: The app does not run)
+# Registers: _app_check; its stdout has "<name> running healthy ...;" or "<name> running no-check ...;" per container
+
+- name: Wait until the app's own containers run
+  ansible.builtin.shell: |
+    set -o pipefail
+    end=$((SECONDS + {{ _app_check_timeout | default(docker_health_poll_timeout, true) | int }}))
+    before="" late=""
+    while :; do
+      now="" bad=""
+      for name in {{ _app_check_containers | map('quote') | join(' ') }}; do
+        state=$(docker inspect --format '{% raw %}{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}no-check{{end}} {{.State.StartedAt}}{% endraw %}' "$name" 2>/dev/null) || state="missing"
+        now="$now$name $state;"
+        case "$state" in
+          "running healthy "*|"running no-check "*) ;;
+          *) bad="$bad${bad:+, }$name is ${state% *}" ;;
+        esac
+      done
+      [ -n "$bad" ] || [ "$now" != "$before" ] || { echo "$now"; exit 0; }
+      before=$now
+      if [ $SECONDS -ge $end ]; then
+        [ -z "$bad" ] || { echo "$bad" >&2; exit 1; }
+        # Healthy at the last moment: one more look, to see that it stays up
+        [ -z "$late" ] || { echo "the containers keep restarting" >&2; exit 1; }
+        late=yes
+      fi
+      sleep {{ _app_check_delay | default(10) | int }}
+    done
+  args:
+    executable: /bin/bash
+  become: true
+  register: _app_check
+  changed_when: false
+  failed_when: false  # the next task fails with the reason
+  when:
+    - not ansible_check_mode
+    - _app_check_containers | length > 0
+
+- name: Refuse containers that do not run
+  ansible.builtin.assert:
+    that: _app_check.rc == 0
+    fail_msg: "{{ _app_check_intro | default('The app does not run') }}: {{ _app_check.stderr | default('', true) | trim }}"
+    quiet: true
+  when:
+    - not ansible_check_mode
+    - _app_check_containers | length > 0

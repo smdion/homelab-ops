@@ -33,8 +33,11 @@
     "templated_int": {"anyOf": [{"type": "integer"}, {"type": "string", "pattern": "\\{\\{"}]},
     "templated_bool": {"anyOf": [{"type": "boolean"}, {"type": "string", "pattern": "\\{\\{"}]},
     "str_list": {"type": "array", "items": {"type": "string"}},
+    "percent": {"type": "integer", "minimum": 1, "maximum": 100},
+    "page": {"anyOf": [{"$ref": "#/$defs/percent"}, {"const": false}]},
     "role": {"enum": ["pve_guest", "pve_lxc", "pve_hardware", "pve_node", "base", "firewall", "docker_host", "nfs",
-                      "vip", "node_runtime", "postgres_test", "docker_stacks", "unraid_host"]},
+                      "vip", "crowdsec_bouncer", "node_runtime", "postgres_test", "docker_stacks", "iventoy",
+                      "unraid_host"]},
     "ha": {
       "type": "object", "additionalProperties": false, "required": ["state"],
       "properties": {
@@ -55,9 +58,9 @@
         "ip": {"type": "string"},
         "mac": {"type": "string"},
         "platform": {"enum": ["pve_vm", "pve_lxc", "bare_metal", "cloud", "appliance", "external"]},
-        "unmanaged": {"type": "string", "minLength": 1},
+        "unmanaged": {"type": "string", "pattern": "\\S"},
         "parked": {
-          "description": "Off on purpose and left alone (tasks/pve/parked_hosts.yaml): runs skip it, reported 'parked: skipped'. true needs parked_reason; never with group on_demand (scripts/check_vm_definitions.py).",
+          "description": "Off on purpose and left alone (tasks/pve/parked_hosts.yaml): runs skip it, reported 'parked: skipped'. true needs parked_reason; never with group on_demand.",
           "type": "boolean"
         },
         "parked_reason": {"type": "string", "pattern": "\\S"},
@@ -96,6 +99,10 @@
             "storage": {"type": ["object", "array", "string"]},
             "guacamole": {"type": "object"},
             "wol_mac": {"type": "string", "pattern": "^[0-9a-f]{2}(:[0-9a-f]{2}){5}$"},
+            "offline_cpus": {
+              "description": "CPU threads the node keeps switched off, for a core that crashes it (roles/pve_node). Name both threads of the core. CPU 0 cannot be switched off.",
+              "type": "array", "items": {"type": "integer", "minimum": 1}, "uniqueItems": true, "minItems": 1
+            },
             "ups": {
               "description": "PR 16: the NUT client (#81). mode null = the owner has not decided; the report shows the live config as unknown. monitor = <ups name>@<host key>.",
               "type": "object", "additionalProperties": false, "required": ["mode"],
@@ -109,21 +116,37 @@
         "base": {
           "type": "object", "additionalProperties": false,
           "properties": {
-            "deploy_ssh_key": {"type": "boolean"}, "install_docker": {"type": "boolean"},
+            "deploy_ssh_key": {"type": "boolean"},
             "install_desktop": {"type": "boolean"}, "extra_packages": {"$ref": "#/$defs/str_list"},
-            "packages": {"type": "array"}, "apt_repos": {"type": "array"}, "routes": {"type": "array"},
-            "file_edits": {"type": "array"}
+            "editor": {"type": "string", "pattern": "^[a-z]+$"}
           }
+        },
+        "crowdsec_bouncer": {
+          "description": "The native CrowdSec firewall bouncer. tunnel = the WireGuard container (container_definitions, with a static_ip) it reaches core through.",
+          "type": "object", "additionalProperties": false, "required": ["tunnel"],
+          "properties": {"tunnel": {"type": "string"}}
         },
         "firewall": {
           "type": "object", "additionalProperties": false, "required": ["rules"],
-          "properties": {"rules": {"type": "array", "items": {"type": "object", "required": ["port"]}}}
+          "properties": {"rules": {"type": "array", "items": {
+            "type": "object", "additionalProperties": false, "required": ["port"],
+            "description": "The keys of roles/firewall (meta/argument_specs.yaml). A misspelled src would open the port to everyone.",
+            "properties": {"port": {"type": ["string", "integer"]}, "proto": {"enum": ["tcp", "udp", "any"]},
+                           "src": {"type": "string"}, "comment": {"type": "string"},
+                           "rule": {"enum": ["allow", "deny", "limit", "reject"]}, "delete": {"type": "boolean"}}
+          }}}
         },
         "nfs": {
           "type": "object", "additionalProperties": false,
           "properties": {
-            "exports": {"type": "array", "items": {"type": "object", "required": ["path", "clients"]}},
-            "mounts": {"type": "array", "items": {"type": "object", "required": ["src", "path"]}}
+            "exports": {"type": "array", "items": {
+              "type": "object", "additionalProperties": false, "required": ["path", "clients"],
+              "properties": {"path": {"type": "string"}, "clients": {"type": "string"}}
+            }},
+            "mounts": {"type": "array", "items": {
+              "type": "object", "additionalProperties": false, "required": ["src", "path"],
+              "properties": {"src": {"type": "string"}, "path": {"type": "string"}, "opts": {"type": "string"}}
+            }}
           }
         },
         "vip": {
@@ -159,8 +182,10 @@
                                          "disabled"]},
                   "cron": {"type": "string"},
                   "title": {"type": "string"},
-                  "src": {"type": "string", "pattern": "^files/unraid/user_scripts/"}
+                  "src": {"type": "string", "pattern": "^files/unraid/user_scripts/"},
+                  "job": {"type": "string", "pattern": "^[a-z_]+$"}
                 },
+                "oneOf": [{"required": ["src"]}, {"required": ["job"]}],
                 "if": {"properties": {"frequency": {"const": "custom"}}},
                 "then": {"required": ["cron"]}, "else": {"not": {"required": ["cron"]}}
               }
@@ -168,7 +193,24 @@
           }
         },
 
-        "beszel": {"type": "object", "required": ["agent"]},
+        "thresholds": {
+          "description": "This host's exceptions to group_vars/all/38_monitoring_thresholds.yaml. warn = maintain_health, page = Beszel (disk page is also maintain_health's critical level; false = no Beszel alert), load_multiplier = maintain_health CHECK 11.",
+          "type": "object", "additionalProperties": false, "minProperties": 1,
+          "properties": {
+            "disk": {"type": "object", "additionalProperties": false, "minProperties": 1,
+                     "properties": {"warn": {"$ref": "#/$defs/percent"}, "page": {"$ref": "#/$defs/percent"}}},
+            "memory": {"type": "object", "additionalProperties": false, "minProperties": 1,
+                       "properties": {"warn": {"$ref": "#/$defs/percent"}, "page": {"$ref": "#/$defs/page"}}},
+            "cpu": {"type": "object", "additionalProperties": false, "minProperties": 1,
+                    "properties": {"page": {"$ref": "#/$defs/page"},
+                                   "load_multiplier": {"type": "number", "exclusiveMinimum": 0}}}
+          }
+        },
+        "beszel": {
+          "description": "alerts: the hub's other alerts (Temperature, Status...). Disk, Memory and CPU go in thresholds.",
+          "type": "object", "required": ["agent"],
+          "properties": {"alerts": {"type": "object", "properties": {"Disk": false, "Memory": false, "CPU": false}}}
+        },
         "dozzle": {"type": "object"},
         "guacamole": {"type": "object"},
         "unifi": {"type": "object"},
@@ -177,17 +219,20 @@
       },
       "allOf": [
         {"if": {"required": ["parked"], "properties": {"parked": {"const": true}}}, "then": {"required": ["parked_reason"], "properties": {"groups": {"not": {"contains": {"const": "on_demand"}}}}}},
-        {"if": {"properties": {"roles": {"contains": {"const": "pve_guest"}}}}, "then": {"required": ["pve_guest"]}},
+        {"if": {"properties": {"roles": {"contains": {"const": "pve_guest"}}}}, "then": {"required": ["pve_guest"],
+          "$comment": "A VM is in the inventory (groups) or says why not (unmanaged): outside it, nothing updates or checks it.",
+          "oneOf": [{"required": ["groups"], "properties": {"groups": {"minItems": 1}}}, {"required": ["unmanaged"]}]}},
         {"if": {"properties": {"roles": {"contains": {"const": "pve_lxc"}}}}, "then": {"required": ["pve_lxc"]}},
         {"if": {"properties": {"roles": {"contains": {"const": "pve_hardware"}}}}, "then": {"required": ["pve_hardware"]}},
         {"if": {"properties": {"roles": {"contains": {"const": "pve_node"}}}}, "then": {"required": ["pve_node", "ip"]}},
         {"if": {"properties": {"roles": {"contains": {"const": "base"}}}}, "then": {"required": ["base"]}},
-        {"if": {"properties": {"roles": {"contains": {"const": "firewall"}}}}, "then": {"required": ["firewall"]}},
         {"if": {"properties": {"roles": {"contains": {"const": "nfs"}}}}, "then": {"required": ["nfs"]}},
         {"if": {"properties": {"roles": {"contains": {"const": "vip"}}}}, "then": {"required": ["vip"]}},
+        {"if": {"properties": {"roles": {"contains": {"const": "crowdsec_bouncer"}}}}, "then": {"required": ["crowdsec_bouncer"]}},
         {"if": {"properties": {"roles": {"contains": {"const": "node_runtime"}}}}, "then": {"required": ["node_runtime"]}},
         {"if": {"properties": {"roles": {"contains": {"const": "postgres_test"}}}}, "then": {"required": ["postgres_test"]}},
-        {"if": {"properties": {"roles": {"contains": {"const": "docker_stacks"}}}}, "then": {"required": ["docker_stacks"]}},
+        {"if": {"properties": {"roles": {"contains": {"const": "docker_stacks"}}}}, "then": {"required": ["docker_stacks"],
+          "$comment": "Stacks need the engine.", "properties": {"roles": {"contains": {"const": "docker_host"}}}}},
         {"if": {"properties": {"roles": {"contains": {"const": "unraid_host"}}}}, "then": {"required": ["unraid_host"]}}
       ],
       "dependentRequired": {"parked_reason": ["parked"]},
@@ -200,6 +245,7 @@
         "firewall": {"properties": {"roles": {"contains": {"const": "firewall"}}}},
         "nfs": {"properties": {"roles": {"contains": {"const": "nfs"}}}},
         "vip": {"properties": {"roles": {"contains": {"const": "vip"}}}},
+        "crowdsec_bouncer": {"properties": {"roles": {"contains": {"const": "crowdsec_bouncer"}}}},
         "node_runtime": {"properties": {"roles": {"contains": {"const": "node_runtime"}}}},
         "postgres_test": {"properties": {"roles": {"contains": {"const": "postgres_test"}}}},
         "docker_stacks": {"properties": {"roles": {"contains": {"const": "docker_stacks"}}}},

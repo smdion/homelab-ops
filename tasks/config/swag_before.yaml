@@ -1,0 +1,26 @@
+---
+# Stop before anything is written when a definition does not say where a site goes. Changes nothing.
+
+- name: Check that every site has an upstream
+  ansible.builtin.assert:
+    that: _lost | length == 0
+    fail_msg: "No upstream IP for {{ _lost | join(', ') }}: check the stack and the definitions. Nothing was changed."
+    quiet: true
+  vars:
+    _lost: >-
+      {%- set out = [] -%}
+      {%- for site in swag_sites if not (site.upstream_ip | default('')
+          or site.locations | map(attribute='upstream_app', default='') | select | list) -%}
+      {%- set _ = out.append(site.name ~ ' (' ~ site.subdomain ~ ')') -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: Check the upstream of the catch-all
+  ansible.builtin.assert:
+    that:
+      - swag_tarpit_host | trim | length > 0
+      - swag_tarpit_port | string | trim is match('^[0-9]+$')
+    fail_msg: >-
+      default.conf needs the rickroll container (container_definitions: a stack on a vm_definitions role and a published
+      port); got host '{{ swag_tarpit_host | trim }}', port '{{ swag_tarpit_port }}'. Nothing was changed.
+    quiet: true

@@ -1,35 +1,33 @@
 ---
 # Container image definitions — single source of truth for all deployed images.
-# Every service's image and tag is defined here, referenced via env.j2 templates,
-# and consumed by docker-compose.yaml through ${IMAGE}:${TAG} substitution.
+# Every stack's .env and docker-compose.yaml are rendered from here (env.j2 and compose.j2 in
+# roles/docker_stacks/templates/); compose reads image and tag through ${IMAGE}:${TAG} substitution.
 #
 # To update an image version: change the tag here, then redeploy the stack.
 # Pinned images (non-latest) require manual version bumps — do not auto-update.
 #
 # To add a new container:
 #   1. Add an entry below (image + tag + stack + env + compose), alphabetically by key
-#   2. If the stack has generate_env: true, add env: field with all non-secret config values
-#      and vault refs (e.g., "{{ vault_docker_foo }}")
-#   3. If the stack has generate_compose: true, add compose: block
+#   2. Add the env: field with all non-secret config values and vault refs (e.g., "{{ vault_docker_foo }}")
+#   3. Add the compose: block
 #   4. If the service has a database, add an entry in vars/definitions/app_definitions.yaml
-#   For stacks WITHOUT generate_env, manually add IMAGE/TAG to stacks/<name>/env.j2
 #
 # Optional fields:
 #   stack      — compose stack this container runs in (required if guacamole: is set)
 #   guacamole  — Guacamole connection metadata (auto-derived by sync_guacamole_connections.yaml)
 #     name           — display name in Guacamole UI
-#     group          — connection group (Proxmox, Docker, Tools, etc.)
+#     group          — connection group: SSH or Desktops (vars/configs/guacamole.yaml)
 #     protocol       — ssh (default) or vnc
 #     port           — VNC port on the host (e.g., 7914)
 #     command        — SSH exec command (e.g., "sudo docker exec -it foo /bin/bash")
 #     user_groups    — Authentik groups granted READ access (omit for admin-only)
 #
-# Env generation fields (optional — stacks with generate_env: true auto-generate .env):
+# Env fields (optional — written to the stack's .env):
 #   env            — dict of env var name → value (literals, {{ ansible_var }}, or {{ vault_* }})
 #                    Values are resolved by Ansible at deploy time. The .env is flat per-stack,
 #                    so vars are deduplicated (first definition wins).
 #
-# Compose generation fields (optional — stacks with these generate compose from definitions):
+# Compose fields (the service's block in the stack's docker-compose.yaml):
 #   compose        — dict of compose-level service configuration
 #     container_name — container name (defaults to service_name, which defaults to key with _ → -)
 #     service_name   — compose service name (defaults to key with underscores converted to dashes)
@@ -61,10 +59,10 @@
 #     dest           — host path (${APPSDIR} is substituted)
 #     checksum       — "sha256:<hex>" — a changed upstream asset fails the deploy
 #
-# Proxy generation fields (optional — used by deploy_swag_configs.yaml):
+# Proxy generation fields (optional — used by vars/configs/swag.yaml):
 #   proxy          — dict of complex proxy config (subdomain, locations, upstream_ip, etc.)
 #                    Used for multi-location configs, custom headers, or IP overrides.
-#                    See deploy_swag_configs.yaml for full schema.
+#                    templates/swag/swag_site.conf.j2 reads every key.
 #   Simple proxy configs use homelab.proxy.* labels in compose.labels instead:
 #     homelab.proxy.subdomain  — primary subdomain (required for proxy generation)
 #     homelab.proxy.port       — override upstream port (default: host port from compose.ports)
@@ -106,7 +104,7 @@ container_definitions:
     # "Update Actual Budget"). 26.11.0 -> 26.12.0 on 2026-12-01.
     image: "actualbudget/actual-server"
     tag: "26.12.0"
-    stack: apps
+    stack: budget
     dashboard:
       group: Finance
       name: Actual Budget
@@ -202,7 +200,7 @@ container_definitions:
     # Wrapper tag 26.12.0 = commit ff5fac8ce5364b4ccda973ed2d9c8da8be5b088a.
     image: "jhonderson/actual-http-api"
     tag: "26.12.0"
-    stack: apps
+    stack: budget
     env:
       ACTUAL_HTTP_API_SERVER_URL: "http://actual-budget:5006/"
       ACTUAL_HTTP_API_SERVER_PASSWORD: "{{ vault_docker_actual_http_api_password }}"
@@ -259,7 +257,7 @@ container_definitions:
   authentik:
     image: "ghcr.io/goauthentik/server"
     tag: "2026.11.1"
-    stack: auth
+    stack: authentik
     dashboard:
       group: Security
       name: Authentik
@@ -270,7 +268,7 @@ container_definitions:
         # Authentik fronts itself with the core VIP (not its VM IP) so login keeps
         # working through a host failover — one of only two services that do (the
         # other is CrowdSec). Everything else on core uses the plain VM IP.
-        url: "http://{{ vault_core_vip }}:9001"
+        url: "http://{{ vip_definitions.core.vip }}:9001"
         version: 2
         secrets: [key]
         fields: ["loginsLast24H", "failedLoginsLast24H"]
@@ -375,7 +373,7 @@ container_definitions:
     # render ${AUTHENTIK_IMAGE}:${AUTHENTIK_TAG}, so it always tracks the authentik (server)
     # tag from a single IaC source. Re-adding a tag here would be dead config (env.j2 dedups
     # the shared prefix to the server's value) and risks version drift — don't.
-    stack: auth
+    stack: authentik
     compose:
       image_var: AUTHENTIK
       service_name: authentik_worker
@@ -520,7 +518,7 @@ container_definitions:
   airtrail:
     image: "johly/airtrail"
     tag: "latest"
-    stack: apps
+    stack: airtrail
     dashboard:
       group: Home
       name: AirTrail
@@ -558,7 +556,7 @@ container_definitions:
   birdnet_go:
     image: "ghcr.io/tphakala/birdnet-go"
     tag: "nightly"
-    stack: apps
+    stack: birdnet
     dashboard:
       group: Home
       name: BirdNET-Go
@@ -588,7 +586,7 @@ container_definitions:
   cleanuparr:
     image: "ghcr.io/cleanuparr/cleanuparr"
     tag: "latest"
-    stack: media
+    stack: media_tools
     dashboard:
       group: Content
       name: Cleanuparr
@@ -616,7 +614,7 @@ container_definitions:
   cloudflareddns:
     image: "ghcr.io/hotio/cloudflareddns"
     tag: "latest"
-    stack: apps
+    stack: tools
     env:
       DDNS_INTERVAL: "300"
       DDNS_DETECTION_MODE: "dig-whoami.cloudflare"
@@ -696,6 +694,7 @@ container_definitions:
         - "/opt/CLAUDE.md:/workspace/CLAUDE.md:ro"
         - "${APPSDIR}/code-server:/config"
         - "./custom-cont-init.d:/custom-cont-init.d:ro"
+        - "./custom-services.d:/custom-services.d:ro"   # s6 services: cswap-auto (Claude Code account switcher)
       healthcheck:
         test: ["CMD-SHELL", "ls /workspace/core /workspace/apps /workspace/dev /workspace/vps /workspace/dev/repos/homelab-ops /workspace/dev/repos/homelab-docs /workspace/dev/repos/freshjams-ops > /dev/null 2>&1 || exit 1"]
         interval: "30s"
@@ -705,14 +704,14 @@ container_definitions:
   crowdsec:
     image: "docker.io/crowdsecurity/crowdsec"
     tag: "latest"
-    stack: auth
+    stack: proxy
     env:
       CROWDSEC_COLLECTIONS: "crowdsecurity/nginx crowdsecurity/http-cve crowdsecurity/whitelist-good-actors firix/authentik crowdsecurity/wordpress crowdsecurity/sshd"
       CROWDSEC_CUSTOM_HOSTNAME: "crowdsec"
       CROWDSEC_LAPI_URL: "http://crowdsec:8080"
     guacamole:
       name: Crowdsec
-      group: Tools
+      group: SSH
       command: "sudo docker exec -it crowdsec /bin/bash"
     compose:
       base: base
@@ -746,7 +745,7 @@ container_definitions:
   crowdsec_web_ui:
     image: "ghcr.io/theduffman85/crowdsec-web-ui"
     tag: "latest"
-    stack: monitoring
+    stack: crowdsec_ui
     dashboard:
       group: Security
       name: Crowdsec
@@ -756,19 +755,19 @@ container_definitions:
         type: crowdsec
         # Widget hits the crowdsec container's own LAPI (core VIP), not crowdsec_web_ui —
         # crowdsec_web_ui just serves the /security UI that proxies to it.
-        url: "http://{{ vault_core_vip }}:8080"
+        url: "http://{{ vip_definitions.core.vip }}:8080"
         secrets: [username, password]
     env:
       # CONFIG_INSTANCE_* is the current (non-deprecated) scheme — the legacy
       # CROWDSEC_URL/USER/PASSWORD vars this used to use only apply during the
       # app's one-time first-boot config.yaml migration (long since done here)
       # and were logged every start as "deprecated ... can be removed".
-      CSUI_LAPI_URL: "http://{{ vault_vm_core_ip }}:8080"
+      CSUI_LAPI_URL: "http://{{ host_ips.core }}:8080"
       CSUI_LAPI_USER: "{{ vault_docker_crowdsec_web_ui_user }}"
       CSUI_LAPI_PASSWORD: "{{ vault_docker_crowdsec_web_ui_password }}"
       # CrowdSec's prometheus metrics endpoint (already enabled at level:full on 6060 —
       # see crowdsec container's ports).
-      CSUI_METRICS_URL: "http://{{ vault_vm_core_ip }}:6060/metrics"
+      CSUI_METRICS_URL: "http://{{ host_ips.core }}:6060/metrics"
     compose:
       image_var: CSUI
       base: base
@@ -880,7 +879,7 @@ container_definitions:
     env:
       # Same Gmail app-password credentials Authentik already uses directly
       # (vault_docker_email_username/password, docker_email_host/port from
-      # vars/configs/docker_stacks.yaml) -- this relay is the single thing that
+      # group_vars/all/45_docker.yaml) -- this relay is the single thing that
       # actually authenticates to Gmail; everything else on the LAN sends to it
       # unauthenticated and it forwards on.
       RELAYHOST: "[{{ docker_email_host }}]:{{ docker_email_port }}"
@@ -898,7 +897,7 @@ container_definitions:
       base: base
       # infra stack runs on core, apps, and dev -- one central relay only, same
       # hub/agent split as dozzle above. Other hosts/containers reach it at
-      # {{ vault_apps_vip }}:2525.
+      # {{ vip_definitions.apps.vip }}:2525.
       ports: ["2525:25"]
       environment:
         RELAYHOST: "${RELAYHOST}"
@@ -918,7 +917,7 @@ container_definitions:
   firefox:
     image: "jlesage/firefox"
     tag: "latest"
-    stack: apps
+    stack: firefox
     env:
       FF_DISPLAY_WIDTH: "{{ docker_firefox_display_width }}"
       FF_DISPLAY_HEIGHT: "{{ docker_firefox_display_height }}"
@@ -927,7 +926,7 @@ container_definitions:
       FF_WEB_AUDIO: "{{ docker_firefox_web_audio }}"
     guacamole:
       name: Firefox
-      group: Tools
+      group: Desktops
       protocol: vnc
       port: 7914
       user_groups: [Guac-Firefox]
@@ -948,7 +947,7 @@ container_definitions:
   go2rtc:
     image: "ghcr.io/alexxit/go2rtc"
     tag: "latest"
-    stack: apps
+    stack: home
     compose:
       image_var: GO2RTC
       base: base
@@ -987,7 +986,7 @@ container_definitions:
   grafana:
     image: "grafana/grafana"
     tag: "latest"
-    stack: monitoring
+    stack: grafana
     dashboard:
       group: Visualization
       name: Grafana
@@ -1028,7 +1027,7 @@ container_definitions:
       # ("Update check succeeded" + a very verbose "flag evaluation succeeded" dump). This
       # only raises that one logger's threshold to warn; genuine warn/error still log.
       GRAFANA_LOG_FILTERS: "plugins.update.checker:warn"
-      # Read by the provisioned datasource file (vars/configs/grafana.yaml, deploy_grafana.yaml)
+      # Read by the provisioned datasource file (vars/configs/grafana.yaml)
       GRAFANA_LOGGING_DB_PASSWORD: "{{ vault_logging_db_password }}"
     compose:
       base: base
@@ -1057,7 +1056,7 @@ container_definitions:
         GRAFANA_LOGGING_DB_PASSWORD: "${GRAFANA_LOGGING_DB_PASSWORD}"
       volumes:
         - "${APPSDIR}/grafana:/var/lib/grafana"
-        # Written by deploy_grafana.yaml; two directories, so the image's other provisioning directories stay
+        # Written by deploy_app_config.yaml; two directories, so the image's other provisioning directories stay
         - "${APPSDIR}/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro"
         - "${APPSDIR}/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro"
       healthcheck:
@@ -1069,7 +1068,7 @@ container_definitions:
   guacamole:
     image: "abesnier/guacamole"
     tag: "latest"
-    stack: apps
+    stack: guacamole
     dashboard:
       group: Remote Access
       name: Guacamole
@@ -1113,7 +1112,7 @@ container_definitions:
   homeassistant:
     image: "lscr.io/linuxserver/homeassistant"
     tag: "latest"
-    stack: apps
+    stack: home
     dashboard:
       group: Automation
       name: Home Assistant
@@ -1149,7 +1148,7 @@ container_definitions:
       labels:
         homelab.backup.paths: "/opt/home_assistant"
         homelab.backup.exclude: ".cache,deps,__pycache__,*.pyc"
-        homelab.health_timeout: "150"
+        homelab.health_timeout: "600"
       volumes:
         - "${APPSDIR}/home_assistant/:/config"
       healthcheck:
@@ -1157,11 +1156,13 @@ container_definitions:
         interval: "30s"
         timeout: "10s"
         retries: 3
-        start_period: "120s"
+        # A new container first sets the permissions of its Python packages: under a minute, but over 3 on a busy host.
+        # A restart by autoheal in the middle of that breaks the container for good (2026-12-30).
+        start_period: "600s"
   homebox:
     image: "ghcr.io/sysadminsmedia/homebox"
     tag: "latest"
-    stack: apps
+    stack: homebox
     dashboard:
       group: Home
       name: Homebox
@@ -1225,7 +1226,7 @@ container_definitions:
   homepage:
     image: "ghcr.io/gethomepage/homepage"
     tag: "latest"
-    stack: apps
+    stack: homepage
     dashboard:
       hide: true   # the dashboard doesn't need a tile for itself
     env:
@@ -1306,7 +1307,7 @@ container_definitions:
         HOMEPAGE_VAR_UPTIME_ROBOT_KEY: "${HOMEPAGE_UPTIME_ROBOT_KEY}"
       volumes:
         - "${APPSDIR}/homepage:/app/config"
-        # Self-hosted tile icons (served at /icons/<file>), downloaded by deploy_homepage_config.yaml: the icon CDN's
+        # Self-hosted tile icons (served at /icons/<file>), downloaded by tasks/config/homepage_icons.yaml: the icon CDN's
         # edges cached 404s and broke icons at random.
         - "${APPSDIR}/homepage/icons:/app/public/icons"
       logging:
@@ -1327,7 +1328,7 @@ container_definitions:
   attention-feed:
     image: "nginx"
     tag: "alpine"
-    stack: apps
+    stack: homepage
     compose:
       base: base
       volumes:
@@ -1339,20 +1340,20 @@ container_definitions:
         timeout: "10s"
         retries: 3
         start_period: "10s"
-  # The live Needs Attention feed: files/attention_feed.py reads the logging DB's v_attention view every minute and
+  # The live Needs Attention feed: files/attention/attention_feed.py reads the logging DB's v_attention view every minute and
   # writes attention.json atomically into the directory attention-feed serves, so Homepage follows the DB (where jobs
   # clear their own items) within a minute, as Grafana does. The JSON is exactly what maintain_health Play 3 writes
-  # (tasks/health/report_attention_feed.yaml, kept as a twice-daily fallback); tests/test_attention_feed.py holds the
+  # (tasks/health/report_attention_feed.yaml, kept as a twice-daily fallback); tests/unit/test_attention_feed.py holds the
   # two to the same output. On a DB error the last good file stays and the healthcheck below goes unhealthy.
   # Credentials: the logging DB login health and Grafana's Ansible-Logging datasource use (no read-only user exists).
   attention-feed-writer:
     image: "python"
     tag: "alpine"          # rolling, same image as amp-feed: PyMySQL is pure Python, pinned by hash below
-    stack: apps
+    stack: homepage
     copy_files:
-      - src: files/attention_feed.py
+      - src: files/attention/attention_feed.py
         dest: "${APPSDIR}/attention-feed-writer/attention_feed.py"
-      - src: files/attention_feed.requirements.txt
+      - src: files/attention/attention_feed.requirements.txt
         dest: "${APPSDIR}/attention-feed-writer/requirements.txt"
     env:
       ATTENTION_DB_HOST: "{{ vault_logging_db_host }}"
@@ -1395,18 +1396,18 @@ container_definitions:
         timeout: "10s"
         retries: 3
         start_period: "120s"
-  # AMP game-server status for Homepage's Games tiles: files/amp_feed.py asks the AMP panel for every instance's state,
+  # AMP game-server status for Homepage's Games tiles: files/amp/amp_feed.py asks the AMP panel for every instance's state,
   # players, CPU and memory each minute and writes amp.json next to attention.json (attention-feed serves both).
   # Logs in as a local AMP user whose role has only Core.Special + Instances.* (no in-instance permissions).
   amp-feed:
     image: "python"
     tag: "alpine"          # rolling: the script is stdlib-only, so any current Python 3 works
-    stack: apps
+    stack: homepage
     copy_files:
-      - src: files/amp_feed.py
+      - src: files/amp/amp_feed.py
         dest: "${APPSDIR}/amp-feed/amp_feed.py"
     env:
-      AMP_FEED_URL: "http://{{ vault_vm_amp_ip }}:{{ amp_web_port | default(8080) }}"
+      AMP_FEED_URL: "http://{{ host_ips.amp }}:{{ amp_web_port | default(8080) }}"
       AMP_FEED_USERNAME: "{{ vault_amp_monitor_username }}"
       AMP_FEED_PASSWORD: "{{ vault_amp_monitor_password }}"
     compose:
@@ -1428,13 +1429,42 @@ container_definitions:
         timeout: "10s"
         retries: 3
         start_period: "90s"
+  # One VNC port per PiKVM source, for Guacamole: files/pikvm/pikvm_relay.py presses the source's button, then passes the
+  # picture through. No published ports on purpose: every connection to one switches PiKVM.
+  pikvm-relay:
+    image: "python"
+    tag: "alpine"          # rolling: the script is stdlib-only, so any current Python 3 works
+    stack: guacamole
+    copy_files:
+      - src: files/pikvm/pikvm_relay.py
+        dest: "${APPSDIR}/pikvm-relay/pikvm_relay.py"
+    env:
+      PIKVM_RELAY_HOST: "{{ host_ips.pikvm }}"
+      PIKVM_RELAY_VNC_PORT: "{{ pikvm_definitions.vnc.port }}"
+      PIKVM_RELAY_SOURCES: "{{ pikvm_definitions | pikvm_relay_sources }}"
+    compose:
+      base: base
+      command: "python -u /app/pikvm_relay.py"
+      environment:
+        PIKVM_HOST: "${PIKVM_RELAY_HOST}"
+        PIKVM_VNC_PORT: "${PIKVM_RELAY_VNC_PORT}"
+        SOURCES: "${PIKVM_RELAY_SOURCES}"
+      volumes:
+        - "${APPSDIR}/pikvm-relay/pikvm_relay.py:/app/pikvm_relay.py:ro"
+      healthcheck:
+        # Its own port: a connection to a source port would switch PiKVM.
+        test: ["CMD-SHELL", "python -c \"import socket; socket.create_connection(('127.0.0.1', 8000), 5)\""]
+        interval: "60s"
+        timeout: "10s"
+        retries: 3
+        start_period: "15s"
   # Seerr (Jellyseerr + Overseerr merged upstream). Renamed from `jellyseerr` 2026-09-18;
   # the appdata dir (/opt/jellyseerr) and Postgres DB (jellyseerr) intentionally keep
   # the legacy name so existing data and backups need no migration.
   seerr:
     image: "ghcr.io/seerr-team/seerr"
     tag: "preview-new-oidc"
-    stack: media
+    stack: seerr
     dashboard:
       group: Content
       name: Seerr
@@ -1480,8 +1510,13 @@ container_definitions:
   kometa:
     image: "kometateam/kometa"
     tag: "latest"
-    stack: media
+    stack: media_tools
+    copy_files:
+      - src: files/kometa/          # config.yml, metadata/ and overlays/; files Kometa writes there itself stay
+        dest: "${APPSDIR}/kometa/"
+        restart: false              # read again at every run
     env:
+      KOMETA_PLEXURL: "http://{{ host_definitions.plex_host.proxy.upstream_ip }}:32400"
       KOMETA_TMDBKEY: "{{ vault_tmdb_api_key }}"
       KOMETA_PLEXTOKEN: "{{ vault_plex_token }}"
       KOMETA_MDBLISTKEY: "{{ vault_mdblist_api_key }}"
@@ -1490,6 +1525,7 @@ container_definitions:
       environment:
         KOMETA_CONFIG: "/config/config.yml"
         KOMETA_TIMES: "05:00"
+        KOMETA_PLEXURL: "${KOMETA_PLEXURL}"
         KOMETA_TMDBKEY: "${KOMETA_TMDBKEY}"
         KOMETA_PLEXTOKEN: "${KOMETA_PLEXTOKEN}"
         KOMETA_MDBLISTKEY: "${KOMETA_MDBLISTKEY}"
@@ -1604,7 +1640,7 @@ container_definitions:
   mealie:
     image: "ghcr.io/mealie-recipes/mealie"
     tag: "latest"
-    stack: apps
+    stack: mealie
     dashboard:
       group: Home
       name: Mealie
@@ -1680,7 +1716,7 @@ container_definitions:
   mosquitto:
     image: "eclipse-mosquitto"
     tag: "2"
-    stack: apps
+    stack: home
     env:
       MQTT_HEALTH_USER: "{{ vault_docker_mqtt_user }}"
       MQTT_HEALTH_PASS: "{{ vault_docker_mqtt_password }}"
@@ -1763,26 +1799,26 @@ container_definitions:
         # dhcp-boot gives those replies the VIP + the same netboot.xyz file. Firmware PXE
         # (no iPXE user class) and UEFI (workaround path) are unaffected.
         - "--dhcp-userclass=set:ipxe,iPXE"
-        - "--dhcp-boot=tag:ipxe,tag:!skip-default,netboot.xyz.kpxe,,{{ vault_dev_vip }}"
-        - "--dhcp-boot=tag:ipxe,tag:snp,netboot.xyz-undionly.kpxe,,{{ vault_dev_vip }}"
-        - "--dhcp-boot=tag:ipxe,tag:legacy,netboot.xyz-legacy.kpxe,,{{ vault_dev_vip }}"
-        # iVentoy (VM iventoy, ISO boot from netboot.xyz's Custom URL Menu, build_iventoy.yaml):
+        - "--dhcp-boot=tag:ipxe,tag:!skip-default,netboot.xyz.kpxe,,{{ vip_definitions.dev.vip }}"
+        - "--dhcp-boot=tag:ipxe,tag:snp,netboot.xyz-undionly.kpxe,,{{ vip_definitions.dev.vip }}"
+        - "--dhcp-boot=tag:ipxe,tag:legacy,netboot.xyz-legacy.kpxe,,{{ vip_definitions.dev.vip }}"
+        # iVentoy (VM iventoy, ISO boot from netboot.xyz's Custom URL Menu, roles/iventoy):
         # its BIOS loader re-DHCPs with user class "iVentoy"; answer it the way iVentoy's
         # External mode expects (next-server = iVentoy, bootfile = its loader; 16000 is
         # iVentoy's HTTP port, part of the loader name). skip-default keeps the netboot.xyz
         # entries from answering it - it would loop back into netboot.xyz. UEFI needs none
-        # of this: custom.ipxe chains iVentoy's autoexec.ipxe directly (build_iventoy.yaml).
+        # of this: custom.ipxe chains iVentoy's autoexec.ipxe directly.
         - "--dhcp-userclass=set:iventoy,iVentoy"
         - "--dhcp-boot=tag:iventoy,iventoy_loader_16000_bios,,{{ vm_definitions.iventoy.vm_ip }}"
-        - "--pxe-service=tag:!skip-default,x86PC,netboot.xyz BIOS,netboot.xyz.kpxe,{{ vault_dev_vip }}"
-        - "--pxe-service=tag:snp,x86PC,netboot.xyz BIOS undionly,netboot.xyz-undionly.kpxe,{{ vault_dev_vip }}"
-        - "--pxe-service=tag:legacy,x86PC,netboot.xyz BIOS legacy,netboot.xyz-legacy.kpxe,{{ vault_dev_vip }}"
-        - "--pxe-service=tag:!skip-default,BC_EFI,netboot.xyz UEFI,netboot.xyz.efi,{{ vault_dev_vip }}"
-        - "--pxe-service=tag:snp,BC_EFI,netboot.xyz UEFI snponly,netboot.xyz-snponly.efi,{{ vault_dev_vip }}"
-        - "--pxe-service=tag:legacy,BC_EFI,netboot.xyz UEFI legacy,netboot.xyz-legacy.efi,{{ vault_dev_vip }}"
-        - "--pxe-service=tag:!skip-default,x86-64_EFI,netboot.xyz UEFI,netboot.xyz.efi,{{ vault_dev_vip }}"
-        - "--pxe-service=tag:snp,x86-64_EFI,netboot.xyz UEFI snponly,netboot.xyz-snponly.efi,{{ vault_dev_vip }}"
-        - "--pxe-service=tag:legacy,x86-64_EFI,netboot.xyz UEFI legacy,netboot.xyz-legacy.efi,{{ vault_dev_vip }}"
+        - "--pxe-service=tag:!skip-default,x86PC,netboot.xyz BIOS,netboot.xyz.kpxe,{{ vip_definitions.dev.vip }}"
+        - "--pxe-service=tag:snp,x86PC,netboot.xyz BIOS undionly,netboot.xyz-undionly.kpxe,{{ vip_definitions.dev.vip }}"
+        - "--pxe-service=tag:legacy,x86PC,netboot.xyz BIOS legacy,netboot.xyz-legacy.kpxe,{{ vip_definitions.dev.vip }}"
+        - "--pxe-service=tag:!skip-default,BC_EFI,netboot.xyz UEFI,netboot.xyz.efi,{{ vip_definitions.dev.vip }}"
+        - "--pxe-service=tag:snp,BC_EFI,netboot.xyz UEFI snponly,netboot.xyz-snponly.efi,{{ vip_definitions.dev.vip }}"
+        - "--pxe-service=tag:legacy,BC_EFI,netboot.xyz UEFI legacy,netboot.xyz-legacy.efi,{{ vip_definitions.dev.vip }}"
+        - "--pxe-service=tag:!skip-default,x86-64_EFI,netboot.xyz UEFI,netboot.xyz.efi,{{ vip_definitions.dev.vip }}"
+        - "--pxe-service=tag:snp,x86-64_EFI,netboot.xyz UEFI snponly,netboot.xyz-snponly.efi,{{ vip_definitions.dev.vip }}"
+        - "--pxe-service=tag:legacy,x86-64_EFI,netboot.xyz UEFI legacy,netboot.xyz-legacy.efi,{{ vip_definitions.dev.vip }}"
       healthcheck:
         test: ["CMD-SHELL", "pgrep -x dnsmasq >/dev/null || exit 1"]
         interval: "30s"
@@ -1897,7 +1933,7 @@ container_definitions:
     # downloaded on demand and applied manually to the router's WireGuard client.
     image: "spaceinvaderone/pia-wg-config-generator"
     tag: "latest"
-    stack: apps
+    stack: tools
     dashboard:
       group: Network
       name: PIA WG
@@ -1946,7 +1982,7 @@ container_definitions:
   profilarr:
     image: "ghcr.io/dictionarry-hub/profilarr"
     tag: "latest"
-    stack: media
+    stack: media_tools
     dashboard:
       group: Content
       name: Profilarr
@@ -1990,17 +2026,17 @@ container_definitions:
   rickroll:
     image: "modem7/docker-rickroll"
     tag: "latest"
-    stack: apps
+    stack: tools
     compose:
       base: baseenv
       ports: ["7344:8080"]
   swag:
     image: "lscr.io/linuxserver/swag"
     tag: "latest"
-    stack: auth
+    stack: proxy
     # No homelab.proxy.* label — SWAG doesn't route to itself the normal way. Its own
     # dashboard (the swag-dashboard mod, port 81) is what the Homepage tile below reads;
-    # keep swagdashboard.conf on the orphan-prune keep-list in deploy_swag_configs.yaml.
+    # keep swagdashboard.conf in swag_unmanaged_keep (vars/configs/swag.yaml).
     dashboard:
       group: Web
       name: SWAG
@@ -2021,7 +2057,7 @@ container_definitions:
       SWAG_EXTRA_DOMAINS: "*.{{ vault_domain_ext_secondary }}"
       SWAG_STAGING: "false"
       # Let's Encrypt account email (certbot registration, expiry notices). Until 2026-12-11 compose read ${EMAIL},
-      # which only the apps stack (cloudflareddns) defines, so SWAG ran with a blank EMAIL; scripts/check_stack_env_refs.py
+      # which only the stack of cloudflareddns defines, so SWAG ran with a blank EMAIL; scripts/check_stack_env_refs.py
       # now catches a ${VAR} its stack .env lacks.
       SWAG_EMAIL: "{{ vault_docker_email }}"
       SWAG_AUTORELOAD: "true"
@@ -2086,16 +2122,16 @@ container_definitions:
   tautulli:
     image: "lscr.io/linuxserver/tautulli"
     tag: "latest"
-    stack: media
+    stack: tautulli
     # The watched-cleanup script, at /config/scripts/ in the container (the volume below). Tautulli execs it per
     # watched event, so a changed copy needs no restart. Its trigger is set by hand in Tautulli's UI: the script
     # header lists the exact settings.
     copy_files:
-      - src: files/tautulli_watched_cleanup.py
+      - src: files/tautulli/tautulli_watched_cleanup.py
         dest: "${APPSDIR}/tautulli/scripts/tautulli_watched_cleanup.py"
         restart: false
     env:
-      # Config for files/tautulli_watched_cleanup.py — deletes YouTube/Twitch
+      # Config for files/tautulli/tautulli_watched_cleanup.py — deletes YouTube/Twitch
       # library files (+ Plex metadata) once Tautulli's "Watched" notification
       # agent reports them watched for at least this many hours. Tautulli
       # itself injects TAUTULLI_URL/APIKEY/PLEX_URL/PLEX_TOKEN into the
@@ -2141,6 +2177,7 @@ container_definitions:
         WATCHTOWER_CLEANUP: "${WATCHTOWER_CLEANUP}"
         WATCHTOWER_INCLUDE_STOPPED: "${WATCHTOWER_INCLUDE_STOPPED}"
         WATCHTOWER_REVIVE_STOPPED: "${WATCHTOWER_REVIVE_STOPPED}"
+        DOCKER_API_VERSION: "1.44"               # its default (1.25) is refused by Docker 29, which wants 1.44 or later
       volumes:
         - "/var/run/docker.sock:/var/run/docker.sock"
   wireguard:
@@ -2213,14 +2250,14 @@ container_definitions:
     # (crowdsec_definitions.yaml crowdsec.vps_agent) and sends alerts to the LAPI on core over WireGuard (the same path
     # as the VPS firewall bouncer). With DISABLE_LOCAL_API the image writes local_api_credentials.yaml from
     # LOCAL_API_URL / AGENT_USERNAME / AGENT_PASSWORD; the machine is registered once on core (cscli machines add).
-    # Its acquis.yaml, whitelist and simulation.yaml are rendered by deploy_crowdsec_configs.yaml (template 129).
+    # Its acquis.yaml, whitelist and simulation.yaml come from Deploy — App [Config] (vars/configs/crowdsec.yaml).
     image: "docker.io/crowdsecurity/crowdsec"
     tag: "latest"
     stack: vpn
     env:
       CROWDSEC_AGENT_COLLECTIONS: "crowdsecurity/nginx-proxy-manager crowdsecurity/http-cve crowdsecurity/whitelist-good-actors"
       CROWDSEC_AGENT_HOSTNAME: "vps-agent"
-      CROWDSEC_AGENT_LAPI_URL: "http://{{ vault_vm_core_ip }}:8080"
+      CROWDSEC_AGENT_LAPI_URL: "http://{{ host_ips.core }}:8080"
       CROWDSEC_AGENT_USER: "vps-agent"
       CROWDSEC_AGENT_PASSWORD: "{{ vault_docker_crowdsec_vps_agent_password }}"
     compose:
@@ -2272,7 +2309,7 @@ container_definitions:
   zigbee2mqtt:
     image: "koenkk/zigbee2mqtt"
     tag: "latest"
-    stack: apps
+    stack: home
     dashboard:
       group: Automation
       name: Zigbee2MQTT

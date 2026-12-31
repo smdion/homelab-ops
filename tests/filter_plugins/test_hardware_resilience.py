@@ -1,7 +1,7 @@
 """filter_plugins/hardware_resilience.py: parse, plan and health rows, on probe text shaped like the real probe's.
 
 New logic (no Jinja program to compare with). The probe itself and the task files are run against a scratch root in
-tests/test_hardware_resilience_tasks.py; this file covers the branches that need no filesystem.
+tests/tasks/test_hardware_resilience_tasks.py; this file covers the branches that need no filesystem.
 """
 
 import hardware_resilience as hwr
@@ -9,7 +9,7 @@ import health
 import yaml
 from conftest import ROOT
 
-CONFIG = yaml.safe_load((ROOT / 'vars' / 'configs' / 'hardware_resilience.yaml').read_text())
+CONFIG = yaml.safe_load((ROOT / 'group_vars' / 'all' / '70_hardware_resilience.yaml').read_text())
 SETTINGS = {'software_identities': CONFIG['hw_resilience_software_identities'],
             'sysctls': CONFIG['hw_resilience_sysctls'], 'pstore_module': 'efi_pstore',
             'sysctl_file': CONFIG['hw_resilience_sysctl_file'], 'unit': CONFIG['hw_resilience_unit'],

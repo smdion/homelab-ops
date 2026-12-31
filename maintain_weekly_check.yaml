@@ -1,0 +1,291 @@
+---
+# Category: Maintain
+# The weekly checks: what changes slowly on Proxmox and PBS, and what is changed by hand in its own UI, against git.
+# REPORT ONLY: a finding is a Discord warning plus a `maintenance` warning row of that check, which stays on Needs
+# Attention until a later run finds none. What cannot be read, a PBS host that does not answer included, fails the run at
+# its end; the other checks still run. The twice-daily checks are maintain_health.yaml.
+#
+# Proxmox and PBS (tasks/health/<number>_*.yaml, thresholds in group_vars/all/40_health.yaml):
+#   CHECK 42 stale VM snapshots, 43 unused VM disks, 44 VM right-sizing, 45 PBS tasks that ended with an error
+#
+# Changed by hand, with the record it is compared with (tasks/monitoring/<name>.yaml):
+#   unifi_client_sync       UniFi client records (fixed IP + local DNS record per VM MAC): vm_definitions, host_definitions
+#   healthchecks_check      the two Healthchecks.io checks: vars/configs/healthchecks.yaml
+#   unraid_catalog_check    containers on the unRAID hosts: vars/definitions/unraid_container_definitions.yaml
+#   unraid_settings_check   their User Scripts, Docker, notification, NUT and Scrutiny settings: vars/configs/unraid_settings.yaml
+#   authentik_check         apps, who may use them, login flows, policies, as fingerprints: vars/configs/authentik.yaml
+#   media_settings_check    the media and smart-home apps: vars/configs/media_settings.yaml
+#   edge_proxy_check        Nginx Proxy Manager on the VPS (proxy hosts, certificates, custom nginx files): vars/configs/edge_proxy.yaml
+#
+# Schedule: weekly Sunday 07:30 — defined in vars/configs/semaphore_templates.yaml (never in Semaphore itself).
+# What Ansible corrects by itself every week (Beszel, Dozzle): maintain_monitoring.yaml.
+#
+# Optional extra vars:
+#   unifi_apply=true        also write the UniFi client records (create / fix drifted fields; never a CONFLICT entry)
+#   unifi_vm_names=a,b      limit the UniFi part to these vm_definitions keys
+#
+# How it works: homelab-docs infrastructure/monitoring.md
+
+- name: Check Proxmox through its API
+  hosts: localhost
+  gather_facts: true
+  gather_subset: ['!all', 'date_time']
+
+  pre_tasks:
+    - name: Run standard pre-flight assertions
+      ansible.builtin.include_tasks: tasks/common/pre_task_assertions.yaml
+      vars:
+        pre_playbook: "maintain_weekly_check.yaml"
+        pre_hostname: "{{ controller_fqdn }}"
+
+  tasks:
+    - name: Initialize maintenance state
+      ansible.builtin.set_fact:
+        maintenance_failed: false
+
+    - name: Resolve Semaphore task URL for notifications
+      ansible.builtin.include_tasks: tasks/common/resolve_semaphore_task.yaml
+
+    - name: CHECK 42 — Stale VM snapshots
+      ansible.builtin.include_tasks: tasks/health/42_pve_stale_snapshots.yaml
+
+    - name: CHECK 43 — Unused VM disks
+      ansible.builtin.include_tasks: tasks/health/43_pve_unused_disks.yaml
+
+    - name: CHECK 44 — PVE right-sizing
+      ansible.builtin.include_tasks: tasks/health/44_pve_rightsize.yaml
+
+- name: Check the PBS hosts
+  hosts: pbs:!parked
+  gather_facts: false
+  ignore_unreachable: true
+  timeout: 120    # as in maintain_health.yaml: one hung probe must not hold the run
+  tasks:
+    - name: Gather facts (SSH probe)
+      ansible.builtin.setup:
+        gather_subset: ['!all', 'date_time']
+      register: _facts_probe
+
+    - name: Fail the run at its end when the host does not answer
+      ansible.builtin.set_fact:
+        maintenance_failed: true
+      delegate_to: localhost
+      delegate_facts: true
+      when: _facts_probe.unreachable | default(false)
+
+    - name: Stop on an unreachable host
+      ansible.builtin.meta: end_host
+      when: _facts_probe.unreachable | default(false)
+
+    - name: CHECK 45 — PBS task errors
+      ansible.builtin.include_tasks: tasks/health/45_pbs_task_errors.yaml
+
+- name: Compare hand-managed systems with the definitions
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - vars/configs/authentik.yaml
+    - vars/configs/edge_proxy.yaml
+    - vars/configs/healthchecks.yaml
+    - vars/configs/media_settings.yaml
+    - vars/configs/unraid_settings.yaml
+    - vars/definitions/unraid_container_definitions.yaml
+  vars:
+    _mon_failures: []
+  tasks:
+    # UniFi client records (fixed IP + local DNS record per VM MAC) — REPORT ONLY unless the run passes
+    # -e unifi_apply=true (optionally -e unifi_vm_names=a,b); the build hook writes per VM on its own. Drift left after
+    # the run = Discord warning + a maintenance warning row (UniFi / Client Drift), so it stays on Needs Attention until a
+    # later run finds none. CONFLICT entries (IP/DNS name held by another MAC) are never written: fix them by hand.
+    - name: Check UniFi client records
+      block:
+        - name: Compare UniFi client records with the definitions (report only unless unifi_apply=true)
+          ansible.builtin.include_tasks: tasks/monitoring/unifi_client_sync.yaml
+
+        # The drift row below is one row for every record. A run scoped with -e unifi_vm_names saw only those VMs, so
+        # it would log success while other VMs still drift (hiding them until the next weekly run). Re-check every
+        # record, report only, so the warning, the row and its clearing always describe all of them.
+        - name: Re-check every UniFi client record after a scoped run (report only)
+          ansible.builtin.include_tasks: tasks/monitoring/unifi_client_sync.yaml
+          when:
+            - unifi_vm_names | default([]) | length > 0
+            - not (_unifi_sync.skipped | default(false))
+          vars:
+            _unifi_names: []
+            _unifi_write: false
+            _unifi_clear: false
+
+        - name: Report UniFi client drift
+          ansible.builtin.include_tasks: tasks/monitoring/drift_report.yaml
+          vars:
+            _drift_name: "UniFi"
+            _drift_subtype: "Client Drift"
+            _drift_type: "Appliances"
+            _drift_items: "{{ _unifi_sync.drift }}"
+            _drift_lines: "{{ _unifi_sync['items'] | selectattr('key', 'in', _unifi_sync.drift) | map(attribute='action') | zip(_unifi_sync.drift) | map('join', ' ') | list }}"
+            _drift_skipped: "{{ _unifi_sync.skipped | default(false) }}"
+            _drift_what: "VM(s) differ from the definitions"
+            _drift_help: "CREATE/UPDATE: run Maintain — Homelab [Weekly Check] with -e unifi_apply=true (optionally -e unifi_vm_names=<vm>). CONFLICT: the IP or DNS name belongs to another MAC; fix the definition or the UniFi record by hand."
+
+        # A build whose UniFi step failed logs "UniFi / Client Sync: warning" (tasks/vm/post_build.yaml) and points here.
+        # No drift on any record = that record is right now, so clear it.
+        - name: Clear a build's UniFi client sync warning (every record matches)
+          ansible.builtin.include_tasks: tasks/common/clear_attention.yaml
+          when:
+            - not (_unifi_sync.skipped | default(false))
+            - _unifi_sync.drift | length == 0
+          vars:
+            _ca_table: maintenance
+            _ca_application: "UniFi"
+            _ca_subtype: "Client Sync"
+            _ca_hosts: ["{{ controller_fqdn }}"]
+      rescue:
+        - name: Remember the UniFi failure
+          ansible.builtin.set_fact:
+            _mon_failures: "{{ _mon_failures + ['UniFi: ' ~ (ansible_failed_result.msg | default('failed'))] }}"
+
+    # Healthchecks.io (the dead man's switches outside the homelab) — REPORT ONLY, the API key is read-only. Drift = Discord
+    # warning + a maintenance warning row (Healthchecks.io / Check Drift) until a later run finds none.
+    - name: Check Healthchecks.io
+      block:
+        - name: Compare the Healthchecks.io checks with the definitions (report only)
+          ansible.builtin.include_tasks: tasks/monitoring/healthchecks_check.yaml
+
+        - name: Report Healthchecks.io drift
+          ansible.builtin.include_tasks: tasks/monitoring/drift_report.yaml
+          vars:
+            _drift_name: "Healthchecks.io"
+            _drift_subtype: "Check Drift"
+            _drift_type: "Appliances"
+            _drift_items: "{{ _healthchecks.drift }}"
+            _drift_skipped: "{{ _healthchecks.skipped }}"
+            _drift_what: "setting(s) differ from the definitions"
+            _drift_help: "Fix it in the Healthchecks.io UI, or change vars/configs/healthchecks.yaml if the new value is wanted."
+      rescue:
+        - name: Remember the Healthchecks.io failure
+          ansible.builtin.set_fact:
+            _mon_failures: "{{ _mon_failures + ['Healthchecks.io: ' ~ (ansible_failed_result.msg | default('the API could not be read'))] }}"
+
+    # unRAID containers — REPORT ONLY: unRAID's Docker page owns them. Drift = Discord warning + a maintenance warning
+    # row (unRAID / Catalog Drift) until a later run finds none.
+    - name: Check the unRAID container catalog
+      block:
+        - name: Compare the unRAID containers with the catalog (report only)
+          ansible.builtin.include_tasks: tasks/monitoring/unraid_catalog_check.yaml
+
+        - name: Report unRAID catalog drift
+          ansible.builtin.include_tasks: tasks/monitoring/drift_report.yaml
+          vars:
+            _drift_name: "unRAID"
+            _drift_subtype: "Catalog Drift"
+            _drift_items: "{{ _unraid_catalog.drift }}"
+            _drift_what: "difference(s) between the containers and the catalog"
+            _drift_help: "If the change was wanted, record it in vars/definitions/unraid_container_definitions.yaml. If not, undo it on the unRAID Docker page."
+      rescue:
+        - name: Remember the unRAID catalog failure
+          ansible.builtin.set_fact:
+            _mon_failures: "{{ _mon_failures + ['unRAID catalog: ' ~ (ansible_failed_result.msg | default('a host could not be read'))] }}"
+
+    # unRAID settings and User Scripts — REPORT ONLY, made by hand in the web UI. Drift = Discord warning + a maintenance
+    # warning row (unRAID / Settings Drift) until a later run finds none.
+    - name: Check the unRAID settings and User Scripts
+      block:
+        - name: Compare the unRAID settings with the definitions (report only)
+          ansible.builtin.include_tasks: tasks/monitoring/unraid_settings_check.yaml
+
+        - name: Report unRAID settings drift
+          ansible.builtin.include_tasks: tasks/monitoring/drift_report.yaml
+          vars:
+            _drift_name: "unRAID"
+            _drift_subtype: "Settings Drift"
+            _drift_items: "{{ _unraid_settings.drift }}"
+            _drift_what: "setting(s) differ from the definitions"
+            _drift_help: "Undo it in the unRAID or Scrutiny web UI, or record the wanted value: settings in vars/configs/unraid_settings.yaml, User Scripts in vars/definitions/hosts.yaml. Script content: run Deploy — unRAID [User Scripts]."
+      rescue:
+        - name: Remember the unRAID settings failure
+          ansible.builtin.set_fact:
+            _mon_failures: "{{ _mon_failures + ['unRAID settings: ' ~ (ansible_failed_result.msg | default('a host could not be read'))] }}"
+
+    # Authentik — REPORT ONLY: it is changed in its own UI. Drift = Discord warning (with Authentik's own change log) + a
+    # maintenance warning row (Authentik / Config Drift) until a later run finds none.
+    - name: Check the Authentik configuration
+      block:
+        - name: Compare Authentik with the recorded fingerprints (report only)
+          ansible.builtin.include_tasks: tasks/monitoring/authentik_check.yaml
+
+        - name: Report Authentik drift
+          ansible.builtin.include_tasks: tasks/monitoring/drift_report.yaml
+          vars:
+            _drift_name: "Authentik"
+            _drift_subtype: "Config Drift"
+            _drift_items: "{{ _authentik.drift }}"
+            _drift_what: "section(s) differ from what was recorded"
+            _drift_fields:
+              - name: "Changes in the last {{ authentik_change_log_days }} days"
+                value: "{{ (_authentik.changes | join('\n') | truncate(1000)) or 'None in the Authentik event log (an Authentik update can also cause this)' }}"
+                inline: false
+            _drift_help: "If you made the change, record the new values from the task output in vars/configs/authentik.yaml. If not, undo it in Authentik."
+      rescue:
+        - name: Remember the Authentik failure
+          ansible.builtin.set_fact:
+            _mon_failures: "{{ _mon_failures + ['Authentik: ' ~ (ansible_failed_result.msg | default('it could not be read'))] }}"
+
+    # Media and smart-home apps — REPORT ONLY: they are changed in their own UIs or files. Drift = Discord warning + a
+    # maintenance warning row (App Settings / Config Drift) until a later run finds none.
+    - name: Check the app settings
+      block:
+        - name: Compare the media and smart-home apps with the recorded settings (report only)
+          ansible.builtin.include_tasks: tasks/monitoring/media_settings_check.yaml
+
+        - name: Report app settings drift
+          ansible.builtin.include_tasks: tasks/monitoring/drift_report.yaml
+          vars:
+            _drift_name: "App Settings"
+            _drift_subtype: "Config Drift"
+            _drift_items: "{{ _media_settings.drift }}"
+            _drift_what: "setting(s) differ from what was recorded"
+            _drift_help: "If you made the change, record it in vars/configs/media_settings.yaml (new values are in the task output). If not, undo it in the app."
+      rescue:
+        - name: Remember the app settings failure
+          ansible.builtin.set_fact:
+            _mon_failures: "{{ _mon_failures + ['App settings: ' ~ (ansible_failed_result.msg | default('one could not be read'))] }}"
+
+    # Nginx Proxy Manager on the VPS — REPORT ONLY: its objects are changed in its own UI; the custom nginx files are
+    # written by deploy_app_config.yaml (app=edge_proxy). Drift = Discord warning + a maintenance warning row
+    # (NPM / Edge Proxy Hosts) until a later run finds none.
+    - name: Check the edge proxy
+      block:
+        - name: Compare Nginx Proxy Manager with the definitions (report only)
+          ansible.builtin.include_tasks: tasks/monitoring/edge_proxy_check.yaml
+
+        - name: Report edge proxy drift
+          ansible.builtin.include_tasks: tasks/monitoring/drift_report.yaml
+          vars:
+            _drift_name: "NPM"
+            _drift_subtype: "Edge Proxy Hosts"
+            _drift_items: "{{ _edge_proxy.drift }}"
+            _drift_what: "finding(s) on the VPS edge proxy"
+            _drift_help: "Proxy hosts, certificates and other objects: undo it in the NPM UI, or record the wanted value in vars/configs/edge_proxy.yaml. Custom nginx files: run Deploy — App [Config] for NPM."
+      rescue:
+        - name: Remember the edge proxy failure
+          ansible.builtin.set_fact:
+            _mon_failures: "{{ _mon_failures + ['Edge proxy: ' ~ (ansible_failed_result.msg | default('it could not be read'))] }}"
+
+    - name: Fail the run at its end when one of them could not be read
+      ansible.builtin.set_fact:
+        maintenance_failed: true
+      when: _mon_failures | length > 0
+
+- name: Finish the weekly checks
+  hosts: localhost
+  gather_facts: false
+  vars:
+    maintenance_name: "Semaphore"
+    maintenance_type: "Local"
+    maintenance_subtype: "Weekly Health Check"
+  tasks:
+    - name: Finish (alert on failure, log, fail on failure)
+      ansible.builtin.include_tasks: tasks/common/maintenance_finish.yaml
+      vars:
+        finish_host: "{{ controller_fqdn }}"
+        finish_what: "{{ (['Weekly checks'] + _mon_failures | default([])) | join('; ') }}"

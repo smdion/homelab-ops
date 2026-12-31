@@ -1,18 +1,18 @@
 ---
-# CHECK 38 — Hardware resilience. Play 2 (each SSH host in health_check_groups, minus parked) of maintain_health.yaml,
+# CHECK 38 — Hardware resilience. Play 2 (each SSH host in health_check, minus parked) of maintain_health.yaml,
 # which includes this file and sets the run order.
 # Checks: on bare metal only (systemd-detect-virt "none"; VMs, LXC guests and cloud VMs get one ok row "not
 #         applicable (<virt>)"): is a hardware watchdog active, is crash capture (pstore backend, systemd-pstore,
 #         lockup panic sysctls) in place, and is there a crash record. Same probe and plan as
-#         maintain_hardware_resilience.yaml (tasks/host/hardware_resilience_probe.yaml, filter_plugins/hardware_resilience.py).
-# Reads:  hw_resilience_* (vars/configs/hardware_resilience.yaml through group_vars/all)
+#         roles/pve_node (tasks/host/hardware_resilience_probe.yaml, filter_plugins/hardware_resilience.py).
+# Reads:  hw_resilience_* (group_vars/all/70_hardware_resilience.yaml through group_vars/all)
 # Sets:   _hwr_probe, _hwr_check_plan; the hardware_resilience and crash_records rows in host_health_issues
 #         (hardware_resilience value check_error if the probe or the check itself fails)
 #
 # Beszel already alerts on temperature, CPU, memory and an unreachable agent; this check covers only what Beszel cannot
 # see: whether the box can recover from a hard freeze by itself, and whether it left a record when it did.
 #
-# hardware_resilience  warning exactly when maintain_hardware_resilience.yaml has something to do on the host, or a
+# hardware_resilience  warning exactly when that role (maintain_pve.yaml, every week) has something to do on the host, or a
 #                      reboot is pending to activate what it wrote; the detail lists those gaps (one item each, for
 #                      filter_plugins/health.py). Never a warning for what no apply can fix (a board without a hardware
 #                      watchdog, a non-UEFI board without a pstore backend), nor on unRAID/other platforms, which are
@@ -29,7 +29,9 @@
 #                                                 crash that could not log, or a power loss. defiance had two on
 #                                                 2026-12-19/20. Needs a persistent journal; a volatile one shows as
 #                                                 "unclean-boot detection off" in the hardware_resilience value.
-#                      The crash_records value says whether a pstore record exists alongside unclean boots.
+#                      The crash_records value says whether a pstore record exists alongside unclean boots, and
+#                      where the text of the records was saved: <host>/crash/ on the backup share
+#                      (tasks/host/crash_text.yaml), so it can be read when the host is down.
 #                      Ack (decision: any record present alerts, acknowledged by moving it aside, so nothing is lost
 #                      and nothing depends on run timing): read it, then on the host
 #                        mkdir -p /var/lib/systemd/pstore/acknowledged
@@ -48,9 +50,13 @@
       ansible.builtin.set_fact:
         _hwr_check_plan: "{{ _hwr_probe | hw_resilience_plan(hw_resilience_plan_settings) }}"
 
+    - name: Save the text of unread crash records off the host
+      ansible.builtin.include_tasks: tasks/host/crash_text.yaml
+      when: (_hwr_check_plan.text.pstore + _hwr_check_plan.text.archived + _hwr_check_plan.text.boots) | length > 0
+
     - name: Record hardware resilience result
       ansible.builtin.set_fact:
-        host_health_issues: "{{ host_health_issues + (_hwr_check_plan | hw_resilience_health) }}"
+        host_health_issues: "{{ host_health_issues + (_hwr_check_plan | hw_resilience_health(_hwr_text_note | default(''))) }}"
 
   rescue:
     - name: Record hardware resilience check error

@@ -46,6 +46,8 @@ OLD = [(re.compile(p), kind, name, whose) for p, kind, name, whose in (
 # The config file a host is backed up with, by inventory group (backup_hosts.yaml config_file)
 GROUP_CONFIG = {'unraid': 'unraid_os', 'pve': 'proxmox', 'pve_standalone': 'proxmox', 'pbs': 'proxmox',
                 'pikvm': 'pikvm', 'unifi_network': 'unifi_network', 'unifi_protect': 'unifi_protect'}
+# Stacks that were split up on 2026-12-30: the definitions do not know them any more
+OLD_STACKS = {'auth': 'core', 'media': 'core', 'apps': 'apps', 'monitoring': 'apps'}
 
 
 class Facts:
@@ -62,7 +64,7 @@ class Facts:
             data = yaml.load((Path(root) / path).read_text(), Loader)
             return data[key] if key else data
         hosts = load('vars/definitions/hosts.yaml', 'host_model')['hosts']
-        self.stack_host = {}
+        self.stack_host = dict(OLD_STACKS)
         for host, d in load('vars/definitions/vm_definitions.yaml', 'vm_definitions').items():
             for stack in d.get('stacks') or []:
                 self.stack_host[stack] = host
@@ -75,10 +77,11 @@ class Facts:
                     self.config[str(d.get('hostname') or host).lower()] = GROUP_CONFIG[group]
         containers = load('vars/definitions/container_definitions.yaml', 'container_definitions')
         self.server_host, self.database = dict(server_host or {}), {}
+        db_servers = load('vars/definitions/db_servers.yaml', 'db_servers')
         for app in load('vars/definitions/app_definitions.yaml', 'app_definitions').values():
             if not app.get('db_config'):
                 continue
-            server = load('vars/configs/%s.yaml' % app['db_config'])['db_container_name']
+            server = db_servers[app['db_config']]['db_container_name']
             for db in app.get('db_names') or []:
                 self.database[db] = server
             host = self.stack_host.get((containers.get(server) or {}).get('stack'))

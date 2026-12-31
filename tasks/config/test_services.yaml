@@ -1,0 +1,23 @@
+---
+# Let each service in _config_services test the config files as they are now. Never fails: _config_refused lists every
+# service that does not accept them, with its own words (tasks/config/deploy.yaml, for the new files and after an undo).
+
+- name: Let each service test its config
+  ansible.builtin.shell: "{{ item.test }} >/dev/null"
+  loop: "{{ _config_services | selectattr('test', 'defined') | list }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: _config_tests
+  changed_when: false
+  failed_when: false  # judged by the caller
+
+- name: List the services that refuse it
+  ansible.builtin.set_fact:
+    _config_refused: "{{ _refused }}"
+  vars:
+    _refused: >-
+      {%- set out = [] -%}
+      {%- for test in _config_tests.results if test.rc != 0 -%}
+      {%- set _ = out.append(test.item.name ~ ' refuses the config: ' ~ (test.stderr | trim | truncate(400))) -%}
+      {%- endfor -%}
+      {{ out }}

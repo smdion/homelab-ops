@@ -78,6 +78,41 @@ all_definitions: >-
   {{ vm_definitions
      | combine(host_definitions | default({})) }}
 
+# docker_vip: what the vip role needs for this host's Docker VIP (core, apps, dev), passed by its callers
+# (tasks/vm/bootstrap_vm.yaml, roles/docker_stacks/tasks/verify.yaml, tasks/restore/restore_and_deploy.yaml).
+# address is '' on a host without a VIP. A test VM that takes a role for the run (_role_injected, set by
+# tasks/common/resolve_scope.yaml) gets the role's address on its own subnet: the production VIP would collide.
+# The priorities of every host with this role: the highest is MASTER. A host without one gets 50.
+_docker_vip_priorities: >-
+  {{ host_roles | dict2items | selectattr('value', 'equalto', host_key) | map(attribute='key')
+     | map('regex_replace', '\..*$', '') | map('extract', vault_docker_vrrp_priorities) | select('defined') | list }}
+docker_vip:
+  role: "{{ host_key }}"
+  address: >-
+    {{ '' if not host_vip
+       else ansible_facts.default_ipv4.address.rsplit('.', 1)[0] ~ '.' ~ docker_test_vip_offsets[host_key]
+       if _role_injected | default(false)
+       else host_vip.vip }}
+  instance: "{{ host_vip.vrrp_instance | default('') }}"
+  router_id: "{{ host_vip.vrrp_router_id | default('') }}"
+  priority: "{{ vault_docker_vrrp_priorities[inventory_hostname.split('.')[0]] | default(50) }}"
+  state: >-
+    {{ 'MASTER' if not _docker_vip_priorities
+       or vault_docker_vrrp_priorities[inventory_hostname.split('.')[0]] | default(50) == _docker_vip_priorities | max
+       else 'BACKUP' }}
+
+# Sonarr and Radarr as scripts on liberty itself reach them: the ports come from liberty's media proxy locations
+# (vars/definitions/hosts.yaml). Used by vars/configs/user_scripts/download_cleaner.yaml and vars/configs/alton_brown.yaml.
+# Output shape: {"sonarr": "http://localhost:<port>/sonarr", "radarr": "http://localhost:<port>/radarr"}
+arr_local_urls: >-
+  {%- set media = host_definitions.liberty.proxy | selectattr('subdomain', 'equalto', 'media') | first -%}
+  {%- set out = {} -%}
+  {%- for app in ['sonarr', 'radarr'] -%}
+  {%- set loc = media.locations | selectattr('path', 'equalto', '^~ /' ~ app) | first -%}
+  {%- set _ = out.update({app: 'http://localhost:' ~ loc.port ~ '/' ~ app}) -%}
+  {%- endfor -%}
+  {{ out }}
+
 # ── Dozzle (central log viewer) ──────────────────────────────────────────────────────────────
 # Every Docker host declares `dozzle: { role: hub | agent | none [, address, name] }`. The hub (apps) lists every
 # agent in DOZZLE_REMOTE_AGENT, generated below — so a new Docker host is picked up by adding its block, never by

@@ -1,0 +1,21 @@
+---
+# Stop when this machine already holds AMP game servers. Called by bootstrap_amp.yaml, which replaces the AMP data.
+#
+# Expects (group_vars/amp.yaml): amp_home
+
+- name: List the AMP instances on this machine
+  become: true
+  ansible.builtin.find:
+    paths: "{{ amp_home }}/.ampdata/instances"
+    file_type: directory
+  register: _live_amp_instances
+
+- name: Refuse to replace live AMP data
+  ansible.builtin.assert:
+    that: _live_amp_instances.files | length == 0
+    fail_msg: >-
+      {{ inventory_hostname }} already holds {{ _live_amp_instances.files | length }} AMP instance(s):
+      {{ _live_amp_instances.files | map(attribute='path') | map('basename') | sort | join(', ') }}.
+      This playbook only builds a new machine. To bring back a game server, use restore_hosts.yaml with
+      amp_instance_filter=<instance> (Semaphore: Restore — Files [Host]). If this is a build that
+      stopped halfway, remove the VM (vm_state=absent) and build it again.

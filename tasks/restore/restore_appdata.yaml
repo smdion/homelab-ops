@@ -5,17 +5,14 @@
 #   _restore_archive_path  — path to archive on controller
 #   backup_tmp_dir         — temp directory on target host
 # Optional:
-#   _restore_extract_path  — relative path within archive (selective extract)
-#   _restore_extract_paths — list of ABSOLUTE host paths to extract (e.g. ["/opt/authentik_worker"]); only those
-#                            members are extracted (plan B1, LR-S18: restore_app restores one app, not its stack's
-#                            siblings). Each is turned into its archive member for the detected root ("/" -> opt/x,
-#                            legacy "/opt" -> x), and each must exist in the archive, or the restore fails before
-#                            anything is extracted.
+#   _restore_archive_sha256 — its checksum from the manifest of the run (tasks/restore/find_run.yaml)
+#   _restore_extract_path  — relative path within archive (selective extract: one app onto a test VM). One app in
+#                            production, with a way back: tasks/restore/restore_one_app.yaml
 #   _restore_app_name      — app name (for detail fact)
 #   _restore_extract_root  — directory to extract into. Callers that know the layout pass it:
-#                            monolithic and selective restores pass "/" (their archives are always built
-#                            with tar -C / plus the source paths, e.g. mnt/user/appdata/..., boot/..., etc/...).
+#                            monolithic restores pass "/" (their archives are always built with tar -C / plus the source paths, e.g. mnt/user/appdata/..., boot/..., etc/...).
 #                            Per-stack callers leave it unset and the root is detected (see below).
+#   _restore_root_fixed    — true = restore_extract_root is ignored: a config archive must never land on the live system
 #   restore_extract_root   — extra-var override of the detected root (e.g. -e restore_extract_root=/opt)
 #   restore_compose_dir    — extra-var: yes = a full extract also puts back the stack's compose dir (docker-compose.yaml,
 #                            .env). Default no: the deploy renders both from the definitions, and an old .env can hold
@@ -31,23 +28,12 @@
 #   - anything else fails the restore: extracting into a guessed root would report success
 #     while the live data stays untouched.
 
-- name: Copy restore archive to target host
-  when: not ansible_check_mode
-  block:
-    - name: Copy restore archive via rsync
-      ansible.posix.synchronize:
-        src: "{{ _restore_archive_path }}"
-        dest: "{{ backup_tmp_dir }}/restore.tar.gz"
-        compress: false
-        rsync_opts:
-          - "--timeout={{ rsync_timeout }}"
-          - "--whole-file"
-  rescue:
-    - name: "Rsync stalled — falling back to Ansible copy"
-      ansible.builtin.copy:
-        src: "{{ _restore_archive_path }}"
-        dest: "{{ backup_tmp_dir }}/restore.tar.gz"
-        mode: "0644"
+- name: Copy the restore archive to the target host
+  ansible.builtin.include_tasks: tasks/restore/fetch_backup.yaml
+  vars:
+    _fetch_file: "{{ _restore_archive_path }}"
+    _fetch_to: "{{ backup_tmp_dir }}/restore.tar.gz"
+    _fetch_sha256: "{{ _restore_archive_sha256 | default('') }}"
 
 - name: Detect archive root (root-level paths or legacy /opt-relative layout)
   ansible.builtin.shell: |
@@ -84,7 +70,7 @@
 - name: Set archive extract root
   ansible.builtin.set_fact:
     _archive_extract_root: >-
-      {{ restore_extract_root | default('', true)
+      {{ ('' if _restore_root_fixed | default(false) | bool else restore_extract_root | default('', true))
          or _restore_extract_root | default('', true)
          or _archive_extract_root_detected.stdout }}
   when: not ansible_check_mode
@@ -98,55 +84,6 @@
     - _restore_extract_path | default('') | length > 0
     - not ansible_check_mode
 
-- name: Map the app paths to archive members
-  ansible.builtin.set_fact:
-    _restore_members: >-
-      {%- set root = _archive_extract_root | trim -%}
-      {%- set out = [] -%}
-      {%- for p in _restore_extract_paths | default([]) -%}
-      {%-   set rel = p | regex_replace('^/+', '') | regex_replace('/+$', '') -%}
-      {%-   if root not in ['/', ''] -%}
-      {%-     set prefix = (root | regex_replace('^/+', '') | regex_replace('/+$', '')) ~ '/' -%}
-      {%-     set rel = rel[prefix | length:] if rel.startswith(prefix) else rel -%}
-      {%-   endif -%}
-      {%-   set _ = out.append(rel) -%}
-      {%- endfor -%}
-      {{ out | unique | list }}
-  when:
-    - _restore_extract_paths | default([]) | length > 0
-    - not ansible_check_mode
-
-- name: Check every app path is in the archive
-  ansible.builtin.shell: |
-    set -o pipefail
-    {{ _gz_detect }}
-    tar -I "$_gz" -tf {{ backup_tmp_dir }}/restore.tar.gz | sed 's|^\./||' > {{ backup_tmp_dir }}/restore.listing
-    missing=""
-    for m in {{ _restore_members | map('quote') | join(' ') }}; do
-      grep -q -E "^${m//./\\.}(/|$)" {{ backup_tmp_dir }}/restore.listing || missing="$missing $m"
-    done
-    rm -f {{ backup_tmp_dir }}/restore.listing
-    [ -z "$missing" ] || { echo "not in the archive:$missing (restore_whole_stack=yes extracts everything)" >&2; exit 1; }
-  args:
-    executable: /bin/bash
-  become: true
-  changed_when: false
-  when:
-    - _restore_extract_paths | default([]) | length > 0
-    - not ansible_check_mode
-
-- name: Extract only the app paths — {{ _restore_app_name | default('') }}
-  ansible.builtin.shell: |
-    {{ _gz_detect }}
-    tar -I "$_gz" -xf {{ backup_tmp_dir }}/restore.tar.gz -C {{ _archive_extract_root }} \
-      {{ _restore_members | map('quote') | join(' ') }}
-  args:
-    executable: /bin/bash
-  become: true
-  when:
-    - _restore_extract_paths | default([]) | length > 0
-    - not ansible_check_mode
-
 - name: Extract full appdata archive
   ansible.builtin.shell: |
     {{ _gz_detect }}
@@ -158,7 +95,6 @@
   become: true
   when:
     - _restore_extract_path | default('') | length == 0
-    - _restore_extract_paths | default([]) | length == 0
     - not ansible_check_mode
 
 - name: Record appdata restore completion detail

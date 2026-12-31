@@ -8,7 +8,7 @@
 #   _db_archive_map   — dict: db_name → db archive path (set in Play 1)
 #   _app_restore_results — list to append {app, passed, detail} entries
 # Inherits from play scope:
-#   app_definitions, backup_base_dir, db_password (from the app's vars/configs/db_*.yaml),
+#   app_definitions, backup_base_dir, db_servers (the app's homelab.restore.db_config label names its server),
 #   health.yaml vars (controller_fqdn, etc.)
 # Optional:
 #   _wait_postgres_container  — postgres container name (default: 'postgres')
@@ -20,12 +20,14 @@
   ansible.builtin.set_fact:
     _cur_stack: "{{ app_definitions[_test_app].stack }}"
 
-- block:
+- vars:
+    _db_server: "{{ db_servers[_cur_db_config] }}"  # read only for an app with databases
+  block:
     - name: Create restore staging directory for {{ _test_app }}
       ansible.builtin.file:
         path: "/tmp/restore_{{ _test_app }}"
         state: directory
-        mode: "0755"
+        mode: "0700"
       become: true
       when: not ansible_check_mode
 
@@ -113,89 +115,26 @@
         _cur_health_url: "{{ (_app_label_raw.stdout_lines[0] | default('|||')).split('|')[2] }}"
         _cur_health_status: "{{ (_app_label_raw.stdout_lines[0] | default('|||')).split('|')[3] or '200' }}"
 
-    - name: Load DB engine config for {{ _test_app }}
-      ansible.builtin.include_vars:
-        file: "vars/configs/{{ _cur_db_config }}.yaml"
-      when: _cur_db_config | default('') | length > 0
+    - name: Assert the database server is a known one — {{ _test_app }}
+      ansible.builtin.assert:
+        that: _cur_db_config in db_servers
+        fail_msg: "The databases of {{ _test_app }} are on '{{ _cur_db_config }}', which is not in db_servers (vars/definitions/db_servers.yaml)."
+        quiet: true
+      when: _cur_db_names | length > 0
 
     - name: Stop stack before restore — {{ _cur_stack }}
       ansible.builtin.include_tasks: tasks/docker/docker_stop.yaml
       vars:
         _docker_selective_stacks: ["{{ _cur_stack }}"]
 
-    - name: Copy production DB backup to test VM staging — {{ _db_name_item }}
-      ansible.posix.synchronize:
-        src: "{{ _db_archive_map[_db_name_item] }}"
-        dest: "/tmp/restore_{{ _test_app }}/{{ _db_archive_map[_db_name_item] | basename }}"
-        compress: false
-        rsync_opts:
-          - "--timeout={{ rsync_timeout }}"
-          - "--whole-file"
-      become: true
-      ignore_errors: true  # best-effort — cleanup/recovery; primary op tracked separately
-      register: _db_rsync_result
-      loop: "{{ _cur_db_names | default([]) }}"
-      loop_control:
-        loop_var: _db_name_item
-      when:
-        - _cur_db_names | default([]) | length > 0
-        - not ansible_check_mode
-
-    - name: "Rsync stalled — copy DB backup via Ansible — {{ _db_name_item }}"
-      ansible.builtin.copy:
-        src: "{{ _db_archive_map[_db_name_item] }}"
-        dest: "/tmp/restore_{{ _test_app }}/{{ _db_archive_map[_db_name_item] | basename }}"
-        mode: "0644"
-      become: true
-      loop: "{{ _cur_db_names | default([]) }}"
-      loop_control:
-        loop_var: _db_name_item
-      when:
-        - _cur_db_names | default([]) | length > 0
-        - not ansible_check_mode
-        - _db_rsync_result is failed
-
-    # Roles first (tasks/db/db_restore_pg_roles.yaml): idempotent, so the second app on the same server is a no-op
-    - name: Copy the PostgreSQL roles file to test VM staging — {{ _test_app }}
-      ansible.builtin.copy:
-        src: "{{ _db_pg_roles_map[db_container_name] }}"
-        dest: "/tmp/restore_{{ _test_app }}/{{ _db_pg_roles_map[db_container_name] | basename }}"
-        mode: "0600"
-      become: true
-      when:
-        - _cur_db_names | default([]) | length > 0
-        - is_postgres | default(false) | bool
-        - db_container_name | default('') in (_db_pg_roles_map | default({}))
-        - not ansible_check_mode
-
-    - name: Restore PostgreSQL roles on test VM — {{ _test_app }}
-      ansible.builtin.include_tasks: tasks/db/db_restore_pg_roles.yaml
+    - name: Restore the databases on the test VM — {{ _test_app }}
+      ansible.builtin.include_tasks: tasks/db/db_restore_set.yaml
       vars:
-        _db_container: "{{ db_container_name }}"
-        _db_username: "{{ db_username }}"
-        _db_source_file: "/tmp/restore_{{ _test_app }}/{{ _db_pg_roles_map[db_container_name] | basename }}"
-      when:
-        - _cur_db_names | default([]) | length > 0
-        - is_postgres | default(false) | bool
-        - db_container_name | default('') in (_db_pg_roles_map | default({}))
-        - not ansible_check_mode
-
-    - name: Restore DB on test VM — {{ _db_name_item }}
-      ansible.builtin.include_tasks: tasks/db/db_restore.yaml
-      loop: "{{ _cur_db_names | default([]) }}"
-      loop_control:
-        loop_var: _db_name_item
-      vars:
-        _db_name: "{{ _db_name_item }}"
-        _db_container: "{{ db_container_name }}"
-        _db_username: "{{ db_username }}"
-        _db_password: "{{ db_password | default('') }}"
-        _db_source_file: "/tmp/restore_{{ _test_app }}/{{ _db_archive_map[_db_name_item] | basename }}"
-        _db_is_postgres: "{{ is_postgres | default(false) }}"
-        _db_is_mariadb: "{{ is_mariadb | default(false) }}"
-      when:
-        - _cur_db_names | default([]) | length > 0
-        - not ansible_check_mode
+        _set_server: "{{ _db_server }}"
+        _set_dumps: "{{ dict(_cur_db_names | zip(_cur_db_names | map('extract', _db_archive_map))) }}"
+        _set_dir: "/tmp/restore_{{ _test_app }}"
+        _set_roles: "{{ (_db_pg_roles_map | default({}))[_db_server.db_container_name] | default('') }}"
+      when: _cur_db_names | default([]) | length > 0
 
     - name: Restore appdata on test VM — {{ _test_app }}
       ansible.builtin.include_tasks: tasks/restore/restore_appdata.yaml
@@ -244,7 +183,7 @@
         _app_restore_results: >-
           {{ _app_restore_results + [{'app': _test_app, 'passed': false,
              'oom': _oom_check.stdout | default('') | length > 0,
-             'detail': (ansible_failed_result.msg | default('check Semaphore logs')) ~ ((' | ' + (ansible_failed_result.stdout | default('') | trim)) if ansible_failed_result.stdout | default('') | trim | length > 0 else '')}] }}
+             'detail': (ansible_failed_result.msg | default('stopped at: ' ~ ansible_failed_task.name)) ~ ((' | ' + (ansible_failed_result.stdout | default('') | trim)) if ansible_failed_result.stdout | default('') | trim | length > 0 else '')}] }}
 
     - name: Restart stack after failure (best effort) — {{ _test_app }}
       ansible.builtin.include_tasks: tasks/docker/docker_start.yaml

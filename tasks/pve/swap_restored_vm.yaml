@@ -1,0 +1,221 @@
+---
+# Swap a VM with the copy tasks/pve/restore_vm_image.yaml put beside it (docs: restore design; roadmap B7).
+# The VM that runs now is shut down, loses its network and is renamed <name>-broken; it stays until the owner deletes it.
+# The copy gets its name, the network and its place in HA and the pool, and is started.
+#
+# The way back is the same swap with the number of the old VM. A swap that stopped halfway is finished by running it again.
+#
+# Two VMs with one address must never be on the network together, so the copy is only plugged in once Proxmox says the
+# old VM is off and its cables are pulled.
+#
+# Proxmox API only. Runs on the controller. In check mode it only reads and checks.
+#
+# Expects:
+#   _pve      — tasks/pve/resolve_pve_api.yaml
+#   _sw_name  — the VM's name (its vm_name in vm_definitions)
+#   _sw_to    — the VMID that takes over
+#   _sw_vm    — its definition (vm_ip, vm_protection)
+#   ha_resources, pve_pool_*
+# Sets:
+#   _sw_plan  {old, new, refuse} (filter_plugins/vm_image.py: vm_swap_plan)
+#   _sw_step  how far it came, for the message when it fails
+
+- name: Read the guests of the cluster
+  ansible.builtin.include_tasks: tasks/pve/pve_api_call.yaml
+  vars:
+    pve_api_path: "/api2/json/cluster/resources?type=vm"
+
+- name: Plan the swap
+  ansible.builtin.set_fact:
+    _sw_plan: "{{ _pve_api_result.json.data | vm_swap_plan(_sw_name, _sw_to) }}"
+    _sw_pools: "{{ _pve_api_result.json.data | selectattr('name', 'defined') | selectattr('pool', 'defined')
+                   | selectattr('name', 'in', [_sw_name, _sw_name ~ '-broken']) | map(attribute='pool') | list }}"
+    _sw_step: "nothing was changed"
+
+- name: Refuse a swap that does not fit
+  ansible.builtin.assert:
+    that: _sw_plan.refuse | length == 0
+    fail_msg: "Nothing was changed: {{ _sw_plan.refuse }}."
+    quiet: true
+
+- name: Read the HA resources
+  ansible.builtin.include_tasks: tasks/pve/pve_api_call.yaml
+  vars:
+    pve_api_path: "/api2/json/cluster/ha/resources"
+
+# What the old VM has live; when it is gone or was already taken out of HA, what the definitions say
+- name: Work out the HA settings and the pool
+  ansible.builtin.set_fact:
+    _sw_ha_live: "{{ _sw_ha | selectattr('sid', 'equalto', 'vm:' ~ _sw_plan.old.vmid | default('')) | list | first | default({}) }}"
+    _sw_ha_defined: "{{ ha_resources | selectattr('name', 'equalto', _sw_name) | list | first | default({}) }}"
+    _sw_ha_new: "{{ _sw_ha | selectattr('sid', 'equalto', 'vm:' ~ _sw_to) | list | first | default({}) }}"
+    _sw_pool: >-
+      {{ _sw_pools | first | default(pve_pool_hosted
+         if (_sw_to | int) >= (pve_pool_hosted_vmid_min | int) and (_sw_to | int) <= (pve_pool_hosted_vmid_max | int)
+         else pve_pool_production) }}
+  vars:
+    _sw_ha: "{{ _pve_api_result.json.data }}"
+
+- name: Read the settings of the VM that takes over
+  ansible.builtin.include_tasks: tasks/pve/pve_api_call.yaml
+  vars:
+    pve_api_path: "/api2/json/nodes/{{ _sw_plan.new.node }}/qemu/{{ _sw_to }}/config"
+
+- name: Keep the settings of the VM that takes over
+  ansible.builtin.set_fact:
+    _sw_new_config: "{{ _pve_api_result.json.data }}"
+  no_log: "{{ _no_log }}"
+
+- name: Show the swap
+  ansible.builtin.debug:
+    msg: >-
+      {{ _sw_name }}: {{ 'VM ' ~ _sw_plan.old.vmid ~ ' (' ~ _sw_plan.old.status ~ ') is shut down and becomes '
+                         ~ _sw_name ~ '-broken, ' if _sw_plan.old else 'no VM has that name now, ' }}VM {{ _sw_to }}
+      ({{ _sw_plan.new.name }}) takes over: pool {{ _sw_pool }},
+      HA {{ 'yes' if _sw_ha_live or _sw_ha_defined else 'no' }}.
+
+# ── Take the old VM out ──────────────────────────────────────────────
+- name: Take the old VM out
+  when:
+    - _sw_plan.old | length > 0
+    - not ansible_check_mode
+  block:
+    # First, or HA starts the VM again as soon as it is off
+    - name: Take the old VM out of HA
+      ansible.builtin.include_tasks: tasks/pve/pve_api_call.yaml
+      vars:
+        pve_api_path: "/api2/json/cluster/ha/resources/vm:{{ _sw_plan.old.vmid }}"
+        pve_api_method: DELETE
+      when: _sw_ha_live | length > 0
+
+    - name: Note the step
+      ansible.builtin.set_fact:
+        _sw_step: "VM {{ _sw_plan.old.vmid }} was taken out of HA and may be off"
+
+    - name: Wait for HA to let go of the VM
+      ansible.builtin.pause:
+        seconds: "{{ swap_ha_settle | default(15) | int }}"
+      when: _sw_ha_live | length > 0
+
+    # A broken VM may not answer a shutdown: Proxmox then switches it off after the timeout
+    - name: Shut the old VM down
+      when: _sw_plan.old.status != 'stopped'
+      block:
+        - name: Ask the old VM to shut down
+          ansible.builtin.include_tasks: tasks/pve/pve_api_call.yaml
+          vars:
+            pve_api_path: "/api2/json/nodes/{{ _sw_plan.old.node }}/qemu/{{ _sw_plan.old.vmid }}/status/shutdown"
+            pve_api_method: POST
+            pve_api_body: {timeout: 180, forceStop: 1}
+
+        - name: Wait for the shutdown
+          ansible.builtin.include_tasks: tasks/pve/wait_task.yaml
+          vars:
+            _wt_upid: "{{ _pve_api_result.json.data }}"
+            _wt_label: "shutdown of {{ _sw_name }} (VM {{ _sw_plan.old.vmid }})"
+            _wt_timeout: 300
+
+    - name: Read the settings of the old VM
+      ansible.builtin.include_tasks: tasks/pve/pve_api_call.yaml
+      vars:
+        pve_api_path: "/api2/json/nodes/{{ _sw_plan.old.node }}/qemu/{{ _sw_plan.old.vmid }}/config"
+
+    - name: Pull the network cables of the old VM and rename it
+      ansible.builtin.include_tasks: tasks/pve/pve_api_call.yaml
+      vars:
+        pve_api_path: "/api2/json/nodes/{{ _sw_plan.old.node }}/qemu/{{ _sw_plan.old.vmid }}/config"
+        pve_api_method: PUT
+        pve_api_body: >-
+          {{ {'name': _sw_name ~ '-broken', 'onboot': 0} | combine(_pve_api_result.json.data | vm_nets(false)) }}
+
+    - name: Read the settings of the old VM back
+      ansible.builtin.include_tasks: tasks/pve/pve_api_call.yaml
+      vars:
+        pve_api_path: "/api2/json/nodes/{{ _sw_plan.old.node }}/qemu/{{ _sw_plan.old.vmid }}/config"
+
+    - name: Keep what is still plugged in
+      ansible.builtin.set_fact:
+        _sw_old_live: "{{ _pve_api_result.json.data | vm_live_nets }}"
+
+    - name: Read the state of the old VM
+      ansible.builtin.include_tasks: tasks/pve/pve_api_call.yaml
+      vars:
+        pve_api_path: "/api2/json/nodes/{{ _sw_plan.old.node }}/qemu/{{ _sw_plan.old.vmid }}/status/current"
+
+    - name: Check the old VM is off and unplugged
+      ansible.builtin.assert:
+        that:
+          - _pve_api_result.json.data.status | default('') == 'stopped'
+          - _sw_old_live | length == 0
+        fail_msg: >-
+          VM {{ _sw_plan.old.vmid }} is {{ _pve_api_result.json.data.status | default('in an unknown state') }}
+          (plugged in: {{ _sw_old_live | join(', ') or 'nothing' }}), so VM {{ _sw_to }} stays off: both have the same
+          address.
+        quiet: true
+
+    - name: Note the step
+      ansible.builtin.set_fact:
+        _sw_step: "VM {{ _sw_plan.old.vmid }} is off and called {{ _sw_name }}-broken; VM {{ _sw_to }} is not running yet"
+
+# ── Bring the other one in ───────────────────────────────────────────
+- name: Bring the other VM in
+  when: not ansible_check_mode
+  block:
+    - name: Give it the name and the network
+      ansible.builtin.include_tasks: tasks/pve/pve_api_call.yaml
+      vars:
+        pve_api_path: "/api2/json/nodes/{{ _sw_plan.new.node }}/qemu/{{ _sw_to }}/config"
+        pve_api_method: PUT
+        pve_api_body: >-
+          {{ {'name': _sw_name, 'onboot': 0 if (_sw_ha_live or _sw_ha_defined) else 1,
+              'protection': 1 if _sw_vm.vm_protection | default(false) | bool else 0}
+             | combine(_sw_new_config | vm_nets(true)) }}
+
+    - name: Start it
+      ansible.builtin.include_tasks: tasks/pve/pve_api_call.yaml
+      vars:
+        pve_api_path: "/api2/json/nodes/{{ _sw_plan.new.node }}/qemu/{{ _sw_to }}/status/start"
+        pve_api_method: POST
+
+    - name: Wait for the start
+      ansible.builtin.include_tasks: tasks/pve/wait_task.yaml
+      vars:
+        _wt_upid: "{{ _pve_api_result.json.data }}"
+        _wt_label: "start of {{ _sw_name }} (VM {{ _sw_to }})"
+
+    - name: Note the step
+      ansible.builtin.set_fact:
+        _sw_step: "VM {{ _sw_to }} is running as {{ _sw_name }}, but not everything after its start was done"
+
+    # Before the wait for SSH: the VM counts as the real one from here on, also when it needs a hand to boot
+    - name: Put it in the pool that is backed up
+      ansible.builtin.include_tasks: tasks/pve/pve_api_call.yaml
+      vars:
+        pve_api_path: "/api2/json/pools/{{ _sw_pool | urlencode }}"
+        pve_api_method: PUT
+        pve_api_body: {vms: "{{ _sw_to }}", allow-move: 1}
+      when: _sw_plan.new.pool | default('') != _sw_pool
+
+    - name: Put it under HA
+      ansible.builtin.include_tasks: tasks/pve/pve_api_call.yaml
+      vars:
+        pve_api_path: "/api2/json/cluster/ha/resources"
+        pve_api_method: POST
+        pve_api_body: >-
+          {{ dict((_sw_ha_live or _sw_ha_defined) | dict2items
+                  | selectattr('key', 'in', ['max_restart', 'max_relocate', 'comment', 'failback'])
+                  | items2dict, sid='vm:' ~ _sw_to, state='started') }}
+      when:
+        - (_sw_ha_live or _sw_ha_defined) | length > 0
+        - _sw_ha_new | length == 0
+
+    - name: Wait until it answers on the network
+      ansible.builtin.wait_for:
+        host: "{{ _sw_vm.vm_ip }}"
+        port: "{{ swap_check_port | default(22) | int }}"
+        timeout: "{{ swap_boot_timeout | default(600) | int }}"
+        msg: "{{ _sw_name }} (VM {{ _sw_to }}) runs, but does not answer on {{ _sw_vm.vm_ip }}: look at its console in Proxmox"
+
+    - name: Note the step
+      ansible.builtin.set_fact:
+        _sw_step: "done"

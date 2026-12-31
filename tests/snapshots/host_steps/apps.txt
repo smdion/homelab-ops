@@ -1,0 +1,52 @@
+command "cloud-init status --wait"
+stat path=/etc/cloud/cloud.cfg.d
+command "while fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1; do sleep 5; done"
+apt cache_valid_time=3600 update_cache=true
+apt name=["python3-pip", "nfs-common", "curl", "htop", "pigz", "unattended-upgrades", "qemu-guest-agent"] state=present
+copy content=46d1f7ffc1fe dest=/etc/apt/apt.conf.d/52homelab-unattended-upgrades group=root mode=0644 owner=root
+systemd enabled=true name=qemu-guest-agent state=started
+apt name=sudo state=present
+user append=true groups=sudo name=tester
+ansible.posix.authorized_key key=made-up-vault_ansible_user_ssh_pubkey state=present user=tester
+copy content=d837ccc550b7 dest=/etc/sudoers.d/tester group=root mode=0440 owner=root validate="/usr/sbin/visudo -cf %s"
+file group=root mode=0755 owner=root path=/run/sshd state=directory
+copy content=e679639d9823 dest=/etc/ssh/sshd_config.d/10-homelab.conf group=root mode=0644 owner=root validate="/usr/sbin/sshd -t -f %s"
+systemd name=ssh state=restarted
+ping
+command <settings=$("/usr/sbin/sshd" -T -f "/etc/ssh/sshd_config") ... 3041a42fed85>
+apt name=rsyslog state=present
+copy content=9d7b3ceb4dd0 dest=/etc/rsyslog.d/60-crowdsec-ssh-forward.conf group=root mode=0644 owner=root
+copy content=829a1dbf0e56 dest=/etc/rsyslog.d/61-log-server.conf group=root mode=0644 owner=root
+systemd name=rsyslog state=restarted
+file group=tester mode=0700 owner=tester path=/home/tester/.ssh state=directory
+copy content=f76b68fedf4b dest=/home/tester/.ssh/id_ed25519 group=tester mode=0600 owner=tester
+copy content=3a821e1ac3bd dest=/home/tester/.ssh/config group=tester mode=0600 owner=tester
+community.general.ufw port=22 proto=tcp rule=allow
+community.general.ufw delete=true port=2049 proto=tcp rule=allow src=made-up-vault_prod_lan_subnet
+community.general.ufw comment="Beszel hub -> agent" port=45876 proto=tcp rule=allow src=PRIVATE-IP
+community.general.ufw port=2049 proto=tcp rule=allow src=PRIVATE-IP
+community.general.ufw default=deny direction=incoming state=enabled
+command "ufw show added"
+apt name=["docker.io", "docker-compose-v2", "python3-docker"] state=present
+systemd enabled=true name=docker state=started
+stat path=/etc/docker/daemon.json
+file mode=0755 path=/etc/docker state=directory
+copy content=e851e6431eb3 dest=/etc/docker/daemon.json mode=0644 validate="dockerd --validate --config-file %s"
+user append=true groups=docker name=tester
+apt name=avahi-daemon state=present
+lineinfile line=enable-reflector=yes path=/etc/avahi/avahi-daemon.conf regexp=^#?enable-reflector=
+lineinfile line=disallow-other-stacks=no path=/etc/avahi/avahi-daemon.conf regexp=^#?disallow-other-stacks=
+systemd enabled=true name=avahi-daemon state=started
+systemd name=avahi-daemon state=restarted
+apt name=keepalived state=present
+copy content=17e63f0c34df dest=/usr/local/sbin/keepalived-config-test group=root mode=0755 owner=root
+copy content=bd281125f9f6 dest=/etc/keepalived/keepalived.conf group=root mode=0640 owner=root validate="/usr/local/sbin/keepalived-config-test %s"
+service enabled=true name=keepalived state=started
+service name=keepalived state=restarted
+command <errors=0 ... 9f5cdfe2c46c>
+apt name=nfs-kernel-server state=present
+stat path=/etc/exports.d/homelab.exports
+file mode=0755 path=/etc/exports.d state=directory
+copy content=69e76dcb0ada dest=/etc/exports.d/homelab.exports mode=0644
+lineinfile path=/etc/exports regexp=^/opt\s state=absent
+command "exportfs -ra"

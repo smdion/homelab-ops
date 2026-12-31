@@ -1,7 +1,7 @@
 """Hardware resilience filters: parse the probe, plan what a bare-metal host needs, and build its health rows.
 
 New logic (unit-tested in tests/filter_plugins/test_hardware_resilience.py; the probe and the task files are run
-against a scratch root in tests/test_hardware_resilience_tasks.py). Settings: vars/configs/hardware_resilience.yaml.
+against a scratch root in tests/tasks/test_hardware_resilience_tasks.py). Settings: group_vars/all/70_hardware_resilience.yaml.
 
   probe  tasks/host/hardware_resilience_probe.yaml prints key=value and |-separated lines; hw_resilience_parse
          reads them (state check_error unless the probe exited 0 and printed its "end" line)
@@ -18,6 +18,7 @@ Usage (Ansible):
     {{ _hwr_plan | hw_resilience_health }}
 """
 
+import re
 from collections.abc import Mapping
 from datetime import datetime, timezone
 
@@ -97,7 +98,8 @@ def hw_resilience_plan(probe, settings=None):
     platform = facts.get('platform', 'other')
     plan = {'state': probe.get('state', 'check_error'), 'error': probe.get('error', ''), 'virt': virt,
             'platform': platform, 'applicable': False, 'mode': 'skip', 'actions': [], 'pending': [], 'notes': [],
-            'records': [], 'watchdog': {}, 'pstore': {}, 'sysctl': {}, 'summary': ''}
+            'records': [], 'text': {'pstore': [], 'archived': [], 'boots': [], 'epoch': 0},
+            'watchdog': {}, 'pstore': {}, 'sysctl': {}, 'summary': ''}
     if plan['state'] != 'ok':
         plan['summary'] = 'check_error'
         return plan
@@ -253,6 +255,11 @@ def hw_resilience_plan(probe, settings=None):
     for b in sorted(unclean, key=lambda b: b['ended']):
         records.append('unclean boot: ended %s (boot %s)' % (_utc(b['ended']), b['boot_id']))
     plan['records'] = records
+    # What tasks/host/crash_text.yaml copies off the host. pstore names start with the epoch of the crash.
+    pstore, archived = sorted(probe.get('pstore', [])), sorted(probe.get('archived', []))
+    times = [int(m.group(0)) for m in (re.search(r'\d{10}', name) for name in pstore + archived) if m]
+    plan['text'] = {'pstore': pstore, 'archived': archived, 'boots': [b['boot_id'] for b in unclean],
+                    'epoch': max(times + [b['ended'] for b in unclean], default=0)}
     plan['unclean_boots'] = len(unclean)
     if facts.get('journal_persistent') == '0':
         notes.append('journal: not persistent (no /var/log/journal), so unclean boots cannot be detected')
@@ -265,8 +272,8 @@ def hw_resilience_plan(probe, settings=None):
     return plan
 
 
-def hw_resilience_health(plan):
-    """The CHECK 38 rows: hardware_resilience (+ crash_records on bare metal)."""
+def hw_resilience_health(plan, text_note=''):
+    """The CHECK 38 rows: hardware_resilience (+ crash_records on bare metal). text_note: where the records' text is."""
     if plan.get('state') != 'ok':
         return [{'check_name': 'hardware_resilience', 'status': 'critical', 'value': 'check_error',
                  'detail': plan.get('error') or 'hardware resilience probe failed'}]
@@ -291,6 +298,8 @@ def hw_resilience_health(plan):
         value += ', %d unclean boot(s) %s' % (
             unclean, 'with a pstore record present' if has_pstore
             else 'with no pstore record (hard freeze, watchdog reset or power loss)')
+    if records and text_note:
+        value += '; %s' % text_note
     rows.append({'check_name': 'crash_records', 'status': 'critical' if records else 'ok',
                  'value': value, 'detail': '; '.join(records)})
     return rows

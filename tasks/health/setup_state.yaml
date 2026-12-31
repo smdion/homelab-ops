@@ -3,7 +3,7 @@
 # which includes this file and sets the run order.
 # Checks: Run setup: the previous run's open issues (alert on change), the hosts Beszel monitors, the parked hosts and
 #         the time of the last health run.
-# Reads:  logging DB (health_checks, health_check_state), vm_definitions, host_definitions, health_check_groups
+# Reads:  logging DB (health_checks, health_check_state), vm_definitions, host_definitions, group health_check
 # Sets:   _prev_open, _prev_health, _beszel_hosts, _alert_owner_ctx, _parked_hosts (tasks/pve/parked_hosts.yaml, also
 #         fills the `parked` group that Play 2 excludes), last_check, health_run_start (stored as the next run's
 #         last_check by maintain_health.yaml's finalize step)
@@ -51,12 +51,12 @@
         _prev_open: []
         _prev_health: []
 
-# Who pages what (plan O4, health_alert_owners in vars/configs/health.yaml): the hosts each pager covers, as
+# Who pages what (plan O4, health_alert_owners in group_vars/all/40_health.yaml): the hosts each pager covers, as
 # inventory short names. Play 3 leaves a check to its owner on those hosts (it still reaches Needs Attention).
 #   beszel      a Beszel agent (definition beszel.agent != none): live metrics and ContainerHealth
 #   dozzle      a Dozzle agent or the hub (definition dozzle.role): container crash and memory-cgroup OOM alerts
 #   unraid      the unraid group: unRAID native notifications (array, SMART; owner decision D20)
-#   beszel_hub  every host ('*'): the hub network monitors probed from core (WAN, appliances; vars/configs/beszel.yaml)
+#   beszel_hub  every host ('*'): the hub network monitors probed from core (WAN, appliances; group_vars/all/50_beszel.yaml)
 - name: Find the hosts Beszel monitors
   ansible.builtin.set_fact:
     _beszel_hosts: >-
@@ -85,14 +85,14 @@
 
 # ── PARKED HOSTS — off on purpose, skipped by Play 2 ──────────────────────────
 # tasks/pve/parked_hosts.yaml puts each parked host (definition parked: true, or a stopped LXC guest) in the `parked`
-# group: Play 2 targets <health_check_groups>:!parked, so a parked host is never "unreachable". Play 3 records a
+# group: Play 2 targets health_check:!parked, so a parked host is never "unreachable". Play 3 records a
 # `parked` row for it: ok when the flag and the CT state agree, warning (Needs Attention) when they don't.
 - name: Find parked hosts
   block:
     - name: Find the parked hosts among the SSH hosts
       ansible.builtin.include_tasks: tasks/pve/parked_hosts.yaml
       vars:
-        _parked_scope: "{{ query('inventory_hostnames', health_check_groups | join(':')) }}"
+        _parked_scope: "{{ groups['health_check'] }}"
   rescue:
     - name: Note the parked-host lookup failure (parked hosts then show as unreachable)
       ansible.builtin.debug:

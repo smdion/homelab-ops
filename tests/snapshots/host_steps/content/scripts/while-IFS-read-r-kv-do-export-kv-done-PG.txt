@@ -1,0 +1,27 @@
+======== b010a61b08cd (ledgr-test, ledgr-test2, ledgr-test3, ledgr-test4)
+set -euo pipefail
+while IFS= read -r kv; do export "$kv"; done  # PG_PW, on stdin: sudo logs environment values
+q() {
+  runuser -u postgres -- psql -X -q -t -A -v ON_ERROR_STOP=1 -p "$PG_PORT" -d postgres    -v role="$PG_ROLE" -v db="$PG_DB" -v pw="$PG_PW"
+}
+tcp_login() {
+  PGPASSWORD="$PG_PW" psql -X -q -t -A -h 127.0.0.1 -p "$PG_PORT" -U "$PG_ROLE" -d "$1" -c "SELECT 1"
+}
+changed=""
+if [ "$(echo "SELECT 1 FROM pg_roles WHERE rolname = :'role'" | q)" != "1" ]; then
+  echo "CREATE ROLE :\"role\" LOGIN SUPERUSER PASSWORD :'pw'" | q
+  changed="$changed role-created"
+elif [ "$(echo "SELECT rolsuper AND rolcanlogin FROM pg_roles WHERE rolname = :'role'" | q)" != "t" ]  || ! tcp_login postgres >/dev/null 2>&1; then
+  echo "ALTER ROLE :\"role\" LOGIN SUPERUSER PASSWORD :'pw'" | q
+  changed="$changed role-updated"
+fi
+owner="$(echo "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = :'db'" | q)"
+if [ -z "$owner" ]; then
+  echo "CREATE DATABASE :\"db\" OWNER :\"role\"" | q
+  changed="$changed db-created"
+elif [ "$owner" != "$PG_ROLE" ]; then
+  echo "ALTER DATABASE :\"db\" OWNER TO :\"role\"" | q
+  changed="$changed db-owner"
+fi
+tcp_login "$PG_DB" >/dev/null
+echo "changed:${changed:- none}"

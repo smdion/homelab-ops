@@ -1,8 +1,8 @@
 ---
 # CHECK 1 — Semaphore failed tasks. Play 1 (localhost) of maintain_health.yaml, which includes this file and sets the
 # run order.
-# Checks: Semaphore tasks that ended in error since the last health run; one Discord alert per failed task. The row is
-#         critical only for failures that no later successful run of the same template has superseded.
+# Checks: Semaphore tasks that ended in error since the last health run. One Discord alert per failed task, and a
+#         critical row, only for failures that no later successful run of the same template has superseded.
 # Reads:  last_check, project_id (play var), semaphore_db_name, the logging DB credentials (vault_logging_db_*, which
 #         also read the Semaphore DB, as Needs Attention and maintain_ansible.yaml do)
 # Sets:   new_failures, open_failures; the semaphore_tasks row in play1_health_results; maintenance_failed on a check
@@ -15,7 +15,9 @@
 # Cleared by a later success (filter_plugins/health.py unsuperseded_failures, the rule CHECK 4 shares): a failure is
 # superseded when a LATER task (higher id) of the same template ended in success. That is the key and the order
 # Needs Attention's failed_run uses (the latest task per template). A later stopped or failed run clears nothing.
-# Every new failure is still sent to Discord; only the row's status follows the rule.
+# Dry runs are left out of both: one did nothing, so it is neither a failure nor the success that clears one.
+# Only open failures are sent to Discord: an alert for a job that has succeeded since reads as a new failure. The row
+# still counts the superseded ones and names them.
 - name: Check Semaphore for failed tasks
   block:
     # The fields (tpl_alias, tpl_playbook, start, end) are named as the API named them, so the alert reads the same.
@@ -37,6 +39,7 @@
           JOIN project__template tp ON tp.id = t.template_id
           WHERE tp.project_id = %s
             AND t.status = 'error'
+            AND INSTR(COALESCE(t.params, ''), '"dry_run":true') = 0
             AND t.end > STR_TO_DATE(%s, '%%Y-%%m-%%dT%%H:%%i:%%sZ')
           ORDER BY t.id
         positional_args:
@@ -63,6 +66,7 @@
           JOIN project__template tp ON tp.id = t.template_id
           WHERE tp.project_id = %s
             AND t.status = 'success'
+            AND INSTR(COALESCE(t.params, ''), '"dry_run":true') = 0
           GROUP BY t.template_id
         positional_args:
           - "{{ project_id }}"
@@ -119,12 +123,12 @@
           Last check: {{ last_check }} | New failures: {{ new_failures | length }}
           | Not yet superseded: {{ open_failures | length }}
 
-    - name: Send alert per failed task
+    - name: Send alert per failed task that is still open
       ansible.builtin.include_tasks: tasks/common/notify.yaml
-      loop: "{{ new_failures }}"
+      loop: "{{ open_failures }}"
       loop_control:
         label: "Task #{{ item.id }}"
-      when: new_failures | length > 0
+      when: open_failures | length > 0
       vars:
         discord_name: "Semaphore"
         discord_operation: "Task Alert"
@@ -141,7 +145,7 @@
           - name: "Project"
             value: "Project {{ project_id }}"
             inline: true
-          - name: "Triggered By"
+          - name: "Triggered by"
             value: "{{ item.user_name | default('Scheduler / API') }}"
             inline: true
           - name: "Started"

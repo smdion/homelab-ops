@@ -1,0 +1,75 @@
+---
+# Proxmox HA against the definitions: which guests are under HA (they move to another node when theirs reboots;
+# ha_resources, from the ha blocks of vars/definitions/hosts.yaml) and the cluster's ha and crs options (ha_options,
+# ha_crs in group_vars/all/30_pve_platform.yaml). Runs pvesh on one cluster node (become). Included by
+# maintain_pve.yaml Play 8.
+# Report-only unless ha_apply: then the planned changes run and the state is read back. A guest under HA without an
+# ha block is taken out only with ha_prune as well. Comparison: filter_plugins/pve.py pve_ha_plan.
+#
+# Sets: _ha_plan (after any apply: the state read back), _ha_applied (labels of what ran)
+
+- name: Read the HA entries, the cluster options and the guests
+  ansible.builtin.command:
+    argv: "{{ ['pvesh', 'get'] + item.split(' ') + ['--output-format', 'json'] }}"
+  loop: &ha_reads
+    - /cluster/ha/resources
+    - /cluster/options
+    - /cluster/resources --type vm
+  register: _ha_read
+  changed_when: false
+  check_mode: false
+
+- name: Compare HA with the definitions
+  vars:
+    _ha_live: &ha_live
+      resources: "{{ _ha_read.results[0].stdout | from_json }}"
+      options: "{{ _ha_read.results[1].stdout | from_json }}"
+      guests: "{{ _ha_read.results[2].stdout | from_json }}"
+  ansible.builtin.set_fact:
+    _ha_plan: "{{ ha_resources | pve_ha_plan(_ha_live, {'ha': ha_options, 'crs': ha_crs}, ha_prune | bool) }}"
+    _ha_applied: []
+
+- name: Show the HA report
+  ansible.builtin.debug:
+    msg: >-
+      {{ ['Proxmox HA: in sync'] if _ha_plan.in_sync else
+         (_ha_plan.findings
+          + (['an apply would: ' ~ (_ha_plan.actions | map(attribute='label') | join('; '))]
+             if _ha_plan.actions and not ha_apply | bool else [])) }}
+
+- name: Apply the HA settings
+  when:
+    - ha_apply | bool
+    - _ha_plan.actions | length > 0
+    - not ansible_check_mode
+  block:
+    - name: Run each planned change
+      ansible.builtin.command:
+        argv: "{{ item.argv }}"
+      loop: "{{ _ha_plan.actions }}"
+      loop_control:
+        label: "{{ item.label }}"
+      changed_when: true
+
+    - name: Record what was applied
+      ansible.builtin.set_fact:
+        _ha_applied: "{{ _ha_plan.actions | map(attribute='label') | list }}"
+
+    - name: Read the live HA settings back
+      ansible.builtin.command:
+        argv: "{{ ['pvesh', 'get'] + item.split(' ') + ['--output-format', 'json'] }}"
+      loop: *ha_reads
+      register: _ha_read
+      changed_when: false
+
+    - name: Compare again after applying
+      vars:
+        _ha_live: *ha_live
+      ansible.builtin.set_fact:
+        _ha_plan: "{{ ha_resources | pve_ha_plan(_ha_live, {'ha': ha_options, 'crs': ha_crs}, ha_prune | bool) }}"
+
+    - name: Fail when an applied change did not take
+      ansible.builtin.assert:
+        that: _ha_plan.actions | length == 0
+        fail_msg: "Proxmox HA still differs after the apply: {{ _ha_plan.findings }}"
+        quiet: true

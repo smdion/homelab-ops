@@ -12,38 +12,20 @@
   become: true
   become_user: root
   tasks:
-    - name: Ensure sudo is installed
-      ansible.builtin.package:
-        name: sudo
-        state: present
-
-    - name: Add ansible user
-      ansible.builtin.user:
-        name: ansible
-        comment: ansible
-
-    - name: Add ansible user to sudo group
-      ansible.builtin.user:
-        name: ansible
-        groups: sudo
-        append: true
-
-    - name: Deploy SSH public key for ansible user
-      ansible.posix.authorized_key:
-        user: ansible
-        key: "{{ vault_ansible_user_ssh_pubkey }}"
-        state: present
-
-    - name: Harden SSH and configure passwordless sudo
-      ansible.builtin.include_tasks: tasks/host/ssh_hardening.yaml
+    - name: Ensure the ansible user (sudo, SSH key), SSH hardening and logs
+      ansible.builtin.include_role:
+        name: base
+        tasks_from: access
       vars:
-        _ssh_user: ansible
-        _ssh_service_name: "{{ 'ssh' if 'ubuntu' in group_names else 'sshd' }}"
+        base_user: ansible
 
 - name: Set up ansible user on unRAID
   hosts: "unraid"
   become: true
   become_user: root
+  vars:
+    _unraid_sshd_settings:
+      - { regexp: '^AllowUsers', line: 'AllowUsers root ansible' }
   tasks:
     - name: Add ansible user
       ansible.builtin.user:
@@ -139,58 +121,33 @@
           cp /boot/config/ssh/ansible_sudoers /etc/sudoers.d/ansible
           chmod 440 /etc/sudoers.d/ansible
 
-    # Every sshd_config edit below is validated with sshd -t before it replaces the file (plan B4, LR-S9).
-    - name: Ensure AllowUsers includes ansible in live sshd_config
-      ansible.builtin.lineinfile:
-        path: /etc/ssh/sshd_config
-        regexp: '^AllowUsers'
-        line: 'AllowUsers root ansible'
-        validate: "{{ sshd_bin | default('/usr/sbin/sshd') }} -t -f %s"
+    # The boot copy first: _base_ssh_config then holds the result for the live file, which decides the reload.
+    - name: Harden SSH in the boot sshd_config
+      ansible.builtin.include_role:
+        name: base
+        tasks_from: sshd_config
+      vars:
+        base_sshd_config_path: /boot/config/ssh/sshd_config
+        base_sshd_config_create: true
+        base_sshd_extra_settings: "{{ _unraid_sshd_settings }}"
 
-    - name: Persist AllowUsers in boot sshd_config
-      ansible.builtin.lineinfile:  # noqa: risky-file-permissions unRAID /boot is FAT; permissions come from the mount, not chmod
-        path: /boot/config/ssh/sshd_config
-        regexp: '^AllowUsers'
-        line: 'AllowUsers root ansible'
-        create: true
-        validate: "{{ sshd_bin | default('/usr/sbin/sshd') }} -t -f %s"
-
-    - name: Harden SSH in live sshd_config
-      ansible.builtin.lineinfile:
-        path: /etc/ssh/sshd_config
-        regexp: "{{ item.regexp }}"
-        line: "{{ item.line }}"
-        state: present
-        validate: "{{ sshd_bin | default('/usr/sbin/sshd') }} -t -f %s"
-      loop:
-        - { regexp: '^#?PermitRootLogin', line: 'PermitRootLogin prohibit-password' }
-        - { regexp: '^#?PasswordAuthentication', line: 'PasswordAuthentication no' }
-        # Required for Apache Guacamole — guacd uses libssh2 which only supports
-        # ssh-rsa host key algorithm (GUACAMOLE-1497). See comment in standard hosts section.
-        - { regexp: '^#?PubkeyAcceptedAlgorithms', line: 'PubkeyAcceptedAlgorithms +ssh-rsa' }
-
-    - name: Persist SSH hardening in boot sshd_config
-      ansible.builtin.lineinfile:  # noqa: risky-file-permissions unRAID /boot is FAT; permissions come from the mount, not chmod
-        path: /boot/config/ssh/sshd_config
-        regexp: "{{ item.regexp }}"
-        line: "{{ item.line }}"
-        create: true
-        state: present
-        validate: "{{ sshd_bin | default('/usr/sbin/sshd') }} -t -f %s"
-      loop:
-        - { regexp: '^#?PermitRootLogin', line: 'PermitRootLogin prohibit-password' }
-        - { regexp: '^#?PasswordAuthentication', line: 'PasswordAuthentication no' }
-        # Required for Apache Guacamole — see comment in standard hosts section.
-        - { regexp: '^#?PubkeyAcceptedAlgorithms', line: 'PubkeyAcceptedAlgorithms +ssh-rsa' }
+    - name: Harden SSH in the live sshd_config
+      ansible.builtin.include_role:
+        name: base
+        tasks_from: sshd_config
+      vars:
+        base_sshd_extra_settings: "{{ _unraid_sshd_settings }}"
 
     - name: Reload sshd (one host at a time)
       ansible.builtin.shell: kill -HUP $(cat /var/run/sshd.pid)
       throttle: 1
+      when: _base_ssh_config is changed  # noqa: no-handler must run right away, before the checks below
 
     - name: Wait for SSH after the sshd reload
       ansible.builtin.wait_for_connection:
         delay: 2
         timeout: 60
+      when: _base_ssh_config is changed  # noqa: no-handler must run right after the reload
 
     - name: Validate unRAID setup — gather state
       ansible.builtin.stat:

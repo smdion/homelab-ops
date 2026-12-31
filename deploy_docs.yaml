@@ -4,7 +4,7 @@
 # Deploy homelab-docs MkDocs site to the docs container on the dev VM.
 # The source of truth is homelab-docs main on GitHub. Each run shallow-clones it into a throwaway export on
 # the docs host with a read-only deploy key (vault_homelab_docs_deploy_key; GitHub host keys pinned in
-# files/github_known_hosts), generates the auto-pages there from this run homelab-ops commit (an export of
+# files/ssh/github_known_hosts), generates the auto-pages there from this run homelab-ops commit (an export of
 # Semaphore checkout of main), and builds with mkdocs straight into /opt/repos/homelab-docs/site, which the
 # docs Nginx container serves as its webroot.
 #
@@ -13,35 +13,21 @@
 # published, and the generator no longer dirties it. (Until 2026-12-11 the deploy built that checkout as it
 # stood; dev has no GitHub credentials to pull, so pushed commits went unpublished for days.)
 #
-# Required extra vars:
-#   hosts_variable        — inventory group (pre-filled by Semaphore environment)
-#
-# Scope selectors:
-#   stack=<name>          — deploy a single stack (auto-resolves host)
-#   role=<name>           — deploy all stacks in a role (auto-resolves host)
-#
 # Usage:
-#   ansible-playbook deploy_docs.yaml -e hosts_variable=docker_stacks -e stack=dev
+#   ansible-playbook deploy_docs.yaml
 
 - name: Deploy homelab-docs site
-  hosts: "{{ hosts_variable }}"
+  hosts: stack_dev    # the host whose definition has the stack the docs container is in (tests/static/test_playbook_hosts.py)
   gather_facts: true
   gather_subset: ['!all', 'date_time']
-  serial: 1
-  vars_files:
-    - vars/configs/{{ config_file }}.yaml
   vars:
-    config_file: "{{ hosts_variable }}"
     maintenance_name: "Docs"
     maintenance_type: "Servers"
     maintenance_subtype: "Deploy"
     _docs_dir: "{{ docker_appsdir }}/repos/homelab-docs"
-    _task_tag: "{{ ansible_date_time.epoch | default(now().timestamp() | int) }}"  # now(): see tests/test_epoch_now.py
+    _task_tag: "{{ ansible_facts.date_time.epoch | default(now().timestamp() | int) }}"  # now(): see tests/static/test_epoch_now.py
 
   pre_tasks:
-    - name: Resolve scope (role injection + stack/role filtering)
-      ansible.builtin.include_tasks: tasks/common/resolve_scope.yaml
-
     - name: Run standard pre-flight assertions
       ansible.builtin.include_tasks: tasks/common/pre_task_assertions.yaml
       vars:
@@ -51,7 +37,7 @@
   tasks:
     - name: Initialize deploy state
       ansible.builtin.set_fact:
-        deploy_failed: false
+        maintenance_failed: false
         _deploy_detail: ""
         _docs_sha: ""
 
@@ -83,7 +69,7 @@
         # Pinned from GitHub (gh api meta), so the clone never trusts a host key on first use.
         - name: Copy the pinned GitHub host keys (docs host)
           ansible.builtin.copy:
-            src: files/github_known_hosts
+            src: files/ssh/github_known_hosts
             dest: "{{ _docs_auth.path }}/known_hosts"
             mode: "0600"
 
@@ -144,6 +130,7 @@
           ansible.builtin.command:
             cmd: "python3 {{ _docs_export.path }}/scripts/generate_docs.py {{ _ops_export.path }}"
             chdir: "{{ _docs_export.path }}"
+          become: false  # sudo would log the environment below
           environment:
             SEMAPHORE_DB_HOST: "{{ vault_logging_db_host }}"
             SEMAPHORE_DB_PORT: "{{ vault_logging_db_port }}"
@@ -186,7 +173,7 @@
       rescue:
         - name: Record failure
           ansible.builtin.set_fact:
-            deploy_failed: true
+            maintenance_failed: true
             _deploy_detail: >-
               {{ ansible_failed_result.msg | default(ansible_failed_task.name | default('unknown')) }}{{
                  (' (homelab-docs main @ ' ~ _docs_sha[:12] ~ ')') if _docs_sha | default('') | length > 0 else '' }}
@@ -223,22 +210,21 @@
             discord_name: "{{ maintenance_name }}"
             discord_operation: "Deploy"
             discord_status: >-
-              {{ 'failed' if deploy_failed
+              {{ 'failed' if maintenance_failed
                  else ('partial' if (_mkdocs_warnings | default([]) | length > 0)
                  else 'successful') }}
             discord_detail: >-
-              {{ _deploy_detail if deploy_failed
+              {{ _deploy_detail if maintenance_failed
                  else (_mkdocs_warnings | length | string ~ ' build warning(s)')
                       if (_mkdocs_warnings | default([]) | length > 0)
                  else ('Published homelab-docs main @ ' ~ _docs_sha[:12]) }}
             discord_color: >-
-              {{ discord_color_failure if deploy_failed
+              {{ discord_color_failure if maintenance_failed
                  else (discord_color_warning if (_mkdocs_warnings | default([]) | length > 0)
                  else discord_color_success) }}
-            discord_url: "{{ semaphore_ext_url }}"
             discord_author: "{{ controller_fqdn }}"
             discord_fields: >-
-              {{ [{'name': ('⚠️ MkDocs Warnings' if (_mkdocs_warnings | default([]) | length > 0) else '✅ Build'),
+              {{ [{'name': ('⚠️ MkDocs warnings' if (_mkdocs_warnings | default([]) | length > 0) else '✅ Build'),
                    'value': (_mkdocs_warnings | join('\n') if (_mkdocs_warnings | default([]) | length > 0)
                              else 'Docs site built and deployed'),
                    'inline': false},
@@ -249,7 +235,7 @@
           # quiet (remediation #7: undefined until 2026-12-25, so this never sent, failures included).
           when:
             - _is_semaphore | default(false)
-            - deploy_failed or (_mkdocs_warnings | default([]) | length > 0)
+            - maintenance_failed or (_mkdocs_warnings | default([]) | length > 0)
 
         # Remediation #46: a docs deploy left no row, so a failed one was missing from Needs Attention and Grafana
         - name: Log the deploy to MariaDB
@@ -262,19 +248,10 @@
             log_type: "{{ maintenance_type }}"
             log_subtype: "{{ maintenance_subtype }}"
             log_status: >-
-              {{ 'failed' if deploy_failed
+              {{ 'failed' if maintenance_failed
                  else ('warning' if (_mkdocs_warnings | default([]) | length > 0) else 'success') }}
 
         - name: Fail play if deploy failed
           ansible.builtin.fail:
             msg: "Deploy failed: {{ _deploy_detail }}"
-          when: deploy_failed
-
-# ═══════════════════════════════════════════════════════════════════
-# Monitoring — register / clean up in Beszel + Dozzle (best effort, see tasks/monitoring/monitoring_hook.yaml)
-# ═══════════════════════════════════════════════════════════════════
-- name: "Sync monitoring (Beszel + Dozzle)"
-  ansible.builtin.import_playbook: _sync_monitoring.yaml
-  vars:
-    playbook_name: "deploy_docs.yaml"
-    beszel_hook_prune: false
+          when: maintenance_failed

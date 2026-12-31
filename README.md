@@ -2,7 +2,7 @@
 
 Ansible playbooks for home lab backup, verification, restore, health monitoring, updates,
 maintenance, deployment, and provisioning — orchestrated via
-[Semaphore](https://semaphoreui.com/), logged to MariaDB, alerted via Discord or Apprise, and visualized in Grafana.
+[Semaphore](https://semaphoreui.com/), logged to MariaDB, alerted via Discord, and visualized in Grafana.
 
 > **Note:** This project was built for my own home lab. I've made it as portable as possible —
 > deployment-specific values live in vault-encrypted vars files, and playbooks are
@@ -43,7 +43,9 @@ ansible-vault encrypt vars/secrets.yaml    # set a password, then edit with your
 mysql -u root -p < sql/init.sql
 
 # 4. Set up inventory
-cp inventory.example.yaml inventory.yaml   # or configure in Semaphore UI
+# inventory.yaml builds it from vars/definitions/hosts.yaml: replace the hosts there with yours, and set the domains
+# vault_vm_search_domain and vault_domain_ext in the vault
+ansible-inventory -i inventory.yaml --graph --vault-password-file ~/.vault_pass
 
 # 5. Run a backup
 ansible-playbook backup_hosts.yaml \
@@ -63,7 +65,7 @@ Once that works, add more platforms by creating `vars/configs/` files and invent
 | **MariaDB** >= 10.5 | Yes | Logging database (`ansible_logging`) |
 | **Semaphore** | No | Scheduling UI — [CLI works too](#running-playbooks). Pin an exact tag (here `v2.20.26`). Its collections (`galaxy-requirements.yaml`) and Python packages (`requirements.txt`) are pinned in this repo and installed once by `maintain_ansible.yaml` into its config dir; health CHECK 39 flags drift |
 | **Grafana** | No | Dashboard (data is in MariaDB regardless) |
-| **Discord / Apprise** | No | Notifications (silently skipped if not configured) |
+| **Discord** | No | Notifications (silently skipped if not configured) |
 
 ## Health checks
 
@@ -83,6 +85,7 @@ for platforms you don't have are automatically skipped.
 | `ssl_cert` | All SSH hosts | Let's Encrypt certificate expiry |
 | `zfs_pool` | All SSH hosts | ZFS health per pool plus `zpool status -x` (skips if no ZFS) |
 | `btrfs_health` | All SSH hosts | BTRFS device error counters per mount (skips if no BTRFS) |
+| `ups` | All SSH hosts | The UPS service answers, the UPS is on mains power and its battery is good (unRAID only) |
 | `ntp_sync` | All SSH hosts | Time synchronization status |
 | `dns_resolution` | All SSH hosts | DNS resolver working |
 | `opt_orphan_entries` | `[docker_stacks]` only | Unexpected files/directories in `/opt` |
@@ -99,10 +102,10 @@ for platforms you don't have are automatically skipped.
 | `apt_repo_health` | `[pve]` only | `pve` and `pve_standalone`: enterprise repos still active, the no-subscription repo missing, malformed or duplicate `.sources` entries (CHECK 18) |
 | `unraid_array` | `[unraid]` only | Array state + disabled/missing disks |
 | `pbs_datastore` | `[pbs]` only | PBS datastore accessibility |
-| `semaphore_tasks` | localhost | Failed Semaphore tasks since last check |
+| `semaphore_tasks` | localhost | Failed Semaphore tasks since last check. A failure whose template has succeeded since stays in the record but no longer alerts (homelab-ops #297, 2026-12-27) |
 | `stale_backup` | localhost | Inventory hosts with no backup in 10+ days |
 | `backup_size_anomaly` | localhost | Backups significantly smaller than 30-day average (offline NAS syncs excluded) |
-| `failed_maintenance` | localhost | Failed maintenance runs since last check |
+| `failed_maintenance` | localhost | Failed maintenance runs since last check. Alerts only for those still open, like `semaphore_tasks` |
 | `stale_maintenance` | localhost | Inventory hosts with no maintenance in 8+ days |
 | `mariadb_health` | localhost | Connection count + crashed tables |
 | `wan_connectivity` | localhost | Outbound internet check |
@@ -112,12 +115,32 @@ for platforms you don't have are automatically skipped.
 | `beszel_monitoring` | localhost | Beszel hub vs the definitions: missing / orphaned / renamed systems, alerts, long-down systems, far-behind agents |
 | `dozzle_agents` | localhost | Dozzle log-viewer hub vs the definitions: agents missing from / extra on the hub, agents not answering from the hub |
 | `semaphore_templates` | localhost | Live Semaphore templates vs the git registry: created outside IaC, missing, or drifted |
-| `inventory_coverage` | localhost | Each VM definition's `inventory_groups` / `unmanaged` vs the live inventory, plus inventory hosts with no definition |
 | `runner_dependencies` | localhost | Semaphore runner collections and Python packages vs the pins in `galaxy-requirements.yaml` / `requirements.txt` (Maintain — Ansible [Health] installs them) |
-| `inventory_equality` | localhost | The inventory generated from `hosts.yaml` vs the live inventory: groups, members, `ansible_host` / `ansible_connection` (the PR 8 gate) |
 | `pbs_backup_age` | localhost | Every guest a Proxmox backup job to PBS covers has a snapshot newer than its schedule allows (36 h daily, 7.5 d weekly), via the PVE API |
 | `host_reachable` | Aggregated | Detects hosts unreachable during SSH checks |
 <!-- END AUTO-GENERATED: readme-health-checks -->
+
+## How the repo is built
+
+The rules for new code. The full version, with the reasons, is on the docs site under *How the Repo Is Built*.
+
+| Code | Goes in |
+|---|---|
+| How a machine should always be: packages, config files, services | a **role** in `roles/<name>/` |
+| An action, a step that a second playbook needs too, or something large enough to test by itself | a **task file** in `tasks/<area>/` |
+| Which hosts, the order of the steps, the alert and the log at the end | the **playbook**. With more than ten steps of its own, they move, or its header says why they stay |
+| Reshaping data | a tested **Python filter** in `filter_plugins/` |
+| What exists, and settings | `vars/definitions/`, `vars/configs/`, `group_vars/`; secrets in the vault |
+
+- **Written once.** Copying a block to a second playbook means it moves to a shared file first.
+- **Jobs.** Started by hand: one Semaphore job that asks for its target. On a schedule: its own job, because a good run of one
+  target would hide a failed run of another. A check of a result runs at the end of the job that made it.
+- **Names.** `Verb — Target [Detail]`, saying what the job really does.
+- **Every run** checks its input first, can be tried in check mode, undoes a config change that fails its test, asks for the
+  name of what it overwrites, and says exactly what happened.
+- **A rule a script can check** gets a `scripts/check_*.py` in CI.
+
+Not all existing code follows these rules yet; it is being brought in line.
 
 ## Running playbooks
 
@@ -131,7 +154,8 @@ ansible-playbook <playbook>.yaml \
   --vault-password-file ~/.vault_pass
 ```
 
-All boolean extra vars use `=yes` (not `=true`). Destructive operations require `confirm=yes`.
+For yes/no extra vars `=yes` always works; some also take `=true`. Destructive operations require `confirm=yes`. Restores, rollbacks and DR rebuilds go further: they
+name what they overwrite and repeat that name in `confirm` (`stack=proxy confirm=proxy`); a bare `confirm=yes` is refused.
 
 ### Common examples
 
@@ -155,7 +179,7 @@ ansible-playbook maintain_health.yaml
 ansible-playbook deploy_stacks.yaml -e hosts_variable=docker_stacks -e role=core
 
 # Restore a database (safety-gated)
-ansible-playbook restore_databases.yaml -e hosts_variable=db_primary_postgres -e confirm=yes
+ansible-playbook restore_databases.yaml -e hosts_variable=db_primary_postgres -e restore_db=authentik -e confirm=authentik
 
 # Verify backups
 ansible-playbook verify_backups.yaml -e hosts_variable=db_primary_postgres
@@ -167,16 +191,16 @@ ansible-playbook verify_backups.yaml -e hosts_variable=db_primary_postgres
 |---|---|---|
 | **Backup** | `backup_hosts`, `backup_databases`, `backup_offline`, `backup_offsite` | `hosts_variable` |
 | **Verify** | `verify_backups` | `hosts_variable` |
-| **Restore** | `restore_hosts`, `restore_databases`, `restore_amp`, `restore_app` | `confirm=yes`, `restore_app=`, `stack=` |
-| **Rollback** | `rollback_docker` | `confirm=yes`, `stack=`, `with_backup=yes` |
+| **Restore** | `restore_hosts`, `restore_databases`, `restore_app`, `restore_vm` | `confirm=<name>`, `restore_app=`, `stack=`, `amp_instance_filter=`, `restore_db=`, `vm_name=`, `swap_to=` |
+| **Rollback** | `rollback_docker` | `confirm=<name>`, `stack=`, `with_backup=yes` |
 | **Update** | `update_systems` | `hosts_variable`, `config_file` |
-| **Health** | `maintain_health`, `check_logging_db` | — |
-| **Maintenance** | `maintain_docker`, `maintain_semaphore`, `maintain_logging_db`, `maintain_pve`, `maintain_amp`, `maintain_unifi`, `maintain_guacamole` | `hosts_variable` |
-| **Deploy** | `deploy_stacks`, `deploy_grafana`, `deploy_docs` | `role=`, `stack=` |
+| **Health** | `maintain_health` | — |
+| **Maintenance** | `maintain_cleanup`, `maintain_semaphore`, `maintain_logging_db`, `maintain_pve`, `maintain_unifi`, `maintain_guacamole` | `hosts_variable` |
+| **Deploy** | `deploy_stacks`, `deploy_app_config`, `deploy_docs` | `role=`, `stack=` (`deploy_stacks`), `app=` (`deploy_app_config`) |
 | **Build** | `build_ubuntu`, `bootstrap_amp` | `confirm=yes`, `vm_state=` |
-| **DR/Test** | `dr_rebuild`, `test_backup_restore`, `build_ubuntu` (`role=` runs its restore test) | `confirm=yes`, `role=`, `dr_mode=yes` |
-| **Setup** | `setup_ansible_user`, `setup_pve_vip`, `setup_test_network` | One-time, platform-specific |
-| **Utility** | `manage_vault`, `review_pve`, `cleanup_test_vms`, `reip_vmid` | `action=`, `confirm=yes` |
+| **DR/Test** | `dr_rebuild`, `rehearse_restore`, `test_backup_restore`, `build_ubuntu` (`role=` runs its restore test) | `role=`, `vm_name=`, `confirm=<vm_name>` |
+| **Setup** | `setup_ansible_user`, `setup_test_network` | One-time, platform-specific |
+| **Utility** | `review_pve`, `cleanup_test_vms`, `reip_vmid` | `confirm=yes` |
 
 See the [extra vars reference](https://homelab-docs/playbooks/extra-vars/) for the full list
 and the [playbook docs](https://homelab-docs/playbooks/) for detailed per-playbook documentation.
@@ -214,18 +238,17 @@ SMBIOS UUID (`hardware/system-uuid.txt`). Full steps: `unraid-system/RESTORE.txt
 |---|---|
 | `vars/secrets.yaml.example` | All vault keys with descriptions |
 | `vars/example.yaml` | All vars file keys with descriptions |
-| `vars/configs/health.yaml` | Health check thresholds (all tunable, also per group/host in `group_vars/<group>.yaml` or inventory vars) |
-| `vars/configs/health_groups.yaml` | `health_check_groups`, the SSH groups the health run covers: the only file the plays with a templated `hosts:` list in `vars_files` |
+| `group_vars/all/40_health.yaml` | Health check thresholds (all tunable, also per group/host in `group_vars/<group>.yaml` or inventory vars) |
 | `vars/definitions/hosts.yaml` | **Every machine, defined once** (host model v2: identity, roles, settings, registrations). `vm_definitions.yaml`, `host_definitions.yaml` and `derived_definitions.yaml` (pve/vip definitions, HA resources, pool exclusions, test VIP offsets, `host_ips`) are generated from it: edit `hosts.yaml`, then `python3 scripts/gen_definitions.py` (CI fails on a stale generated file) |
 | `vars/definitions/definition_views.yaml` | Derived views over the definitions (`stack_roles`, `host_roles`, `all_definitions`, Dozzle agents) and the Ledgr Node/pnpm pins, as `group_vars/all/25_views.yaml` |
 | `vars/definitions/pve_cluster.yaml` | The PVE cluster outside guests and nodes (storage, vzdump jobs, datacenter options, metric servers, HA rules, firewall, SDN, Ceph pools, access by name, notification targets, the standalone node): **report only**, `maintain_pve.yaml` Play 10 lists drift |
-| `vars/configs/pve_platform.yaml` | Proxmox platform settings (API, template, pools, disk flags) |
-| `vars/configs/hardware_resilience.yaml` | Hardware watchdog drivers, crash-capture sysctls and pstore settings for bare-metal hosts (`maintain_hardware_resilience.yaml`, health CHECK 38) |
-| `group_vars/all/` | Loaded for every play: `00_main.yaml` plus symlinks to the secrets, every `vars/definitions` file, `pve_platform`, `health`, `beszel`, `health_groups` and `hardware_resilience` (numbered so a later file wins) |
+| `group_vars/all/30_pve_platform.yaml` | Proxmox platform settings (API, template, pools, disk flags) |
+| `group_vars/all/70_hardware_resilience.yaml` | Hardware watchdog drivers, crash-capture sysctls and pstore settings for bare-metal hosts (`roles/pve_node`, health CHECK 38) |
+| `group_vars/all/` | Loaded for every play: the shared settings (`00_main.yaml`, `40_health.yaml`, `45_docker.yaml` and so on) plus symlinks to the secrets and every `vars/definitions` file (numbered so a later file wins) |
 | `filter_plugins/` | Data transforms as tested Python filters (`tests/filter_plugins/`), instead of long inline Jinja |
 | `tasks/<area>/` | Shared task files by area (common, host, pve, vm, docker, db, backup, restore, monitoring, guacamole, health); include them by full path |
-| `roles/`, `inventory_plugins/` | Host roles and the derived inventory (allowed since 2026-12-22; filled by the structure plan's later PRs) |
-| `inventory.example.yaml` | Expected inventory group structure |
+| `roles/` | Host roles |
+| `inventory.yaml`, `inventory_plugins/` | The inventory, built from `vars/definitions/hosts.yaml` on every run: a host's `groups`, a `role_<name>` group per role, and `host_model.inventory` for groups of groups and host order |
 
 ## Documentation
 
@@ -241,7 +264,7 @@ Key pages:
 - [Database schema](https://homelab-docs/database/schema/) — `ansible_logging` tables
 - [Extra vars](https://homelab-docs/playbooks/extra-vars/) — full reference for all `-e` variables
 - [Backup & restore](https://homelab-docs/runbooks/backup-restore/) — operational procedures
-- [Notifications](https://homelab-docs/architecture/notifications/) — alert paths: Discord, Grafana, Beszel, Apprise
+- [Notifications](https://homelab-docs/architecture/notifications/) — alert paths: Discord, Grafana, Beszel
 
 ## License
 

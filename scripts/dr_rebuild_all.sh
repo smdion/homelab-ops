@@ -3,14 +3,14 @@
 # Each role completes the full provision -> bootstrap -> restore pipeline before
 # the next role starts, respecting NFS dependencies (core/apps before dev).
 #
-# !! PRODUCTION WARNING: without -e vm_name=test-vm this REUSES AND RESTORES OVER THE PRODUCTION VMs (vm_name
-# !! defaults to the role). Use it for a real disaster only. Never schedule it or run it as a test; rehearse with
-# !! the "Test — DR Rebuild [Core]" template (vm_name=test-vm, a test-pool slot). DR restores appdata only (owner
-# !! decision D3): restore the databases afterwards with the Restore — Database templates.
+# !! PRODUCTION WARNING: this REUSES AND RESTORES OVER THE PRODUCTION VMs. Use it for a real disaster only. Never
+# !! schedule it or run it as a test; rehearse with the "DR — Rebuild [VM]" template and vm_name=test-vm (a
+# !! test-pool slot). DR restores appdata only (owner decision D3): restore the databases afterwards with the
+# !! Restore — Database [Server] template.
 #
-# Usage (confirm=yes is the playbook's safety gate; without it the run stops before touching anything):
-#   scripts/dr_rebuild_all.sh core,apps,dev -e confirm=yes -e deploy_ssh_key=yes -e debug_no_log=yes
-#   scripts/dr_rebuild_all.sh core -e confirm=yes     # single role (same as ansible-playbook directly)
+# Usage (confirm= repeats the roles; the script stops before touching anything when it does not):
+#   scripts/dr_rebuild_all.sh core,apps,dev confirm=core,apps,dev -e deploy_ssh_key=yes -e debug_no_log=yes
+#   scripts/dr_rebuild_all.sh core confirm=core
 #
 # Requires:
 #   - ansible-playbook in PATH
@@ -21,30 +21,38 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR/.."
 
-if [ $# -lt 1 ]; then
-  echo "Usage: $0 <roles> -e confirm=yes [extra ansible-playbook args...]"
+usage() {
+  echo "Usage: $0 <roles> confirm=<the same roles> [extra ansible-playbook args...]"
   echo "  roles: comma-separated list (e.g. core,apps,dev)"
-  echo "  WARNING: restores over the PRODUCTION VMs unless -e vm_name=test-vm is given"
+  echo "  WARNING: restores over the PRODUCTION VMs of those roles"
   exit 1
+}
+
+if [ $# -lt 2 ] || [ -z "$1" ] || [ "$2" != "confirm=$1" ]; then
+  usage
 fi
 
 ROLES="$1"
-shift
+shift 2
+
+# Each run gets its own vm_name and confirm below; one given here would win over them for every role
+case " $* " in
+  *vm_name*|*confirm*)
+    echo "vm_name and confirm are set per role by this script. Rehearse with the \"DR — Rebuild [VM]\" template (vm_name=test-vm)."
+    exit 1 ;;
+esac
 
 IFS=',' read -ra ROLE_LIST <<< "$ROLES"
 
 echo "DR Rebuild — roles: ${ROLE_LIST[*]}"
-case " $* " in
-  *"vm_name=test-vm"*) ;;
-  *) echo "WARNING: no vm_name=test-vm given: this restores over the PRODUCTION VMs." ;;
-esac
+echo "WARNING: this restores over the PRODUCTION VMs."
 echo ""
 
 for role in "${ROLE_LIST[@]}"; do
   echo "════════════════════════════════════════════════════════════════"
   echo " DR Rebuild: role=$role"
   echo "════════════════════════════════════════════════════════════════"
-  ansible-playbook dr_rebuild.yaml -i inventory.yaml -e "role=$role" "$@"
+  ansible-playbook dr_rebuild.yaml -i inventory.yaml -e "role=$role" -e "vm_name=$role" -e "confirm=$role" "$@"
   echo ""
 done
 

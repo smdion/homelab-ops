@@ -14,7 +14,7 @@
 # Covers cluster VMs and VMs on standalone nodes (pve_definitions standalone: true, e.g. Sentinel): a vm_definitions entry
 # whose pve_target_node is a standalone node is read and changed through that node's own API.
 #
-# Disk flags: every drive (cd-roms excepted) should carry pve_disk_flags (vars/configs/pve_platform.yaml: discard=on, ssd=1),
+# Disk flags: every drive (cd-roms excepted) should carry pve_disk_flags (group_vars/all/30_pve_platform.yaml: discard=on, ssd=1),
 # so the guest's fstrim returns freed blocks to thin storage. A drive missing one is drift: under hw_apply its whole
 # drive string is rewritten with the flags added and its other options (size, iothread, ...) kept, pending until the
 # restart like the CPU and memory keys. Adopted 2026-12-07 when Ceph reached 84.6 % raw with ~158 GiB of guest-freed
@@ -80,7 +80,6 @@
     maintenance_name: "VM Hardware"
     maintenance_type: "Appliances"
     maintenance_subtype: "Maintenance"
-    maintenance_url: ""
     maintenance_description: "Make existing VM cores/sockets/memory/CPU type/protection match vm_definitions"
     _hw_hw_keys: [cores, sockets, memory, cpu]
     _hw_disk_re: '^(scsi|virtio|sata|ide)[0-9]+$'   # drive keys that carry pve_disk_flags (cd-roms skipped)
@@ -238,6 +237,7 @@
           loop_control:
             label: "{{ item.vmid }} {{ item.name }} {{ item.diff }}"
           when: hw_apply | bool
+          changed_when: true
           no_log: "{{ _no_log }}"
 
         - name: Restart running VMs that have a hardware change to apply (graceful, applies pending)
@@ -251,6 +251,7 @@
           loop_control:
             label: "{{ item.vmid }} {{ item.name }}"
           when: (hw_apply | bool) and (hw_restart | bool)
+          changed_when: true
           no_log: "{{ _no_log }}"
 
         - name: Wait for the restarted VMs to be running with no pending hardware change
@@ -341,6 +342,7 @@
             finish_host: "{{ controller_fqdn }}"
             finish_log: "{{ hw_apply | bool }}"
             finish_what: "VM hardware maintenance"
+            finish_changes: true
 
 # ═══════════════════════════════════════════════════════════════════
 # LXC guests — live `pct config` (+ backup job) vs the spec in their vars/configs file. Report only unless hw_apply.
@@ -510,6 +512,7 @@
           loop_control:
             label: "{{ item.name }} {{ item.fix }}"
           when: hw_apply | bool
+          changed_when: true
           register: _lxc_written
           no_log: "{{ _no_log }}"
 
@@ -553,16 +556,11 @@
           ansible.builtin.set_fact:
             maintenance_failed: true
 
-        - name: Alert on failure
-          ansible.builtin.include_tasks: tasks/common/notify.yaml
+      always:
+        - name: Finish (alert, log, fail on failure)
+          ansible.builtin.include_tasks: tasks/common/maintenance_finish.yaml
           vars:
-            discord_name: "{{ maintenance_name }}"
-            discord_operation: "{{ maintenance_subtype }}"
-            discord_status: "failed"
-            discord_detail: "check Semaphore logs: {{ ansible_failed_result.msg | default('see the task log') | truncate(200) }}"
-            discord_color: "{{ discord_color_failure }}"
-            discord_author: "{{ controller_fqdn }}"
-
-        - name: Fail play
-          ansible.builtin.fail:
-            msg: "LXC config drift check failed — see notification for details"
+            finish_host: "{{ controller_fqdn }}"
+            finish_log: false   # each container has its own row, above
+            finish_what: "Comparing the containers with their definitions"
+            finish_changes: true

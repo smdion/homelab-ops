@@ -11,6 +11,11 @@ classify each group:
               (ansible_health_warning_future_patterns, e.g. "support will be dropped"): counted, drives the status
   other       every remaining [WARNING]: counted, listed for review
 
+A warning is open until it is fixed, whatever its age (owner, 2026-12-27; it used to be a 7-day window plus each
+template's latest run, which kept a fixed one listed until every rarely run template had run again). The runs show the
+fix: more than half of the templates that ever printed it have succeeded since its last appearance (_is_fixed). Those go
+to "fixed" and are never shown as open. If one prints it again, that appearance is the last one, and it is open again.
+
 Collections often announce breakage with a plain [WARNING] (ansible.mysql: "MariaDB has been detected: its support
 will be dropped in 6.0.0"), which a match on [DEPRECATION WARNING] alone never saw.
 Unit-tested in tests/filter_plugins/test_ansible_warnings.py.
@@ -50,20 +55,33 @@ def _first(entries, text, key):
     return None
 
 
+def _is_fixed(tasks, latest_ok):
+    """True when most templates that printed a warning have succeeded after the last run that printed it.
+
+    tasks: {template: {task ids that printed it}}; latest_ok: {template: its latest successful task id}. A majority, not
+    all: a shared cause (one task file, one collection) is fixed for the templates that have not run since, too. Not just
+    one: a single clean run may only have skipped the step that warns.
+    """
+    last = max(max(ids) for ids in tasks.values())
+    clean = sum(1 for name in tasks if latest_ok.get(name, 0) > last)
+    return clean * 2 > len(tasks)
+
+
 def ansible_warnings_report(rows, future_patterns=None, benign=None, notes=None, unfixable=None):
     """Group and classify the warning rows.
 
-    rows:             [{template_name, task_id, line}] (the CHECK 1 query; output lines that are not a warning are
-                      skipped)
+    rows:             [{template_name, task_id, latest_ok_id, line}] (the CHECK 1 query, every run on record; output
+                      lines that are not a warning are skipped). latest_ok_id: the template's latest successful task
     future_patterns:  regexes; a [WARNING] matching one announces future breakage (actionable)
     benign:           [{pattern, reason}] known harmless warnings
     notes:            [{pattern, note}] context shown next to a matching warning (e.g. what protects us today)
     unfixable:        regexes for upstream warnings nothing here can fix
 
-    Returns {actionable, other, benign, unfixable}: lists of {kind, text, note, reason, runs, templates}, where
+    Returns {actionable, other, benign, unfixable, fixed}: lists of {kind, text, note, reason, runs, templates}, where
     templates is [{name, runs}] (runs = distinct tasks that printed it), most runs first.
     """
     groups = {}
+    latest_ok = {}
     for row in rows or []:
         if not isinstance(row, Mapping):
             continue
@@ -74,9 +92,11 @@ def ansible_warnings_report(rows, future_patterns=None, benign=None, notes=None,
         group = groups.setdefault(text, {'kind': kind, 'text': text, 'tasks': {}})
         if kind == 'DEPRECATION WARNING':
             group['kind'] = kind
-        group['tasks'].setdefault(str(row.get('template_name', '?')), set()).add(row.get('task_id'))
+        name = str(row.get('template_name', '?'))
+        group['tasks'].setdefault(name, set()).add(int(row.get('task_id') or 0))
+        latest_ok[name] = max(latest_ok.get(name, 0), int(row.get('latest_ok_id') or 0))
 
-    report = {'actionable': [], 'other': [], 'benign': [], 'unfixable': []}
+    report = {'actionable': [], 'other': [], 'benign': [], 'unfixable': [], 'fixed': []}
     for text, group in groups.items():
         templates = sorted(({'name': name, 'runs': len(tasks)} for name, tasks in group['tasks'].items()),
                            key=lambda t: (-t['runs'], t['name']))
@@ -89,7 +109,9 @@ def ansible_warnings_report(rows, future_patterns=None, benign=None, notes=None,
             'templates': templates,
         }
         reason = _first(benign, text, 'reason')
-        if any(re.search(str(p), text, re.IGNORECASE) for p in unfixable or []):
+        if _is_fixed(group['tasks'], latest_ok):
+            bucket = 'fixed'
+        elif any(re.search(str(p), text, re.IGNORECASE) for p in unfixable or []):
             bucket = 'unfixable'
         elif reason is not None:
             entry['reason'] = reason
@@ -132,7 +154,6 @@ class FilterModule:
 
     def filters(self):
         return {
-            'ansible_warning_line': ansible_warning_line,
             'ansible_warnings_report': ansible_warnings_report,
             'ansible_warnings_lines': ansible_warnings_lines,
         }

@@ -1,0 +1,30 @@
+#!ipxe
+# Managed by homelab-ops (roles/iventoy) - do not edit here; changes are overwritten.
+# netboot.xyz "Custom URL Menu" -> boot an ISO via iVentoy ({{ iventoy_address }}).
+menu Boot an ISO (iVentoy)
+item --gap ISO library: add or remove ISOs at http://{{ iventoy_address }}:{{ iventoy_ui_port }}
+item iventoy Boot an ISO from the iVentoy library
+item back    Back to the netboot.xyz menu
+choose --default iventoy target || goto back
+goto ${target}
+
+:iventoy
+# iVentoy loaders fetch their next stage from the DHCP next-server, and the UDMP DHCP
+# names itself - point it at iVentoy before chaining.
+set net0.dhcp/next-server {{ iventoy_address }} ||
+set next-server {{ iventoy_address }}
+iseq ${platform} efi && goto iventoy_efi ||
+chain tftp://{{ iventoy_address }}/iventoy_loader_{{ iventoy_http_port }}_bios || goto failed
+:iventoy_efi
+# UEFI: chain iVentoy's start script, not its UEFI loader. That loader is a signed shim
+# + iPXE meant to fetch this same script, but on some machines (e.g. a laptop on the
+# full netboot.xyz.efi or snponly) it re-DHCPs instead, gets netboot.xyz again from
+# netboot_proxy and loops. The script is generated per client (matches its IP); with
+# Secure Boot off - required for netboot.xyz anyway - it chains iVentoy's own iPXE.
+chain tftp://{{ iventoy_address }}/autoexec.ipxe || goto failed
+
+:failed
+echo Could not reach iVentoy at {{ iventoy_address }} - press any key to go back
+prompt
+:back
+exit

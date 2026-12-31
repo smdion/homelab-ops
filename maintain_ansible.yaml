@@ -5,7 +5,7 @@
 # Semaphore host).
 # First installs the pinned runner dependencies (galaxy-requirements.yaml collections into /etc/semaphore/collections,
 # requirements.txt packages into the controller Python) where they differ from the pins. Then checks the warnings
-# of the last week of runs (deprecations and announced future breakage, plus any other warning to review),
+# of all runs that are not fixed yet (deprecations and announced future breakage, plus any other warning to review),
 # ansible-core version currency, collection pins behind Galaxy latest (bump them in a PR), stuck Semaphore tasks
 # and the Semaphore version.
 # Always sends a Discord embed regardless of status (low-noise weekly cadence). Run it right after merging a pin bump.
@@ -18,10 +18,9 @@
     maintenance_name: "Ansible"
     maintenance_type: "Local"
     maintenance_subtype: "Health Check"
-    maintenance_url: "{{ semaphore_ext_url }}"
     _semaphore_docker_repo: "semaphoreui/semaphore"
-    # CHECK 1 settings (warning window, future-breakage wording, notes, benign and upstream-unfixable lists) live in
-    # vars/configs/health.yaml (ansible_health_warning_*).
+    # CHECK 1 settings (future-breakage wording, notes, benign and upstream-unfixable lists) live in
+    # group_vars/all/40_health.yaml (ansible_health_warning_*).
 
   pre_tasks:
     - name: Run standard pre-flight assertions
@@ -35,7 +34,7 @@
     - name: Initialize state
       ansible.builtin.set_fact:
         maintenance_failed: false
-        _warn_report: {actionable: [], other: [], benign: [], unfixable: []}
+        _warn_report: {actionable: [], other: [], benign: [], unfixable: [], fixed: []}
         _runner_deps: {applicable: false, drift: [], collections_drift: false, pip_drift: false}
         _runner_deps_installed: []
         _runner_deps_status: "ok"
@@ -77,8 +76,8 @@
                 msg: "CONVERGE FAILED: runner dependency install error (Galaxy or PyPI unreachable?)"
 
         # ── CHECK 1: Warnings in recent runs ───────────────────────────────────
-        # Every [WARNING] and [DEPRECATION WARNING] line of the runs of the last ansible_health_warning_days days,
-        # plus each template's latest run (monthly templates), classified by filter_plugins/ansible_warnings.py:
+        # Every [WARNING] and [DEPRECATION WARNING] line of every run on record (about 15 s), classified by
+        # filter_plugins/ansible_warnings.py, which drops what later runs show to be fixed (no time limit):
         # actionable (deprecations and [WARNING]s announcing future breakage), other (listed for review), known
         # benign and upstream-unfixable (listed, never counted). Until 2026-12 this matched [DEPRECATION WARNING]
         # only, so collection notices printed as a plain [WARNING] (ansible.mysql dropping MariaDB in 6.0.0, in 67
@@ -87,7 +86,7 @@
         # old REGEXP_REPLACE never matched them.
         - name: Check for warnings in recent runs
           block:
-            - name: Query warning lines from recent runs and the latest run of each template
+            - name: Query warning lines from all runs, with the latest successful run of each template
               vars:
                 ansible_python_interpreter: "{{ ansible_playbook_python }}"
               become: false
@@ -99,17 +98,15 @@
                 login_password: "{{ vault_logging_db_password }}"
                 login_db: "{{ semaphore_db_name }}"
                 query: >-
-                  SELECT DISTINCT pt.name AS template_name, t.id AS task_id, o.output AS line
+                  SELECT pt.name AS template_name, t.id AS task_id, lo.id AS latest_ok_id, o.output AS line
                   FROM task__output o
                   JOIN task t ON o.task_id = t.id
                   JOIN project__template pt ON pt.id = t.template_id
+                  LEFT JOIN (SELECT template_id, MAX(id) AS id FROM task WHERE status = 'success'
+                             GROUP BY template_id) lo ON lo.template_id = t.template_id
                   WHERE t.status IN ('success', 'error')
-                  AND (t.start >= UTC_TIMESTAMP() - INTERVAL %s DAY
-                       OR t.id IN (SELECT MAX(id) FROM task WHERE status IN ('success', 'error')
-                                   GROUP BY template_id))
-                  AND (o.output LIKE '%%[WARNING]%%' OR o.output LIKE '%%[DEPRECATION WARNING]%%')
-                positional_args:
-                  - "{{ ansible_health_warning_days | int }}"
+                  AND (o.output LIKE '%[WARNING]%' OR o.output LIKE '%[DEPRECATION WARNING]%')
+                  GROUP BY pt.name, t.id, lo.id, o.output
               register: _warn_raw
               no_log: "{{ _no_log }}"
               changed_when: false
@@ -128,7 +125,8 @@
               ansible.builtin.debug:
                 msg: >-
                   CHECK 1: {{ _warn_report.actionable | length }} actionable, {{ _warn_report.other | length }} other,
-                  {{ _warn_report.benign | length }} benign, {{ _warn_report.unfixable | length }} upstream-unfixable
+                  {{ _warn_report.benign | length }} benign, {{ _warn_report.unfixable | length }} upstream-unfixable,
+                  {{ _warn_report.fixed | length }} fixed
 
           rescue:
             - name: Set maintenance failed (warning check error)
@@ -159,6 +157,7 @@
                 status_code: 200
                 timeout: 15
               register: _pypi_raw
+              check_mode: false
               retries: 3
               delay: 5
               until: _pypi_raw is succeeded
@@ -168,14 +167,8 @@
                 _core_latest: "{{ (_pypi_raw.content | from_json).info.version }}"
 
             - name: Evaluate version currency
-              vars:
-                _cur_parts: "{{ _core_current.split('.') | map('int') | list }}"
-                _lat_parts: "{{ _core_latest.split('.') | map('int') | list }}"
               ansible.builtin.set_fact:
-                _core_status: >-  # noqa: jinja[spacing] the space before {%- is a YAML folding artifact that {%- strips
-                  {% if _cur_parts[0] < _lat_parts[0] or _cur_parts[1] < _lat_parts[1] %}red
-                  {%- elif _cur_parts[2] < _lat_parts[2] %}yellow
-                  {%- else %}ok{% endif %}
+                _core_status: "{{ _core_current | version_lag(_core_latest) }}"
 
           rescue:
             # In checks 2, 3 and 5 an outage of the outside service (web_outage filter) is "not checked", a yellow
@@ -206,6 +199,7 @@
                 status_code: 200
                 timeout: 15
               register: _galaxy_api_results
+              check_mode: false
               loop: "{{ _collection_pins.keys() | list }}"
               retries: 3
               delay: 5
@@ -217,15 +211,11 @@
                 _latest_raw: "{{ (item.content | from_json).highest_version.version | default('0.0.0') }}"
                 _latest: "{{ _latest_raw | regex_replace('-.*$', '') }}"
                 _pinned: "{{ _collection_pins[_fqcn] | string }}"
-                _pin_parts: "{{ _pinned.split('.') | map('int') | list }}"
-                _lat_parts: "{{ _latest.split('.') | map('int') | list }}"
               ansible.builtin.set_fact:
                 _collections_outdated: >-
                   {{ _collections_outdated + [_fqcn + ' pinned ' + _pinned + ' → ' + _latest] }}
               loop: "{{ _galaxy_api_results.results }}"
-              when: >-
-                _pin_parts[0] < _lat_parts[0] or
-                _pin_parts[1] < _lat_parts[1]
+              when: _pinned | version_lag(_latest) == 'red'   # a newer patch release is not worth a report
 
             - name: Evaluate collections status
               ansible.builtin.set_fact:
@@ -302,6 +292,7 @@
                 status_code: 200
                 timeout: 10
               register: _semaphore_info
+              check_mode: false
               no_log: "{{ _no_log }}"
 
             # Keep only vMAJOR.MINOR.PATCH. The API reports build metadata after it
@@ -319,6 +310,7 @@
                 status_code: 200
                 timeout: 15
               register: _semaphore_tags
+              check_mode: false
 
             - name: Parse latest Semaphore version from Docker Hub tags
               vars:
@@ -328,16 +320,8 @@
                 _semaphore_latest: "{{ _stable_tags | community.general.version_sort | last | default('unknown') }}"
 
             - name: Evaluate Semaphore version currency
-              vars:
-                _cur: "{{ _semaphore_current | regex_replace('^v', '') }}"
-                _lat: "{{ _semaphore_latest | regex_replace('^v', '') }}"
-                _cur_parts: "{{ _cur.split('.') | map('int') | list }}"
-                _lat_parts: "{{ _lat.split('.') | map('int') | list }}"
               ansible.builtin.set_fact:
-                _semaphore_status: >-  # noqa: jinja[spacing] the space before {%- is a YAML folding artifact that {%- strips
-                  {% if _cur_parts[0] < _lat_parts[0] or _cur_parts[1] < _lat_parts[1] %}red
-                  {%- elif _cur_parts[2] < _lat_parts[2] %}yellow
-                  {%- else %}ok{% endif %}
+                _semaphore_status: "{{ _semaphore_current | version_lag(_semaphore_latest) }}"
 
             - name: Inspect Semaphore container and check registry for updates
               ansible.builtin.shell: |
@@ -407,7 +391,7 @@
 
         # ── NOTIFY: Always send summary embed ──────────────────────────────────
         # Actionable warnings: 4+ red, 1+ yellow. Any other (unclassified) warning is at least yellow, so a new kind
-        # of warning is always reviewed once; mark it benign in vars/configs/health.yaml if it is.
+        # of warning is always reviewed once; mark it benign in group_vars/all/40_health.yaml if it is.
         - name: Compute warning status and field values
           ansible.builtin.set_fact:
             _dep_status: >-  # noqa: jinja[spacing] the space before {%- is a YAML folding artifact that {%- strips
@@ -504,7 +488,7 @@
             discord_author: "{{ controller_fqdn }}"
             discord_fields: "{{ _embed_fields }}"
             discord_footer:
-              text: "Ansible Health — warnings from the last {{ ansible_health_warning_days }} days and each template's latest run"
+              text: "Ansible Health — warnings stay listed until later runs show them fixed"
             discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
 
         - name: Log maintenance to MariaDB

@@ -11,10 +11,10 @@ Each catalog entry:
     key     — definition key (container / host / vm name, ``_<n>`` suffix for list entries)
     kind    — 'label' | 'proxy_key' | 'host_def' | 'vm_def'
     role    — resolved host role (vm_definitions / host_definitions key), '' if unknown
-    swag    — the SWAG site-conf dict consumed by templates/swag_site.conf.j2
+    swag    — the SWAG site-conf dict consumed by templates/swag/swag_site.conf.j2
     definition / proxy — the raw container definition / proxy entry the entry came from
 
-Semantics mirror the Jinja this replaced in deploy_swag_configs.yaml: a key that
+Semantics mirror the Jinja this replaced in the SWAG deploy: a key that
 is present always wins over a default (Jinja ``default()`` only fires on
 undefined), even when its value is empty.
 
@@ -219,7 +219,7 @@ def service_catalog(container_definitions, vm_definitions, host_definitions=None
 
 
 def swag_proxies(container_definitions, vm_definitions, host_definitions=None, swag_role=''):
-    """The SWAG site-conf dicts from the catalog (input to templates/swag_site.conf.j2)."""
+    """The SWAG site-conf dicts from the catalog (input to templates/swag/swag_site.conf.j2)."""
     return [e['swag'] for e in service_catalog(container_definitions, vm_definitions, host_definitions, swag_role)]
 
 
@@ -243,9 +243,9 @@ def _role_addr(role, vm_definitions, vip_definitions):
     widget (2026-09-19): only Authentik and CrowdSec actually use the core VIP: (.50);
     Tautulli, Seerr, Home Assistant and Grafana all sit on the same roles (core/apps)
     and use the plain VM IP. So VIP is opt-in per tile via an explicit
-    ``widget.url: "http://{{ vault_core_vip }}:..."`` override, not a role default.
+    ``widget.url: "http://{{ vip_definitions.core.vip }}:..."`` override, not a role default.
     ``vip_definitions`` is accepted for that per-tile use (e.g. Proxmox nodes via
-    ``vault_pve_vip``) but is not consulted here.
+    ``pve_vip``) but is not consulted here.
     """
     return (vm_definitions.get(role) or {}).get('vm_ip', '')
 
@@ -285,7 +285,7 @@ def _local_target(key, definition, role, local_role, port):
     is blocked (confirmed 2026-09-19 — every widget pointed at the apps VM's own IP
     failed from inside the container, both before and after the IaC cutover). They
     share the external 'homelab' docker network, so address it by container name on
-    its internal port instead — the same rule deploy_swag_configs.yaml already uses
+    its internal port instead — the same rule vars/configs/swag.yaml already uses
     for upstreams on SWAG's host. Returns (None, None) when the rule doesn't apply.
     """
     if not local_role or role != local_role:
@@ -526,7 +526,7 @@ def amp_game_tiles(instances, amp_addr, domain='', config=None):
         port = _amp_query_port(inst)
         instance_key = inst.get('InstanceName')
         if cfg.get('feed_url') and instance_key:
-            # AMP's own view of the instance (amp-feed container, files/amp_feed.py): works for every game, public or
+            # AMP's own view of the instance (amp-feed container, files/amp/amp_feed.py): works for every game, public or
             # not — gamedig needs the game to answer queries, and non-public servers don't.
             dash['widget'] = {'type': 'customapi', 'url': cfg['feed_url'],
                               'refreshInterval': cfg.get('refresh_ms', 60000),
@@ -630,6 +630,9 @@ _ICON_ORIGINS = {
 }
 
 
+_STEAM_ICON = 'https://cdn.cloudflare.steamstatic.com/steamcommunity/public/images/apps/%s/%s.jpg'
+
+
 def homepage_icon_sources(tiles, steam_icons=None):
     """[{file, urls}] for every tile icon Homepage would fetch from an icon CDN, deduplicated. ``urls`` are tried in
     order: an sh- icon is selfh.st only; a plain name is dashboard-icons, then selfh.st (where removed icons went),
@@ -656,6 +659,19 @@ def homepage_steam_appids(tiles):
     return sorted({str(t['steam_appid']) for t in tiles if t.get('steam_appid')})
 
 
+def homepage_steam_icons(lookups):
+    """{appid: icon URL} from the looped api.steamcmd.net lookups (item = the app id). The URL needs the icon's hash,
+    which Steam publishes in the app's public metadata; an app without one, or a failed lookup, is left out."""
+    icons = {}
+    for result in lookups or []:
+        appid = str(result.get('item'))
+        app = ((result.get('json') or {}).get('data') or {}).get(appid) or {}
+        icon = (app.get('common') or {}).get('icon')
+        if icon:
+            icons[appid] = _STEAM_ICON % (appid, icon)
+    return icons
+
+
 def homepage_localize_icons(tiles, available):
     """Tiles whose CDN icon was downloaded point at the local copy (/icons/<file>)."""
     have = set(available or [])
@@ -665,58 +681,6 @@ def homepage_localize_icons(tiles, available):
 def homepage_secret_vars(tiles):
     """Every HOMEPAGE_VAR_* the generated services.yaml references."""
     return sorted({v for t in tiles for v in t['secret_vars'].values()})
-
-
-# ---------------------------------------------------------------------------
-# unRAID presence check
-#
-# unRAID containers are not in container_definitions (unRAID manages them), so nothing
-# else notices when one is removed or a new UI appears. Each unRAID host lists the
-# containers it is expected to run in host_definitions (unraid_containers); the daily
-# run compares that list with `docker ps -a` and reports drift. It only ALERTS — the
-# dashboard output depends on IaC alone, because unRAID's own update job restarts
-# containers and a dashboard that followed live state would flicker.
-# ---------------------------------------------------------------------------
-
-def unraid_hosts(host_definitions):
-    """[{name, fqdn, containers}] for every host that declares ``unraid_containers``."""
-    return [{'name': name, 'fqdn': d.get('vm_hostname', ''), 'containers': list(d['unraid_containers'])}
-            for name, d in (host_definitions or {}).items() if d.get('unraid_containers')]
-
-
-def unraid_presence(results, hosts=None):
-    """Drift findings from per-host `docker ps -a` results.
-
-    ``results``: loop results, each with ``item`` = {name, containers} and either
-    ``stdout_lines`` of ``<name>|<state>|<net.unraid.docker.webui label>`` or a failure.
-    A container is *unlisted* only if it is running AND has a web UI label — the
-    infrastructure containers without one (redis, exporters, ...) are not worth a warning.
-    """
-    findings = []
-    for res in results or []:
-        host = res.get('item') or {}
-        name = host.get('name', '?')
-        if res.get('unreachable') or res.get('failed') or res.get('rc', 0) != 0:
-            reason = str(res.get('msg') or res.get('stderr') or 'no output').strip().splitlines()
-            findings.append('%s: presence check could not run (%s)' % (name, reason[0][:90] if reason else 'unknown'))
-            continue
-        seen = {}
-        for line in res.get('stdout_lines', []):
-            parts = line.split('|', 2)
-            if len(parts) == 3:
-                seen[parts[0]] = (parts[1], parts[2])
-        declared = set(host.get('containers') or [])
-        for cname in sorted(declared):
-            state = seen.get(cname, (None, ''))[0]
-            if state is None:
-                findings.append('%s: declared container %s is not present' % (name, cname))
-            elif state != 'running':
-                findings.append('%s: declared container %s is %s' % (name, cname, state))
-        for cname, (state, webui) in sorted(seen.items()):
-            if state == 'running' and webui and cname not in declared:
-                findings.append('%s: unlisted container %s has a web UI — add it to unraid_containers '
-                                'in host_definitions (and give it a dashboard tile)' % (name, cname))
-    return findings
 
 
 class FilterModule(object):
@@ -733,7 +697,6 @@ class FilterModule(object):
             'homepage_secret_vars': homepage_secret_vars,
             'homepage_icon_sources': homepage_icon_sources,
             'homepage_steam_appids': homepage_steam_appids,
+            'homepage_steam_icons': homepage_steam_icons,
             'homepage_localize_icons': homepage_localize_icons,
-            'unraid_presence': unraid_presence,
-            'unraid_hosts': unraid_hosts,
         }
