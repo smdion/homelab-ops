@@ -120,6 +120,26 @@ def test_a_cleared_form_field_is_refused(env, playbook, task, extra, empty):
 
 
 @needs_ansible
+@pytest.mark.parametrize('extra,size', [
+    ({'vm_name': 'test-vm'}, '2/4096/20'), ({'vm_name': 'test-vm', 'vm_size': 'large'}, '4/16384/120'),
+    ({'vm_name': 'test-vm', 'vm_size': 'huge'}, None), ({'vm_name': 'core', 'vm_size': 'large'}, None)])
+def test_only_a_test_vm_takes_a_size(env, extra, size):
+    """The sizes the form offers are those of vm_test_sizes; a real server has its size in hosts.yaml."""
+    sizes = yaml.safe_load((ROOT / 'group_vars/all/30_pve_platform.yaml').read_text())['vm_test_sizes']
+    jobs = yaml.safe_load((ROOT / 'vars/configs/semaphore_templates.yaml').read_text())['semaphore_templates']
+    form = next(j for j in jobs if j['playbook'] == 'build_ubuntu.yaml')['survey']
+    assert [v['value'] for f in form if f['name'] == 'vm_size' for v in f['values']] == list(sizes)
+    small = {'vm_cores': 2, 'vm_memory_mb': 4096, 'vm_disk_gb': 20}
+    rc, out = env.run(
+        [playbook_task('build_ubuntu.yaml', 'Refuse a size for anything but a test VM'),
+         playbook_task('build_ubuntu.yaml', 'Resolve VM definition'),
+         {'ansible.builtin.debug': {'msg': 'SIZE={{ _vm.vm_cores }}/{{ _vm.vm_memory_mb }}/{{ _vm.vm_disk_gb }}.'}}],
+        play_vars={'vm_definitions': {'test-vm': small, 'core': small}, 'vm_test_sizes': sizes}, extra=extra)
+    assert (rc == 0) is (size is not None), out
+    assert 'SIZE=%s.' % size in out if size else 'is only for vm_name=test-vm' in ' '.join(out.split()), out
+
+
+@needs_ansible
 @pytest.mark.parametrize('group,config', [('pve:pve_standalone:pbs', 'proxmox'), ('unraid', 'unraid_os'),
                                           ('docker_run', 'docker_run'), ('amp', 'amp')])
 def test_the_settings_follow_from_the_choice(env, group, config):
