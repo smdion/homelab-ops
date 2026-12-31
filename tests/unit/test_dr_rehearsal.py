@@ -218,9 +218,9 @@ def test_egress_enforced_breach_fails():
     assert '2/2 registries reachable' in ok['summary'] and 'example.com blocked' in ok['summary']
 
 
-def test_egress_config_defaults_to_report_only():
+def test_egress_is_enforced():
     cfg = yaml.safe_load((ROOT / 'vars' / 'configs' / 'jobs' / 'test_network.yaml').read_text())['test_egress']
-    assert cfg['enforced'] is False   # flipped by hand once the owner has created the UniFi policies
+    assert cfg['enforced'] is True   # the rules are in UniFi since 2026-12-30
     assert cfg['deny_probe'] not in cfg['allow_domains']
 
 
