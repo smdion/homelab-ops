@@ -5,12 +5,12 @@
 #
 # Called from the always section of update_systems.yaml.
 #
-# Required vars:  update_failed, current_version, previous_version, update_name
+# Required vars:  update_failed, current_version, previous_version, update_name, _reboot_asked
 # Optional vars:  _apt_upgrade (tasks/update/apt.yaml), _update_reboot (tasks/update/reboot.yaml)
 
 - name: Send notification
   ansible.builtin.include_tasks: tasks/common/notify.yaml
-  when: update_failed or current_version != previous_version or _packages | length > 0
+  when: update_failed or current_version != previous_version or _packages | length > 0 or _rebooted
   vars:
     _packages: "{{ (_apt_upgrade | default({})).stdout | default('') | apt_upgraded }}"
     _rebooted: "{{ (_update_reboot | default({})).rebooted | default(false) }}"
@@ -23,7 +23,7 @@
            'value': (previous_version or 'unknown') ~ ', the update did not finish' if update_failed
                     else current_version ~ ' (unchanged)' if current_version == previous_version
                     else (previous_version ~ ' → ' ~ current_version) if previous_version else current_version}]
-         + ([{'name': 'Rebooted', 'value': _reboot_reason | default('', true) or 'required by package updates', 'inline': true}]
+         + ([{'name': 'Rebooted', 'value': _reboot_reason | default('', true) or ('asked for in this run' if _reboot_asked | bool else 'required by its update'), 'inline': true}]
             if _rebooted else [])
          + ([{'name': 'Packages (' ~ (_packages | length) ~ ')', 'value': _packages | alert_lines}] if _packages else []) }}
 

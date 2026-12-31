@@ -115,7 +115,7 @@ def test_every_update_template_finds_an_engine_for_every_host(repo, inventory):
     assert seen == {
         'Update — AMP [Instances]': {('amp', 'version')},
         'Update — Docker [Containers] ▾': {('docker_run', 'docker'), ('docker_stacks', 'docker')},
-        'Update — PiKVM [Appliance]': {('pikvm', 'version')},
+        'Update — PiKVM [Appliance] ▾': {('pikvm', 'version')},
         'Update — Proxmox [OS] ▾': {('apt', 'version')},
         'Update — Ubuntu [OS] ▾': {('apt', 'version')},
         'Update — unRAID [Plugins] ▾': {('unraid_plugins', 'plugins')},

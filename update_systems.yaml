@@ -24,8 +24,10 @@
 #   unraid_container=<name>                 — Docker update: only this unRAID container (tasks/update/docker_choice.yaml)
 #   only_host=<name>                        — only this machine of the run, by its host name. A name that is empty or not
 #                                             in the run matches nothing, and the run fails (callback_plugins/no_target.py)
-#   force_reboot=true                       — reboot even hosts with update_auto_reboot: false (standalone Proxmox, PDM);
-#                                             run for one host when you pick the moment (see below)
+#   reboot=no|yes                           — OS updates. no: never reboot in this run; one that is needed is reported and
+#                                             stays pending. yes: reboot at the end, needed or not, also a host with
+#                                             update_auto_reboot: false; takes one machine (only_host) at a time.
+#                                             Left out: reboot when the update needs it, unless update_auto_reboot is false
 #
 # Hosts with update_auto_reboot: false (group_vars: pve_standalone, pdm) get their packages upgraded but are NOT
 # rebooted — a Discord "reboot pending" alert is sent on every run until the reboot happens.
@@ -45,12 +47,13 @@
 # before their update and shut down again afterwards (tasks/pve/on_demand_power.yaml); one already running is left running.
 #
 # From the command line, the choices of the Semaphore form are task args:
-#   task run <id> --extra-args '["-e","force_reboot=true","-e","only_host=sentinel"]'
+#   task run <id> --extra-args '["-e","hosts_variable=proxmox","-e","reboot=yes","-e","only_host=sentinel"]'
 #
 # Usage:
 #   ansible-playbook update_systems.yaml -e hosts_variable=ubuntu -e config_file=ubuntu_os
 #   ansible-playbook update_systems.yaml -e hosts_variable=proxmox
-#   ansible-playbook update_systems.yaml -e hosts_variable=proxmox -e force_reboot=true -e only_host=sentinel
+#   ansible-playbook update_systems.yaml -e hosts_variable=proxmox -e reboot=yes -e only_host=sentinel
+#   ansible-playbook update_systems.yaml -e hosts_variable=proxmox -e reboot=no
 #   ansible-playbook update_systems.yaml -e hosts_variable=docker_stacks
 #   ansible-playbook update_systems.yaml -e hosts_variable=docker_stacks -e stack=grafana
 #   ansible-playbook update_systems.yaml -e hosts_variable=amp
@@ -66,11 +69,15 @@
 - name: Skip parked hosts
   hosts: localhost
   gather_facts: false
+  vars:
+    _parked_scope: "{{ query('inventory_hostnames', hosts_variable ~ (':&' ~ only_host ~ '.*' if only_host is defined else '')) }}"
   tasks:
+    - name: Refuse a restart choice that is not clear or too wide
+      ansible.builtin.include_tasks: tasks/update/check_reboot_choice.yaml
+      when: reboot is defined
+
     - name: Find the parked hosts among the targets
       ansible.builtin.include_tasks: tasks/pve/parked_hosts.yaml
-      vars:
-        _parked_scope: "{{ query('inventory_hostnames', hosts_variable ~ (':&' ~ only_host ~ '.*' if only_host is defined else '')) }}"
 
 - name: Update OS packages and Docker containers
   # Facts are gathered in pre_tasks, after an on-demand VM has been started (group_vars/on_demand.yaml)
@@ -95,7 +102,8 @@
                'docker': ['docker_stacks', 'docker_run'] | intersect(group_names) | first | default(''),
                'plugin': 'unraid_plugins' if 'unraid' in group_names else ''}[_version_scope] }}
     _update_report: "{{ {'docker': 'docker', 'plugin': 'plugins'}[_version_scope] | default('version') }}"
-    _auto_reboot: "{{ force_reboot | default(false) | bool or update_auto_reboot | default(true) | bool }}"
+    _auto_reboot: "{{ reboot == 'yes' if reboot is defined else update_auto_reboot | default(true) | bool }}"
+    _reboot_asked: "{{ reboot | default('') == 'yes' }}"   # reboot even when the update needs none
   hosts: "{{ hosts_variable }}:!parked{{ ':&' ~ only_host ~ '.*' if only_host is defined else '' }}"
 
   # A failing host never fails inside this serial play (that would end the run for every later host): pre-flight

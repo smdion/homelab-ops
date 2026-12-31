@@ -53,8 +53,8 @@ def test_stack_deploy_lines_name_the_stacks_without_changes_too():
 def _version_alert(**extra):
     """The fields of tasks/update/report_version.yaml's alert as {name: value}, and whether it is sent."""
     task = yaml.safe_load((ROOT / 'tasks/update/report_version.yaml').read_text())[0]
-    variables = dict({'update_failed': False, 'current_version': '6.8.0-90', 'previous_version': '6.8.0-90', '_reboot_reason': ''},
-                     **extra)
+    variables = dict({'update_failed': False, 'current_version': '6.8.0-90', 'previous_version': '6.8.0-90', '_reboot_reason': '',
+                      '_reboot_asked': False}, **extra)
     for name in ('_packages', '_rebooted'):
         variables[name] = render(task['vars'][name], variables)
     fields = render(task['vars']['discord_fields'], variables)
@@ -62,11 +62,18 @@ def _version_alert(**extra):
 
 
 def test_a_package_update_without_a_new_kernel_is_reported():
-    fields, sent = _version_alert(_apt_upgrade={'stdout': APT}, _update_reboot={'rebooted': True})
+    fields, sent = _version_alert(_apt_upgrade={'stdout': APT}, _update_reboot={'rebooted': True},
+                                  _reboot_reason='required by package updates')
     assert sent
     assert fields['✅ Version'] == '6.8.0-90 (unchanged)'
     assert fields['Rebooted'] == 'required by package updates'
     assert fields['Packages (3)'].splitlines()[0] == '• curl 8.5.0-2 → 8.5.0-3'
+
+
+@pytest.mark.parametrize('asked, why', [(True, 'asked for in this run'), (False, 'required by its update')])
+def test_a_restart_without_any_update_is_reported_too(asked, why):
+    fields, sent = _version_alert(_update_reboot={'rebooted': True}, _reboot_asked=asked)
+    assert sent and fields == {'✅ Version': '6.8.0-90 (unchanged)', 'Rebooted': why}
 
 
 @pytest.mark.parametrize('extra,sent,version', [

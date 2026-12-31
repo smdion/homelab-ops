@@ -3,7 +3,8 @@
 #
 # Called by update_systems.yaml for hosts with update_engine: pikvm (group_vars). A failure lands in that playbook's rescue.
 #
-# Required vars:  _auto_reboot (play var of update_systems.yaml)
+# Required vars:  _auto_reboot, _reboot_asked, update_name (play vars of update_systems.yaml)
+# Sets:           _update_reboot (its .rebooted: the alert of report_version.yaml says so)
 
 - name: Update PiKVM with its filesystem writable
   block:
@@ -33,12 +34,13 @@
       # rc=32: pikvm-update's internal `ro` call failed (EBUSY — Ansible holds files open).
       # The update itself succeeded or had nothing to do; the ro/reboot below handles RO restore.
 
-    - name: Reboot PiKVM when the update asks for it (rc 100)
+    - name: Reboot PiKVM when the update (rc 100) or this run asks for it
       ansible.builtin.reboot:
       become: true
+      register: _update_reboot
       when:
         - _auto_reboot | bool
-        - _pikvm_update_result.rc | default(0) == 100
+        - _pikvm_update_result.rc | default(0) == 100 or _reboot_asked | bool
 
   always:
     - name: Return PiKVM to RO mode
@@ -47,11 +49,22 @@
       changed_when: false
       failed_when: false  # reboot below handles the case where mount is busy
       when:
-        - _pikvm_update_result.rc | default(0) != 100
+        - _pikvm_update_result.rc | default(0) != 100 or not (_auto_reboot | bool)
         - not ansible_check_mode
 
     - name: Reboot PiKVM if RO remount failed (filesystem busy after update)
       ansible.builtin.reboot:
       when:
+        - _auto_reboot | bool
         - _ro_result.rc | default(0) != 0
         - not ansible_check_mode
+
+    - name: Say that a reboot is pending
+      ansible.builtin.include_tasks: tasks/update/reboot_pending.yaml
+      when:
+        - not (_auto_reboot | bool)
+        - _pikvm_update_result.rc | default(0) == 100 or _ro_result.rc | default(0) != 0
+      vars:
+        _reboot_reason: >-
+          {{ 'required by its update' if _pikvm_update_result.rc | default(0) == 100
+             else 'its disk is still writable: the update kept it busy' }}
