@@ -381,6 +381,17 @@ APPS = {
 DB_SERVERS = ['vars/definitions/db_servers.yaml']
 
 
+def _db_servers(tmp_path):
+    """db_servers.yaml with staging folders this test may write to."""
+    text = (ROOT / 'vars/definitions/db_servers.yaml').read_text()
+    for folder in ('/backup', '/mnt/user/Backup/ansibletemp/'):
+        assert 'backup_tmp_dir: "%s"' % folder in text
+        text = text.replace('backup_tmp_dir: "%s"' % folder, 'backup_tmp_dir: "%s"' % (tmp_path / 'staging'))
+    copy = tmp_path / 'db_servers.yaml'
+    copy.write_text(text)
+    return [str(copy)]
+
+
 def _combined(env, tmp_path, extra_env=None):
     base = tmp_path / 'backup'
     base.mkdir()
@@ -396,7 +407,7 @@ def _combined(env, tmp_path, extra_env=None):
                       extra={'app_definitions': APPS, 'vault_db_host_primary': 'localhost',
                              'vault_db_host_secondary': 'localhost', **DB_PASSWORDS,
                              'vault_domain_ext': 'placeholder', '_db_ready_retries': 1, '_db_ready_delay': 0},
-                      env=dict({'DUMP_MODE': 'ok'}, **(extra_env or {})), vars_files=DB_SERVERS)
+                      env=dict({'DUMP_MODE': 'ok'}, **(extra_env or {})), vars_files=_db_servers(tmp_path))
     if rc != 0:
         return rc, out, None, None, base
     return rc, out, _json_msg(out, 'RESULT='), _json_msg(out, 'LEAK='), base
@@ -448,8 +459,9 @@ AnsibleModule(argument_spec={k: {'type': 'raw'} for k in (
 '''
 
 
-def _database_play(env, tmp_path, extra_env=None, secondary='localhost', prepare=None):
-    """The first and the last play of a backup_hosts run with with_databases=yes, without the hosts in between."""
+def _database_play(env, tmp_path, extra_env=None, secondary='localhost', prepare=None, nightly=False, extra=None):
+    """The first and the last play of a backup_hosts run with with_databases=yes, without the hosts in between; or, with
+    nightly, the steps of backup_databases.yaml."""
     base = tmp_path / 'backup'
     base.mkdir()
     for module in ('ansible/mariadb/plugins/modules/mariadb_query.py',
@@ -459,20 +471,26 @@ def _database_play(env, tmp_path, extra_env=None, secondary='localhost', prepare
         path.write_text(QUERY_STUB)
     with env.inventory.open('a') as f:       # a machine that does not answer: nothing listens on port 1
         f.write('gone ansible_connection=ssh ansible_host=127.0.0.1 ansible_port=1\n')
-    tasks = [*([prepare] if prepare else []),
-             playbook_task('backup_hosts.yaml', 'Dump every database'),
-             debug('the hosts come next'),
-             debug('RESULT={{ {"rows": _db_combined_results, "failed": _combined_db_failed} | to_json }}'),
-             playbook_task('backup_hosts.yaml', 'Say what went wrong')]
-    rc, out = env.run(tasks, gather=True, play_vars={'backup_base_dir': str(base), 'config_file': 'docker_stacks',
-                                                     'with_databases': 'yes', 'skip_db': True},
+    result = debug('RESULT={{ {"rows": _db_combined_results, "failed": _combined_db_failed} | to_json }}')
+    if nightly:
+        play, = yaml.safe_load((ROOT / 'backup_databases.yaml').read_text())
+        play_vars = play['vars']
+        *before, last = play['tasks']
+        tasks = [play['pre_tasks'][0], *before, debug('the hosts come next'), result, last]
+    else:
+        play_vars = {'config_file': 'docker_stacks', 'with_databases': 'yes'}
+        tasks = [*([prepare] if prepare else []), playbook_task('backup_hosts.yaml', 'Dump every database'),
+                 debug('the hosts come next'), result, playbook_task('backup_hosts.yaml', 'Say what went wrong')]
+    rc, out = env.run(tasks, gather=True, play_vars={**play_vars, 'backup_base_dir': str(base), 'skip_db': True},
                       extra={'app_definitions': APPS, 'vault_db_host_primary': 'localhost',
                              'vault_db_host_secondary': secondary, **DB_PASSWORDS,
                              'vault_domain_ext': 'placeholder', '_db_ready_retries': 1, '_db_ready_delay': 0,
                              'last_failure': 'the reason', 'discord_color_success': 1, 'discord_color_failure': 2,
-                             'discord_color_warning': 3},
+                             'discord_color_warning': 3, **(extra or {})},
                       env=dict({'DUMP_MODE': 'ok', 'ANSIBLE_COLLECTIONS_PATH': str(tmp_path / 'collections')},
-                               **(extra_env or {})), vars_files=DB_SERVERS)
+                               **(extra_env or {})), vars_files=_db_servers(tmp_path))
+    if 'is not a database server' in out:
+        return rc, out, None, base
     assert 'the hosts come next' in out, out      # whatever happens to the dumps, the hosts still get their backup
     return rc, out, _json_msg(out, 'RESULT='), base
 
@@ -585,9 +603,24 @@ def test_database_alert_knows_a_failed_dump():
     assert '_combined_db_failed' in notify['vars']['discord_status']
 
 
-def test_backup_databases_fails_when_a_dump_failed():
-    task = playbook_task('backup_databases.yaml', 'Set failed flag if any database dump failed')
-    assert "selectattr('backup_rc', 'ne', 0)" in task['ansible.builtin.set_fact']['backup_db_failed']
+def test_nightly_backup_goes_on_when_a_server_fails_and_fails_at_the_end(env, tmp_path):
+    rc, out, result, base = _database_play(env, tmp_path, {'READY_FAIL': 'mariadb'}, nightly=True)
+    assert {r['db_name']: r['backup_rc'] for r in result['rows']} == {
+        'semaphore': 1, 'authentik': 0, 'mealie': 0, 'immich': 0}, out
+    assert rc != 0 and 'No dump of: semaphore' in out, out
+    manifest, = _manifests(base)
+    assert (manifest['job'], manifest['complete'], len(manifest['files'])) == ('databases', False, 5)
+    assert not list((tmp_path / 'staging').glob('run_*'))
+
+
+@pytest.mark.parametrize('server,want', [('db_secondary_postgres', ['immich']),
+                                         ('', ['authentik', 'immich', 'mealie', 'semaphore']), ('postgres', None)])
+def test_nightly_backup_of_one_server(env, tmp_path, server, want):
+    rc, out, result, _base = _database_play(env, tmp_path, nightly=True, extra={'only_server': server})
+    if want is None:
+        assert rc != 0 and result is None and not env.docker_calls(), out
+    else:
+        assert rc == 0 and sorted(r['db_name'] for r in result['rows']) == want, out
 
 
 # ---------------------------------------------------------------------------------------------------------------------

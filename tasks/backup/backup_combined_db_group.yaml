@@ -1,6 +1,6 @@
 ---
 # Back up all databases of one database server.
-# Called in a loop from combined_db.yaml (backup_hosts.yaml with_databases=yes).
+# Called in a loop from combined_db.yaml.
 #
 # Expects:
 #   _db_server_name — a name of db_servers (vars/definitions/db_servers.yaml), e.g. db_primary_mariadb
@@ -26,7 +26,8 @@
 - name: "Back up database server — {{ _db_server_name }}"
   vars:
     _dbs: "{{ db_servers[_db_server_name] }}"
-    _dbs_run_dir: "{{ backup_base_dir }}/run_{{ ansible_facts.date_time.iso8601_basic_short }}"  # on the DB host
+    # On the DB host, in the staging folder of the server: /backup exists only on the VMs, on unRAID it would be in memory
+    _dbs_run_dir: "{{ _dbs.backup_tmp_dir }}/run_{{ ansible_facts.date_time.iso8601_basic_short }}"
     # Grants (MariaDB) or roles (PostgreSQL) of this server
     _dbs_roles_file: >-
       {{ _dbs.db_host | backup_name('dbroles', _dbs.db_container_name, ansible_facts.date_time.epoch) }}
@@ -57,6 +58,13 @@
     - name: "Wait for the DB container — {{ _db_server_name }}"
       ansible.builtin.include_tasks: tasks/db/wait_db_ready.yaml
       vars: *dbs_scope
+
+    - name: "Assert sufficient disk space for the dumps — {{ _db_server_name }}"
+      ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml
+      vars:
+        assert_disk_path: "{{ _dbs.backup_tmp_dir }}"
+        assert_disk_min_gb: "{{ backup_assert_disk_min_gb | default(2) }}"
+        assert_disk_delegate_to: "{{ _dbs.db_host }}"
 
     - name: "Create temp directory — {{ _dbs.db_host ~ ' / ' ~ _db_server_name }}"
       become: true

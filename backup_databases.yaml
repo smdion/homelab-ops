@@ -1,208 +1,66 @@
 ---
 # Category: Backup
-# Schedule: every night, one run per server — defined in vars/configs/semaphore_templates.yaml.
-# Back up databases from remote Docker containers. No container stops for it.
+# Schedule: every night — defined in vars/configs/semaphore_templates.yaml.
+# Back up the databases of every database server. No container stops for it.
 # PostgreSQL/MariaDB: SQL dump piped through gzip.
-# Sends notification and logs result to MariaDB.
+# Sends one notification for all of them and logs each database to MariaDB.
 #
-# Required extra vars:
-#   hosts_variable  — inventory group to target (pre-filled by Semaphore environment)
+# The servers (vars/definitions/db_servers.yaml) go one by one. One that fails or does not answer is recorded; the next one
+# still gets its backup, and the run fails at the end with every database that has none. The work is
+# tasks/backup/combined_db.yaml, which backup_hosts.yaml uses too when it backs up files and databases in one run.
+#
+# Options:
+#   only_server=<name>  — one server of db_servers. Default: all
 #
 # Usage:
-#   ansible-playbook backup_databases.yaml -e hosts_variable=db_primary_postgres
+#   ansible-playbook backup_databases.yaml
+#   ansible-playbook backup_databases.yaml -e only_server=db_primary_postgres
 
-- name: Resolve database target host
+- name: Back up the databases
   hosts: localhost
-  gather_facts: false
-  vars_files:
-    - "vars/configs/{{ hosts_variable }}.yaml"
-  tasks:
-    - name: Assert hosts_variable is not both a DB config and inventory group
-      ansible.builtin.assert:
-        that: groups[hosts_variable] | default([]) | length == 0
-        fail_msg: "hosts_variable '{{ hosts_variable }}' collides with an existing inventory group"
-      when: db_host is defined
-
-    - name: Add resolved DB host to in-memory inventory
-      ansible.builtin.add_host:
-        name: "{{ db_host }}"
-        groups: "{{ hosts_variable }}"
-      when: db_host is defined
-      changed_when: false
-
-- name: Back up databases from Docker containers
-  hosts: "{{ hosts_variable }}"
   gather_facts: true
   gather_subset: ['!all', 'date_time']
-  vars_files:
-    - vars/configs/{{ config_file }}.yaml
   vars:
-    config_file: "{{ hosts_variable }}"
+    config_file: databases   # the name of this job in the manifest of the run
+    _servers: "{{ [only_server] if only_server | default('') else db_servers | list }}"
 
   pre_tasks:
-    - name: Assert sufficient disk space on remote backup dir
-      ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml
-      vars:
-        assert_disk_path: "{{ backup_tmp_dir }}"
-        assert_disk_min_gb: "{{ backup_assert_disk_min_gb | default(2) }}"
+    - name: Refuse a server that is not defined
+      ansible.builtin.assert:
+        that: _servers | difference(db_servers | list) | length == 0
+        fail_msg: "only_server={{ only_server | default('') }} is not a database server. Known: {{ db_servers | join(', ') }}"
+        quiet: true
 
     - name: Assert sufficient disk space on controller
       ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml
       vars:
         assert_disk_path: "{{ backup_base_dir }}"
         assert_disk_min_gb: "{{ controller_assert_disk_min_gb | default(2) }}"
-        assert_disk_delegate_to: localhost
         assert_disk_become: false
 
     - name: Run standard pre-flight assertions
       ansible.builtin.include_tasks: tasks/common/pre_task_assertions.yaml
       vars:
-        pre_assert_config_file: true
         pre_playbook: "backup_databases.yaml"
 
   tasks:
-    - name: Set run-scoped temp directory (concurrency-safe)
-      ansible.builtin.set_fact:
-        backup_tmp_dir: "{{ backup_tmp_dir }}/run_{{ ansible_facts.date_time.iso8601_basic_short }}"
+    - name: Say what a real run would dump
+      ansible.builtin.debug:
+        msg: "{{ item }} on {{ db_servers[item].db_host }}: {{ db_servers[item].db_names | join(', ') }}"
+      loop: "{{ _servers }}"
+      when: ansible_check_mode
 
-    - name: Create run-scoped temp directory
-      become: true
-      ansible.builtin.file:
-        mode: "0755"
-        state: directory
-        path: "{{ backup_tmp_dir }}"
+    - name: Dump every database
+      ansible.builtin.include_tasks: tasks/backup/combined_db.yaml
+      vars:
+        _db_server_list: "{{ _servers }}"
+      when: not ansible_check_mode
 
-    - name: Initialize backup state
-      ansible.builtin.set_fact:
-        combined_results: []
-        backup_db_failed: false
-        # Grants (MariaDB) or roles (PostgreSQL) of this server
-        _roles_file: "{{ inventory_hostname | backup_name('dbroles', db_container_name, ansible_facts.date_time.epoch) }}"
-
-    - block:
-        - name: Back up each database
-          ansible.builtin.include_tasks: tasks/backup/backup_single_db.yaml
-          loop: "{{ db_names }}"
-          loop_control:
-            loop_var: _current_db
-          when: not ansible_check_mode
-
-        - name: Dump MariaDB grants
-          ansible.builtin.include_tasks: tasks/db/db_dump_grants.yaml
-          vars:
-            _db_container: "{{ db_container_name }}"
-            _db_username: "{{ db_username }}"
-            _db_password: "{{ db_password | default('') }}"
-            _db_dest_file: "{{ backup_tmp_dir }}/{{ _roles_file }}"
-          when:
-            - is_mariadb | default(false) | bool
-            - not ansible_check_mode
-
-        - name: Store MariaDB grants on the controller
-          ansible.builtin.include_tasks: tasks/backup/store_backup.yaml
-          vars:
-            _store_src: "{{ backup_tmp_dir }}/{{ _roles_file }}"
-            _store_file: "{{ _roles_file }}"
-          when:
-            - is_mariadb | default(false) | bool
-            - not ansible_check_mode
-
-        # The server roles (tasks/db/db_dump_pg_roles.yaml): the database dumps carry none, so a restore of a
-        # database owned by its own role (zipline) needs this file first. Written straight to the controller.
-        - name: Dump PostgreSQL roles
-          ansible.builtin.include_tasks: tasks/db/db_dump_pg_roles.yaml
-          vars:
-            _db_container: "{{ db_container_name }}"
-            _db_username: "{{ db_username }}"
-            _db_dest_file: "{{ backup_base_dir | backup_path(_roles_file) }}"
-          when:
-            - is_postgres | default(false) | bool
-            - not ansible_check_mode
-
-      rescue:
-        - name: Set database backup failed flag
-          ansible.builtin.set_fact:
-            backup_db_failed: true
-
-      always:
-        # backup_single_db.yaml rescues each dump and records backup_rc 1 instead of failing,
-        # so the block above never sees a failed dump: derive the flag from the results.
-        - name: Set failed flag if any database dump failed
-          ansible.builtin.set_fact:
-            backup_db_failed: >-
-              {{ (backup_db_failed | bool)
-                 or (combined_results | selectattr('backup_rc', 'ne', 0) | list | length > 0) }}
-
-        - name: Build combined notification fields for backup results
-          ansible.builtin.set_fact:
-            _db_discord_fields: >-
-              {{ (_db_discord_fields | default([])) +
-                 [{'name': ('❌ ' if item.backup_rc != 0 else '✅ ') + item.db_name,
-                   'value': 'no backup made' ~ (': ' ~ item.reason if item.reason | default('') else '') if item.backup_rc != 0
-                            else ((item.file_size / 1024 / 1024) | round(2) | string + ' MB'),
-                   'inline': true}] }}
-          loop: "{{ combined_results }}"
-          when: combined_results | length > 0
-
-        - name: Send combined DB backup notification
-          ansible.builtin.include_tasks: tasks/common/notify.yaml
-          vars:
-            discord_name: "{{ backup_name }}"
-            discord_operation: "Backup"
-            discord_status: >-
-              {{ 'successful' if not (backup_db_failed | bool)
-                 else ('failed' if (combined_results | selectattr('backup_rc', 'eq', 0) | list | length == 0)
-                       else 'partial') }}
-            discord_color: >-
-              {{ discord_color_success if not (backup_db_failed | bool)
-                 else (discord_color_failure if (combined_results | selectattr('backup_rc', 'eq', 0) | list | length == 0)
-                       else discord_color_warning) }}
-            discord_fields: "{{ _db_discord_fields }}"
-          when: combined_results | length > 0
-
-        - name: Send notification for unhandled block error
-          ansible.builtin.include_tasks: tasks/common/notify.yaml
-          when: backup_db_failed and combined_results | length == 0
-          vars:
-            discord_name: "{{ backup_name }}"
-            discord_operation: "Backup"
-            discord_status: "failed"
-            discord_detail: "stopped before the first database, no backup made"
-            discord_color: "{{ discord_color_failure }}"
-
-        - name: Log DB backup results to MariaDB
-          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
-          loop: "{{ combined_results }}"
-          loop_control:
-            loop_var: _db_result
-          vars:
-            log_table: backups
-            log_application: "{{ _db_result.db_name }}-db"
-            log_hostname: "{{ inventory_hostname }}"
-            log_file_name: "{{ ('FAILED_' if _db_result.backup_rc != 0 else '') + _db_result.file_name }}"
-            log_file_size: "{{ (_db_result.file_size / 1024 / 1024) | round(2) if _db_result.backup_rc == 0 else 0 }}"
-            log_backup_level: "db"
-
-        # ===== CLEANUP RUN-SCOPED TEMP DIRECTORY =====
-        - name: Remove run-scoped temp directory
-          become: true
-          ansible.builtin.file:
-            state: absent
-            path: "{{ backup_tmp_dir }}"
-          when: "'/run_' in backup_tmp_dir"
-
-        - name: Write down what this run stored
-          ansible.builtin.include_tasks: tasks/backup/write_manifest.yaml
-          vars:
-            _manifest_rows: "{{ combined_results }}"
-          when: not ansible_check_mode
-
-        - name: Fail play if backup failed
-          ansible.builtin.fail:
-            msg: "Database backup failed — see notification for details"
-          when: backup_db_failed
-
-        - name: Fail play if the manifest is missing
-          ansible.builtin.fail:
-            msg: "The backup of {{ inventory_hostname }} is done, but a step after it failed: {{ _backup_cleanup_failed }}"
-          when: _backup_cleanup_failed | default('') | length > 0
+    - name: Fail the run if anything is missing
+      ansible.builtin.fail:
+        msg: "{{ _problems | join('. ') }}"
+      vars:
+        _problems: >-
+          {{ _db_problems | default([])
+             + (['The logging database did not answer; not everything was logged'] if _log_db_down is defined else []) }}
+      when: _problems | length > 0
