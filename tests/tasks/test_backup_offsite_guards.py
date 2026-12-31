@@ -298,10 +298,7 @@ def test_ha_500_in_backup_offline_always_still_reaches_the_next_steps(env):
     server = http.server.HTTPServer(('127.0.0.1', 0), _Ha500)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        task = None
-        for p in yaml.safe_load((ROOT / 'backup_offline.yaml').read_text()):
-            for section in ('tasks', 'post_tasks'):
-                task = task or _find(p.get(section), 'Shutdown Synology via Home Assistant')
+        task = _find(yaml.safe_load((ROOT / 'tasks/backup/synology_off.yaml').read_text()), 'Shutdown Synology via Home Assistant')
         assert task, 'HA shutdown task not found'
         task = dict(task)
         task.pop('delegate_to', None)

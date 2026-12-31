@@ -1,0 +1,98 @@
+---
+# Say what the run to the Synology did (backup_offline.yaml): one alert for the whole run (filter_plugins/offline_report.py),
+# a backups row for each folder and for the VM images, and a restores row for the copy check.
+#
+# Reads: backup_name, sync_failed, _sync_results, _copy_check (tasks/backup/offline_sync.yaml), _pbs_copy, _pbs_in_use
+#        (tasks/backup/pbs_second_copy.yaml), _synology_off, _synology_still_up (tasks/backup/synology_off.yaml). Those of a
+#        part that did not run are not set.
+# Sets:  _copy_check_ok, _copy_check_detail: the caller fails the run on them. Not set when nothing was compared
+
+- name: Judge the copy check
+  ansible.builtin.set_fact:
+    _copy_check_ok: "{{ _copy_check.rc | default(1) == 0 and (_copy_check.stdout | from_json).problem_count == 0 }}"
+    _copy_check_detail: >-
+      {{ ((_copy_check.stdout | from_json).problem_count ~ ' of '
+          ~ (_copy_check.stdout | from_json).files ~ ' files bad: ' ~ ((_copy_check.stdout | from_json).problems | join('; ')))
+         if _copy_check.rc | default(1) == 0 and (_copy_check.stdout | from_json).problem_count > 0
+         else ((_copy_check.stdout | from_json).files ~ ' files read back and equal, '
+               ~ ((_copy_check.stdout | from_json).bytes / 1073741824) | round(1) ~ ' GiB'
+               ~ ('' if (_copy_check.stdout | from_json).complete else ' (stopped at the time limit)'))
+         if _copy_check.rc | default(1) == 0
+         else 'the check broke: ' ~ ((_copy_check.stderr | default(_copy_check.msg | default('no output'), true) | trim)[-200:]) }}
+  when: _copy_check is defined and _copy_check is not skipped
+
+# A run that stopped before the first folder counts as a failure of every folder: none has a new copy.
+- name: List what happened to each folder
+  ansible.builtin.set_fact:
+    _offline_folders: "{{ _sync_results | offline_folders }}"
+    _offline_log: >-
+      {{ (_sync_results if _sync_results | length > 0 or not (sync_failed | bool)
+          else backup_definitions.shares | map('community.general.dict_kv', 'item') | list) | offline_folders }}
+  when: not ansible_check_mode
+
+# Before the database steps below: without the database there is still an alert.
+- name: Send the alert of the run
+  ansible.builtin.include_tasks: tasks/common/notify.yaml
+  when: not ansible_check_mode
+  vars:
+    _report: >-
+      {{ _offline_folders | offline_alert(
+           _pbs_copy | default({}),
+           {'ok': _copy_check_ok | bool, 'detail': _copy_check_detail | truncate(900)} if _copy_check_ok is defined else {},
+           _synology_end, sync_failed | bool,
+           now().timestamp() - (ansible_facts.date_time.epoch | int), ansible_facts.date_time.time[:5]) }}
+    _synology_end:
+      ok: "{{ not (_synology_still_up | default(false) | bool) and not (_pbs_in_use | default(false) | bool) }}"
+      detail: >-
+        {{ 'left on: the backup server may still use it. Switch it off by hand once that has ended' if _pbs_in_use | default(false) | bool
+           else 'left on, as asked (synology_skip_shutdown)' if not (_synology_off | bool)
+           else 'still answers after the shutdown request (Home Assistant entity ' ~ vault_ha_shutdown_button ~ ')'
+           if _synology_still_up | default(false) | bool
+           else 'switched off' }}
+    discord_name: "{{ backup_name }}"
+    discord_operation: "Sync"
+    discord_status: "{{ 'successful' if _report.ok | bool else 'failed' }}"
+    discord_detail: "{{ _report.detail }}"
+    discord_color: "{{ discord_color_success if _report.ok | bool else discord_color_failure }}"
+    discord_fields: "{{ _report.fields }}"
+    discord_timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+
+# The table keeps one row a day per application, so every folder needs a name of its own: with one shared name
+# the last folder replaced the others, also a failed one.
+- name: Log each folder to MariaDB
+  ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
+  loop: "{{ _offline_log | default([]) }}"
+  loop_control:
+    loop_var: _folder
+    label: "{{ _folder.name }}"
+  vars:
+    log_table: backups
+    log_application: "{{ backup_name }} {{ _folder.name }}"
+    log_hostname: "{{ inventory_hostname }}"
+    log_file_name: "{{ '' if _folder.ok | bool else 'FAILED_' }}sync_{{ _folder.name }}_{{ ansible_facts.date_time.date }}"
+    log_file_size: "{{ _folder.mb }}"
+    log_backup_level: "offline"
+
+- name: Log the VM images to MariaDB
+  ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
+  when: _pbs_copy is defined
+  vars:
+    log_table: backups
+    log_application: "VM Images"
+    log_hostname: "{{ inventory_hostname }}"
+    log_file_name: "{{ '' if _pbs_copy.ok | bool else 'FAILED_' }}sync_VM-Images_{{ ansible_facts.date_time.date }}"
+    log_file_size: "{{ _pbs_copy.mb }}"
+    log_backup_level: "offline"
+
+- name: Log the copy check to the restores table
+  ansible.builtin.include_tasks: tasks/restore/log_restore.yaml
+  when: _copy_check_ok is defined
+  vars:
+    log_hostname: "{{ inventory_hostname }}"
+    restore_application: "{{ backup_name }}"
+    restore_source_file: "{{ synology_mount_path }}"
+    restore_type: "Appliances"
+    restore_subtype: "Offline"
+    restore_operation: "offline_verify"
+    restore_status: "{{ 'success' if _copy_check_ok | bool else 'failed' }}"
+    restore_detail: "{{ _copy_check_detail | truncate(250) }}"

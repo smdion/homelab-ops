@@ -1,0 +1,48 @@
+---
+# Delete what is too old from the local Backup share, before it is copied to the Synology (backup_offline.yaml).
+#
+# The age limit never takes the newest synology_keep_newest copies of a backup (filter_plugins/backup.py
+# backup_prune_candidates; owner decision 2026-12-09), so a job that stopped long ago keeps its last copies.
+#
+# Expects: synology_backup_path, synology_cleanup_age, synology_keep_newest (vars/configs/jobs/synology.yaml)
+# Sets:    _prune_files: the paths deleted here, or that a real run would delete
+
+- name: Fix unRAID Backup file permissions
+  become: true
+  ansible.builtin.file:
+    path: "{{ synology_backup_path }}"
+    owner: nobody
+    group: users
+    mode: '0770'
+    state: directory
+    recurse: true
+
+- name: Find all backup files (ranks each backup by age)
+  become: true
+  ansible.builtin.find:
+    paths: "{{ synology_backup_path }}"
+    recurse: true
+  register: _all_backup_files
+
+- name: Find all files older than {{ synology_cleanup_age }}
+  become: true
+  ansible.builtin.find:
+    paths: "{{ synology_backup_path }}"
+    age: "{{ synology_cleanup_age }}"
+    recurse: true
+  register: _old_files
+
+- name: Select old files to delete, keeping the newest copies of each backup — keep {{ synology_keep_newest | default(4) }}
+  ansible.builtin.set_fact:
+    _prune_files: >-
+      {{ _old_files.files
+         | backup_prune_candidates(_all_backup_files.files, synology_keep_newest | default(4)) }}
+
+- name: Remove old files except the newest copies — older than {{ synology_cleanup_age }}
+  become: true
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ _prune_files }}"
+  loop_control:
+    label: "{{ item.path }}"
