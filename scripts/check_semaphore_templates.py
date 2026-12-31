@@ -265,12 +265,13 @@ def unused_environments(reg):
             for e in reg.get("semaphore_environments") or [] if isinstance(e, dict) and e.get("name") not in used]
 
 
-SCHEDULE_KEYS = {"cron", "name", "active", "paused_reason"}
+SCHEDULE_KEYS = {"cron", "name", "active", "paused_reason", "on_commit"}
 
 
 def schedule_problems(templates):
-    """Each schedule is {cron, name[, active, paused_reason]}. `active` may only be `false` (true is the default), and a
-    paused schedule must say why in `paused_reason`, so a pause is always deliberate and explained in git."""
+    """Each schedule is {cron, name[, active, paused_reason, on_commit]}. `active` may only be `false` (true is the
+    default), and a paused schedule must say why in `paused_reason`, so a pause is always deliberate and explained in git.
+    `on_commit` may only be `true`: the job starts only when main has a new commit."""
     problems = []
     for t in templates:
         for s in t.get("schedule") or []:
@@ -282,6 +283,8 @@ def schedule_problems(templates):
                 problems.append(f"{t['name']}: a schedule has no cron")
             if "active" in s and s["active"] is not False:
                 problems.append(f"{where}: active may only be false (omit it for an active schedule)")
+            if "on_commit" in s and s["on_commit"] is not True:
+                problems.append(f"{where}: on_commit may only be true (omit it for a schedule that always runs)")
             if s.get("active") is False and not str(s.get("paused_reason") or "").strip():
                 problems.append(f"{where}: a paused schedule (active: false) needs a paused_reason")
             if "paused_reason" in s and s.get("active") is not False:

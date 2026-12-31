@@ -3,13 +3,14 @@
 #
 # Semaphore keeps templates in its own database, so anything created or edited there by hand (UI, CLI, raw API) is
 # invisible to git and lost on a rebuild. This file is the source of truth instead:
-#   * deploy_semaphore_templates.yaml (template "Deploy — Semaphore [Templates]") makes Semaphore match it —
-#     report-only by default, `-e semaphore_apply=true` creates/updates, `-e semaphore_prune=true` deletes extras.
+#   * deploy_semaphore_templates.yaml (template "Deploy — Semaphore [Templates]") makes Semaphore match it. The template
+#     runs by itself within minutes after a merge to main, and creates and updates; a dry run only reports. Deleting what
+#     is not here any more is a run by hand with `-e semaphore_prune=true`.
 #   * maintain_health CHECK 34 (`semaphore_templates`) alerts when a live template is missing here, absent live, or differs
 #     — i.e. whenever something bypassed this file.
 #   * scripts/check_semaphore_templates.py fails when a playbook (with a `# Category:` header) has no entry.
 #
-# To add or change a template: edit THIS file, commit, push to main, run the deploy template. Never use the Semaphore UI,
+# To add or change a template: edit THIS file and merge it to main. Never use the Semaphore UI,
 # `semaphore_cli.py template create/update` or the API for that. The same goes for schedules (below).
 #
 # Fields (names, not ids — the sync resolves them):
@@ -38,8 +39,10 @@
 #                         deliberate pause. The sync keeps it inactive (and turns it off if live is active), CHECK 28
 #                         reports the template as "paused (intentional)" instead of missing, and CHECK 34 treats it as in
 #                         sync. Any live mismatch either way (paused here but active live, or active here but off live)
-#                         is still drift. Resume = delete those two lines, then run the deploy template.
+#                         is still drift. Resume = delete those two lines and merge.
 #                         scripts/check_semaphore_templates.py refuses `active: false` without a paused_reason.
+#                         `on_commit: true`: at each time of the cron Semaphore only looks whether main has a new commit,
+#                         and starts the job when it has. Such a job is never overdue.
 # Every template also gets the settings in semaphore_template_defaults.
 
 semaphore_template_defaults:
@@ -49,9 +52,9 @@ semaphore_template_defaults:
 
 # ── Project objects (plan PR 21, remediation #9) ────────────────────────────────────────────────────────────────
 # The views, inventories, environments, keys and repository the templates refer to by name. The same sync compares
-# them with live on every run (OBJ+ / OBJ~ / OBJ-EXTRA lines) and CHECK 34 alerts on a difference. REPORT-FIRST:
-# template 143 writes them only with `-e semaphore_apply_objects=true` (default off, separate from semaphore_apply),
-# and then only creates or fixes views, inventories and environments IN PLACE. It never deletes one (not even with
+# them with live on every run (OBJ+ / OBJ~ / OBJ-EXTRA lines) and CHECK 34 alerts on a difference. The playbook writes
+# them only with `-e semaphore_apply_objects=true` (the template passes it; separate from semaphore_apply), and then
+# only creates or fixes views, inventories and environments IN PLACE. It never deletes one (not even with
 # semaphore_prune) and never writes a key, the repository or a secret.
 #   semaphore_keys          name + type ONLY. Never put key material here; the key itself is set by hand in Semaphore.
 #   semaphore_repositories  name, git_url, git_branch, ssh_key (a key name). Report only.
@@ -265,6 +268,10 @@ semaphore_templates:
     view: Deploy
     inventory: ansible-user-ssh
     environment: blank
+    suppress_success_alerts: true
+    # A run writes; Dry Run only reports. Deleting a job stays a run by hand (semaphore_prune=true).
+    arguments: "[\"-e\",\"semaphore_apply=true\",\"-e\",\"semaphore_apply_objects=true\"]"
+    schedule: [{ cron: "*/5 * * * *", name: "After a merge to main", on_commit: true }]
   - name: "Deploy — unRAID [User Scripts]"
     playbook: deploy_unraid_user_scripts.yaml
     view: Deploy

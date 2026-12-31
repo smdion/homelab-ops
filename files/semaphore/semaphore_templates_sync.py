@@ -411,9 +411,13 @@ def plan(desired, defaults, live_by_name, ids, derived=None):
 def plan_schedules(desired, live_schedules, template_ids):
     """Pure function: compare each template's registry schedules with the live ones.
 
-    Returns {"creates": [{template, cron, name, active}], "updates": [{id, template, cron, diff, live, active}],
+    Returns {"creates": [{template, cron, name, active, on_commit}],
+             "updates": [{id, template, cron, diff, live, active, on_commit}],
              "extras": [{id, template, cron}], "paused": [{template, cron, reason}]}. `template_ids` maps a live
     template name to its id (templates that do not exist yet have no id, so all of their schedules are creates).
+
+    `on_commit: true` = the schedule only looks for a new commit, and starts the job when there is one. In Semaphore that
+    is a schedule with a repository.
 
     A registry schedule with `active: false` (and its required `paused_reason`) is a deliberate pause: wanted inactive.
     When live matches, it is listed under "paused" (informational, not drift); a live schedule that is active although
@@ -453,10 +457,13 @@ def plan_schedules(desired, live_schedules, template_ids):
                 pairs.append((w, free_live.pop(0)))
             else:
                 creates.append({"template": d["name"], "cron": w["cron"], "name": w.get("name") or w["cron"],
-                                "active": w.get("active", True) is not False})
+                                "active": w.get("active", True) is not False, "on_commit": bool(w.get("on_commit"))})
         for w, match in pairs:
             want_active = w.get("active", True) is not False
+            on_commit = bool(w.get("on_commit"))
             diff = {}
+            if (match.get("repository_id") is not None) != on_commit:
+                diff["on_commit"] = (not on_commit, on_commit)
             if match["cron_format"] != w["cron"]:
                 diff["cron"] = (match["cron_format"], w["cron"])
             if w.get("name") and match.get("name") != w["name"]:
@@ -465,7 +472,7 @@ def plan_schedules(desired, live_schedules, template_ids):
                 diff["active"] = (bool(match.get("active")), want_active)
             if diff:
                 updates.append({"id": match["id"], "template": d["name"], "cron": w["cron"], "diff": diff, "live": match,
-                                "active": want_active})
+                                "active": want_active, "on_commit": on_commit})
             elif not want_active:
                 paused.append({"template": d["name"], "cron": w["cron"], "reason": w.get("paused_reason", "")})
         extras += [{"id": x["id"], "template": d["name"], "cron": x["cron_format"]} for x in free_live]
@@ -716,7 +723,9 @@ def main():
                 if st not in (200, 204):
                     result["errors"].append(f"update {u['name']}: HTTP {st} {res}")
             # schedules (templates now exist; resolve ids fresh so newly created templates are included)
-            tids = {t["name"]: t["id"] for t in get("/templates")}
+            now = get("/templates")
+            tids = {t["name"]: t["id"] for t in now}
+            repos = {t["name"]: t.get("repository_id") or 1 for t in now}   # 1: as in body_from
             for c in sp["creates"]:
                 tid = tids.get(c["template"])
                 if not tid:
@@ -724,13 +733,15 @@ def main():
                     continue
                 st, res = api.call("POST", "/schedules", {"project_id": args.project, "template_id": tid,
                                                           "cron_format": c["cron"], "name": c["name"],
-                                                          "active": c["active"], "type": "", "delete_after_run": False})
+                                                          "active": c["active"], "type": "", "delete_after_run": False,
+                                                          "repository_id": repos[c["template"]] if c["on_commit"] else None})
                 if st not in (200, 201):
                     result["errors"].append(f"schedule {c['template']} @ {c['cron']}: HTTP {st} {res}")
             for u in sp["updates"]:
                 body = dict(u["live"])
                 body.update({"name": u["diff"].get("name", (None, u["live"].get("name")))[1], "active": u["active"],
-                             "cron_format": u["cron"]})
+                             "cron_format": u["cron"],
+                             "repository_id": repos.get(u["template"], 1) if u["on_commit"] else None})
                 st, res = api.call("PUT", f"/schedules/{u['id']}", body)
                 if st not in (200, 204):
                     result["errors"].append(f"schedule update {u['template']} @ {u['cron']}: HTTP {st} {res}")
