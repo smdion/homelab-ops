@@ -1,0 +1,30 @@
+---
+# Keep what a Docker update did, and fail when something was not recreated. The same for both engines, whose scripts
+# print the same results (files/docker/update_common.sh).
+#
+# Called by tasks/update/docker_stacks.yaml and docker_run.yaml.
+#
+# Required vars:  _update_runs (the registered runs of the update script; a skipped one has no results)
+# Sets:           docker_update_results (tasks/update/report_docker.yaml)
+
+- name: Keep the update results
+  ansible.builtin.set_fact:
+    docker_update_results: >-
+      {{ _update_runs | selectattr('stdout', 'defined') | map(attribute='stdout') | map('from_json') | flatten }}
+
+- name: Fail when something was not recreated
+  ansible.builtin.fail:
+    msg: "Not recreated on its new image: {{ _not_recreated | join('; ') }}. Docker's own error is in the log."
+  vars:
+    _not_recreated: >-
+      {%- set out = [] -%}
+      {%- for run in _update_runs if run.rc | default(0) == 3 -%}
+      {%- set names = [] -%}
+      {%- for one in run.stdout | from_json if one.up_failed -%}
+      {%- set _ = names.append(one.name ~ ' (' ~ one.state ~ ')') -%}
+      {%- endfor -%}
+      {%- set _ = out.append(('stack ' ~ run.item ~ ': ' if run.item is defined else '')
+                             ~ (names | join(', ') or 'a service without a container')) -%}
+      {%- endfor -%}
+      {{ out }}
+  when: _not_recreated | length > 0

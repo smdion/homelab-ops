@@ -117,28 +117,10 @@
         - (_stack_service_map[item] | default([])) | difference(update_exclude_services | default([])) | length > 0
         - not ansible_check_mode
 
-    - name: Set compose update results
-      ansible.builtin.set_fact:
-        docker_update_results: >-
-          {{ _compose_update_stacks.results | default([])
-             | selectattr('stdout', 'defined')
-             | map(attribute='stdout')
-             | map('from_json')
-             | flatten }}
-
-    - name: Fail when docker compose up failed
-      ansible.builtin.fail:
-        msg: >-
-          docker compose up failed in {{ _up_failed_stacks | join(', ') }}
-          (services: {{ docker_update_results | selectattr('up_failed', 'defined') | selectattr('up_failed')
-                        | map(attribute='name') | join(', ') | default('none listed', true) }}; states:
-          {{ docker_update_results | selectattr('up_failed', 'defined') | selectattr('up_failed')
-             | map(attribute='state') | join(', ') | default('-', true) }})
+    - name: Keep the results, and fail when something was not recreated
+      ansible.builtin.include_tasks: tasks/update/docker_results.yaml
       vars:
-        _up_failed_stacks: >-
-          {{ _compose_update_stacks.results | default([]) | selectattr('rc', 'defined')
-             | selectattr('rc', 'eq', 3) | map(attribute='item') | list }}
-      when: _up_failed_stacks | length > 0
+        _update_runs: "{{ _compose_update_stacks.results | default([]) }}"
 
     # A recreated container whose init script failed comes up without what it installs (code-server, 2026-12-09).
     - name: Deploy checks (homelab.deploy_check labels)

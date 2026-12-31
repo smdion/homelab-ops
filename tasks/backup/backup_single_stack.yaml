@@ -5,7 +5,7 @@
 # Stops the stack, archives its appdata + compose dir, restarts the stack,
 # then fetches the archive to the controller (stack is back online during transfer).
 # On failure the stack is restarted and the failure is recorded
-# (not re-raised — caller checks _stack_backup_results).
+# (not re-raised — caller checks _stack_backup_results). A stack that does not start again is added to _backup_not_started.
 # A declared path (homelab.backup.paths label, compose dir) that does not exist fails the stack too, with the rest of it
 # archived: its result carries the paths in `missing`.
 # When the stack holds a database server, the running apps on this host that use it (stack_db_dependents, from
@@ -176,6 +176,11 @@
       vars:
         _docker_selective_stacks: ["{{ _backup_stack }}"]
         _docker_ignore_errors: true
+
+    - name: Note when it still does not run — {{ _backup_stack }}
+      ansible.builtin.set_fact:
+        _backup_not_started: "{{ _backup_not_started | default([]) + [_docker_not_started] }}"
+      when: _docker_not_started | length > 0
 
     - name: Make sure these run again, the apps stopped with {{ _backup_stack }}
       ansible.builtin.include_tasks: tasks/backup/start_db_dependents.yaml

@@ -52,6 +52,7 @@
   ansible.builtin.set_fact:
     file_size: {stat: {size: 0}}
     backup_failed: false
+    _backup_not_started: []   # what was stopped for the backup and does not run again, with the reason
     _stack_backup_results: []
     _amp_backup_results: []
     _target_stacks: >-
@@ -183,6 +184,13 @@
         _docker_ignore_errors: true  # best-effort — safety net to restart Docker in always block
       when: _backup_stops_docker | bool
 
+    - name: Note what still does not run
+      ansible.builtin.set_fact:
+        _backup_not_started: "{{ _backup_not_started + [_docker_not_started] }}"
+      when:
+        - _backup_stops_docker | bool
+        - _docker_not_started | length > 0
+
     - name: Resume the Beszel probes of this host
       ansible.builtin.include_tasks: tasks/monitoring/beszel_quiet.yaml
       vars:
@@ -285,10 +293,7 @@
 
     - name: Send Docker recovery failure alert
       ansible.builtin.include_tasks: tasks/common/notify.yaml
-      when:
-        - backup_failed | bool
-        - (_docker_start_stacks is defined and _docker_start_stacks is failed) or
-          (_docker_start_containers is defined and _docker_start_containers is failed)
+      when: _backup_not_started | length > 0
       vars:
         discord_name: "{{ backup_name }}"
         discord_operation: "Backup"
@@ -299,15 +304,7 @@
           - name: "To do"
             value: "Start them by hand; the error is below."
           - name: "Error"
-            value: >-
-              {%- set out = [] -%}
-              {%- for start in [_docker_start_stacks | default({}), _docker_start_containers | default({})] -%}
-              {%- for one in start.results | default([start]) if one.failed | default(false) -%}
-              {%- set _ = out.append((one.item ~ ': ' if one.item is defined else '')
-                                     ~ (one.stderr | default('', true) | trim or one.msg | default('no message', true))) -%}
-              {%- endfor -%}
-              {%- endfor -%}
-              {{ out | join('; ') | truncate(900) }}
+            value: "{{ _backup_not_started | join('; ') | truncate(900) }}"
 
     # ===== MANIFEST: which files of this run belong together =====
     - name: Write down what this run stored
@@ -330,6 +327,11 @@
       ansible.builtin.fail:
         msg: "backup failed, see notification"
       when: backup_failed | bool
+
+    - name: Fail this host if something it stopped does not run again
+      ansible.builtin.fail:
+        msg: "the backup is done, but this did not start again: {{ _backup_not_started | join('; ') }}"
+      when: _backup_not_started | length > 0
 
     - name: Fail this host if the cleanup failed
       ansible.builtin.fail:
