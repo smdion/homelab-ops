@@ -312,11 +312,6 @@
             fail_msg: "Nothing was changed: retire_apply=true needs the guest's name again: -e confirm={{ vm_name }}."
             quiet: true
 
-        # Top-level, so the spec's own templates ({{ bgw_ct_vmid }}) resolve
-        - name: Load the CT's config file
-          ansible.builtin.include_vars:
-            file: "{{ playbook_dir }}/vars/configs/jobs/{{ host_definitions[vm_name].lxc.config }}.yaml"
-
         - name: Resolve the PVE API endpoints
           ansible.builtin.include_tasks: tasks/pve/resolve_pve_api.yaml
           vars:
@@ -327,16 +322,15 @@
             _l: "{{ host_definitions[vm_name].lxc }}"
             _n: "{{ pve_definitions[_l.node] | default({}) }}"
             _sa: "{{ _n.standalone | default(false) | bool }}"
-            _spec: "{{ lookup('vars', _l.spec_var) }}"
           ansible.builtin.set_fact:
             _ct:
               name: "{{ vm_name }}"
               node: "{{ _l.node }}"
-              vmid: "{{ _spec.vmid | int }}"
-              hostname: "{{ _spec.hostname | default(vm_name) }}"
-              fqdn: "{{ host_definitions[vm_name].vm_hostname | default('') }}"
-              ip: "{{ (_spec.net0 | default('') | regex_search('ip=([0-9.]+)', '\\1') | default([''], true) | first) }}"
-              mac: "{{ (_spec.net0 | default('') | regex_search('hwaddr=([0-9A-Fa-f:]+)', '\\1') | default([''], true) | first) }}"
+              vmid: "{{ _l.vmid | int }}"
+              hostname: "{{ host_definitions[vm_name].vm_hostname.split('.')[0] }}"
+              fqdn: "{{ host_definitions[vm_name].vm_hostname }}"
+              ip: "{{ host_ips[vm_name] | default('') }}"
+              mac: "{{ (host_definitions[vm_name].unifi | default({})).mac | default('') }}"
               # _pve_apis (tasks/pve/resolve_pve_api.yaml): the cluster VIP, or the standalone node's own API
               base: "{{ _pve_apis[_l.node if _sa else 'cluster'].base }}"
               auth: "{{ _pve_apis[_l.node if _sa else 'cluster'].auth }}"

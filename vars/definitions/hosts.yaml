@@ -837,7 +837,8 @@ host_model:
       # configures the CT over SSH like any host.
       hostname: bgw-syslog
       domain: local
-      ip: "10.10.10.61"  # D2: the one literal; Beszel's address and the inventory ansible_host derive from it
+      ip: "10.10.10.61"  # D2: the one literal; Beszel's address, the UniFi record and the inventory ansible_host derive from it
+      mac: "BC:24:11:3D:84:1B"  # eth0, on the management LAN. UniFi knows the CT by it: keep it across rebuilds
       platform: pve_lxc
       inventory: {ansible_host: true}  # the inventory reaches the CT by IP (PR 7, generated inventory)
       # On demand (owner, 2026-12-01: "bgw-syslog is now off and on-demand", replacing parked): CT 601 is normally
@@ -849,9 +850,20 @@ host_model:
       groups: [debian, on_demand]
       roles:
       - pve_lxc
-      # The CT itself: its PVE node and the vars/configs file + variable that hold its `pct config` (bgw_ct_config).
-      # firewall_var: the Proxmox firewall for the CT (applied by the build, drift in 148)
-      pve_lxc: {node: sentinel, config: bgw_syslog, spec_var: bgw_ct_config, firewall_var: bgw_ct_firewall}
+      # The CT itself. What only the collector needs (its networks, its firewall, the syslog settings) is in
+      # vars/configs/jobs/<config>.yaml: spec_var names its whole `pct config` there, built from the values here, and
+      # firewall_var its Proxmox firewall. The build applies both; maintain_vm_hardware (template 148) reports differences.
+      pve_lxc:
+        node: sentinel
+        vmid: 601                # 600 range = manually-scoped VMs (VMID scheme)
+        cores: 1
+        memory_mb: 512
+        swap_mb: 256
+        rootfs: "local-lvm:8"    # <storage>:<size GB>, Sentinel's own storage (no CEPH)
+        bgw_mac: "BC:24:11:C0:F0:17"   # eth1, on the BGW side. The BGW knows the CT by it: keep it across rebuilds
+        config: bgw_syslog
+        spec_var: bgw_ct_config
+        firewall_var: bgw_ct_firewall
       # Backup: a weekly PBS snapshot by Sentinel's own vzdump job (Sentinel is standalone, so the cluster's pool jobs
       # never see it). The owner created the job by hand after the 2026-09-11 reinstall lost the CT with no backup; it
       # has run every Sunday since (8 snapshots on 2026-12-01). It keeps the 8 weeks of BGW logs (and the retired
@@ -863,9 +875,9 @@ host_model:
       # Temperature off (owner, 2026-12-02): an LXC guest's agent reads Sentinel's own sensors, so its Temperature alert
       # only duplicated Sentinel's (same 86 C at the same minute on 2026-12-02).
       beszel: {agent: binary, name: bgw-syslog, alerts: {Temperature: false}}
-      # UniFi client record (tasks/monitoring/unifi_client_sync.yaml): MAC and IP are read from build_bgw_syslog's own config, never
-      # written twice. Parked or not, the stopped CT keeps its fixed IP + DNS record.
-      unifi: {name: Inf-BGW-Syslog, config: bgw_syslog, mac_var: bgw_ct_mgmt_mac, ip_var: bgw_ct_mgmt_ip}
+      # UniFi client record (tasks/monitoring/unifi_client_sync.yaml): the views fill in the mac and ip from above.
+      # Parked or not, the stopped CT keeps its fixed IP + DNS record.
+      unifi: {name: Inf-BGW-Syslog}
     # Proxmox Datacenter Manager — VM 602, central view over the PVE cluster, sentinel and PBS.
     # Installed from the Proxmox ISO (interactive), so it is not built by a playbook.
     pdm:

@@ -157,6 +157,10 @@ def _host_view(e):
     # D2: an LXC has no proxy entry to carry its address, so its Beszel registration takes the host ip (bgw-syslog).
     if e.get('platform') == 'pve_lxc' and 'ip' in e and isinstance(out.get('beszel'), dict):
         out['beszel'].setdefault('address', e['ip'])
+    # A host with a UniFi record and a mac of its own gets both addresses in the record.
+    if 'mac' in e and 'ip' in e and isinstance(out.get('unifi'), dict):
+        out['unifi'].setdefault('mac', e['mac'])
+        out['unifi'].setdefault('ip', e['ip'])
     return out
 
 
