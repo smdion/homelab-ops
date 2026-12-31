@@ -110,7 +110,7 @@ CREATE TABLE IF NOT EXISTS health_check_state (
   CONSTRAINT single_row CHECK (id = 1)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
--- Docker disk usage — one row per host per maintain_docker run
+-- Docker disk usage — one row per host per maintain_cleanup run
 CREATE TABLE IF NOT EXISTS docker_sizes (
   id            INT AUTO_INCREMENT PRIMARY KEY,
   hostname      VARCHAR(255) NOT NULL,

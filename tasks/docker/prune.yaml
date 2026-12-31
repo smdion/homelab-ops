@@ -1,0 +1,55 @@
+---
+# Remove unused Docker images and volumes on one Docker host, never containers, and measure what is left.
+# Included by maintain_cleanup.yaml. Unused images are pruned on purpose; old tags are not kept.
+#
+# Sets _docker_sizes: [images count, images MB, volumes count, volumes MB, containers MB]; empty when it cannot be read
+
+- name: Prune unused Docker images and volumes (Python SDK)
+  become: true
+  community.docker.docker_prune:
+    images: true
+    images_filters:
+      dangling: "false"
+    volumes: true
+    timeout: 300
+  when: inventory_hostname in groups["docker_stacks"] | default([])
+
+# Images and volumes only (plan B5, logic review LR-S15). `docker system prune` also deletes stopped
+# containers, and on unRAID (docker_run) a stopped container is an installed app that is simply off: deleting
+# it loses its dockerman container.
+- name: Prune unused Docker images and volumes (shell, never containers)
+  become: true
+  ansible.builtin.shell: docker image prune -af && docker volume prune -f
+  changed_when: true
+  when: inventory_hostname not in groups["docker_stacks"] | default([])
+
+# docker system df default table output:
+#   TYPE            TOTAL  ACTIVE  SIZE    RECLAIMABLE
+#   Images          4      3       2.5GB   500MB (20%)
+#   Containers      3      3       100MB   0B (0%)
+#   Local Volumes   5      2       1.2GB   800MB (66%)
+# awk converts SIZE to MB (GB*1000, kB/1000) — one value per line
+- name: Capture Docker disk usage
+  become: true
+  ansible.builtin.shell:
+    executable: /bin/bash
+    cmd: |
+      set -o pipefail
+      docker system df | awk '
+      function to_mb(s,   n) {
+        n = s + 0
+        if (s ~ /GB$/) return n * 1000
+        if (s ~ /MB$/) return n
+        if (s ~ /kB$/) return n / 1000
+        return 0
+      }
+      /^Images /       { ic = $2; im = to_mb($4) }
+      /^Containers /   { cm = to_mb($4) }
+      /^Local Volumes / { vc = $3; vm = to_mb($5) }
+      END { print ic; print im; print vc; print vm; print cm }'
+  register: _docker_df
+  changed_when: false
+
+- name: Parse Docker disk usage metrics
+  ansible.builtin.set_fact:
+    _docker_sizes: "{{ _docker_df.stdout_lines | default([]) | map('float') | list }}"

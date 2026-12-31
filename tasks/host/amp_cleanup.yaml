@@ -1,0 +1,55 @@
+---
+# Clean up a game server host (AMP): old AMP versions, old copies of instances.json, crash dumps, instance logs, leftover
+# backup files, unused Docker images and old journal entries. Included by maintain_cleanup.yaml (become).
+# Expects amp_home, amp_versions_keep and amp_journal_max_age (group_vars/amp.yaml).
+
+- name: Find what can go
+  ansible.builtin.find:
+    paths: "{{ item.path }}"
+    patterns: "{{ item.patterns }}"
+    use_regex: "{{ item.regex | default(false) }}"
+    file_type: "{{ item.type | default('file') }}"
+    recurse: "{{ item.recurse | default(false) }}"
+    age: "{{ item.age | default(omit) }}"
+  register: _amp_cleanup_found
+  # keep: the newest so many stay
+  loop:
+    - {what: AMP versions, path: "{{ amp_home }}/.ampdata/Versions/Mainline", patterns: ["*"], type: directory,
+       keep: "{{ amp_versions_keep }}"}
+    - {what: copies of instances.json, path: "{{ amp_home }}/.ampdata", patterns: ["instances.json-*.bak"],
+       keep: "{{ amp_versions_keep }}"}
+    # Only the names the kernel gives a crash dump: core or core.<process id>. `core*` also matched files that belong to
+    # a game or to AMP itself, such as its templates for Core Keeper.
+    - {what: crash dumps, path: "{{ amp_home }}/.ampdata/instances", patterns: ['^core(\.[0-9]+)?$'], regex: true,
+       recurse: true}
+    - {what: instance logs, path: "{{ amp_home }}/.ampdata/instances", patterns: ["*.log", "*.log.*"], recurse: true,
+       age: 30d}
+    - {what: leftover backup files, path: /tmp/backup, patterns: ["*.tar.gz"], age: 1d}
+  loop_control:
+    label: "{{ item.what }}"
+
+- name: Remove it
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: >-
+    {%- set out = [] -%}
+    {%- for r in _amp_cleanup_found.results -%}
+      {%- set keep = r.item.keep | default(0) | int -%}
+      {%- set newest_first = r.files | sort(attribute='mtime', reverse=true) | map(attribute='path') | list -%}
+      {%- set _ = out.extend(newest_first[keep:]) -%}
+    {%- endfor -%}
+    {{ out }}
+
+- name: Prune unused Docker images
+  community.docker.docker_prune:
+    images: true
+    images_filters:
+      dangling: "false"
+  failed_when: false  # best-effort: housekeeping
+
+- name: Vacuum old journal logs
+  ansible.builtin.command:
+    cmd: journalctl --vacuum-time={{ amp_journal_max_age }}
+  register: _amp_cleanup_journal
+  changed_when: "'freed' in _amp_cleanup_journal.stderr and 'freed 0B' not in _amp_cleanup_journal.stderr"
