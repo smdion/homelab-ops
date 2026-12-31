@@ -14,7 +14,8 @@
 #
 # Expects: the settings of the job (config_file: backup_name, backup_type, backup_subtype, src_raw_files; for a database
 #          server vars/configs/db_server.yaml), backup_base_dir, host_stacks
-# Optional: stack, amp_instance_filter  only this one
+# Optional: _verify_only                only these stacks / AMP instances: what a backup run stored (backup_hosts.yaml)
+#           stack, amp_instance_filter  only this one
 #           verify_max_age_days         an older backup fails (default 8)
 # Sets: _verify_problems   one sentence per job that failed, appended
 
@@ -32,8 +33,9 @@
     _verify_title: >-
       {{ backup_name ~ (' (' ~ db_container_name ~ ')'
                         if is_postgres | default(false) | bool or is_mariadb | default(false) | bool else '') }}
-    _target_stacks: >-
-      {{ [stack] if stack is defined
+    _verify_stacks: >-
+      {{ _verify_only if _verify_only is defined
+         else [stack] if stack is defined
          else host_stacks }}
 
 - name: Verify, and report what happened
@@ -64,7 +66,7 @@
         - name: Verify per-stack config archives
           ansible.builtin.include_tasks: tasks/restore/verify_archives.yaml
           vars:
-            _verify_names: "{{ _target_stacks }}"
+            _verify_names: "{{ _verify_stacks }}"
             _verify_kind: appdata
             _verify_label: per-stack
             _verify_all_required: true
@@ -83,7 +85,8 @@
         - name: Set AMP instance list for verification
           ansible.builtin.set_fact:
             _amp_verify_instances: >-
-              {{ [amp_instance_filter] if amp_instance_filter is defined
+              {{ _verify_only if _verify_only is defined
+                 else [amp_instance_filter] if amp_instance_filter is defined
                  else (_amp_verify_instances_found.files
                        | map(attribute='path') | map('basename') | sort | list) }}
           when: inventory_hostname in groups["amp"] | default([])

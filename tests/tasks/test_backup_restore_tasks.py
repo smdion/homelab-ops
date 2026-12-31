@@ -558,7 +558,8 @@ def test_a_backup_run_checks_what_it_stored(tmp_path, spoilt):
     for path, tasks in {
             'backup/host.yaml': [{'ansible.builtin.set_fact': {'_target_stacks': ['web'], '_manifest': {'files': files}},
                                   'when': "inventory_hostname == 'h1'"}],
-            'restore/verify_job.yaml': [{'ansible.builtin.debug': {'msg': 'LOOKED INTO {{ inventory_hostname }}'}},
+            'restore/verify_job.yaml': [{'ansible.builtin.debug': {
+                'msg': 'LOOKED INTO {{ inventory_hostname }}={{ _verify_only | join(",") }}.'}},
                                         {'ansible.builtin.set_fact': {'_verify_problems': ['Docker: web']},
                                          'when': spoilt == 'archive'}]}.items():
         (tmp_path / 'tasks' / path).parent.mkdir(parents=True)
@@ -575,7 +576,7 @@ def test_a_backup_run_checks_what_it_stored(tmp_path, spoilt):
                           env={**{k: v for k, v in os.environ.items() if not k.startswith('ANSIBLE_')},
                                'ANSIBLE_FILTER_PLUGINS': str(ROOT / 'filter_plugins')}, capture_output=True, check=False)
     out = done.stdout + done.stderr
-    assert 'LOOKED INTO h1' in out and 'LOOKED INTO h2' not in out, out
+    assert 'LOOKED INTO h1=web.' in out and 'LOOKED INTO h2' not in out, out
     assert (done.returncode == 0) is (spoilt == ''), out
     assert ('The new backup is not usable: h1: Docker: web' in out) is (spoilt == 'archive'), out
     assert ('This run cannot restore: site (db_database_mariadb.site_%s.sql.gz is gone from the share)' % stamp in out) \
@@ -974,7 +975,7 @@ def _verify_family_layout(tmp_path, family):
     """Fixture archives for `family`: names a (old + new archive), b (one), c (none). Returns the play vars."""
     now = time.time()
     if family == 'per-stack':
-        play_vars = {'_target_stacks': ['a', 'b', 'c'], 'stacks_base_path': '/opt/stacks'}
+        play_vars = {'_verify_stacks': ['a', 'b', 'c'], 'stacks_base_path': '/opt/stacks'}
     else:
         play_vars = {'_amp_verify_instances': ['a', 'b', 'c']}
     for name, date, files, age in (('a', '2026-12-01', ['x/1'], 5),
@@ -1039,7 +1040,7 @@ def test_verify_stack_archive_without_its_compose_file_fails(env, tmp_path):
     ('per-stack', 'Verify per-stack config archives', 'No per-stack backup archives found for localhost'),
     ('AMP instance', 'Verify AMP instance config archives', 'No AMP instance backup archives found for localhost')])
 def test_verify_family_without_archives_fails(env, tmp_path, family, include, msg):
-    play_vars = {'_target_stacks': ['a']} if family == 'per-stack' else {'_amp_verify_instances': ['a']}
+    play_vars = {'_verify_stacks': ['a']} if family == 'per-stack' else {'_amp_verify_instances': ['a']}
     rc, out = env.run([_verify_family_include(include)],
                       play_vars=dict(play_vars, backup_base_dir=str(tmp_path), combined_results=[]))
     assert rc != 0 and msg in out, out

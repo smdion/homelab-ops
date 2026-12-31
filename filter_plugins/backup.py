@@ -244,7 +244,7 @@ def apps_on(app_definitions, db_servers, hosts):
     return out
 
 
-def app_restore_plan(app_name,app_definitions, container_definitions, stack_root, unraid_root):
+def app_restore_plan(app_name, app_definitions, container_definitions, stack_root, unraid_root):
     """What a restore of one app touches on its host, from the definitions: no container has to exist or run.
 
     stack_root  -- the folder that holds the app folders of a compose stack (docker_appsdir)
