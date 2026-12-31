@@ -115,9 +115,22 @@ def test_the_forms_only_offer_what_exists():
     assert set(lists['setup']) == {n for n, m in everything.items() if 'base' in m['roles'] and not m.get('unmanaged')}
     assert set(lists['pve_nodes']) == set(load('vars/definitions/derived_definitions.yaml')['pve_definitions'])
     servers = set(load('vars/definitions/db_servers.yaml')['db_servers'])
-    offered = {f['name']: {v['value'] for v in f['values']} for t in templates for f in t.get('survey') or []
+    offered = {f['name']: {v if isinstance(v, str) else v['value'] for v in f['values']} for t in templates for f in t.get('survey') or []
                if t['playbook'] in ('restore_databases.yaml', 'backup_databases.yaml') and f.get('type') == 'enum'}
-    assert offered == {'hosts_variable': servers, 'only_server': servers}
+    assert offered == {'hosts_variable': servers, 'only_server': servers, 'skip_pre_backup': {'no', 'yes'}}
+
+
+def test_the_restore_forms_offer_what_the_playbooks_accept():
+    import yaml
+    load = lambda p: yaml.safe_load((ROOT / p).read_text())  # noqa: E731
+    lists = chk.form_lists()
+    apps = load('vars/definitions/app_definitions.yaml')['app_definitions']
+    assert {a['value'] for a in lists['apps']} == {n for n, a in apps.items() if a.get('stack') or a.get('containers')}
+    # one machine each, or restore_app.yaml could not tell where the app runs
+    assert all(a['name'].count('(') == 1 and '()' not in a['name'] and ',' not in a['name'] for a in lists['apps'])
+    vms = load('vars/definitions/vm_definitions.yaml')['vm_definitions']
+    assert set(lists['image_vms']) == {n for n, v in vms.items() if 'vm_name' in v and 'pbs' in v.get('backup', {})}
+    assert {'core', 'liberty', 'sentinel', 'amp'} <= set(lists['restore_hosts'])
 
 
 def test_only_this_machine_offers_exactly_the_machines_of_the_job():

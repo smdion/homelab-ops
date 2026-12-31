@@ -39,7 +39,7 @@ HEALTH = yaml.safe_load((ROOT / 'group_vars' / 'all' / '40_health.yaml').read_te
 # §6: one template a day, the 10th-15th of the first month of each quarter, 10:00.
 REHEARSAL = {
     'Verify — VLAN [Isolation]': 10,
-    'Test — Restore [Apps]': 14,
+    'Test — Restore [Apps] ▾': 14,
     'Verify — B2 [Offsite]': 15,
 }
 
@@ -58,8 +58,10 @@ def test_rehearsal_schedules_are_quarterly_paused_and_on_distinct_days():
 
 def test_rehearsals_run_on_test_slots_only():
     assert 'vm_name=test-vm' in BY_NAME['Verify — VLAN [Isolation]']['arguments']
-    # A short name: no FQDN in the public registry (the playbook resolves it)
-    assert BY_NAME['Test — Restore [Apps]']['arguments'] == '["-e", "source_host=core"]'
+    # The slot is the playbook's default, and its form has no field for the VM
+    job = BY_NAME['Test — Restore [Apps] ▾']
+    assert 'vm_name' not in job.get('arguments', '') and 'vm_name' not in [f['name'] for f in job['survey']]
+    assert "vm_name | default('test-vm')" in (ROOT / job['playbook']).read_text()
 
 
 def test_production_dr_templates_never_scheduled():
