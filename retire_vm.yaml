@@ -198,6 +198,16 @@
             _gi_hint: "If it is this VM, renamed in Proxmox on purpose, re-run with -e expect_live_name=<its live name>."
           when: (retire_apply | bool) and _cluster_vm | length > 0
 
+        - name: Say that a real run would do it
+          ansible.builtin.debug:
+            msg: "Dry run, nothing was changed. A real run would do what the report above says for {{ vm_name }}."
+          when: ansible_check_mode and (retire_apply | bool)
+
+        # The steps below wait for what the step before them really did
+        - name: Stop a dry run of the apply here
+          ansible.builtin.meta: end_play
+          when: ansible_check_mode and (retire_apply | bool)
+
         # vm_protection (vm_definitions) makes Proxmox refuse the delete; retire is the one path that lifts it.
         - name: Clear the VM's protection flag
           ansible.builtin.uri:
@@ -433,6 +443,16 @@
               {% endif %}
 
         # ── Apply ──
+        - name: Say that a real run would do it
+          ansible.builtin.debug:
+            msg: "Dry run, nothing was changed. A real run would do what the report above says for {{ vm_name }}."
+          when: ansible_check_mode and (retire_apply | bool)
+
+        # The steps below wait for what the step before them really did
+        - name: Stop a dry run of the apply here
+          ansible.builtin.meta: end_play
+          when: ansible_check_mode and (retire_apply | bool)
+
         - name: Clear the CT's protection flag
           ansible.builtin.uri:
             url: "{{ _ct.base }}/nodes/{{ _ct.node }}/lxc/{{ _ct.vmid }}/config"
@@ -597,7 +617,7 @@
         msg: >-
           {{ inventory_hostname }}: {{ 'unreachable, skipped' if _kh_found.unreachable | default(false) else
              (_kh_found.stdout_lines | join(', ') if _kh_found.stdout_lines | default([]) else 'none') }}
-          {{ ('-> removing' if retire_apply | bool else '(report only)') if _kh_found.stdout_lines | default([]) else '' }}
+          {{ (('-> would remove' if ansible_check_mode else '-> removing') if retire_apply | bool else '(report only)') if _kh_found.stdout_lines | default([]) else '' }}
 
     - name: Remove the retired VM from known_hosts
       ansible.builtin.known_hosts:

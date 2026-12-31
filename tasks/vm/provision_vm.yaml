@@ -13,6 +13,8 @@
 #   _provision_target_group  — inventory group name for the new VM (default: 'build_target')
 # Sets:
 #   _vm_ip fact, adds host to _provision_target_group with _needs_bootstrap: true
+#   _provision_stops_here — true in a dry run when the VM does not run yet: the host is then not added, so the plays for it
+#                           match nothing. On a VM that runs, a dry run goes on and shows what the later plays would change.
 
 # --- Resolve target node (auto-placement or pass-through) ---
 - name: Add PVE host to in-memory inventory
@@ -37,6 +39,7 @@
       Authorization: "{{ _pve.auth }}"
     validate_certs: false
   register: _cluster_vms
+  check_mode: false
   no_log: "{{ _no_log }}"
 
 - name: Set VM pre-exists fact
@@ -58,9 +61,29 @@
     _gi_resources: "{{ _cluster_vms.json.data }}"
   when: _vm_already_exists | bool
 
+- name: Note whether a dry run ends here
+  ansible.builtin.set_fact:
+    _provision_stops_here: "{{ ansible_check_mode and _provision_status != 'running' }}"
+  vars:
+    _provision_status: >-
+      {{ (_cluster_vms.json.data | selectattr('vmid', 'equalto', _vm.vm_id | int) | list | first | default({})).status | default('') }}
+
+- name: Say what a real run would do with the VM
+  ansible.builtin.debug:
+    msg: >-
+      Dry run, no VM was touched. A real run would
+      {{ 'write the settings of' if not (_provision_stops_here | bool)
+         else 'write the settings of, start and set up' if _vm_already_exists | bool else 'clone, start and set up' }}
+      VM {{ _vm.vm_id }} ({{ _vm.vm_name }}, {{ _vm.vm_ip }})
+      {{ '' if _vm_already_exists | bool else 'on ' ~ _vm_resolved_node }}.
+      {{ 'What it would change inside follows.' if not (_provision_stops_here | bool)
+         else 'What happens inside the VM can only be shown once it runs.' }}
+  when: ansible_check_mode
+
 # --- Clone, configure, resize, start —
 #     grouped block: rescue fires on any step failure with a debug hint ---
-- block:
+- when: not (_provision_stops_here | bool)
+  block:
     # Clone template to new VM (skip if VMID already exists from a prior partial run)
     - name: Clone VM from cloud-init template
       community.proxmox.proxmox_kvm:
@@ -122,6 +145,7 @@
           Authorization: "{{ _pve.auth }}"
         validate_certs: false
       register: _vm_existing_config
+      check_mode: false
       no_log: "{{ _no_log }}"
       when: _vm_already_exists
 
@@ -172,6 +196,7 @@
           Authorization: "{{ _pve.auth }}"
         validate_certs: false
       register: _vm_config_check
+      check_mode: false
       no_log: "{{ _no_log }}"
 
     - name: Assert cloud-init IP matches expected
@@ -181,6 +206,7 @@
           cloud-init ipconfig0 does not contain expected IP {{ _vm.vm_ip }}.
           Actual: {{ _vm_config_check.json.data.ipconfig0 | default('not set') }}
           Check that vault_test_vm_ip_prefix and vault_test_vm_ip_offset resolve to a valid subnet IP.
+      when: not ansible_check_mode
 
     # Names only, never values: the config holds cloud-init credentials (cipassword, sshkeys).
     - name: Report the hardware / cloud-init settings this run changed on the existing VM
@@ -197,7 +223,9 @@
             {%- set _ = out.append(k) -%}
           {%- endfor -%}
           {{ out }}
-      when: _vm_already_exists | bool
+      when:
+        - _vm_already_exists | bool
+        - not ansible_check_mode
 
     # Disk flags (pve_disk_flags: discard=on, ssd=1) on a new VM's disk, before its first start, so the guest's
     # fstrim returns freed blocks to thin storage (Ceph RBD, LVM-thin). Without them a thin image only grows: by

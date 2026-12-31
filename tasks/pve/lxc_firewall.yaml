@@ -12,7 +12,9 @@
 # Expects: _fw_vmid, _fw_node (PVE node name), _fw_spec ({enable, policy_in, policy_out, rules: [{type, action, iface,
 #   source, proto, dport, comment}]}), _fw_nets ({net0: "<pct net string with firewall=1>", ...}), _fw_stage (a path
 #   prefix for the rendered file).
-# Sets: _fw_changed (list of what changed)
+# Sets: _fw_changed (list of what changed; in a dry run, of what would change)
+#
+# The two shell steps run in a dry run too, and then stop before the line that writes.
 
 - name: Read the node firewall options
   ansible.builtin.command: pvesh get /nodes/{{ _fw_node }}/firewall/options --output-format json
@@ -29,11 +31,13 @@
 - name: Put each NIC through the firewall (firewall=1)
   ansible.builtin.shell: |
     pct config {{ _fw_vmid }} | grep -q '^{{ item.key }}:.*firewall=1' && echo ok && exit 0
+    {{ 'echo set; exit 0' if ansible_check_mode else '' }}
     pct set {{ _fw_vmid }} --{{ item.key }} {{ item.value }} && echo set
   loop: "{{ _fw_nets | dict2items }}"
   loop_control:
     label: "{{ item.key }}"
   register: _fw_nics
+  check_mode: false
   changed_when: "'set' in _fw_nics.stdout | default('')"
 
 - name: Render the guest firewall file
@@ -42,13 +46,16 @@
     dest: "{{ _fw_stage }}-{{ _fw_vmid }}.fw"
     mode: "0600"
   changed_when: false
+  check_mode: false
 
 # /etc/pve is pmxcfs (no chmod/chown), so copy the content with cp rather than writing it with the template module
 - name: Install the guest firewall file when it differs
   ansible.builtin.shell: |
     cmp -s {{ _fw_stage }}-{{ _fw_vmid }}.fw /etc/pve/firewall/{{ _fw_vmid }}.fw && echo same && exit 0
+    {{ 'echo written; exit 0' if ansible_check_mode else '' }}
     cp {{ _fw_stage }}-{{ _fw_vmid }}.fw /etc/pve/firewall/{{ _fw_vmid }}.fw && echo written
   register: _fw_file
+  check_mode: false
   changed_when: "'written' in _fw_file.stdout | default('')"
 
 - name: Remove the rendered file
@@ -56,6 +63,7 @@
     path: "{{ _fw_stage }}-{{ _fw_vmid }}.fw"
     state: absent
   changed_when: false
+  check_mode: false
 
 - name: Read the datacenter firewall options
   ansible.builtin.command: pvesh get /cluster/firewall/options --output-format json

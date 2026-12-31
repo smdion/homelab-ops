@@ -39,6 +39,15 @@
     _destroy_present: "{{ _gi_live | length > 0 }}"
     _destroy_live_node: "{{ _gi_live.node | default(_destroy_node) }}"
 
+- name: Say what a real run would destroy
+  ansible.builtin.debug:
+    msg: >-
+      Dry run, nothing was deleted.
+      {{ ('A real run would stop and delete ' if _destroy_present | bool else 'There is no VM to delete: ')
+         ~ (_destroy_name | default('VM')) ~ ' (VMID ' ~ _destroy_vmid ~ ')'
+         ~ ((' on ' ~ _destroy_live_node) if _destroy_present | bool else '') }}.
+  when: ansible_check_mode
+
 - name: Look up HA resources
   ansible.builtin.uri:
     url: "{{ _pve.base }}/cluster/ha/resources"
@@ -68,7 +77,7 @@
   ansible.builtin.pause:
     seconds: 15
   when: >-
-    ((_destroy_ha_resources.json | default({})).data | default([])) | selectattr('sid', 'equalto', 'vm:' ~ _destroy_vmid) | list | length > 0
+    not ansible_check_mode and ((_destroy_ha_resources.json | default({})).data | default([])) | selectattr('sid', 'equalto', 'vm:' ~ _destroy_vmid) | list | length > 0
 
 # Only "the VM is already gone" (deleted since the check above) is tolerated: a stop that failed for any other
 # reason (locked by a backup, timed out) stops the destroy here.

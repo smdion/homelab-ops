@@ -135,6 +135,7 @@
           Authorization: "{{ _pve.auth }}"
         validate_certs: false
       register: _cluster_vms
+      check_mode: false
       no_log: "{{ _no_log }}"
       when: _vm_state == 'absent'
 
@@ -238,13 +239,25 @@
     maintenance_subtype: "Build"
 
   pre_tasks:
-    - name: Skip play on destroy
+    - name: Skip play on destroy, and in a dry run without a running machine
       ansible.builtin.meta: end_play
-      when: vm_state | default('present') == 'absent'
+      when: vm_state | default('present') == 'absent' or (hostvars['localhost']._provision_stops_here | default(false) | bool)
 
     # This playbook deletes and replaces the AMP data, so it only runs on a machine that has none.
     - name: Look for game servers already on this machine
       ansible.builtin.include_tasks: tasks/restore/refuse_live_amp_data.yaml
+
+    - name: Say what a real run would do on this machine
+      ansible.builtin.debug:
+        msg: >-
+          Dry run, nothing was changed. A real run would set up the operating system, install AMP and restore
+          {{ hostvars['localhost']._restore_instances | length }} game server(s): {{ hostvars['localhost']._restore_instances | join(', ') }}.
+      when: ansible_check_mode
+
+    # Each later step needs what the one before installed
+    - name: Stop a dry run here
+      ansible.builtin.meta: end_play
+      when: ansible_check_mode
 
     - name: Resolve Semaphore task URL for notifications
       ansible.builtin.include_tasks: tasks/common/resolve_semaphore_task.yaml
@@ -320,9 +333,9 @@
     maintenance_subtype: "Build"
 
   pre_tasks:
-    - name: Skip play on destroy
+    - name: Skip play on destroy and in a dry run
       ansible.builtin.meta: end_play
-      when: vm_state | default('present') == 'absent'
+      when: vm_state | default('present') == 'absent' or ansible_check_mode
 
     - name: Gather facts
       ansible.builtin.setup:
@@ -461,9 +474,9 @@
     _amp_registry_content: "{{ hostvars['localhost']._amp_registry_content }}"
 
   pre_tasks:
-    - name: Skip play on destroy
+    - name: Skip play on destroy and in a dry run
       ansible.builtin.meta: end_play
-      when: vm_state | default('present') == 'absent'
+      when: vm_state | default('present') == 'absent' or ansible_check_mode
 
     - name: Resolve Semaphore task URL for notifications
       ansible.builtin.include_tasks: tasks/common/resolve_semaphore_task.yaml
@@ -590,9 +603,9 @@
     _restore_instances: "{{ hostvars['localhost']._restore_instances }}"
 
   pre_tasks:
-    - name: Skip play on destroy
+    - name: Skip play on destroy and in a dry run
       ansible.builtin.meta: end_play
-      when: vm_state | default('present') == 'absent'
+      when: vm_state | default('present') == 'absent' or ansible_check_mode
 
   tasks:
     - name: Upgrade all AMP instances to current version
@@ -626,9 +639,9 @@
   gather_facts: false
 
   pre_tasks:
-    - name: Skip play on destroy
+    - name: Skip play on destroy and in a dry run
       ansible.builtin.meta: end_play
-      when: vm_state | default('present') == 'absent'
+      when: vm_state | default('present') == 'absent' or ansible_check_mode
 
   tasks:
     - name: Kill stale AMP tmux sessions before start

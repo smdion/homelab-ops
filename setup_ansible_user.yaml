@@ -59,6 +59,7 @@
         content: "{{ vault_ansible_user_ssh_pubkey }}\n"
         dest: /boot/config/ssh/ansible_authorized_keys
         mode: "0600"
+      register: _boot_keys
 
     - name: Store sudoers in boot config
       ansible.builtin.copy:
@@ -68,6 +69,7 @@
           ansible ALL=(ALL) NOPASSWD: ALL
         dest: /boot/config/ssh/ansible_sudoers
         mode: "0440"
+      register: _boot_sudoers
 
     - name: Create .ssh directory
       ansible.builtin.file:
@@ -85,6 +87,7 @@
         group: users
         mode: "0700"
 
+    # A dry run did not write the boot copy these two start from, so with a new boot copy there is nothing to compare
     - name: Deploy authorized_keys to live home
       ansible.builtin.copy:
         src: /boot/config/ssh/ansible_authorized_keys
@@ -93,6 +96,7 @@
         group: users
         mode: "0600"
         remote_src: true
+      when: not (ansible_check_mode and _boot_keys is changed)
 
     - name: Deploy sudoers to live etc
       ansible.builtin.copy:
@@ -100,6 +104,7 @@
         dest: /etc/sudoers.d/ansible
         mode: "0440"
         remote_src: true
+      when: not (ansible_check_mode and _boot_sudoers is changed)
 
     - name: Persist ansible user setup in go script
       ansible.builtin.blockinfile:
@@ -169,6 +174,7 @@
           - item.stat.exists
         fail_msg: "Missing: {{ item.item }}"
         quiet: true
+      when: not ansible_check_mode
       loop: "{{ _unraid_paths.results }}"
       loop_control:
         label: "{{ item.item }}"
@@ -180,6 +186,7 @@
           - item.stat.gr_name == 'users'
         fail_msg: "Bad ownership on {{ item.item }}: {{ item.stat.pw_name }}:{{ item.stat.gr_name }}"
         quiet: true
+      when: not ansible_check_mode
       loop: "{{ _unraid_paths.results[:4] }}"
       loop_control:
         label: "{{ item.item }}"

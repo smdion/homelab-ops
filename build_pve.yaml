@@ -99,6 +99,7 @@
       ansible.builtin.command: pveum user token list root@pam --output-format json
       register: _token_list
       changed_when: false
+      check_mode: false
       when: (cluster_join | default('no')) != 'yes'
 
     # The secret is shown by PVE only once. It never goes to the task output (it was printed by a debug task until
@@ -207,6 +208,7 @@
           delegate_to: "{{ _master_host }}"
           register: _master_status
           changed_when: false
+          check_mode: false
 
         - name: Index the cluster state
           ansible.builtin.set_fact:
@@ -248,12 +250,24 @@
                 executable: /bin/bash
               register: _guest_count
               changed_when: false
+              check_mode: false
 
             - name: Refuse to join a node that has guests
               ansible.builtin.assert:
                 that: _guest_count.stdout | trim | int == 0
                 fail_msg: "{{ _node_short }} has {{ _guest_count.stdout | trim }} guest(s); pvecm add needs an empty node. Move or remove them first."
                 quiet: true
+
+            - name: Say what a real run would join
+              ansible.builtin.debug:
+                msg: >-
+                  Dry run, nothing was changed: {{ _node_short }} may join. A real run would add its key to the cluster, join it
+                  through {{ _cluster_master }} ({{ _master_ip }}) and set up the shared address (keepalived).
+              when: ansible_check_mode
+
+            - name: Stop a dry run here
+              ansible.builtin.meta: end_play
+              when: ansible_check_mode
 
             - name: Ensure the node has a root SSH key
               ansible.builtin.command: ssh-keygen -q -t rsa -b 4096 -N "" -f /root/.ssh/id_rsa
@@ -341,6 +355,7 @@
           Authorization: "{{ _pve.auth }}"
         validate_certs: false
       register: _api_check
+      check_mode: false
       failed_when: false  # pre-flight probe — API token may not be configured yet
 
     - name: Check cloud-init template exists
@@ -351,6 +366,7 @@
           Authorization: "{{ _pve.auth }}"
         validate_certs: false
       register: _template_check
+      check_mode: false
       failed_when: false  # pre-flight probe — cloud-init template may not exist yet
 
     - name: Set verification results
@@ -368,7 +384,7 @@
           - "═══ PVE Build Summary for {{ _pve_target_node }} ═══"
           - "API token:        {{ 'OK' if _api_ok else 'FAILED — add token to vault' }}"
           - "Cloud template:   {{ 'OK (VMID ' + pve_template_vmid | string + ')' if _template_ok else 'MISSING' }}"
-          - "Cluster:          {{ 'joined' if (cluster_join | default('no')) == 'yes' else 'standalone' }}"
+          - "Cluster:          {{ ('not joined (dry run)' if ansible_check_mode else 'joined') if (cluster_join | default('no')) == 'yes' else 'standalone' }}"
           - ""
           - "Next steps:"
           - "  1. Add API token secret to vars/secrets.yaml (if new)"
