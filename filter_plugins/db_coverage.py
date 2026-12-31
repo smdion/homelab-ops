@@ -2,7 +2,7 @@
 host must be in the db_names of a server in db_servers (vars/definitions/db_servers.yaml), which backup_hosts.yaml
 with_databases dumps. db_names come from app_definitions (each app's db_config + db_names).
 
-tasks/health/41_db_backup_coverage.yaml lists the running containers, works out the database servers with
+tasks/health/db_backup_coverage.yaml lists the running containers, works out the database servers with
 db_coverage_servers, lists each configured server's databases, and records db_coverage_row. Unit-tested in
 tests/filter_plugins/test_db_coverage.py.
 

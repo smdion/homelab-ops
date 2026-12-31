@@ -91,10 +91,10 @@ def test_engine_images_from_the_config_are_the_defaults():
     assert cfg['health_db_coverage_exclude'] == []
 
 
-# ── the real call sites (tasks/health/41_db_backup_coverage.yaml) ─────────────
+# ── the real call sites (tasks/health/db_backup_coverage.yaml) ─────────────
 
 def _tasks():
-    block = yaml.safe_load((ROOT / 'tasks/health/41_db_backup_coverage.yaml').read_text())[0]
+    block = yaml.safe_load((ROOT / 'tasks/health/db_backup_coverage.yaml').read_text())[0]
     return {t['name']: t for t in block['block'] + block['rescue']}, block
 
 

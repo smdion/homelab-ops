@@ -379,7 +379,7 @@ class Runner:
 
     def health(self):
         tasks = [{'name': 'Reset', 'ansible.builtin.set_fact': {'host_health_issues': []}},
-                 {'name': 'Check', 'ansible.builtin.include_tasks': 'tasks/health/38_hardware_resilience.yaml'},
+                 {'name': 'Check', 'ansible.builtin.include_tasks': 'tasks/health/hardware_resilience.yaml'},
                  {'name': 'Collect', 'ansible.builtin.set_fact': {'_out': '{{ host_health_issues }}'}}]
         rows, _, _ = self.run(tasks)
         return {r['check_name']: r for r in rows}

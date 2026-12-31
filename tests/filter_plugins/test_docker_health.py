@@ -49,7 +49,7 @@ def test_row():
 
 def test_the_check_file_uses_them():
     """The set_fact tasks of CHECK 14, in order, on a probed unRAID host."""
-    block = yaml.safe_load((ROOT / 'tasks/health/14_docker_health.yaml').read_text())[0]['block']
+    block = yaml.safe_load((ROOT / 'tasks/health/docker_health.yaml').read_text())[0]['block']
     facts = {k: v for t in block for k, v in (t.get('ansible.builtin.set_fact') or {}).items()
              if 'maintenance window' not in v}
     variables = {'inventory_hostname': 'h1.lan', 'health_docker_exclude': ['h1/skipme'], 'host_health_issues': [],

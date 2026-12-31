@@ -71,7 +71,7 @@ def test_backup_sources_skip_removed_apps(source, alias):
 
 
 def test_size_anomaly_skips_removed_apps():
-    assert 'v_removed_apps' in (ROOT / 'tasks/health/03_backup_size_anomaly.yaml').read_text().split('query: >-')[1]
+    assert 'v_removed_apps' in (ROOT / 'tasks/health/backup_size_anomaly.yaml').read_text().split('query: >-')[1]
 
 
 @pytest.mark.parametrize('source', ['failed_run', 'failed_backup'])

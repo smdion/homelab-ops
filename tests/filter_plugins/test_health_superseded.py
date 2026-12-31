@@ -1,7 +1,7 @@
 """filter_plugins/health.py: "a failure is cleared by a later success of the same job" (unsuperseded_failures) and the
 row CHECK 1 and CHECK 4 build from it (failures_health_row), unit tests and the real check files.
 
-The call-site tests run the set_fact tasks of tasks/health/01_semaphore_tasks.yaml and 04_failed_maintenance.yaml in
+The call-site tests run the set_fact tasks of tasks/health/semaphore_tasks.yaml and failed_maintenance.yaml in
 order, with Ansible's own templar, on query results shaped as the queries return them (the queries themselves need
 MariaDB and the Semaphore schema, so they are stubbed here).
 """
@@ -154,7 +154,7 @@ SKIPPED = {'skipped': True, 'changed': False}
 
 
 def _sem(failures, successes=None, users=None):
-    return _run_check('tasks/health/01_semaphore_tasks.yaml', {
+    return _run_check('tasks/health/semaphore_tasks.yaml', {
         'last_check': '2026-12-09T07:00:00Z', 'project_id': 1,
         '_failed_tasks_result': _q(failures),
         '_task_successes_result': SKIPPED if successes is None else _q(successes),
@@ -205,7 +205,7 @@ def test_semaphore_check_user_lookup_failed():
 
 
 def _maint(failures, successes=None):
-    return _run_check('tasks/health/04_failed_maintenance.yaml', {
+    return _run_check('tasks/health/failed_maintenance.yaml', {
         'last_check': '2026-12-09T07:00:00Z',
         '_failed_maintenance_result': _q(failures),
         '_maintenance_successes_result': SKIPPED if successes is None else _q(successes),
@@ -235,8 +235,8 @@ def test_maintenance_check_rows():
 
 def test_check_files_use_the_shared_rule():
     """Both checks decide with the one filter, with the keys Needs Attention and the Cleanup use."""
-    sem = (ROOT / 'tasks/health/01_semaphore_tasks.yaml').read_text()
-    maint = (ROOT / 'tasks/health/04_failed_maintenance.yaml').read_text()
+    sem = (ROOT / 'tasks/health/semaphore_tasks.yaml').read_text()
+    maint = (ROOT / 'tasks/health/failed_maintenance.yaml').read_text()
     assert "unsuperseded_failures(_task_successes, ['template_id'], 'id')" in sem
     assert "unsuperseded_failures(_successes, ['application', 'hostname', 'type', 'subtype'], 'ts')" in maint
     assert 'ansible.builtin.uri' not in sem, 'CHECK 1 reads the Semaphore DB, not the API (its last-20 window)'
@@ -245,7 +245,7 @@ def test_check_files_use_the_shared_rule():
 
 def test_only_open_failures_are_alerted():
     """2026-12-27: a health run alerted a failure 80 minutes old whose re-run had already succeeded."""
-    for path, fact in (('01_semaphore_tasks', 'open_failures'), ('04_failed_maintenance', 'failed_maintenance_open')):
+    for path, fact in (('semaphore_tasks', 'open_failures'), ('failed_maintenance', 'failed_maintenance_open')):
         block = yaml.safe_load((ROOT / ('tasks/health/%s.yaml' % path)).read_text())[0]['block']
         (alert,) = [t for t in block if t.get('ansible.builtin.include_tasks') == 'tasks/common/notify.yaml']
         assert alert['when'] == fact + ' | length > 0'

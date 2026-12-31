@@ -15,7 +15,7 @@ from test_attention_removed_apps import _attention_source
 
 NOW = '2027-01-20 12:00:00'
 NIGHTLY, WEEKLY, ON_COMMIT = '15 0 * * *', '0 3 * * 0', '*/5 * * * *'
-CHECK = 'tasks/health/35_reboot_pending.yaml'
+CHECK = 'tasks/health/reboot_pending.yaml'
 
 
 def _hours(start, end):

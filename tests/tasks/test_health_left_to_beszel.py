@@ -12,7 +12,7 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-CHECKS = {'09_disk_space.yaml': 'disk_space', '10_memory.yaml': 'memory', '11_cpu_load.yaml': 'cpu_load'}
+CHECKS = {'disk_space.yaml': 'disk_space', 'memory.yaml': 'memory', 'cpu_load.yaml': 'cpu_load'}
 
 
 def _group_var(name):

@@ -334,7 +334,7 @@ def test_wired_into_the_weekly_run_only():
     """The weekly playbook includes CHECK 42-45 and the twice-daily one none of them; every check's alert operation
     stays equal to its row subtype (the alert_log join)."""
     weekly, daily = PLAYBOOK.read_text(), (ROOT / 'maintain_health.yaml').read_text()
-    for f in ('42_pve_stale_snapshots', '43_pve_unused_disks', '44_pve_rightsize', '45_pbs_task_errors'):
+    for f in ('pve_stale_snapshots', 'pve_unused_disks', 'pve_rightsize', 'pbs_task_errors'):
         assert 'tasks/health/%s.yaml' % f in weekly
         assert f not in daily
         block = yaml.safe_load((ROOT / 'tasks' / 'health' / (f + '.yaml')).read_text())[0]
