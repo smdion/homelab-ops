@@ -22,6 +22,8 @@
 #   update_scope=os|docker|software|plugin  — override auto-detected scope (auto-derived from config_file)
 #   stack=<name>                            — Docker update: only this Compose stack, on every host of the run that has it
 #   unraid_container=<name>                 — Docker update: only this unRAID container (tasks/update/docker_choice.yaml)
+#   only_host=<name>                        — only this machine of the run, by its host name. A name that is empty or not
+#                                             in the run matches nothing, and the run fails (callback_plugins/no_target.py)
 #   force_reboot=true                       — reboot even hosts with update_auto_reboot: false (standalone Proxmox, PDM);
 #                                             run for one host when you pick the moment (see below)
 #
@@ -42,14 +44,13 @@
 # Hosts in the `on_demand` group (normally stopped VMs, group_vars/on_demand.yaml) are started through the Proxmox API
 # before their update and shut down again afterwards (tasks/pve/on_demand_power.yaml); one already running is left running.
 #
-# Semaphore templates do not accept a per-run Limit, so pass it as task args. They come after the template's own args,
-# which stay; of two values for the same thing the last one counts:
-#   task run <id> --extra-args '["-e","force_reboot=true","--limit","sentinel"]'
+# From the command line, the choices of the Semaphore form are task args:
+#   task run <id> --extra-args '["-e","force_reboot=true","-e","only_host=sentinel"]'
 #
 # Usage:
 #   ansible-playbook update_systems.yaml -e hosts_variable=ubuntu -e config_file=ubuntu_os
 #   ansible-playbook update_systems.yaml -e hosts_variable=proxmox
-#   ansible-playbook update_systems.yaml -e hosts_variable=proxmox -e force_reboot=true --limit sentinel
+#   ansible-playbook update_systems.yaml -e hosts_variable=proxmox -e force_reboot=true -e only_host=sentinel
 #   ansible-playbook update_systems.yaml -e hosts_variable=docker_stacks
 #   ansible-playbook update_systems.yaml -e hosts_variable=docker_stacks -e stack=grafana
 #   ansible-playbook update_systems.yaml -e hosts_variable=amp
@@ -69,7 +70,7 @@
     - name: Find the parked hosts among the targets
       ansible.builtin.include_tasks: tasks/pve/parked_hosts.yaml
       vars:
-        _parked_scope: "{{ query('inventory_hostnames', hosts_variable) }}"
+        _parked_scope: "{{ query('inventory_hostnames', hosts_variable ~ (':&' ~ only_host ~ '.*' if only_host is defined else '')) }}"
 
 - name: Update OS packages and Docker containers
   # Facts are gathered in pre_tasks, after an on-demand VM has been started (group_vars/on_demand.yaml)
@@ -95,7 +96,7 @@
                'plugin': 'unraid_plugins' if 'unraid' in group_names else ''}[_version_scope] }}
     _update_report: "{{ {'docker': 'docker', 'plugin': 'plugins'}[_version_scope] | default('version') }}"
     _auto_reboot: "{{ force_reboot | default(false) | bool or update_auto_reboot | default(true) | bool }}"
-  hosts: "{{ hosts_variable }}:!parked"
+  hosts: "{{ hosts_variable }}:!parked{{ ':&' ~ only_host ~ '.*' if only_host is defined else '' }}"
 
   # A failing host never fails inside this serial play (that would end the run for every later host): pre-flight
   # and update failures record _update_host_failed, the host ends, and the last play fails the run listing them.
@@ -316,7 +317,7 @@
 # Targets the update hosts, not localhost: a --limit (e.g. one cluster node) would skip a localhost play and let a
 # failed run pass.
 - name: Fail the run if any host failed
-  hosts: "{{ hosts_variable }}:!parked"
+  hosts: "{{ hosts_variable }}:!parked{{ ':&' ~ only_host ~ '.*' if only_host is defined else '' }}"
   gather_facts: false
   tasks:
     - name: Fail when a host failed its update or the logging database went away
