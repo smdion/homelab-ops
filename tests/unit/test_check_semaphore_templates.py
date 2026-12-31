@@ -91,6 +91,9 @@ def test_the_forms_only_offer_what_exists():
     with_stacks = {n for n, v in vms.items() if v.get('stacks')}
     # amp has its own build job; freshjams is not built here
     assert set(forms['build_ubuntu.yaml']['vm_name']) == set(vms) - {'amp', 'freshjams'}
+    machines = {**vms, **load('vars/definitions/host_definitions.yaml')['host_definitions']}
+    assert set(forms['apply_role.yaml']['role']) == {
+        n for n, m in machines.items() if 'base' in m['roles'] and not m.get('unmanaged')}
     for playbook in ('build_ubuntu.yaml', 'restore_hosts.yaml', 'dr_rebuild.yaml'):
         assert set(forms[playbook]['role']) == with_stacks, playbook
     assert set(forms['restore_databases.yaml']['hosts_variable']) == set(
