@@ -2,10 +2,14 @@
 # docker_stacks role: remove the containers that another stack of this host still holds, so that this stack can create
 # them under its own name. Included by deploy_one.yaml right before docker compose up.
 #
-# A container only holds settings: its data is in folders under docker_appsdir, which stay where they are. Images that
-# are not on the host yet are pulled first, so the apps are down for a stop and a start and not for a download. An image
-# that is there is not renewed: moving an app is no update. Not with "docker compose pull --policy missing": it still
-# renews every image with the tag "latest" (2026-12-30: the move of SWAG updated it).
+# A container only holds settings: its data is in folders under docker_appsdir, which stay where they are, or in a named
+# volume. Compose puts the name of the stack in front of a volume, so in the new stack the app would start with an empty
+# one: its data is copied to the new name while the app is stopped. The old volume stays, for whoever removes it by hand.
+# A volume with options (a bind or NFS mount) holds nothing itself and is not copied.
+#
+# Images that are not on the host yet are pulled first, so the apps are down for a stop and a start and not for a
+# download. An image that is there is not renewed: moving an app is no update. Not with "docker compose pull --policy
+# missing": it still renews every image with the tag "latest" (2026-12-30: the move of SWAG updated it).
 #
 # Expects _docker_stacks_moved (find_moved.yaml), _docker_stacks_dir (validated config in place, local builds done)
 
@@ -28,7 +32,32 @@
 - name: "Take the containers over from their old stack — {{ _current_stack }}"
   become: true
   ansible.builtin.shell: |
-    docker stop {{ _names }} && docker rm {{ _names }}
+    set -o pipefail
+    docker stop {{ _names }} || exit 1
+    copy_volumes() {
+      docker inspect --type container --format '{% raw %}{{range .Mounts}}{{if eq .Type "volume"}}{{println .Name}}{{end}}{{end}}{% endraw %}' {{ _names }} \
+        | sort -u | while read -r volume; do
+        [ -n "$volume" ] || continue
+        about=$(docker volume inspect --format '{% raw %}{{len .Options}} {{index .Labels "com.docker.compose.volume"}} {{.Mountpoint}}{% endraw %}' "$volume") || exit 1
+        read -r options key from <<< "$about"
+        # no key: not made by compose, so its name does not change
+        if [ "$options" != 0 ] || [ "$volume" != "${volume%_"$key"}_$key" ]; then continue; fi
+        new="{{ _current_stack }}_$key"
+        docker volume create --label com.docker.compose.project="{{ _current_stack }}" \
+          --label com.docker.compose.volume="$key" "$new" >/dev/null || exit 1
+        to=$(docker volume inspect --format '{% raw %}{{.Mountpoint}}{% endraw %}' "$new") || exit 1
+        cp -a "$from/." "$to/" || exit 1
+        echo "copied volume $volume to $new"
+      done
+    }
+    if ! copy_volumes; then
+      docker start {{ _names }}
+      echo "a volume was not copied: the containers run in their old stack again" >&2
+      exit 1
+    fi
+    docker rm {{ _names }}
+  args:
+    executable: /bin/bash
   vars:
     _names: "{{ _docker_stacks_moved | map(attribute='name') | map('quote') | join(' ') }}"
   changed_when: true

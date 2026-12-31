@@ -26,7 +26,7 @@ step_shell() {
   shellcheck --version
   git ls-files -z 'scripts/*.sh' 'files/*.sh' 'roles/*/files/*.sh' | xargs -0 shellcheck || rc=1
   # no extension, and a with-contenv shebang shellcheck does not know
-  git ls-files -z 'stacks/dev/custom-cont-init.d/*' 'stacks/dev/custom-services.d/*' | xargs -0 shellcheck -s bash || rc=1
+  git ls-files -z 'stacks/*/custom-cont-init.d/*' 'stacks/*/custom-services.d/*' | xargs -0 shellcheck -s bash || rc=1
   return $rc
 }
 

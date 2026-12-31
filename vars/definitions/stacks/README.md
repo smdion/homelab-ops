@@ -27,8 +27,8 @@ read. CI fails when that is forgotten, when a container or app is in two files, 
 - **How big a stack is:** one app and its helpers. Two apps share a stack only when one does not work without the other.
   Backup, restore, update and rollback stop all of it.
 - **Moving a container to another stack:** move its block to the other file and deploy. The new stack takes the container
-  over (`roles/docker_stacks/tasks/take_over.yaml`), its data stays where it is, and the next deploy of the whole host
-  clears an old stack that is empty. Then back up the new stack: a restore looks for the archive of the app's stack, and
+  over (`roles/docker_stacks/tasks/take_over.yaml`), its folders stay where they are, the data in a named volume is
+  copied to the name it has in the new stack, and the next deploy of the whole host clears an old stack that is empty. Then back up the new stack: a restore looks for the archive of the app's stack, and
   the older archives carry the old name.
 - **New image version:** change `tag` and deploy the stack. A pinned tag is never updated by a job.
 
