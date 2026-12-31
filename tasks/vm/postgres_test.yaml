@@ -30,7 +30,9 @@
         state: present
       environment:
         DEBIAN_FRONTEND: noninteractive
+      register: _pg_install
 
+    # On a VM without the server a dry run has no files or units to compare: it stops at "would install"
     - name: Listen on localhost only, on the test port
       ansible.builtin.copy:
         content: |
@@ -42,6 +44,7 @@
         group: postgres
         mode: "0644"
       register: _pg_conf
+      when: not (ansible_check_mode and _pg_install is changed)
 
     - name: Start the cluster at boot (start.conf auto)
       ansible.builtin.lineinfile:
@@ -49,6 +52,7 @@
         regexp: '^\s*(auto|manual|disabled)\s*$'
         line: auto
       register: _pg_start_conf
+      when: not (ansible_check_mode and _pg_install is changed)
 
     - name: Enable and start PostgreSQL and the cluster
       ansible.builtin.systemd:
@@ -59,6 +63,7 @@
       loop:
         - postgresql
         - "{{ _pg_cluster }}"
+      when: not (ansible_check_mode and _pg_install is changed)
 
     - name: Restart the cluster after a config change
       ansible.builtin.systemd:

@@ -98,8 +98,15 @@ def test_a_dry_run_of_a_cleanup_only_counts(name):
 
 
 # ── Playbooks that stop a dry run where the next step needs something only a real run makes ──
-@pytest.mark.parametrize('name', ['backup_offline.yaml', 'deploy_docs.yaml', 'test_backup_restore.yaml', 'verify_isolation.yaml',
-                                  'verify_offsite.yaml'])
+STOPS = [p.name for p in sorted(ROOT.glob('*.yaml'))
+         if re.search(r'meta: end_play\n +when: [^\n]*ansible_check_mode', p.read_text())]
+
+
+def test_the_playbooks_that_stop_early_are_found():
+    assert {'backup_offline.yaml', 'bootstrap_amp.yaml', 'build_pve.yaml', 'retire_vm.yaml'} <= set(STOPS)
+
+
+@pytest.mark.parametrize('name', STOPS)
 def test_a_dry_run_that_stops_early_says_so_first(name):
     for play in yaml.safe_load((ROOT / name).read_text()):
         flat = [t for t in _tasks(play.get('tasks', [])) if 'block' not in t]

@@ -83,6 +83,13 @@
         _require_role: true
         _require_test_slot: "{{ vm_name != role }}"
 
+    # The slot search asks the cluster which slots are taken
+    - name: Resolve the PVE API for the slot search
+      ansible.builtin.include_tasks: tasks/pve/resolve_pve_api.yaml
+      vars:
+        _pve_target_node: "{{ vm_definitions[vm_name].pve_target_node | default('') }}"
+      when: vm_name == 'test-vm'
+
     - name: Auto-detect free vm_index for test-vm pool
       ansible.builtin.include_tasks: tasks/vm/resolve_test_vm_index.yaml
       when: vm_name == 'test-vm'
@@ -148,6 +155,14 @@
             _build_detail: >-
               VM {{ 'reused' if _vm_exists else 'provisioned' }}:
               {{ _vm.vm_name }} ({{ _vm.vm_ip }}) on {{ _vm_actual_node | default(_vm_resolved_node) }}
+
+        # The plays for the VM match nothing in a dry run (resolve_or_provision_vm adds no host)
+        - name: Say what a real run would restore
+          ansible.builtin.debug:
+            msg: >-
+              Dry run, nothing was changed. A real run would now set the VM up, restore {{ _archive_files | length }} archive(s)
+              ({{ _da_summary | default('') }}) and start these stacks: {{ _stacks | join(', ') }}.
+          when: ansible_check_mode
 
       rescue:
         - name: Set build failed flag
@@ -518,7 +533,8 @@
     - name: Report what happened to the slot
       ansible.builtin.debug:
         msg: >-
-          {{ 'Not a test-pool slot: production VM left in place.' if not (_dr_is_test_slot | bool)
+          {{ 'Dry run: no VM was built, so there is no slot to clean up.' if ansible_check_mode
+             else 'Not a test-pool slot: production VM left in place.' if not (_dr_is_test_slot | bool)
              else 'Rehearsal failed: the slot is kept (stopped) for inspection.' if not (_dr_restore_ok | bool)
              else 'keep_test_vm=yes: the slot is kept.' if keep_test_vm | default('no') == 'yes'
              else 'Rehearsal slot destroyed.' }}

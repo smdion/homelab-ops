@@ -148,6 +148,7 @@
           Authorization: "{{ _pve.auth }}"
         validate_certs: false
       register: _cluster_vms
+      check_mode: false
       no_log: "{{ _no_log }}"
       when: _vm_state != 'present'
 
@@ -199,6 +200,14 @@
             _gi_expect_name: "{{ _vm.vm_name }}"
             _gi_resources: "{{ _cluster_vms.json.data }}"
           when: _vm_state in ['snapshot', 'revert']
+
+        - name: Say what a real run would do with the snapshot
+          ansible.builtin.debug:
+            msg: >-
+              Dry run, nothing was changed. A real run would
+              {{ 'take the snapshot ' ~ snapshot_name ~ ' of' if _vm_state == 'snapshot' else 'stop, set back to the snapshot ' ~ snapshot_name ~ ' and start' }}
+              {{ _vm.vm_name }} (VMID {{ _vm.vm_id }}) on {{ _vm_actual_node }}.
+          when: ansible_check_mode and _vm_state in ['snapshot', 'revert']
 
         # ═════════════════════════════════════════════════════════
         # SNAPSHOT PATH — vm_state == 'snapshot'
@@ -586,7 +595,14 @@
           changed_when: false
           check_mode: false
 
-        # ===== SNAPSHOT CLEAN STATE =====
+        # ===== SNAPSHOT CLEAN STATE ===== (a dry run has no test VM to take one of)
+        - name: Say what a real run would restore
+          ansible.builtin.debug:
+            msg: >-
+              Dry run: every backup is there and readable. A real run would restore {{ _stacks | join(', ') }} on the test VM,
+              check the containers and set the VM back.
+          when: ansible_check_mode
+
         - name: Get existing Proxmox snapshots for test VM
           ansible.builtin.uri:
             url: "{{ _pve.base }}/nodes/{{ _vm_actual_node }}/qemu/{{ _vm.vm_id }}/snapshot"
@@ -596,6 +612,7 @@
             validate_certs: false
           no_log: "{{ _no_log }}"
           register: _vm_snapshots
+          when: not ansible_check_mode
 
         - name: Delete existing pre-test snapshot if present
           ansible.builtin.uri:
@@ -607,7 +624,9 @@
           register: _old_snapshot_delete
           changed_when: true
           no_log: "{{ _no_log }}"
-          when: _vm_snapshots.json.data | selectattr('name', 'equalto', 'pre-test-restore') | list | length > 0
+          when:
+            - not ansible_check_mode
+            - _vm_snapshots.json.data | selectattr('name', 'equalto', 'pre-test-restore') | list | length > 0
 
         - name: Wait for the snapshot delete task
           ansible.builtin.include_tasks: tasks/pve/wait_task.yaml
@@ -631,7 +650,9 @@
           retries: 20
           delay: 3
           no_log: "{{ _no_log }}"
-          when: _vm_snapshots.json.data | selectattr('name', 'equalto', 'pre-test-restore') | list | length > 0
+          when:
+            - not ansible_check_mode
+            - _vm_snapshots.json.data | selectattr('name', 'equalto', 'pre-test-restore') | list | length > 0
 
         - name: Create pre-test snapshot (post-bootstrap clean state)
           ansible.builtin.uri:

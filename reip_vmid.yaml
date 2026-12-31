@@ -75,6 +75,7 @@
           Authorization: "{{ _pve.auth }}"
         validate_certs: false
       register: _cluster_vms
+      check_mode: false
       delegate_to: localhost
       run_once: true
 
@@ -152,6 +153,7 @@
         lvs --noheadings -o lv_name {{ _storage }} 2>/dev/null | grep -E '^\s*vm-{{ old_vmid }}-' | awk '{print $1}'
       register: _lv_list
       changed_when: false
+      check_mode: false
       when:
         - inventory_hostname.split('.')[0] == _target_node
         - _is_lvm | bool
@@ -162,6 +164,7 @@
         rbd ls {{ pve_storage }} 2>/dev/null | grep -E '^vm-{{ old_vmid }}-'
       register: _rbd_list
       changed_when: false
+      check_mode: false
       when:
         - inventory_hostname.split('.')[0] == _target_node
         - _is_ceph | bool
@@ -261,9 +264,10 @@
     - name: Report result
       ansible.builtin.debug:
         msg: >-
-          {{ 'SUCCESS' if (_verify_conf.stat.exists and not _verify_old.stat.exists) else 'FAILED' }}:
+          {{ 'DRY RUN, nothing was changed' if ansible_check_mode
+             else 'SUCCESS' if (_verify_conf.stat.exists and not _verify_old.stat.exists) else 'FAILED' }}:
           VM {{ old_vmid }} → {{ new_vmid }} on {{ _target_node }}.
-          {{ _vol_list | default([]) | length }} {{ 'LVM' if _is_lvm | bool else 'RBD' }} volume(s) renamed.
+          {{ _vol_list | default([]) | length }} {{ 'LVM' if _is_lvm | bool else 'RBD' }} volume(s) {{ 'would be ' if ansible_check_mode else '' }}renamed.
           HA resource: {{ ('vm:' ~ new_vmid) if _rr.ha.sid is defined else 'none' }};
           pool: {{ _rr.pool or 'none' }}.
           {{ ('Backup job(s) ' ~ (_rr.backup_jobs | join(', ')) ~ ' list ' ~ old_vmid ~ ' by number: change them to '

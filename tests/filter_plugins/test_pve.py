@@ -200,11 +200,15 @@ def test_vm_hardware_left(apply, restart, restarted, frozen):
     plan = _plan()
     restart_list = [p for p in plan if p['name'] in restarted]
     variables = {'_hw_plan': plan, 'hw_apply': apply, 'hw_restart': restart, '_hw_restart_list': restart_list,
-                 'groups': {'all': INVENTORY_ALL}, '_hw_disk_re': pve.DISK_RE, 'pve_disk_flags': DISK_FLAGS}
+                 'groups': {'all': INVENTORY_ALL}, '_hw_disk_re': pve.DISK_RE, 'pve_disk_flags': DISK_FLAGS,
+                 'ansible_check_mode': False}
     bool_apply, bool_restart = apply in (True, 'yes'), restart in (True, 'yes')
     want = frozen(pve.vm_hardware_left(plan, bool_apply, bool_restart, restart_list, INVENTORY_ALL, pve.DISK_RE,
                                        DISK_FLAGS))
     assert as_data(render(call_site('maintain_vm_hardware.yaml', '_hw_left', 'vm_hardware_left'), variables)) == want
+    # A dry run wrote nothing, so everything is still different
+    dry = render(call_site('maintain_vm_hardware.yaml', '_hw_left', 'vm_hardware_left'), dict(variables, ansible_check_mode=True))
+    assert as_data(dry) == as_data(pve.vm_hardware_left(plan, False, False, [], INVENTORY_ALL, pve.DISK_RE, DISK_FLAGS))
 
 
 def test_vm_hardware_left_unit():
@@ -381,7 +385,7 @@ def test_lxc_config_plan_and_left(case, frozen):
     for apply in (False, True):
         want_left = frozen(pve.lxc_config_left(plan, apply), 'left, applied' if apply else 'left')
         assert as_data(render(call_site('maintain_vm_hardware.yaml', '_lxc_left', 'lxc_config_left'),
-                              dict(variables, _lxc_plan=want, hw_apply=apply))) == want_left
+                              dict(variables, _lxc_plan=want, hw_apply=apply, ansible_check_mode=False))) == want_left
 
 
 def test_lxc_config_plan_unit():

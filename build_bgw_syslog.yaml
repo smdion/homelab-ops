@@ -86,7 +86,7 @@
         - name: Report the parked run
           ansible.builtin.debug:
             msg: >-
-              bgw_syslog is parked (host_definitions.bgw_syslog.parked: true): applied the CT firewall only
+              bgw_syslog is parked (host_definitions.bgw_syslog.parked: true): {{ 'would apply' if ansible_check_mode else 'applied' }} the CT firewall only
               ({{ _fw_changed | join(', ') or 'no change' }}); the CT was not started and nothing else ran. To build
               it fully, remove the flag first (homelab-docs infrastructure/bgw-syslog.md, Parking it).
 
@@ -140,7 +140,7 @@
       ansible.builtin.stat:
         path: "/sys/class/net/{{ bgw_bridge }}/brif/{{ bgw_bridge_port }}"
       register: _brif
-      failed_when: not _brif.stat.exists
+      failed_when: not _brif.stat.exists and not ansible_check_mode
 
     # === CT ===
     - name: Check whether the CT exists
@@ -149,6 +149,18 @@
       changed_when: false
       failed_when: false  # pre-flight probe — CT may not exist yet
       check_mode: false
+
+    - name: Say what a real run would do with the CT
+      ansible.builtin.debug:
+        msg: >-
+          Dry run, nothing was changed. A real run would {{ 'create, start' if _ct.rc != 0 else 'start' }} and set up
+          CT {{ bgw_ct_vmid }} ({{ bgw_ct_hostname }}). What happens inside it can only be shown once it runs.
+      when: ansible_check_mode and not (_bgw_ct_was_running | bool)
+
+    # Every step below asks the CT itself
+    - name: Stop a dry run here when the CT does not run
+      ansible.builtin.meta: end_play
+      when: ansible_check_mode and not (_bgw_ct_was_running | bool)
 
     - name: Ensure the CT template is downloaded
       ansible.builtin.shell: |

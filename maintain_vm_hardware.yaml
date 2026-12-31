@@ -270,17 +270,17 @@
           loop: "{{ _hw_restart_list }}"
           loop_control:
             label: "{{ item.vmid }} {{ item.name }}"
-          when: (hw_apply | bool) and (hw_restart | bool)
+          when: (hw_apply | bool) and (hw_restart | bool) and not ansible_check_mode
           no_log: "{{ _no_log }}"
 
-        # What still differs after this run, per VM: report only = all drift + pending; apply = the restart-only part
+        # What still differs after this run, per VM: report only (and a dry run) = all drift + pending; apply = the restart-only part
         # (protection applies at once) + pending; apply + restart = nothing left on the running VMs restarted above.
         # Until 2026-12-09 VM drift reached only this run's log (no maintenance row), so VMs missing discard=on sat
         # unnoticed while Ceph filled.
         - name: Work out the VM drift left after this run
           ansible.builtin.set_fact:
             _hw_left: >-
-              {{ _hw_plan | vm_hardware_left(hw_apply | bool, hw_restart | bool, _hw_restart_list, groups['all'],
+              {{ _hw_plan | vm_hardware_left((hw_apply | bool) and not ansible_check_mode, hw_restart | bool, _hw_restart_list, groups['all'],
                                              _hw_disk_re, pve_disk_flags) }}
 
         - name: Add the settings only a build writes (report only)
@@ -519,7 +519,7 @@
         # What is still different after this run (written keys are no longer drift)
         - name: Work out the drift left after this run
           ansible.builtin.set_fact:
-            _lxc_left: "{{ _lxc_plan | lxc_config_left(hw_apply | bool) }}"
+            _lxc_left: "{{ _lxc_plan | lxc_config_left((hw_apply | bool) and not ansible_check_mode) }}"
           no_log: "{{ _no_log }}"
 
         # Coverage rule: the warning is recorded (maintenance row, Needs Attention), not only sent to Discord.
