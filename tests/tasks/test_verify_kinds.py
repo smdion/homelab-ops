@@ -1,7 +1,7 @@
 """The two verify kinds with a task file of their own: databases (tasks/restore/verify_databases.yaml) and whole-host
 archives (tasks/restore/verify_host_archive.yaml). The per-name archives are in test_backup_restore_tasks.py.
 
-Each runs the way verify_backups.yaml calls it: inside a block whose rescue reads the reason of a failure. Both must
+Each runs the way tasks/restore/verify_job.yaml calls it: inside a block whose rescue reads the reason of a failure. Both must
 leave nothing behind, whether the backup was good or not.
 """
 
@@ -15,13 +15,14 @@ import yaml
 from test_backup_restore_tasks import (  # noqa: F401  (env is the fixture)
     ROOT, _json_msg, debug, env, include, make_tar, playbook_task, pytestmark)
 
+JOB = 'tasks/restore/verify_job.yaml'
 DATABASES = 'tasks/restore/verify_databases.yaml'
 HOST_ARCHIVE = 'tasks/restore/verify_host_archive.yaml'
 
 
 def _run(env, path, play_vars, stub=None, extra=None):   # noqa: F811
     """Returns (rows, checked files, reason): reason is what the playbook's rescue would see, '' when it got through."""
-    reason = playbook_task('verify_backups.yaml', 'Set verify failed flag')
+    reason = playbook_task(JOB, 'Set verify failed flag')
     tasks = [{'name': 'as the playbook does', 'block': [include(path)], 'rescue': [reason]},
              debug('ROWS={{ combined_results | to_json }}'),
              debug('FILES={{ _verify_archives | default([]) | map(attribute="stdout") | map("basename") | list | to_json }}'),
@@ -160,6 +161,42 @@ def test_the_kind_is_the_jobs_subtype():
     assert 'backup_latest(backup_subtype, config_file, host=inventory_hostname' in str(first)
 
 
+# ── every database server in one run ─────────────────────────────────────────────────────────────────────────────
+
+def test_a_bad_server_does_not_stop_the_next_one_and_the_run_names_it(env, tmp_path):   # noqa: F811
+    """verify_backups.yaml with hosts_variable=databases, its own plays: two servers on this host, one somewhere else. The
+    first has a database without a dump; the second is still verified, with its own name, password and dumps."""
+    settings = _dumps(tmp_path)
+    share, staging = settings['backup_base_dir'], settings['backup_tmp_dir']
+    server = {'db_host': 'localhost', 'db_username': 'u', 'db_password': 'pw', 'is_mariadb': False, 'is_postgres': True,
+              'backup_tmp_dir': staging, 'db_names': ['full', 'other'], 'db_container_deps': {}}
+    servers = {'bad': dict(server, db_container_name='broken', db_names=['gone']),
+               'good': dict(server, db_container_name='postgres'),
+               'elsewhere': dict(server, db_container_name='far', db_host='other.example.test')}
+    main = yaml.safe_load((ROOT / 'verify_backups.yaml').read_text())[1]
+    quiet = env.dir / 'quiet.yaml'          # alerts and log rows, as lines to read
+    quiet.write_text(yaml.safe_dump([{'name': 'Say it', 'ansible.builtin.debug': {
+        'msg': 'ALERT={{ discord_name }}/{{ discord_status }}.' }, 'when': 'discord_name is defined'}]))
+    job = (ROOT / JOB).read_text()
+    for shared in ('common/notify', 'restore/log_restore', 'common/clear_attention', 'common/assert_disk_space'):
+        job = job.replace('tasks/%s.yaml' % shared, str(quiet))
+    (env.dir / 'job.yaml').write_text(job)
+    tasks = [dict(t, **({'ansible.builtin.include_tasks': str(env.dir / 'job.yaml')}
+                        if 'ansible.builtin.include_tasks' in t else {})) for t in main['tasks']]
+
+    def verify(steps, **extra):
+        return env.run(steps, play_vars={'config_file': '{{ hosts_variable }}', '_servers_here': main['vars']['_servers_here'],
+                                         'db_servers': servers, 'host_stacks': []},
+                       vars_files=['vars/configs/{{ config_file }}.yaml'], env={'TABLE_COUNT': '3'},
+                       extra=dict({'hosts_variable': 'databases', 'backup_base_dir': share}, **extra))
+    rc, out = verify(tasks)
+    assert rc != 0 and 'Backup verification failed: Database (broken): No backup found on controller for: gone' in out, out
+    alerts = [line.split('ALERT=')[1].split('.')[0] for line in out.splitlines() if 'ALERT=' in line]
+    assert alerts == ['Database (broken)/failed', 'Database (postgres)/successful'], out
+    rc, out = verify([debug('HERE={{ _servers_here | to_json }}')], only_server='good')
+    assert rc == 0 and _json_msg(out, 'HERE=') == ['good'], out
+
+
 # ── who gets which kind ─────────────────────────────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize('groups,play_vars,ran', [
@@ -172,9 +209,9 @@ def test_each_host_gets_its_kind(env, groups, play_vars, ran):   # noqa: F811
     python = env.inventory.read_text().split('ansible_python_interpreter=')[1].strip()
     env.inventory.write_text(''.join('[%s]\nlocalhost ansible_connection=local ansible_python_interpreter=%s\n'
                                      % (g, python) for g in groups))
-    db = playbook_task('verify_backups.yaml', 'Verify database dumps')
-    config = playbook_task('verify_backups.yaml', 'Verify config archives')
-    state = playbook_task('verify_backups.yaml', 'Initialize verify state')
+    db = playbook_task(JOB, 'Verify database dumps')
+    config = playbook_task(JOB, 'Verify config archives')
+    state = playbook_task(JOB, 'Initialize verify state')
     kinds = {'verify_databases.yaml': 'databases', 'verify_host_archive.yaml': 'whole host'}
 
     def shown(t):                             # the include, replaced by a line that says which kind would run

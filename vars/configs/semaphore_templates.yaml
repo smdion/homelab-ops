@@ -107,9 +107,6 @@ semaphore_environments:
   - { name: amp, json: { hosts_variable: amp, config_file: amp } }
   - { name: backup_offsite, json: {} }
   - { name: blank, json: {} }
-  - { name: db_primary_mariadb, json: { hosts_variable: db_primary_mariadb, config_file: db_primary_mariadb } }
-  - { name: db_primary_postgres, json: { hosts_variable: db_primary_postgres, config_file: db_primary_postgres } }
-  - { name: db_secondary_postgres, json: { hosts_variable: db_secondary_postgres, config_file: db_secondary_postgres } }
   - { name: docker, json: { hosts_variable: "docker_run:docker_stacks", config_file: docker } }   # updated in this order
   - { name: docker_run, json: { hosts_variable: docker_run, config_file: docker_run } }
   - { name: docker_stacks, json: { hosts_variable: docker_stacks, config_file: docker_stacks } }
@@ -574,30 +571,26 @@ semaphore_templates:
     environment: amp
     suppress_success_alerts: true
     schedule: [{ cron: "0 4 * * 1", name: "Weekly Monday 4AM" }, { cron: "0 5 * * 4", name: "Weekly Thursday 5AM" }]
-  - name: "Verify — Database [MariaDB]"
-    renamed_from: "Verify — Database [Primary MariaDB]"
+  # Restores the newest dump of every database into a throw-away one. One run for every server, like the nightly backup:
+  # a server with a bad dump does not stop the next one, and the run fails at its end.
+  - name: "Verify — Databases [Dumps] ▾"
+    renamed_from: "Verify — Database [PostgreSQL]"
     playbook: verify_backups.yaml
     view: Verify
     inventory: ansible-user-ssh
-    environment: db_primary_mariadb
+    environment: blank
+    arguments: "[\"-e\", \"hosts_variable=databases\"]"
     suppress_success_alerts: true
+    survey:
+      - name: only_server
+        title: "Database server"
+        description: "Empty = all"
+        type: enum
+        values:
+          - { name: "MariaDB", value: db_primary_mariadb }
+          - { name: "PostgreSQL", value: db_primary_postgres }
+          - { name: "Immich PostgreSQL", value: db_secondary_postgres }
     schedule: [{ cron: "0 4 * * 6", name: "Weekly Saturday 4AM" }]
-  - name: "Verify — Database [PostgreSQL]"
-    renamed_from: "Verify — Database [Primary PostgreSQL]"
-    playbook: verify_backups.yaml
-    view: Verify
-    inventory: ansible-user-ssh
-    environment: db_primary_postgres
-    suppress_success_alerts: true
-    schedule: [{ cron: "0 6 * * 6", name: "Weekly Saturday 6AM" }]
-  - name: "Verify — Database [Immich PostgreSQL]"
-    renamed_from: "Verify — Database [Secondary PostgreSQL]"
-    playbook: verify_backups.yaml
-    view: Verify
-    inventory: ansible-user-ssh
-    environment: db_secondary_postgres
-    suppress_success_alerts: true
-    schedule: [{ cron: "0 4 * * 1", name: "Weekly Monday 4AM" }]
   - name: "Verify — Docker Run [Appdata]"
     playbook: verify_backups.yaml
     view: Verify

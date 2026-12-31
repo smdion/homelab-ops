@@ -182,7 +182,7 @@ ansible-playbook deploy_stacks.yaml -e hosts_variable=docker_stacks -e role=core
 ansible-playbook restore_databases.yaml -e hosts_variable=db_primary_postgres -e restore_db=authentik -e confirm=authentik
 
 # Verify backups
-ansible-playbook verify_backups.yaml -e hosts_variable=db_primary_postgres
+ansible-playbook verify_backups.yaml -e hosts_variable=databases
 ```
 
 ### Playbooks by category

@@ -908,10 +908,13 @@ def test_verify_stack_extract_failure_is_detected(env, tmp_path):
     assert rc != 0, out
 
 
-# The two archive families verify_backups.yaml verifies through tasks/restore/verify_archives.yaml (plan P6-5): the
-# include's own vars, read from the playbook, so the test runs what the playbook passes.
+# The two archive families tasks/restore/verify_job.yaml verifies through tasks/restore/verify_archives.yaml (plan P6-5):
+# the include's own vars, read from that file, so the test runs what it passes.
+VERIFY_JOB = 'tasks/restore/verify_job.yaml'
+
+
 def _verify_family_include(name):
-    task = playbook_task('verify_backups.yaml', name)
+    task = playbook_task(VERIFY_JOB, name)
     assert task['ansible.builtin.include_tasks'] == VERIFY_ARCHIVES
     return {'name': name, 'ansible.builtin.include_tasks': VERIFY_ARCHIVES, 'vars': task['vars']}
 
@@ -1006,7 +1009,7 @@ def test_verify_marks_stale_archives(env, tmp_path):
     names = ['Collect verified backup paths for the age check',
              'Find backups older than the age limit — days {{ verify_max_age_days | default(8) }}',
              'Mark stale backups as failed', 'Apply age check to verification results']
-    tasks = [playbook_task('verify_backups.yaml', n) for n in names]
+    tasks = [playbook_task(VERIFY_JOB, n) for n in names]
     tasks.append(debug('RESULT={{ combined_results | to_json }}'))
     rows = [{'db_name': 'auth', 'source_file': fresh.name, 'table_count': '3', 'status': 'success'},
             {'db_name': 'apps', 'source_file': old.name, 'table_count': '5', 'status': 'success'}]
