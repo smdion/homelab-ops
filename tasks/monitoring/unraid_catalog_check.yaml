@@ -7,7 +7,8 @@
 # Sets:
 #   _unraid_catalog   {drift: ['<host> <container>: <what differs>', ...]}
 # Fails when a host cannot be read (drift is not a failure: the caller judges _unraid_catalog.drift).
-# files/unraid/unraid_containers.py runs on the host and prints setting names only, never values.
+# files/unraid/unraid_containers.py runs on the host and prints each setting's name and a short fingerprint of its value,
+# never the value.
 
 - name: Read the containers on each unRAID host
   ansible.builtin.script:
@@ -24,10 +25,20 @@
   changed_when: false
   check_mode: false   # a read, so the report also works under --check
 
+- name: Start with no differences
+  ansible.builtin.set_fact:
+    _unraid_catalog: {drift: []}
+
+# One host at a time: a setting can hold the host's own name (unraid_host_name)
 - name: Compare them with the catalog
   ansible.builtin.set_fact:
     _unraid_catalog:
-      drift: "{{ _unraid_catalog_live.results | unraid_catalog_report(unraid_container_definitions, unraid_stack_definitions) }}"
+      drift: "{{ _unraid_catalog.drift + ([item] | unraid_catalog_report(unraid_container_definitions, unraid_stack_definitions)) }}"
+  loop: "{{ _unraid_catalog_live.results }}"
+  loop_control:
+    label: "{{ item.item.key }}"
+  vars:
+    unraid_host_name: "{{ host_definitions[item.item.key].vm_hostname }}"
 
 - name: Show the unRAID catalog report
   ansible.builtin.debug:

@@ -75,7 +75,7 @@ def test_excludes_match_the_same_containers_as_before(cat, key, old):
 def test_no_later_file_overrides_the_generated_excludes():
     settings = [p for p in (ROOT / 'group_vars').rglob('*.yaml') if not p.is_symlink()]
     assert settings
-    for path in [*(ROOT / 'vars' / 'configs').glob('*.yaml'), *settings]:
+    for path in [*(ROOT / 'vars' / 'configs').rglob('*.yaml'), *settings]:
         assert not re.search(r'^(backup|update)_exclude_containers:', path.read_text(), re.M), path.name
 
 
@@ -109,8 +109,7 @@ def _set(cat, key, field, value):
     (lambda c: _set(c, 'redis', 'runtime', 'nvidia'), 'redis: field(s) nothing renders: compose.runtime'),
     (lambda c: c['containers']['sonarr']['compose']['labels'].pop('homelab.backup.paths'),
      'sonarr: appdata bind /mnt/user/appdata/sonarr is not under homelab.backup.paths'),
-    (lambda c: c['containers']['redis']['template_values'].remove('REDIS_PASSWORD'),
-     'redis: ${REDIS_PASSWORD} is in neither env: nor template_values:'),
+    (lambda c: c['containers']['redis']['env'].pop('REDIS_PASSWORD'), 'redis: ${REDIS_PASSWORD} is not in env:'),
     (lambda c: c['containers']['sonarr']['compose']['labels'].pop('homelab.restore.app'),
      "restore app sonarr: labels name [], app_definitions names ['sonarr']"),
     (lambda c: _set(c, 'redis', 'ports', ['3000:6379']), 'redemption: redis and pingvin_share share port 3000/tcp'),

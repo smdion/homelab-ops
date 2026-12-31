@@ -18,9 +18,9 @@ spec.loader.exec_module(script)
 
 STACKS = {'s': {'network': 'br0'}, 'other': {'network': False}}
 CATALOG = {
-    'my_app': {'image': 'x/app', 'tag': 'latest', 'stack': 's', 'compose': {
+    'my_app': {'image': 'x/app', 'tag': 'latest', 'stack': 's', 'env': {'APP_TOKEN': 'hunter2'}, 'compose': {
         'base': 'baseuid', 'network_mode': 'bridge', 'ports': ['80:8080', '53:53/udp'], 'devices': ['/dev/dri:/dev/dri'],
-        'environment': {'TOKEN': '${TOKEN}'}, 'volumes': ['${APPSDIR}/app:/config', '/mnt/user/m:/m:ro,slave'],
+        'environment': {'TOKEN': '${APP_TOKEN}'}, 'volumes': ['${APPSDIR}/app:/config', '/mnt/user/m:/m:ro,slave'],
         'command': ['agent']}},
     'fixed': {'image': 'x/fixed', 'tag': '1', 'stack': 's', 'compose': {'base': 'baseenv', 'static_ip': '192.0.2.9'}},
     'elsewhere': {'image': 'x/e', 'tag': '1', 'stack': 'other', 'compose': {'network_mode': 'bridge'}},
@@ -83,6 +83,28 @@ def test_folder_and_setting_differences(live):
         'my-app: folder /mnt/user/m:/m:ro,slave is missing on the host',
         'my-app: folder /mnt/user/m:/m:ro is not in the catalog',
         'my-app: setting PUID is missing on the host', 'my-app: setting NEW is not in the catalog']
+
+
+def test_a_changed_value_is_named_and_not_shown(live):
+    live[0]['env_values'] = script.env_values(['TOKEN=other'])
+    assert _drift(live) == ['my-app: setting TOKEN has another value than the catalog']
+
+
+@pytest.mark.parametrize('text, value', [
+    ('"true"', 'true'), ('""', ''), ('3306', '3306'), ('022', '022'), ('/', '/'), ('${A}', "it's {x} #1"),
+    ('x-${A}', "x-it's {x} #1"), ('%(t)s', None)])
+def test_a_value_is_compared_as_compose_would_pass_it(text, value):
+    entry = {'env': {'A': "it's {x} #1"}, 'compose': {'environment': {'N': text}}}
+    if value is None:   # not valid YAML without quotes: scripts/check_container_catalog.py reports it in CI
+        with pytest.raises(uc.yaml.YAMLError):
+            uc._env_values(entry)
+        return
+    assert uc._env_values(entry) == {'N': value}
+    assert script.env_values(['N=' + value]) == {'N': uc.fingerprint('N', value)}
+
+
+def test_a_setting_made_from_a_stack_global_is_not_compared():
+    assert uc._env_values({'compose': {'environment': {'N': '${TZ}'}}}) == {}
 
 
 def test_added_and_removed_containers(live):

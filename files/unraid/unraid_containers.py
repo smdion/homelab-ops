@@ -5,9 +5,10 @@ Run on the host by tasks/monitoring/unraid_catalog_check.yaml (ansible.builtin.s
 output with the stack files in vars/definitions/stacks/ (filter_plugins/unraid_catalog.py). Read only.
 
 Environment VALUES never leave the host: many are passwords or tokens, and some hide one inside a longer string
-(MeTube's YTDL_OPTIONS). Only names are printed. A changed start command is printed as a sha256 for the same reason.
+(MeTube's YTDL_OPTIONS). Only names are printed, each with a fingerprint of its value: 8 characters of a sha256, enough to
+see that a value changed and too short to work it out from. A changed start command is a sha256 for the same reason.
 
-Output (stdout JSON): [{name, image, network, address, ports, binds, env, image_env, devices, privileged,
+Output (stdout JSON): [{name, image, network, address, ports, binds, env, env_values, image_env, devices, privileged,
 command_sha256 (null when the container runs its image's own command)}, ...]
 """
 import hashlib
@@ -28,6 +29,11 @@ def env_names(env):
     return sorted({e.split("=", 1)[0] for e in env or []})
 
 
+def env_values(env):
+    """{name: fingerprint}, as fingerprint() in filter_plugins/unraid_catalog.py."""
+    return {e.split("=", 1)[0]: hashlib.sha256(e.encode()).hexdigest()[:8] for e in env or [] if "=" in e}
+
+
 def describe(container, image_config):
     """One container's facts. image_config is its image's Config: what the container has without any template."""
     host, config = container["HostConfig"], container["Config"]
@@ -46,6 +52,7 @@ def describe(container, image_config):
                         for port, binds in (host.get("PortBindings") or {}).items() for b in binds or []),
         "binds": sorted(host.get("Binds") or []),
         "env": env_names(config.get("Env")),
+        "env_values": env_values(config.get("Env")),
         "image_env": env_names(image_config.get("Env")),
         "devices": sorted(d["PathOnHost"] for d in host.get("Devices") or []),
         "privileged": bool(host.get("Privileged")),
