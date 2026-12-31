@@ -109,9 +109,7 @@ semaphore_environments:
   - { name: backup_offsite, json: {} }
   - { name: blank, json: {} }
   - { name: docker, json: { hosts_variable: "docker_run:docker_stacks", config_file: docker } }   # updated in this order
-  - { name: docker_run, json: { hosts_variable: docker_run, config_file: docker_run } }
   - { name: docker_stacks, json: { hosts_variable: docker_stacks, config_file: docker_stacks } }
-  - { name: docker_stacks_combined, json: { hosts_variable: docker_stacks, config_file: docker_stacks } }   # the template adds with_databases
   - { name: download, json: { hosts_variable: liberty, config_file: download } }
   - { name: maintain_guacamole, json: {} }
   - { name: maintain_pve, json: {} }
@@ -538,44 +536,30 @@ semaphore_templates:
           - { name: "PostgreSQL", value: db_primary_postgres }
           - { name: "Immich PostgreSQL", value: db_secondary_postgres }
     schedule: [{ cron: "15 0 * * *", name: "Daily 12:15AM" }]
-  - name: "Backup — Docker Run [Appdata + Databases] ▾"
-    renamed_from: "Backup — Docker Run [Appdata + Databases]"
+  # The Docker stacks first, one stack at a time, then the containers of the unRAID servers, one server at a time. In one
+  # run with the databases: an app's files and databases must be of the same run to be restored together
+  # (tasks/restore/find_run.yaml), and some apps on unRAID have their database on core
+  - name: "Backup — Docker [Appdata + Databases] ▾"
+    renamed_from: "Backup — Docker Stacks [Appdata + Databases] ▾"
     playbook: backup_hosts.yaml
     view: Backups
     inventory: ansible-user-ssh
-    environment: docker_run
-    # With the databases: the files and databases of an unRAID app (Sonarr, Immich...) must be in one run to be restored
-    # together (tasks/restore/find_run.yaml)
-    arguments: "[\"-e hosts_variable=docker_run -e with_databases=yes\"]"
-    suppress_success_alerts: true
-    survey:
-      - name: only_host
-        title: "Only this machine"
-        type: enum
-        values: "{{ form_lists.unraid_hosts }}"
-        description: "Its containers stop during the backup. Empty = both servers"
-    schedule: [{ cron: "0 3 * * 0", name: "Weekly Sunday 3AM" }]
-  - name: "Backup — Docker Stacks [Appdata + Databases] ▾"
-    renamed_from: "Backup — Docker Stacks [Appdata + Databases]"
-    playbook: backup_hosts.yaml
-    view: Backups
-    inventory: ansible-user-ssh
-    environment: docker_stacks_combined
+    environment: blank
     # Without dev (owner 2026-12-27): its backup stops the stacks, code-server too, while the owner works there. In the
     # arguments, not in limit: a run with its own arguments can still back up dev by hand.
-    arguments: "[\"-e\", \"hosts_variable=docker_stacks\", \"-e\", \"with_databases=yes\", \"--limit\", \"docker_stacks:localhost:!dev\"]"
+    arguments: "[\"-e\", \"hosts_variable=docker_stacks:docker_run\", \"-e\", \"backup_set=appdata\", \"-e\", \"with_databases=yes\", \"--limit\", \"docker_stacks:docker_run:localhost:!dev\"]"
     suppress_success_alerts: true
     survey:
       - name: stack
         title: "Stack"
         type: enum
         values: "{{ form_lists.stacks }}"
-        description: "Its apps stop during the backup. Empty = every stack. This job leaves dev out"
-      - name: role
+        description: "Its apps stop during the backup. Empty = every stack, and the unRAID servers. This job leaves dev out"
+      - name: only_host
         title: "Only this machine"
         type: enum
-        values: "{{ form_lists.stack_hosts }}"
-        description: "Empty = every machine that has the stack"
+        values: "{{ form_lists.docker_hosts }}"
+        description: "Its apps stop during the backup. Empty = all of them, or every machine that has the stack"
     schedule: [{ cron: "0 1 * * 0", name: "Weekly Sunday 1AM" }]
   - name: "Backup — PiKVM [Config]"
     playbook: backup_hosts.yaml
