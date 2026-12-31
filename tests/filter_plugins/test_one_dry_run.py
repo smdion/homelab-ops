@@ -1,7 +1,8 @@
 """There is one dry run: check mode (Dry Run in Semaphore, --check, --dry-run of semaphore_cli.py).
 
 A second one, `-e dry_run=true`, worked in a few playbooks and was ignored by the others, which then did the work for real.
-Nothing reads it any more, and the shared pre-flight refuses it.
+Now `dry_run=yes`, the "Dry run" field of every form, switches check mode on for the whole run (the inventory plugin), and no
+playbook reads it: tests/tasks/test_dry_run_field.py.
 """
 
 import re
@@ -13,7 +14,8 @@ from conftest import ROOT, render
 CODE = [p for pattern in ('*.yaml', 'tasks/**/*.yaml', 'roles/**/*.yaml', 'roles/**/*.j2', 'templates/**/*.j2', 'group_vars/**/*.yaml',
                           'vars/configs/**/*.yaml', 'vars/definitions/*.yaml')
         for p in sorted(ROOT.glob(pattern))]
-ASSERTIONS = ROOT / 'tasks/common/pre_task_assertions.yaml'
+# Where the option is defined, and where a run that used it is recognised afterwards
+DEFINED = [ROOT / 'vars/configs/semaphore_templates.yaml', ROOT / 'group_vars/all/42_semaphore.yaml']
 # "dry_run": a field of Semaphore's own task table; {dry_run: a setting of an app
 OPTION = re.compile(r'(?<!["{\w])dry_run\b(?!")')
 
@@ -29,15 +31,9 @@ def _tasks(node):
 
 
 def test_nothing_reads_a_dry_run_option():
-    found = ['%s:%d' % (p.relative_to(ROOT), n) for p in CODE if p != ASSERTIONS
+    found = ['%s:%d' % (p.relative_to(ROOT), n) for p in CODE if p not in DEFINED
              for n, line in enumerate(p.read_text().splitlines(), 1) if OPTION.search(line)]
     assert len(CODE) > 300 and found == []
-
-
-def test_the_shared_preflight_refuses_the_option_first():
-    first = yaml.safe_load(ASSERTIONS.read_text())[0]
-    assert first['ansible.builtin.assert']['that'] == 'dry_run is not defined'
-    assert 'when' not in first
 
 
 # ── Docker Stacks: a dry run stages, validates and compares in a private folder ──

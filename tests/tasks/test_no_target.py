@@ -133,7 +133,7 @@ def test_a_failed_run_keeps_its_own_error(tmp_path):
 def test_it_is_switched_on_and_last():
     config = configparser.ConfigParser()
     config.read(ROOT / 'ansible.cfg')
-    assert [p.strip() for p in config['defaults']['callbacks_enabled'].split(',')] == ['change_log', 'no_target']
+    assert [p.strip() for p in config['defaults']['callbacks_enabled'].split(',')][-2:] == ['change_log', 'no_target']
 
 
 # ── a chosen stack or role ──────────────────────────────────────────────────────────────────────────────────────
