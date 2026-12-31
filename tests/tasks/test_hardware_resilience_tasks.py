@@ -374,7 +374,7 @@ class Runner:
         tasks = [{'name': 'Hardware resilience', 'ansible.builtin.include_role': {
                      'name': 'pve_node', 'tasks_from': 'hardware_resilience'}},
                  {'name': 'Collect', 'ansible.builtin.set_fact': {
-                     '_out': {'plan': '{{ _hwr_plan }}', 'final': '{{ _hwr_final }}'}}}]
+                     '_out': {'plan': '{{ _pve_node_hwr_plan }}', 'final': '{{ _pve_node_hwr_final }}'}}}]
         return self.run(tasks, check=check)
 
     def health(self):
