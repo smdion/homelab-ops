@@ -40,7 +40,7 @@ HEALTH = yaml.safe_load((ROOT / 'group_vars' / 'all' / '40_health.yaml').read_te
 REHEARSAL = {
     'Verify — VLAN [Isolation]': 10,
     'Test — Restore [Apps] ▾': 14,
-    'Verify — B2 [Offsite]': 15,
+    'Verify — B2 [Offsite] ▾': 15,
 }
 
 
