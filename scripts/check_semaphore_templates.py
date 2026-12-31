@@ -205,6 +205,22 @@ def survey_problems(templates):
     return problems
 
 
+FORM_MARK = " ▾"
+
+
+def form_mark_problems(templates):
+    """The name of a template with a form ends with the mark, and no other name has it, so the job list always says which
+    jobs ask something first."""
+    problems = []
+    for t in templates:
+        marked = t["name"].endswith(FORM_MARK)
+        if t.get("survey") and not marked:
+            problems.append(f"{t['name']}: it has a form (survey), so its name must end with {FORM_MARK!r}")
+        if not t.get("survey") and FORM_MARK.strip() in t["name"]:
+            problems.append(f"{t['name']}: it has no form (survey), so its name must not have {FORM_MARK.strip()!r}")
+    return problems
+
+
 def rename_problems(templates):
     """`renamed_from` is the old name of a template. Two entries with the same one, or one that is still in use, would
     leave it open which template keeps the number and the run history."""
@@ -279,6 +295,7 @@ def main():
     problems += production_dr_scheduled(templates)
     problems += prefilled_confirm(reg)
     problems += survey_problems(templates)
+    problems += form_mark_problems(templates)
     problems += rename_problems(templates)
     problems += object_problems(reg)
     problems += unused_environments(reg)

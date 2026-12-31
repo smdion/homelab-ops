@@ -65,6 +65,15 @@ def test_a_scheduled_template_may_not_depend_on_its_form():
     assert _form(dict(need, default='x'), schedule=[{'cron': '0 1 * * 0'}]) == []
 
 
+def test_the_name_shows_whether_a_job_has_a_form():
+    form = [{'name': 'a', 'title': 'A'}]
+    good = [{'name': 'Deploy — X [Y] ▾', 'survey': form}, {'name': 'Deploy — Z [Y]'}, {'name': 'Deploy — W', 'survey': []}]
+    assert chk.form_mark_problems(good) == []
+    for bad in ({'name': 'Deploy — X [Y]', 'survey': form}, {'name': 'Deploy — X▾', 'survey': form},
+                {'name': 'Deploy — Z [Y] ▾'}, {'name': 'Deploy — ▾ Z'}):
+        assert len(chk.form_mark_problems([bad])) == 1, bad
+
+
 def test_an_old_name_belongs_to_one_renamed_template():
     new = {'name': 'New', 'renamed_from': 'Old'}
     assert chk.rename_problems([new, {'name': 'Other'}]) == []
