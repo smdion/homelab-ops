@@ -281,13 +281,13 @@ def cmd_task_run(args, config):
 
     # Fail safe: a check-mode request the server did not take as check mode is stopped at once, never left to run.
     if args.dry_run and not (task.get("params") or {}).get("dry_run"):
-        api_post(f"{base}/{task['id']}/stop", config)
+        stop_task(args.project, task["id"], config)
         print(f"Error: task {task['id']} was created without check mode (params={task.get('params')!r}); "
               "stop requested. Nothing else was sent.", file=sys.stderr)
         sys.exit(3)
     # Same for the branch: a test of unmerged code must not quietly run main instead.
     if args.branch and task.get("git_branch") != args.branch:
-        api_post(f"{base}/{task['id']}/stop", config)
+        stop_task(args.project, task["id"], config)
         print(f"Error: task {task['id']} was created for branch {task.get('git_branch')!r}, not {args.branch!r}; "
               "stop requested.", file=sys.stderr)
         sys.exit(3)
@@ -360,10 +360,14 @@ def cmd_task_log(args, config):
     print(raw)
 
 
+def stop_task(project, task_id, config):
+    """Without a body Semaphore answers 400 and lets the task run on."""
+    api_post(f"/api/project/{project}/tasks/{task_id}/stop", config, data={"force": False})
+
+
 def cmd_task_stop(args, config):
     """Stop a running task."""
-    base = f"/api/project/{args.project}/tasks/{args.task_id}/stop"
-    api_post(base, config)
+    stop_task(args.project, args.task_id, config)
     print(json.dumps({"status": "ok", "task_id": args.task_id,
                        "message": "Stop requested"}))
 
@@ -465,6 +469,8 @@ def cmd_schedule_list(args, config):
         schedules = []
     if args.template:
         schedules = [s for s in schedules if s.get("template_id") == args.template]
+        # The project's list leaves out the schedules that wait for a commit; the template's has only those
+        schedules += api_get(f"/api/project/{args.project}/templates/{args.template}/schedules", config) or []
     columns = ["id", "template_id", "name", "cron_format", "active"]
     headers = ["ID", "Template", "Name", "Cron", "Active"]
     output(schedules, args, columns=columns, headers=headers)

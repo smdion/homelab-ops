@@ -96,6 +96,13 @@ def test_branch_dropped_by_server_stops_the_task(tmp_path, api):
     r = _cli(tmp_path, url, 'task', 'run', '128', '--branch', 'plan/x', '--wait')
     assert r.returncode == 3 and "not 'plan/x'" in r.stderr
     assert [p for p, _ in seen] == ['/api/project/1/tasks', '/api/project/1/tasks/42/stop']
+    assert seen[1][1] == {'force': False}      # Semaphore refuses a stop without a body, and the task runs on
+
+
+def test_task_stop_sends_a_body(tmp_path, api):
+    url, seen = api
+    assert _cli(tmp_path, url, 'task', 'stop', '42').returncode == 0
+    assert seen == [('/api/project/1/tasks/42/stop', {'force': False})]
 
 
 @pytest.mark.parametrize('api', [False], indirect=True)
@@ -105,3 +112,4 @@ def test_check_mode_dropped_by_server_stops_the_task(tmp_path, api):
     assert r.returncode == 3
     assert 'without check mode' in r.stderr and 'stop requested' in r.stderr
     assert [p for p, _ in seen] == ['/api/project/1/tasks', '/api/project/1/tasks/42/stop']
+    assert seen[1][1] == {'force': False}

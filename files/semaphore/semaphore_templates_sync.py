@@ -582,7 +582,11 @@ def main():
         listing = get("/templates")
         with ThreadPoolExecutor(8) as ex:
             live_full = list(ex.map(lambda t: get(f"/templates/{t['id']}"), listing))
-        live_sched = get("/schedules")
+            # Two lists, and neither is complete: the project's leaves out the schedules that wait for a commit, a template's
+            # has only those (Semaphore v2.20, api/projects/schedules.go). With the first alone, every run found the
+            # on_commit schedule missing and made another one, which started the next run (2026-12-30).
+            on_commit = list(ex.map(lambda t: get(f"/templates/{t['id']}/schedules"), listing))
+        live_sched = list({s["id"]: s for part in [get("/schedules"), *on_commit] for s in part or []}.values())
         # /repositories is only read when the registry manages it (older fakes and callers never ask for it)
         live_objects = {k: get(path) for k, (path, _) in OBJECT_KINDS.items()
                         if k != "repositories" or desired_objects.get(k) is not None}
