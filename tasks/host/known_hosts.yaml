@@ -1,0 +1,112 @@
+---
+# Give this host the SSH host keys of every other SSH host (short name, FQDN, IP), and log and alert the result as
+# "SSH / Known Hosts". Safe to re-run (idempotent via the known_hosts module).
+#
+# Runs on every host of the health_check group (maintain_hosts_sync.yaml). Requires facts (user_id, date_time), the group
+# `parked` (tasks/pve/parked_hosts.yaml), and maintenance_name, maintenance_type and maintenance_subtype.
+# Leaves for the play after it: _known_hosts_targets, _keyscan, _keyscan_results, maintenance_failed
+# (known_hosts_complete, filter_plugins/known_hosts.py).
+
+- name: Initialize maintenance state
+  ansible.builtin.set_fact:
+    maintenance_failed: false
+
+- name: Synchronize known_hosts
+  block:
+    - name: Build list of SSH hosts excluding self
+      ansible.builtin.set_fact:
+        # An on_demand host that is powered off (no facts, it ended itself in the play) is not a target either: it has
+        # no SSH to scan. It is caught up the next time it is found running.
+        _known_hosts_targets: >-
+          {%- set off = [] -%}
+          {%- for h in groups['on_demand'] | default([]) if hostvars[h].ansible_facts.user_id is not defined -%}
+            {%- set _ = off.append(h) -%}
+          {%- endfor -%}
+          {{ groups['health_check']
+             | difference([inventory_hostname] + groups['parked'] | default([]) + off) }}
+
+    - name: Ensure ~/.ssh directory exists with correct ownership
+      become: true
+      ansible.builtin.file:
+        path: "/home/{{ ansible_facts.user_id }}/.ssh"
+        state: directory
+        owner: "{{ ansible_facts.user_id }}"
+        mode: "0700"
+
+    - name: Ensure known_hosts file exists with correct ownership
+      become: true
+      ansible.builtin.file:
+        path: "/home/{{ ansible_facts.user_id }}/.ssh/known_hosts"
+        state: touch
+        owner: "{{ ansible_facts.user_id }}"
+        mode: "0644"
+        modification_time: preserve
+        access_time: preserve
+
+    # files/ssh/ssh_keyscan.sh scans the address one key type at a time (see its header for why and its output); the
+    # keys are then written under all three names (short, FQDN, IP; the keys are the same).
+    # throttle: 1 = one host scans at a time.
+    - name: Scan SSH host keys for each target (one key type at a time)
+      throttle: 1
+      ansible.builtin.script:
+        cmd: >-
+          {{ playbook_dir }}/files/ssh/ssh_keyscan.sh {{ hostvars[item]['ansible_host'] | default(item) | quote }}
+          {{ health_keyscan_timeout }}
+      loop: "{{ _known_hosts_targets }}"
+      loop_control:
+        label: "{{ item }}"
+      register: _keyscan_results
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    # lines, failed (no key at all) and partial (some key types missing): filter_plugins/known_hosts.py
+    - name: Work out the known_hosts lines and which scans fell short
+      ansible.builtin.set_fact:
+        _keyscan: "{{ _keyscan_results.results | keyscan_report(hostvars) }}"
+
+    - name: Add scanned host keys to known_hosts
+      ansible.builtin.known_hosts:
+        name: "{{ _key_line.split()[0] }}"
+        key: "{{ _key_line }}"
+        state: present
+      loop: "{{ _keyscan.lines }}"
+      loop_control:
+        loop_var: _key_line
+        label: "{{ _key_line.split()[0] }} {{ _key_line.split()[1] }}"
+      when: not ansible_check_mode
+
+    - name: Report sync summary
+      ansible.builtin.debug:
+        msg: >-
+          Synced {{ _known_hosts_targets | length - _keyscan.failed | length - _keyscan.partial | length }}/{{ _known_hosts_targets | length }} hosts
+          {{ ('| Unreachable: ' + _keyscan.failed | join(', ')) if _keyscan.failed | length > 0 else '' }}
+          {{ ('| Partial: ' + _keyscan.partial | join(', ')) if _keyscan.partial | length > 0 else '' }}
+
+    - name: Warn about partial key scans
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: {{ _keyscan.partial | length }} host(s) returned only some of their host keys
+          (dropped or timed-out connections); their known_hosts entries here are incomplete
+      when: _keyscan.partial | length > 0
+
+    - name: Warn if some hosts could not be scanned
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: {{ _keyscan.failed | length }} host(s) unreachable via ssh-keyscan
+          (expected for hosts on different networks, e.g. VPS ↔ LAN)
+      when: _keyscan.failed | length > 0
+
+  rescue:
+    - name: Set maintenance failed
+      ansible.builtin.set_fact:
+        maintenance_failed: true
+
+  always:
+    - name: Finish (alert on failure, log, fail on failure)
+      ansible.builtin.include_tasks: tasks/common/maintenance_finish.yaml
+      vars:
+        finish_operation: "Known Hosts Sync"
+        finish_what: "Known hosts sync"
+        # warning (Needs Attention) when a scan came back partial: this host's known_hosts is incomplete
+        finish_status: "{{ 'failed' if maintenance_failed else ('warning' if (_keyscan | default({})).partial | default([]) | length > 0 else 'success') }}"

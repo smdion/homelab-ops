@@ -44,7 +44,7 @@ def test_one_user_script_is_deployed_where_it_is(env, extra, expected):
      ['', '10M', '1.5G', '512'], ['10 M', '10M --delete', 'fast']),
     ('verify_offsite.yaml', 'Refuse a part of the data that is not a fraction', 'verify_offsite_subset',
      ['', '1/100'], ['1', '1/0', '1/100 --no-lock']),
-    ('maintain_guacamole.yaml', 'Refuse a confirm that is not yes', 'confirm', ['', 'yes'], ['Yes', 'delete']),
+    ('tasks/guacamole/guacamole_sync_all.yaml', 'Refuse a confirm that is not yes', 'confirm', ['', 'yes'], ['Yes', 'delete']),
 ])
 def test_a_typed_value_is_checked_before_anything_happens(env, playbook, task, var, good, bad):
     guard = playbook_task(playbook, task)
@@ -60,6 +60,6 @@ def test_a_typed_value_is_checked_before_anything_happens(env, playbook, task, v
 def test_moving_unknown_connections_needs_no_confirm_and_deleting_does():
     """remove_unmanaged alone moves them; a check meant for deleting used to refuse that."""
     def conditions(name):
-        return playbook_task('maintain_guacamole.yaml', name)['when']
-    assert "confirm | default('') != 'yes'" in conditions('Move orphaned connections to Unmanaged group')
+        return playbook_task('tasks/guacamole/guacamole_unmanaged.yaml', name)['when']
+    assert "confirm | default('') != 'yes'" in conditions('Move the orphans to the Unmanaged group')
     assert "confirm | default('') == 'yes'" in conditions('Delete orphaned connections')

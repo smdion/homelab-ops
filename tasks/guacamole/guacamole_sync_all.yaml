@@ -1,0 +1,99 @@
+---
+# Make Guacamole's connections and group permissions match the definitions, report what matches no definition, and log and
+# alert the result as "Guacamole / Connections". A failure fails this file, after its alert: the caller rescues it when
+# something else still has to run.
+#
+# Scans pve_definitions, vm_definitions and host_definitions for guacamole metadata blocks, merges them with
+# guacamole_extra_connections, and converges the Guacamole embedded Postgres DB via docker exec. User groups from
+# guacamole_admin_groups + per-connection user_groups are synced with READ permissions on their declared connections.
+#
+# Every run REPORTS orphan connections (tasks/guacamole/guacamole_orphans.yaml): connections in the DB that no definition
+# or guacamole_extra_connections entry produces and that are not allow-listed in guacamole_unmanaged_connections.
+# Orphans = a "Guacamole / Orphans" maintenance warning (Needs Attention) + a Discord warning; none = success. They are
+# moved or deleted only with remove_unmanaged=yes (tasks/guacamole/guacamole_unmanaged.yaml).
+#
+# Requires: vars/configs/guacamole.yaml loaded by the play; maintenance_name, maintenance_type and maintenance_subtype.
+# Optional: remove_unmanaged, confirm.
+
+- name: Converge Guacamole
+  vars:
+    _guac_host: "{{ vm_definitions.apps.vm_hostname }}"
+    _guac_host_ip: "{{ vm_definitions.apps.vm_ip }}"
+    _guac_db_user: "{{ guacamole_db_user }}"
+    _guac_db_name: "{{ guacamole_db_name }}"
+    _guac_container: "{{ guacamole_container }}"
+  block:
+    - name: Initialize maintenance state
+      ansible.builtin.set_fact:
+        maintenance_failed: false
+        _convergence_changes: []
+
+    # Only an exact yes deletes, anything else typed there is a mistake
+    - name: Refuse a confirm that is not yes
+      ansible.builtin.assert:
+        that: confirm | default('', true) in ['', 'yes']
+        fail_msg: >-
+          Nothing was changed: confirm must be yes (delete the unmanaged connections) or empty (move them to the
+          group Unmanaged).
+        quiet: true
+      when:
+        - remove_unmanaged | default('') == 'yes'
+
+    - name: Resolve PVE API credentials (cluster VIP — queries /cluster/resources)
+      ansible.builtin.include_tasks: tasks/pve/resolve_pve_api.yaml
+
+    # Semaphore's login_password credentials, keyed by inventory name (= Ansible group = host_definitions dict key):
+    # host_definitions entries are matched with zero annotation.
+    - name: Query Semaphore inventory to key mapping for login_password credentials
+      ansible.mariadb.mariadb_query:
+        login_host: "{{ vault_logging_db_host }}"
+        login_user: root
+        login_password: "{{ vault_docker_mariadb_password }}"
+        login_db: "{{ semaphore_db_name }}"
+        query: "SELECT inv.name AS inv_name, ak.secret FROM project__inventory inv JOIN access_key ak ON inv.ssh_key_id = ak.id WHERE ak.type = 'login_password'"
+      register: _semaphore_inv_raw
+      no_log: "{{ _no_log }}"
+
+    - name: Build Semaphore inventory credential map
+      ansible.builtin.set_fact:
+        _semaphore_inv_creds: "{{ _parsed | trim | from_json }}"
+      vars:
+        _parsed: >-
+          {% set result = {} %}
+          {% for row in _semaphore_inv_raw.query_result | default([[]]) | first | default([]) %}
+          {% set decoded = row.secret | b64decode | from_json %}
+          {% set _ = result.update({row.inv_name: {'username': decoded.login, 'password': decoded.password}}) %}
+          {% endfor %}
+          {{ result | to_json }}
+
+    - name: Converge Guacamole connections
+      ansible.builtin.include_tasks: tasks/guacamole/sync_guacamole_connections.yaml
+
+    - name: Report orphan connections
+      ansible.builtin.include_tasks: tasks/guacamole/guacamole_orphans.yaml
+
+    - name: Move or delete the orphan connections
+      ansible.builtin.include_tasks: tasks/guacamole/guacamole_unmanaged.yaml
+      when: remove_unmanaged | default('') == 'yes'
+
+    # A build whose Guacamole step failed logs "Post-build / Guacamole: warning" under the VM and tells you to run
+    # maintain_hosts_sync.yaml (tasks/vm/post_build.yaml). Every connection converged above, so that item is fixed: clear it.
+    - name: Clear post-build Guacamole warnings (every connection converged)
+      ansible.builtin.include_tasks: tasks/common/clear_attention.yaml
+      vars:
+        _ca_table: maintenance
+        _ca_application: "Post-build"
+        _ca_subtype: "Guacamole"
+
+  rescue:
+    - name: Set maintenance failed
+      ansible.builtin.set_fact:
+        maintenance_failed: true
+
+  always:
+    - name: Finish (alert on failure, log, fail on failure)
+      ansible.builtin.include_tasks: tasks/common/maintenance_finish.yaml
+      vars:
+        finish_host: "{{ controller_fqdn }}"
+        finish_what: "Guacamole maintenance"
+        finish_changes: true
