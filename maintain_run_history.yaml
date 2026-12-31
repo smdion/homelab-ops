@@ -1,18 +1,21 @@
 ---
 # Category: Maintain
-# Schedule: monthly (1st 5AM: the default failure/stale purge); retention and purge_all are chosen by hand
-# Purge failure and stale records from ansible_logging, or prune it to its retention window.
-# Owns ALL ansible_logging cleanup; maintain_semaphore.yaml only cleans Semaphore's own task table.
+# Schedule: monthly (1st 5AM: the default failure/stale purge); every option below is chosen by hand
+# Delete old records of past runs from ansible_logging and, only when asked, from Semaphore's own history.
 # Default run: deletes only SUPERSEDED failures (owner decision 2026-12-09): a failed update, failed maintenance
 # run, zero-size backup or warning/critical health check is deleted only when a newer success (ok) exists for the
 # same key, and never a row of the latest health run. A failure that was never fixed stays, so Needs Attention
 # keeps it and the next health run does not re-alert it. Rule and keys: the "Purge superseded" tasks below.
 # Run ad-hoc after testing phases to clear the noise that a later success has superseded.
 # retention=yes run: prunes rows older than retention_days (group_vars/all/40_health.yaml) from
-# health_checks, maintenance, backups, restores and alert_log. Manual only, like the Semaphore cleanup it came from.
+# health_checks, maintenance, backups, restores and alert_log. Manual only.
+# semaphore_history=yes: also deletes failed runs that a newer one replaced, and old downloads, from Semaphore
+# (tasks/db/clean_semaphore_history.yaml). Never on the schedule: it deletes the output of failed runs, which is needed
+# until somebody has read it.
 #
 # Optional extra vars:
 #   retention=yes  — prune past the retention window instead of purging failures
+#   semaphore_history=yes — also clean Semaphore's own run history
 #   purge_all=yes  — truncate ALL tables (reset after major arch changes): the sql/init.sql tables and the ones
 #                    templates/attention/attention.sql.j2 creates (alert_log, estate_hosts, estate_apps,
 #                    attention_holds). Nothing owner-set is lost: estate_hosts, estate_apps and attention_holds are
@@ -37,7 +40,7 @@
     - name: Run standard pre-flight assertions
       ansible.builtin.include_tasks: tasks/common/pre_task_assertions.yaml
       vars:
-        pre_playbook: "maintain_logging_db.yaml"
+        pre_playbook: "maintain_run_history.yaml"
         pre_hostname: "{{ controller_fqdn }}"
 
   tasks:
@@ -189,7 +192,7 @@
             label: "{{ item.table }}"
           no_log: "{{ _no_log }}"
 
-        # ── retention=yes (moved from maintain_semaphore.yaml, unchanged) ──
+        # ── retention=yes ──
         - name: Prune ansible_logging rows past retention days {{ retention_days }}
           vars:
             ansible_python_interpreter: "{{ ansible_playbook_python }}"
@@ -251,6 +254,10 @@
             label: "{{ (item.item.query | default(item.item)).split()[2] }}"
           when: ansible_check_mode
 
+        - name: Clean Semaphore's own run history
+          ansible.builtin.include_tasks: tasks/db/clean_semaphore_history.yaml
+          when: semaphore_history | default('') == 'yes'
+
       rescue:
         - name: Set maintenance failed
           ansible.builtin.set_fact:
@@ -261,4 +268,4 @@
           ansible.builtin.include_tasks: tasks/common/maintenance_finish.yaml
           vars:
             finish_host: "{{ controller_fqdn }}"
-            finish_what: "Logging DB maintenance"
+            finish_what: "Run history clean-up"
