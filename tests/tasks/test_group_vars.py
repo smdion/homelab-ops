@@ -114,7 +114,7 @@ def test_every_update_template_finds_an_engine_for_every_host(repo, inventory):
     assert seen.pop('no engine') <= {('', 'version'), ('amp', 'version')}
     assert seen == {
         'Update — AMP [Instances]': {('amp', 'version')},
-        'Update — Docker [Containers]': {('docker_run', 'docker'), ('docker_stacks', 'docker')},
+        'Update — Docker [Containers] ▾': {('docker_run', 'docker'), ('docker_stacks', 'docker')},
         'Update — PiKVM [Appliance]': {('pikvm', 'version')},
         'Update — Proxmox [OS]': {('apt', 'version')},
         'Update — Ubuntu [OS]': {('apt', 'version')},
@@ -126,7 +126,7 @@ def test_every_update_template_finds_an_engine_for_every_host(repo, inventory):
 
 
 @pytest.mark.parametrize('name, first, last', [
-    ('Update — Docker [Containers]', 'docker_run', 'docker_stacks'),
+    ('Update — Docker [Containers] ▾', 'docker_run', 'docker_stacks'),
     ('Update — Ubuntu [OS]', 'ubuntu', 'ledgr_runners'),       # a runner can wait for hours
 ])
 def test_the_weekly_updates_go_in_order_and_leave_dev_out(repo, inventory, name, first, last):

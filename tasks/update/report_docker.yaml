@@ -6,6 +6,7 @@
 #
 # Required vars:  update_failed, docker_update_results (list of {name, old_tag, tag, new_id, updated, pull_failed, pull_error}),
 #                 update_name
+# Optional vars:  stack, unraid_container (the run is for that one only)
 
 - name: Send Docker update notification
   ansible.builtin.include_tasks: tasks/common/notify.yaml
@@ -39,9 +40,13 @@
     log_status: "success"
     log_updated: "{{ item.updated | bool }}"
 
+# Host-level row, so only a run over the whole host writes and clears it. A run for one stack or container fails in the job
+# list and in the alert, and its success says nothing about the rest of the host.
 - name: Log Docker update failure
   ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
-  when: update_failed
+  when:
+    - update_failed
+    - stack is not defined and unraid_container is not defined
   vars:
     log_table: updates
     log_application: "{{ update_name }}"
@@ -53,7 +58,9 @@
 # one row per container), so without this a failed_update item stayed on Needs Attention for good.
 - name: Clear an earlier Docker update failure (this run updated the host)
   ansible.builtin.include_tasks: tasks/common/clear_attention.yaml
-  when: not update_failed
+  when:
+    - not update_failed
+    - stack is not defined and unraid_container is not defined
   vars:
     _ca_table: updates
     _ca_application: "{{ update_name }}"

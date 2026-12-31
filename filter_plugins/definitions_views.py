@@ -201,7 +201,9 @@ def form_lists(hosts):
       setup       Apply — Host: what the host setup applies to, without the hosts IaC leaves alone (unmanaged)
       build       Build — Ubuntu [VM]: every VM with the base role; unmanaged ones too, those are built when wanted
       stack_vms   the VMs with Docker stacks (a restore test, a rebuild, all stacks of a machine)
+      stack_hosts every machine with Docker stacks, the VPS too
       pve_nodes   Build — Proxmox [Node]
+    The lists of stacks and unRAID containers need the container catalogs: container_choices below.
     """
     def pick(role, *more, also=lambda k, e: True):
         return [k for k, e in hosts.items() if {role, *more} <= set(e.get('roles', [])) and also(k, e)]
@@ -209,7 +211,28 @@ def form_lists(hosts):
         'setup': pick('base', also=lambda k, e: not e.get('unmanaged')),
         'build': pick('base', 'pve_guest', also=lambda k, e: k not in OWN_BUILD_JOB),
         'stack_vms': pick('docker_stacks', 'pve_guest'),
+        'stack_hosts': pick('docker_stacks'),
         'pve_nodes': pick('pve_node'),
+    }
+
+
+def container_choices(hosts, containers, unraid_containers):
+    """The choices that need a container catalog, as {name: <shown>, value: <passed>}, by name:
+      stacks             every Compose stack of a machine; the shown text names its containers, so one field answers both
+                         "which stack" and "which app". container_definitions.yaml gives the containers
+      unraid_containers  every container the update job may touch, with its server(s). unraid_containers: {host: [names]}
+    """
+    stacks = {s for e in hosts.values() for s in (e.get('docker_stacks') or {}).get('stacks', [])}
+    parts = {s: sorted(k for k, c in containers.items() if c.get('stack') == s) for s in stacks}
+    servers = {}
+    for host, names in unraid_containers.items():
+        for name in names:
+            servers.setdefault(name, []).append(host)
+    return {
+        'stacks': [{'name': s if parts[s] in ([], [s]) else '%s (%s)' % (s, ', '.join(parts[s])), 'value': s}
+                   for s in sorted(stacks)],
+        'unraid_containers': [{'name': '%s (%s)' % (n, ', '.join(servers[n])), 'value': n}
+                              for n in sorted(servers, key=str.lower)],
     }
 
 

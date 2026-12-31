@@ -97,8 +97,16 @@ def test_the_forms_only_offer_what_exists():
     templates = load('vars/configs/semaphore_templates.yaml')['semaphore_templates']
     lists = chk.form_lists()
     assert chk.survey_problems(templates, lists) == []
-    machines = {name for names in lists.values() for name in names}
+    machines = {name for names in lists.values() for name in names if isinstance(name, str)}
     assert chk.typed_machine_lists(templates, machines) == []
+    derived = load('vars/definitions/derived_definitions.yaml')
+    on_hosts = {s for m in load('vars/definitions/hosts.yaml')['host_model']['hosts'].values()
+                for s in m.get('docker_stacks', {}).get('stacks', [])}
+    assert {s['value'] for s in lists['stacks']} == on_hosts and len(lists['stacks']) == len(on_hosts)
+    assert any(s['value'] == 'media_tools' and 'profilarr' in s['name'] for s in lists['stacks'])
+    offered = {c['value'] for c in lists['unraid_containers']}
+    assert offered == {c for names in derived['unraid_update_containers'].values() for c in names}
+    assert 'sonarr' in offered and not offered & set(derived['update_exclude_containers'])
     vms = load('vars/definitions/vm_definitions.yaml')['vm_definitions']
     # amp has its own build job; freshjams is not built here
     assert set(lists['build']) == set(vms) - {'amp', 'freshjams'}

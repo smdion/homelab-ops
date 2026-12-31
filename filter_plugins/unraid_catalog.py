@@ -42,6 +42,12 @@ def names_with_label(containers, label):
     return sorted({container_name(k, e) for k, e in (containers or {}).items() if label_is(e, label, 'true')})
 
 
+def update_names(stacks, containers):
+    """The containers of a host the update job may touch: all but homelab.update.exclude: "true"."""
+    return [container_name(k, e) for k, e in host_entries(stacks, containers).items()
+            if not label_is(e, 'homelab.update.exclude', 'true')]
+
+
 def with_unraid_containers(resolved_model, containers):
     """The host model with unraid_host.containers filled in from each unRAID host's stacks."""
     model = copy.deepcopy(resolved_model)

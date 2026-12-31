@@ -7,6 +7,7 @@ Pure Python with no Ansible imports.
 
 Usage (Ansible):
     {{ ansible_play_hosts_all | scope_miss(hostvars, groups['docker_stacks'], stack, role) }}
+    {{ ansible_play_hosts_all | container_miss(hostvars, unraid_update_containers, unraid_container) }}
   ->  '' when at least one host fits, else the sentence that says why none does
 """
 
@@ -37,6 +38,19 @@ def scope_miss(play_hosts, hostvars, docker_hosts, stack=None, role=None):
             % (chosen, 'are the stacks' if role is None else 'are the roles', ', '.join(known)))
 
 
+def container_miss(play_hosts, hostvars, catalog, container):
+    """The same question for one unRAID container. catalog: unraid_update_containers, {host key: [container names]}."""
+    where = [key for key, names in (catalog or {}).items() if container in names]
+    if any(hostvars[h].get('host_key') in where for h in play_hosts):
+        return ''
+    if where:
+        return ('Nothing was done: container %r runs on %s, and this run leaves that machine out. It covers: %s.'
+                % (str(container), ', '.join(sorted(where)), _short(play_hosts)))
+    known = sorted({name for names in (catalog or {}).values() for name in names}, key=str.lower)
+    return ('Nothing was done: no unRAID server has a container %r that this job may update. There are: %s.'
+            % (str(container), ', '.join(known)))
+
+
 class FilterModule:
     def filters(self):
-        return {'scope_miss': scope_miss}
+        return {'scope_miss': scope_miss, 'container_miss': container_miss}

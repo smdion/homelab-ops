@@ -16,6 +16,12 @@
 #                   without stacks of their own
 #   stack         — target a single stack (canonical scope selector)
 #   app           — target a single app (resolves to stack via app_definitions)
+# A choice that is empty, or that this kind of host cannot make (it would do everything instead), is refused.
+
+- name: Refuse an empty choice
+  ansible.builtin.include_tasks: tasks/common/refuse_empty_vars.yaml
+  vars:
+    _not_empty: [stack, app, role]
 
 # --- resolve app → stack alias ---
 - name: Resolve app → stack alias
@@ -25,6 +31,7 @@
     - app is defined
     - stack is not defined
     - app in (app_definitions | default({}))
+    - app_definitions[app].stack is defined
 
 - name: Set restore_app from app selector (docker_run apps without stack)
   ansible.builtin.set_fact:
@@ -45,6 +52,23 @@
     - app is defined
     - stack is not defined
     - restore_app is not defined
+
+# Only the Docker stacks can be done one at a time. Without these two, such a choice was ignored and the run did everything.
+- name: Refuse an app that is not in a Docker stack
+  ansible.builtin.assert:
+    that: stack is defined
+    fail_msg: "Nothing was done: {{ app }} is not in a Docker stack, so this job cannot do it alone."
+    quiet: true
+  when:
+    - app is defined
+    - inventory_hostname in groups['docker_stacks'] | default([])
+
+- name: Refuse a stack or role on an unRAID server
+  ansible.builtin.assert:
+    that: stack is not defined and role is not defined
+    fail_msg: "Nothing was done: this job does all containers of {{ inventory_hostname_short }}, it cannot do one stack."
+    quiet: true
+  when: inventory_hostname in groups['docker_run'] | default([])
 
 # --- inject role for hosts without stacks (test VMs) ---
 - name: Inject role (host without stacks of its own)
