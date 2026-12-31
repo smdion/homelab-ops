@@ -1,20 +1,17 @@
 ---
 # Category: Backup
-# Sync local backups to Backblaze B2 offsite storage.
+# Send the local backups and shares to Backblaze B2. In this order:
+#   1. every share must reach its floor                  tasks/backup/offsite_share_floor.yaml
+#   2. send the shares, one of the two methods           tasks/backup/offsite_restic.yaml, offsite_rclone.yaml
+#   3. the bucket's rule that deletes hidden versions    tasks/backup/b2_lifecycle.yaml
+#   4. one alert and one log row, after a failure too
+#
 # Targets a configurable Docker host (vault_offsite_host from vault) since the
 # Semaphore controller runs as a container and cannot execute Docker.
 #
-# Restic runs as an ephemeral container (docker run --rm) on all hosts.
-#
 # Two sync methods:
-#   - restic (default): S3-compatible incremental backup (encrypted, deduplicated)
+#   - restic (default): S3-compatible incremental backup (encrypted, deduplicated), in a container of its own
 #   - rclone: direct B2 API sync
-#
-# Sends notification + logs to MariaDB.
-#
-# Bucket retention: after the sync, both methods make sure the bucket has one B2
-# lifecycle rule that deletes hidden (deleted/overwritten) file versions after
-# b2_days_from_hiding_to_deleting days (group_vars/all/00_main.yaml).
 #
 # Dry Run (--check): restic or rclone compares everything with its own --dry-run and the job shows what would be sent.
 # Nothing is written to Backblaze; it reads the repository's index from there, never file data.
@@ -155,41 +152,6 @@
       loop_control:
         label: "{{ item }}"
 
-    # ── rclone pre-flight ──
-    - name: Assert rclone is installed
-      ansible.builtin.command: rclone version
-      changed_when: false
-      check_mode: false
-      when: offsite_method == 'rclone'
-
-    - name: Assert rclone B2 credentials are configured in vault
-      ansible.builtin.assert:
-        that:
-          - vault_b2_account_id is defined and vault_b2_account_id | length > 0
-          - vault_b2_application_key is defined and vault_b2_application_key | length > 0
-          - vault_b2_bucket_name is defined and vault_b2_bucket_name | length > 0
-        fail_msg: "B2 credentials missing from vault — set vault_b2_account_id, vault_b2_application_key, vault_b2_bucket_name"
-      when: offsite_method == 'rclone'
-
-    # ── restic pre-flight ──
-    - name: Assert Docker is available
-      become: true
-      ansible.builtin.command: docker version --format '{{ '{{' }}.Server.Version{{ '}}' }}'
-      changed_when: false
-      check_mode: false
-      when: offsite_method == 'restic'
-
-    - name: Assert Restic credentials are configured in vault
-      ansible.builtin.assert:
-        that:
-          - vault_restic_repository is defined and vault_restic_repository | length > 0
-          - vault_restic_password is defined and vault_restic_password | length > 0
-          - vault_b2_account_id is defined and vault_b2_account_id | length > 0
-          - vault_b2_application_key is defined and vault_b2_application_key | length > 0
-          - vault_b2_bucket_name is defined and vault_b2_bucket_name | length > 0
-        fail_msg: "Restic credentials missing from vault — set vault_restic_repository, vault_restic_password, vault_b2_account_id, vault_b2_application_key, vault_b2_bucket_name"
-      when: offsite_method == 'restic'
-
   tasks:
     - name: Initialize offsite sync state
       ansible.builtin.set_fact:
@@ -198,224 +160,35 @@
         _restic_summary: {}
 
     - block:
-        # ═════════════════════════════════════════════════════════════════════
-        # Share floors — both methods (plan B2 / LR-S20c). A share below its floor fails the run here,
-        # before any backup, sync or retention step, so the rescue below records it and nothing is pruned.
-        # ═════════════════════════════════════════════════════════════════════
+        # A share below its floor fails the run here, before any backup, sync or retention step, so the rescue below
+        # records it and nothing is pruned (plan B2).
         - name: Check every share against its floor
           ansible.builtin.include_tasks: tasks/backup/offsite_share_floor.yaml
 
-        # ═════════════════════════════════════════════════════════════════════
-        # Restic path — docker run on all hosts
-        # ═════════════════════════════════════════════════════════════════════
-        - name: Back up with Restic
-          when: offsite_method == 'restic'
+        # A rescue of its own: the bucket's rule below is looked at after a failed sync too.
+        - name: Send the shares
           block:
-            - name: Create Restic cache directory
-              become: true
-              ansible.builtin.file:
-                path: "{{ _cache_dir }}"
-                state: directory
-                mode: "0755"
+            - name: Send the shares with Restic
+              ansible.builtin.include_tasks: tasks/backup/offsite_restic.yaml
+              when: offsite_method == 'restic'
 
-            - name: Check if Restic repository is initialized
-              become: true
-              ansible.builtin.command: >-
-                {{ _restic_run }}
-                snapshots --latest 1
-                {{ '--no-lock' if ansible_check_mode else '' }}
-              args:
-                stdin: "{{ _restic_stdin }}"
-              register: _restic_check
-              failed_when: false  # pre-flight probe — repo may not be initialized yet
-              changed_when: false
-              check_mode: false   # a read; a dry run leaves no lock file in the bucket either
-              no_log: "{{ _no_log }}"
-
-            # restic exits 10 when the repository does not exist (restic 0.17+); only then is init run.
-            # Any other failure (credentials, network, a lock) used to fall through to init as well.
-            - name: Fail on a Restic repository error other than a missing repository
-              ansible.builtin.fail:
-                msg: >-
-                  Restic could not open the repository (exit {{ _restic_check.rc }}), and it is not a
-                  missing repository (exit 10): not initializing. Check credentials, network and locks.
-              when: _restic_check.rc not in [0, 10]
-
-            - name: Stop a dry run without a repository
-              ansible.builtin.fail:
-                msg: "Dry run: the repository does not exist yet. A real run would create it and send everything."
-              when:
-                - ansible_check_mode
-                - _restic_check.rc == 10
-
-            - name: Initialize Restic repository
-              become: true
-              ansible.builtin.command: >-
-                {{ _restic_run }}
-                init
-              args:
-                stdin: "{{ _restic_stdin }}"
-              when: _restic_check.rc == 10
-              no_log: "{{ _no_log }}"
-
-            # The offsite canary (backup_definitions.offsite_canary): rewritten before every real backup, so the
-            # latest snapshot always holds the current copy. verify_offsite.yaml compares the two (plan B-DR).
-            - name: Write the offsite canary
-              become: true
-              ansible.builtin.copy:
-                content: "offsite canary {{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}\n"
-                dest: "{{ backup_definitions.src_base_path }}{{ backup_definitions.offsite_canary }}"
-                mode: "0644"
-              when: backup_definitions.offsite_canary is defined
-
-            # The time limit is enforced by coreutils timeout, not by Ansible: Ansible's
-            # task timeout only kills the SSH-side docker client, leaving the restic
-            # container running (still holding the container name and uploading) with
-            # nothing watching it. timeout sends TERM to the docker client, which proxies
-            # it into the container so restic aborts cleanly and --rm removes it.
-            # Ansible's own timeout below is just a backstop above the inner limit.
-            - name: Run Restic backup
-              become: true
-              ansible.builtin.command: >-
-                timeout --kill-after=120 {{ _restic_backup_timeout }}
-                {{ _restic_run }}
-                backup {{ _restic_paths }}
-                {{ _restic_excludes }}
-                --json
-                {{ '--dry-run' if ansible_check_mode else '' }}
-              args:
-                stdin: "{{ _restic_stdin }}"
-              register: _restic_result
-              changed_when: not ansible_check_mode
-              check_mode: false   # runs in a dry run too, then with --dry-run
-              timeout: "{{ (_restic_backup_timeout | int) + 300 }}"
-              no_log: "{{ _no_log }}"
-
-            - name: Apply Restic retention policy
-              become: true
-              ansible.builtin.command: >-
-                {{ _restic_run }}
-                forget
-                --keep-weekly {{ restic_keep_weekly }}
-                --keep-monthly {{ restic_keep_monthly }}
-                --prune
-              args:
-                stdin: "{{ _restic_stdin }}"
-              when: not ansible_check_mode
-              no_log: "{{ _no_log }}"
+            - name: Send the shares with rclone
+              ansible.builtin.include_tasks: tasks/backup/offsite_rclone.yaml
+              when: offsite_method == 'rclone'
 
           rescue:
-            - name: Set sync failed flag (restic)
+            - name: Set sync failed flag
               ansible.builtin.set_fact:
                 sync_failed: true
 
-        # ═════════════════════════════════════════════════════════════════════
-        # Parse Restic JSON summary
-        # ═════════════════════════════════════════════════════════════════════
-        - name: Parse Restic backup summary from JSON output
-          ansible.builtin.set_fact:
-            _restic_summary: >-
-              {{ _restic_result.stdout_lines
-                 | select('search', '"message_type"\s*:\s*"summary"')
-                 | first
-                 | from_json }}
-          when:
-            - offsite_method == 'restic'
-            - not sync_failed
-            - _restic_result is defined
-            - _restic_result.stdout_lines | default([]) | select('search', 'summary') | list | length > 0
-
-        # ═════════════════════════════════════════════════════════════════════
-        # rclone path
-        # ═════════════════════════════════════════════════════════════════════
-        - name: Sync with rclone
-          when: offsite_method == 'rclone'
-          block:
-            - name: Sync backups to B2 via rclone
-              ansible.builtin.command: >-
-                rclone sync
-                {{ backup_definitions.src_base_path }}{{ item }}
-                :b2:{{ vault_b2_bucket_name }}/{{ item }}
-                {% for e in _offsite_excludes if e.startswith(item ~ '/') %}--exclude /{{ e[(item | length) + 1:] }}/** {% endfor %}
-                --fast-list
-                --size-only
-                --transfers {{ b2_transfers | default(4) }}
-                --checkers {{ b2_checkers | default(4) }}
-                --retries 3
-                --low-level-retries 10
-                --stats-one-line
-                --stats 0
-                --log-level NOTICE
-                {{ '--bwlimit ' ~ bwlimit if bwlimit | default('', true) else '' }}
-                {{ '--dry-run' if ansible_check_mode else '' }}
-              become: false  # sudo would log the environment below
-              environment: "{{ _rclone_env }}"
-              loop: "{{ backup_definitions.shares }}"
-              loop_control:
-                label: "{{ item }}"
-              register: _rclone_result
-              changed_when: _rclone_result.rc == 0 and not ansible_check_mode
-              check_mode: false   # runs in a dry run too, then with --dry-run
-              timeout: 7200
-              no_log: "{{ _no_log }}"
-
-          rescue:
-            - name: Set sync failed flag (rclone)
-              ansible.builtin.set_fact:
-                sync_failed: true
-
-        # ═════════════════════════════════════════════════════════════════════
-        # Bucket retention (B2 lifecycle rule) — both methods
-        # ═════════════════════════════════════════════════════════════════════
-        # B2 keeps a hidden version of every deleted or overwritten file until a
-        # lifecycle rule removes it. Restic prune and rclone sync both delete files,
-        # so without this rule the bucket only grows. Runs after the sync so a
-        # failure here alerts without blocking the backup.
-        - name: Read B2 bucket lifecycle rules
-          become: true
-          ansible.builtin.command: >-
-            docker run --rm
-            --env-file /dev/stdin
-            {{ _rclone_image }}
-            backend lifecycle :b2:{{ vault_b2_bucket_name }}
-          args:
-            stdin: "{{ _rclone_stdin }}"
-          register: _b2_lifecycle
-          changed_when: false
-          check_mode: false
-          no_log: "{{ _no_log }}"
-
-        - name: Set B2 bucket lifecycle rule — days to keep hidden versions {{ b2_days_from_hiding_to_deleting }}
-          become: true
-          ansible.builtin.command: >-
-            docker run --rm
-            --env-file /dev/stdin
-            {{ _rclone_image }}
-            backend lifecycle :b2:{{ vault_b2_bucket_name }}
-            -o daysFromHidingToDeleting={{ b2_days_from_hiding_to_deleting }}
-          args:
-            stdin: "{{ _rclone_stdin }}"
-          when:
-            - not ansible_check_mode
-            - not (_b2_lifecycle_ok | bool)
-          changed_when: true
-          no_log: "{{ _no_log }}"
-          vars:
-            _b2_rules: "{{ _b2_lifecycle.stdout | from_json }}"
-            _b2_lifecycle_ok: >-
-              {{ _b2_rules | length == 1
-                 and (_b2_rules[0].daysFromHidingToDeleting | default(0) | int) == (b2_days_from_hiding_to_deleting | int)
-                 and (_b2_rules[0].daysFromUploadingToHiding | default(none)) is none
-                 and (_b2_rules[0].fileNamePrefix | default('')) == '' }}
+        - name: Check the bucket's rule for hidden versions
+          ansible.builtin.include_tasks: tasks/backup/b2_lifecycle.yaml
 
       rescue:
         - name: Set sync failed flag (unexpected)
           ansible.builtin.set_fact:
             sync_failed: true
 
-      # ═══════════════════════════════════════════════════════════════════════
-      # Notification + logging (always)
-      # ═══════════════════════════════════════════════════════════════════════
       always:
         - name: Calculate sync duration
           ansible.builtin.set_fact:
@@ -446,8 +219,8 @@
                 [{'name': ('❌ ' if sync_failed else '✅ ') ~ offsite_method, 'value': 'not completed' if sync_failed else ((backup_definitions.shares | length) ~ ' shares copied to Backblaze'), 'inline': true}]
                 + ([{'name': '⛔ Below floor, sync and retention skipped', 'value': _share_floor_violations | join('\n') | truncate(1000)}]
                    if _share_floor_violations | default([]) | length > 0 else [])
-                + ([{'name': 'Bucket', 'value': vault_b2_bucket_name}] if offsite_method == 'rclone' else [])
-                + ([{'name': 'Repository', 'value': vault_restic_repository}] if offsite_method == 'restic' else [])
+                + ([{'name': 'Bucket', 'value': vault_b2_bucket_name | default('not set', true)}] if offsite_method == 'rclone' else [])
+                + ([{'name': 'Repository', 'value': vault_restic_repository | default('not set', true)}] if offsite_method == 'restic' else [])
                 + ([{'name': 'Changed', 'value': ((_restic_summary.data_added | default(0) | int) / 1048576) | round(1) | string ~ ' MiB', 'inline': true}] if _restic_summary | default({}) else [])
                 + ([{'name': 'Files', 'value': (_restic_summary.files_new | default(0) | string) ~ ' new, ' ~ (_restic_summary.files_changed | default(0) | string) ~ ' changed', 'inline': true}] if _restic_summary | default({}) else [])
                 + ([{'name': 'Snapshot', 'value': _restic_summary.snapshot_id | default('') | truncate(8, true, '')}] if _restic_summary.snapshot_id | default('') else [])
