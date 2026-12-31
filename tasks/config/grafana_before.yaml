@@ -1,0 +1,25 @@
+---
+# Stop before anything is written when the grafana container lacks the current datasource password: the provisioned file
+# only names its variable, and a reloaded datasource without a password fails every panel. Changes nothing.
+# Compared as a hash, so the password is neither printed nor passed on a command line.
+
+- name: Read the hash of the datasource password in the grafana container
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - "{{ grafana_container }}"
+      - sh
+      - -c
+      - 'printf %s "${{ grafana_datasource_password_env }}" | sha256sum'
+  register: _grafana_env_hash
+  changed_when: false
+  check_mode: false
+
+- name: Fail when the container lacks the current password (deploy the grafana stack first)
+  ansible.builtin.assert:
+    that: _grafana_env_hash.stdout.split() | first == vault_logging_db_password | string | hash('sha256')
+    fail_msg: >-
+      {{ grafana_datasource_password_env }} in the {{ grafana_container }} container is missing or old: deploy the
+      grafana stack, then run this again. Nothing was changed.
+    quiet: true

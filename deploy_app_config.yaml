@@ -6,7 +6,7 @@
 # The previous files stay in /var/backups/homelab-config/<app> on the app's machine until the next deploy.
 #
 # Required extra vars:
-#   app=<name>   mariadb or edge_proxy
+#   app=<name>   edge_proxy, grafana or mariadb
 #
 # Usage:
 #   ansible-playbook deploy_app_config.yaml -e app=mariadb --check --diff   # what would change; nothing is written
@@ -26,7 +26,6 @@
     maintenance_subtype: "Deploy"
     # For tasks/docker/config_backup.yaml
     _cfg_backup_root: "/var/backups/homelab-config/{{ app }}"
-    _cfg_backup_paths: "{{ app_config.files | map(attribute='dest') | list }}"
 
   pre_tasks:
     - name: Run standard pre-flight assertions
@@ -35,12 +34,14 @@
         pre_playbook: "deploy_app_config.yaml"
 
   tasks:
-    - name: Save, write, test, restart
-      ansible.builtin.include_tasks: tasks/config/deploy.yaml
-
-    - name: Finish (alert, log, fail on failure)
-      ansible.builtin.include_tasks: tasks/common/maintenance_finish.yaml
-      vars:
-        finish_operation: "Deploy"
-        finish_summary: "{{ _config_detail }}"
-        finish_what: "{{ app_config.title }} config deploy"
+    - name: Deploy, and say how it went
+      block:
+        - name: Save, write, test, restart
+          ansible.builtin.include_tasks: tasks/config/deploy.yaml
+      always:
+        - name: Finish (alert, log, fail on failure)
+          ansible.builtin.include_tasks: tasks/common/maintenance_finish.yaml
+          vars:
+            finish_operation: "Deploy"
+            finish_summary: "{{ _config_detail }}"
+            finish_what: "{{ app_config.title }} config deploy"

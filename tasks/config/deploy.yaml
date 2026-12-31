@@ -6,10 +6,16 @@
 # come back counts as a failure. Check mode shows what would change and writes nothing.
 #
 # app_config (vars/configs/<app>.yaml, read by deploy_app_config.yaml):
-#   files      what to write: src (under templates/), dest, owner, group, mode, service (the one that reads it);
-#              secret: true keeps its content out of the output
+#   files      what to write: src (under templates/), dest, mode, service (the one that reads it); optional owner, group;
+#              name (for the report, else the file's own); secret: true keeps its content out of the output
 #   services   in the order they restart: name, and commands on the host: test, apply (make the new config live) and, after
-#              a restart, ready (succeeds once it is back)
+#              a restart, ready (succeeds once it is back). Instead of apply: steps, a task file
+#   Optional:
+#   folders    folders to create first: path, mode
+#   owned      folders where this app alone writes: path, pattern, service. A file there that is not in files is a
+#              leftover and is removed (_config_leftovers: their paths)
+#   before     a task file that fails when the app is not ready for the config; it also runs in check mode
+#   after      a task file that checks the running app, on every run; it may set _config_note for the report
 #
 # Sets for the caller: maintenance_failed, _config_detail (what happened, for the alert and the log).
 
@@ -22,7 +28,28 @@
 
 - name: Deploy the config
   become: true
+  vars:
+    _cfg_backup_paths: "{{ app_config.files | map(attribute='dest') | list + _config_leftovers }}"
   block:
+    - name: Check that the app is ready for it
+      ansible.builtin.include_tasks: "{{ app_config.before }}"
+      when: app_config.before is defined
+
+    - name: Look into the folders the app owns
+      ansible.builtin.find:
+        paths: "{{ item.path }}"
+        patterns: "{{ item.pattern }}"
+      loop: "{{ app_config.owned | default([]) }}"
+      loop_control:
+        label: "{{ item.path }}"
+      register: _config_owned
+
+    - name: List the leftovers
+      ansible.builtin.set_fact:
+        _config_leftovers: >-
+          {{ _config_owned.results | map(attribute='files') | flatten | map(attribute='path')
+             | difference(app_config.files | map(attribute='dest')) | sort }}
+
     - name: Save the live files
       ansible.builtin.include_tasks: tasks/docker/config_backup.yaml
       vars:
@@ -33,12 +60,21 @@
       ansible.builtin.set_fact:
         _config_saved: "{{ not ansible_check_mode }}"
 
+    - name: Create the folders
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        mode: "{{ item.mode }}"
+      loop: "{{ app_config.folders | default([]) }}"
+      loop_control:
+        label: "{{ item.path }}"
+
     - name: Write the files
       ansible.builtin.template:
         src: "templates/{{ item.src }}"
         dest: "{{ item.dest }}"
-        owner: "{{ item.owner }}"
-        group: "{{ item.group }}"
+        owner: "{{ item.owner | default(omit) }}"
+        group: "{{ item.group | default(omit) }}"
         mode: "{{ item.mode }}"
       loop: "{{ app_config.files }}"
       loop_control:
@@ -46,12 +82,30 @@
       diff: "{{ not (item.secret | default(false)) }}"
       register: _config_files
 
+    - name: Remove the leftovers
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: "{{ _config_leftovers }}"
+
     - name: List what changed
       ansible.builtin.set_fact:
-        _config_changed: "{{ _config_files.results | selectattr('changed') | map(attribute='item.dest') | map('basename') | list }}"
+        _config_changed: >-
+          {{ ([(_written | join(', ')) ~ (' would change' if ansible_check_mode else ' changed')] if _written else [])
+             + ([(_config_leftovers | map('basename') | join(', '))
+                 ~ (' would be removed' if ansible_check_mode else ' removed')] if _config_leftovers else []) }}
         _config_services: >-
           {{ app_config.services | selectattr('name', 'in',
-             _config_files.results | selectattr('changed') | map(attribute='item.service') | list) | list }}
+             (_config_files.results | selectattr('changed') | map(attribute='item.service') | list)
+             + (app_config.owned | default([]) | selectattr('path', 'in', _config_leftovers | map('dirname') | list)
+                | map(attribute='service') | list)) | list }}
+      vars:
+        _written: >-
+          {%- set names = [] -%}
+          {%- for file in _config_files.results if file.changed -%}
+          {%- set _ = names.append(file.item.name | default(file.item.dest | basename)) -%}
+          {%- endfor -%}
+          {{ names }}
 
     - name: Test the new config
       ansible.builtin.include_tasks: tasks/config/test_services.yaml
@@ -70,12 +124,16 @@
         label: "{{ _config_service.name }}"
       when: not ansible_check_mode
 
+    - name: Check the running app
+      ansible.builtin.include_tasks: "{{ app_config.after }}"
+      when: app_config.after is defined and not ansible_check_mode
+
     - name: Say what was done
       ansible.builtin.set_fact:
         _config_detail: >-
-          {{ (_config_changed | join(', ') ~ (' would change' if ansible_check_mode else ' changed, '
-              ~ (_config_applied | join(', ')) ~ ' running on it'))
-             if _config_changed else 'nothing had to change' }}
+          {{ (_config_changed + ([(_config_applied | join(', ')) ~ ' running on it'] if _config_applied else []))
+             | join(', ') | default('nothing had to change', true) }}{{
+             ' | ' ~ _config_note if _config_note is defined else '' }}
 
     - name: Report
       ansible.builtin.debug:
@@ -91,7 +149,7 @@
              | default('stopped at: ' ~ ansible_failed_task.name, true) | truncate(600) }}
 
     - name: Undo
-      when: _config_saved | bool
+      when: _config_saved and _config_changed | default(['not known']) | length > 0
       block:
         - name: Put the saved files back
           ansible.builtin.include_tasks: tasks/docker/config_backup.yaml
@@ -118,3 +176,10 @@
               {{ _config_detail }} | the previous files are back{{
               ' | STILL BROKEN: ' ~ ((_config_down | default([])) + (_config_refused | default([]))) | join('; ')
               if (_config_down | default([])) + (_config_refused | default([])) else '' }}
+      rescue:
+        - name: Say that the undo failed
+          ansible.builtin.set_fact:
+            _config_detail: >-
+              {{ _config_detail }} | THE UNDO FAILED TOO, put the files back by hand from {{ _cfg_backup_root }}:
+              {{ ansible_failed_result.stderr | default(ansible_failed_result.msg, true) | default('no message')
+                 | trim | truncate(300) }}

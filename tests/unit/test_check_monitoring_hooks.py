@@ -34,10 +34,10 @@ def test_every_settings_only_playbook_exists():
 
 
 def test_a_settings_only_playbook_does_not_sync(repo):
-    (repo / 'deploy_grafana.yaml').write_text('- hosts: all\n')
+    (repo / 'deploy_app_config.yaml').write_text('- hosts: all\n')
     assert check.problems(repo) == ([], 1)
-    (repo / 'deploy_grafana.yaml').write_text(HOOKED)
-    assert check.problems(repo)[0] == ['deploy_grafana.yaml is in CONFIG_ONLY but imports _sync_monitoring.yaml']
+    (repo / 'deploy_app_config.yaml').write_text(HOOKED)
+    assert check.problems(repo)[0] == ['deploy_app_config.yaml is in CONFIG_ONLY but imports _sync_monitoring.yaml']
 
 
 def test_hooked_directly_or_through_post_build(repo):

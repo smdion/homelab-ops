@@ -146,15 +146,16 @@ def test_status_and_log_can_be_set_by_the_caller(tmp_path):
 
 
 def test_every_caller_says_what_failed():
-    callers = []
-    for path in sorted(ROOT.glob('*.yaml')):
-        if FINISH not in path.read_text():
-            continue
-        for play in yaml.safe_load(path.read_text()):
+    """And says it on every way out: the finish is in an always:, or in a last play that reports on the plays before it."""
+    callers, using = [], [path for path in sorted(ROOT.glob('*.yaml')) if FINISH in path.read_text()]
+    for path in using:
+        plays = yaml.safe_load(path.read_text())
+        for number, play in enumerate(plays):
+            own_play = 0 < number == len(plays) - 1
             for block in play.get('tasks') or []:
-                for task in block.get('always') or []:
+                for task in (block.get('always') or []) + ([block] if own_play else []):
                     if task.get('ansible.builtin.include_tasks') == FINISH:
                         callers.append(path.name)
                         assert task['vars']['finish_what'], path.name
                         assert 'when' not in task, path.name + ': a skipped finish hides a failed run'
-    assert len(callers) >= 23, callers
+    assert using and sorted(set(callers)) == [path.name for path in using]

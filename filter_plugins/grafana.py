@@ -1,6 +1,6 @@
 """Grafana file provisioning (plan O6): the dashboard to provision, and the checks after a deploy.
 
-Used by deploy_grafana.yaml; unit-tested in tests/filter_plugins/test_grafana.py.
+Used by vars/configs/grafana.yaml and tasks/config/grafana_check.yaml; unit-tested in tests/filter_plugins/test_grafana.py.
 
 Usage (Ansible):
     {{ dashboard | grafana_dashboard(warn_days, crit_days) }}   the JSON to write, backup colours set

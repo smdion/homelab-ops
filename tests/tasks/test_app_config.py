@@ -17,7 +17,7 @@ OLD = {'one.conf': 'old one\n', 'two.conf': 'old two\n'}
 NEW = {'one.conf': 'new one\n', 'two.conf': 'new two\n', 'extra.conf': 'new extra\n'}   # extra.conf is not there yet
 
 
-def run(tmp_path, fails=(), broken_template=False, live=OLD, check=False):
+def run(tmp_path, fails=(), broken_template=False, live=OLD, check=False, more=None):
     env = Env(tmp_path)
     templates = env.dir / 'templates'
     templates.mkdir()
@@ -47,17 +47,20 @@ def run(tmp_path, fails=(), broken_template=False, live=OLD, check=False):
                        **({'secret': True} if name == 'two.conf' else {})) for name in NEW],
         'services': [{'name': 'one', 'test': 'docker test one', 'apply': 'docker restart one', 'ready': 'docker ready one'},
                      {'name': 'two', 'test': 'docker test two', 'apply': 'docker reload two'}]}
+    for name in ('before', 'after', 'steps'):      # an app's own task files: each calls the stub with its name
+        (tmp_path / f'{name}.yaml').write_text(yaml.safe_dump([{'ansible.builtin.command': f'docker {name} two',
+                                                                'check_mode': False}]))
+    config.update(more(tmp_path) if more else {})
     rc, out = env.run(
         [{'ansible.builtin.include_tasks': 'tasks/config/deploy.yaml'},
          {'ansible.builtin.debug': {'msg': 'DETAIL {{ _config_detail }} END'}},
          {'ansible.builtin.fail': {'msg': 'finished as failed'}, 'when': 'maintenance_failed'}],
         play_vars={'app_config': config, '_cfg_backup_root': str(tmp_path / 'saved'),
-                   '_cfg_backup_paths': [f['dest'] for f in config['files']],
                    'config_ready_retries': 1, 'config_ready_delay': 0},
         check=check)
     detail = re.search(r'DETAIL (.*?) END', ' '.join(out.split()))
     return {'rc': rc, 'out': out, 'detail': detail and detail[1],
-            'live': {p.name: p.read_text() for p in folder.iterdir()},
+            'live': {p.name: p.read_text() if p.is_file() else None for p in folder.iterdir()},
             'calls': log.read_text().splitlines() if log.exists() else [], 'saved': (tmp_path / 'saved').exists()}
 
 
@@ -116,6 +119,65 @@ def test_an_undo_that_does_not_help_says_so(tmp_path):
     assert done['detail'].endswith('| the previous files are back | STILL BROKEN: one did not come back: bad one')
 
 
+def test_a_failed_undo_is_said_too(tmp_path):
+    """The saved copy is gone when the restart fails, so nothing can be put back."""
+    done = run(tmp_path, more=lambda folder: {'services': [
+        {'name': 'one', 'apply': f'rm -rf {folder}/saved; false'}, {'name': 'two', 'apply': 'docker reload two'}]})
+    assert done['rc'] != 0 and 'finished as failed' in done['out'], done['out']
+    saved = f'{tmp_path}/saved'
+    assert done['detail'].endswith(f'| THE UNDO FAILED TOO, put the files back by hand from {saved}: no saved config at {saved}')
+
+
+def own_tasks(tmp_path):
+    """An app with a folder it owns, its own steps instead of a restart, and a check before and after."""
+    return {'before': str(tmp_path / 'before.yaml'), 'after': str(tmp_path / 'after.yaml'),
+            'folders': [{'path': str(tmp_path / 'live/sub'), 'mode': '0755'}],
+            'owned': [{'path': str(tmp_path / 'live'), 'pattern': '*.conf', 'service': 'two'}],
+            'services': [{'name': 'one', 'test': 'docker test one', 'apply': 'docker restart one'},
+                         {'name': 'two', 'steps': str(tmp_path / 'steps.yaml')}]}
+
+
+CURRENT = dict(NEW, **{'left.conf': 'old left\n', 'hand.sample': 'not ours\n'})
+
+
+def files(done):
+    return {name: text for name, text in done['live'].items() if text is not None}
+
+
+def test_a_leftover_is_removed_and_its_service_told(tmp_path):
+    done = run(tmp_path, live=CURRENT, more=own_tasks)
+    assert done['rc'] == 0, done['out']
+    assert files(done) == dict(NEW, **{'hand.sample': 'not ours\n'}) and (tmp_path / 'live/sub').is_dir()
+    assert done['calls'] == ['before two', 'steps two', 'after two']
+    assert done['detail'] == 'left.conf removed, two running on it'
+
+
+def test_the_running_app_is_checked_even_when_nothing_changed(tmp_path):
+    done = run(tmp_path, live=NEW, more=own_tasks)
+    assert done['rc'] == 0, done['out']
+    assert done['calls'] == ['before two', 'after two'] and done['detail'] == 'nothing had to change'
+
+
+def test_check_mode_asks_only_whether_the_app_is_ready(tmp_path):
+    done = run(tmp_path, live=CURRENT, more=own_tasks, check=True)
+    assert done['rc'] == 0, done['out']
+    assert files(done) == CURRENT and done['calls'] == ['before two']
+    assert done['detail'] == 'left.conf would be removed'
+
+
+@pytest.mark.parametrize('fails, live, calls, back', [
+    (['before two'], CURRENT, ['before two'], False),                                       # nothing was touched
+    (['steps two'], CURRENT, ['before two', 'steps two', 'steps two'], True),
+    (['after two'], CURRENT, ['before two', 'steps two', 'after two', 'steps two'], True),
+    (['after two'], NEW, ['before two', 'after two'], False),                               # nothing to undo
+])
+def test_a_failing_own_step(tmp_path, fails, live, calls, back):
+    done = run(tmp_path, live=live, more=own_tasks, fails=fails)
+    assert done['rc'] != 0 and 'finished as failed' in done['out'], done['out']
+    assert files(done) == live and done['calls'] == calls
+    assert ('the previous files are back' in done['detail']) == back
+
+
 def configs():
     for path in sorted((ROOT / 'vars/configs').glob('*.yaml')):
         data = yaml.safe_load(path.read_text())
@@ -129,8 +191,11 @@ def test_every_app_is_complete_and_named_in_the_header():
     for app, config in configs():
         names = [service['name'] for service in config['services']]
         assert {f['service'] for f in config['files']} == set(names), app
-        assert all({'test', 'apply'} <= set(service) for service in config['services']), app
+        assert {o['service'] for o in config.get('owned', [])} <= set(names), app
         for service in config['services']:
-            assert 'restart' not in service['apply'] or 'ready' in service, (app, service['name'])
+            assert {'test', 'apply'} <= set(service) or 'steps' in service, (app, service['name'])
+            assert 'restart' not in service.get('apply', '') or 'ready' in service, (app, service['name'])
+        own = [config.get('before'), config.get('after'), *(s.get('steps') for s in config['services'])]
+        assert all((ROOT / name).is_file() for name in own if name), app
         for file in config['files']:
             assert Path(ROOT / 'templates' / file['src']).is_file(), file['src']
