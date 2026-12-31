@@ -4,10 +4,10 @@
 Semaphore templates are IaC: vars/configs/semaphore_templates.yaml is the single source (see the header of that file and
 deploy_semaphore_templates.yaml). Every playbook with a `# Category:` header must appear in it as some template's
 `playbook:`, unless it is listed in EXEMPT with a reason. Also checks the registry itself: unique names, `Verb — Target`
-naming, schedule entries (a paused one, `active: false`, must carry a `paused_reason`), form fields (`survey`), and the
-project objects (plan PR 21: keys, repositories, views, inventories, environments): unique names, no field that could
-hold secret material, every environment used, and every reference resolves, including each template's view, inventory
-and environment.
+naming, schedule entries (a paused one, `active: false`, must carry a `paused_reason`), form fields (`survey`; every
+option in a playbook's header has one, or a reason in NO_FIELD), and the project objects (plan PR 21: keys,
+repositories, views, inventories, environments): unique names, no field that could hold secret material, every
+environment used, and every reference resolves, including each template's view, inventory and environment.
 
 Usage: python3 scripts/check_semaphore_templates.py     (exit 1 with a list when something is wrong)
 """
@@ -146,13 +146,15 @@ def production_dr_scheduled(templates):
 
 
 CONFIRM_TARGET_PLAYBOOKS = {"restore_hosts.yaml", "restore_databases.yaml", "restore_app.yaml",
-                            "rollback_docker.yaml", "dr_rebuild.yaml"}
+                            "rollback_docker.yaml", "dr_rebuild.yaml", "build_ubuntu.yaml", "bootstrap_amp.yaml",
+                            "deploy_semaphore_templates.yaml"}
 
 
 def prefilled_confirm(reg):
-    """The playbooks that overwrite live data ask the operator to repeat the target's name in confirm
-    (tasks/restore/confirm_target.yaml). A template that pre-fills it, in its arguments or its environment, turns the
-    question off (roadmap G11). Only the DR rehearsal may: it is pinned to a test slot (vm_name=test-vm)."""
+    """The playbooks that overwrite or delete live data ask the operator to repeat the target's name in confirm
+    (tasks/restore/confirm_target.yaml; deleting jobs: the word delete). A template that pre-fills it, in its arguments or
+    its environment, turns the question off (roadmap G11). Only the DR rehearsal may: it is pinned to a test slot
+    (vm_name=test-vm)."""
     problems = []
     envs = {e.get("name"): e for e in reg.get("semaphore_environments") or [] if isinstance(e, dict)}
     for t in reg.get("semaphore_templates") or []:
@@ -222,6 +224,81 @@ def survey_problems(templates, lists=None):
                 problems.append(f"{where}: default {default!r} must be text, and one of the choices")
             if t.get("schedule") and f.get("required") and not default:
                 problems.append(f"{where}: required without a default, but the template has a schedule")
+    return problems
+
+
+# Options that no form asks for, each with the reason. "*" = in every playbook; vault_* names are never options.
+ANY = "*"
+NO_FIELD = {
+    ANY: {
+        "debug_no_log": "shows secrets in the log",
+        "hosts_variable": "the job's environment sets it",
+        "config_file": "the job's environment sets it",
+    },
+    "backup_hosts.yaml": {"app": "another way to name the stack, which has a field"},
+    "deploy_stacks.yaml": {"app": "another way to name the stack, which has a field",
+                           "deploy_stack": "old name of stack"},
+    "restore_hosts.yaml": {"app": "Restore — App does that, with its databases"},
+    "rollback_docker.yaml": {"app": "another way to name the stack, which has a field", "rollback_stack": "old name of stack"},
+    "verify_backups.yaml": {"app": "another way to name the stack, which has a field",
+                            "stack": "a stack backup checks itself; an older one is checked from the command line",
+                            "role": "a stack backup checks itself; an older one is checked from the command line",
+                            "verify_max_age_days": "rarely changed (owner, 2026-12-31)"},
+    "backup_offline.yaml": {"synology_share_name": "rarely changed (owner, 2026-12-31)"},
+    "rehearse_restore.yaml": {"rehearse_memory_mb": "rarely changed (owner, 2026-12-31)",
+                              "restore_timeout_minutes": "rarely changed (owner, 2026-12-31)"},
+    "restore_vm.yaml": {"restore_timeout_minutes": "rarely changed (owner, 2026-12-31)"},
+    "restore_app.yaml": {"restore_target": "the job restores in production; Test — Restore [Apps] uses a test VM"},
+    "reip_vmid.yaml": {"pve_node": "looked up in the cluster", "storage": "looked up in the cluster"},
+    "maintain_host_config.yaml": {"role": "scheduled: every run looks at every machine",
+                                  "skip_stacks": "scheduled: every run looks at everything"},
+    "apply_role.yaml": {"deploy_ssh_key": "the machine's definition says it"},
+    "test_backup_restore.yaml": {"vm_name": "only a test slot is accepted, and that is the default"},
+}
+OPTION_LINE = re.compile(r"^#\s{2,}([a-z_][a-z0-9_]+)\s*(?:=\S*)?(?:\s+\([^)]*\))?\s+[—-]{1,2} ", re.M)
+OPTION_USED = re.compile(r"-e\s+[\"']?([a-z_][a-z0-9_]+)=")
+
+
+def documented_options(text):
+    """The extra vars that a playbook's header names, in its list (`#   name=<x> — text`) or in a usage line (`-e name=x`)."""
+    head = "\n".join(line for line in text.split("\n- ")[0].splitlines() if line.startswith("#"))
+    return {n for n in OPTION_LINE.findall(head) + OPTION_USED.findall(head) if not n.startswith("vault_")}
+
+
+def playbook_texts(templates):
+    texts = {}
+    for name in {t["playbook"] for t in templates}:
+        path = os.path.join(ROOT, name)
+        if os.path.exists(path):   # a missing one is reported by main
+            with open(path) as f:
+                texts[name] = f.read()
+    return texts
+
+
+def options_without_a_field(reg, playbooks, no_field=None):
+    """Everything a playbook can be told with -e can be chosen in Semaphore too (owner, 2026-12-31): an option in its
+    header has a field in the form of at least one of its jobs, or the job sets it (arguments, environment), or NO_FIELD
+    says why not. A reason that is no longer needed has to go. playbooks: {file name: its text}."""
+    no_field = NO_FIELD if no_field is None else no_field
+    envs = {e.get("name"): e.get("json") or {} for e in reg.get("semaphore_environments") or [] if isinstance(e, dict)}
+    problems, seen = [], set()
+    for playbook, text in sorted(playbooks.items()):
+        jobs = [t for t in reg.get("semaphore_templates") or [] if t.get("playbook") == playbook]
+        if not jobs:
+            continue
+        options = documented_options(text)
+        fields = {f.get("name") for t in jobs for f in t.get("survey") or []}
+        fixed = {n for t in jobs for n in re.findall(r"([a-z_][a-z0-9_]+)=", t.get("arguments") or "")}
+        fixed |= {n for t in jobs for n in envs.get(t.get("environment")) or {}}
+        reasons = no_field.get(playbook, {})
+        for name in sorted(options - fields - fixed):
+            if name in reasons:
+                seen.add((playbook, name))
+            elif name not in no_field.get(ANY, {}):
+                problems.append(f"{playbook}: {name} is in its header, but no form asks for it: add a field to its job, or "
+                                "a reason to NO_FIELD in scripts/check_semaphore_templates.py")
+    problems += [f"NO_FIELD {playbook} {name}: not needed any more, delete it" for playbook, names in no_field.items()
+                 if playbook != ANY for name in names if (playbook, name) not in seen]
     return problems
 
 
@@ -321,6 +398,7 @@ def main():
     problems += survey_problems(templates, lists)
     problems += typed_machine_lists(templates, {name for names in lists.values() for name in names
                                                  if isinstance(name, str)})   # stacks and containers are dicts
+    problems += options_without_a_field(reg, playbook_texts(templates))
     problems += form_mark_problems(templates)
     problems += rename_problems(templates)
     problems += object_problems(reg)

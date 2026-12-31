@@ -76,6 +76,47 @@ def test_the_name_shows_whether_a_job_has_a_form():
         assert len(chk.form_mark_problems([bad])) == 1, bad
 
 
+HEADER = '''---
+# Category: Deploy
+# Summary with -e semi=colon in a usage line.
+#   size=<n>        — how big
+#   place (string)  — where
+#   vault_x_token   — a vault key, not an option
+- name: First play   # -e not_in_the_header=1
+'''
+
+
+def test_the_options_of_a_playbook_are_read_from_its_header():
+    assert chk.documented_options(HEADER) == {'semi', 'size', 'place'}
+
+
+def test_an_option_needs_a_field_a_fixed_value_or_a_reason():
+    def left(no_field=None, **job):
+        reg = {'semaphore_templates': [dict({'name': 'Deploy — X', 'playbook': 'x.yaml', 'environment': 'e'}, **job)],
+               'semaphore_environments': [{'name': 'e', 'json': {'place': 'here'}}]}
+        return chk.options_without_a_field(reg, {'x.yaml': HEADER}, no_field or {})
+    assert len(left()) == 2                                             # the environment sets place
+    form = [{'name': 'size', 'title': 'Size'}]
+    assert len(left(survey=form)) == 1
+    assert left(survey=form, arguments='["-e","semi=colon"]') == []
+    assert left({'x.yaml': {'semi': 'why'}}, survey=form) == []
+    assert left({chk.ANY: {'semi': 'why'}}, survey=form) == []
+    stale = left({'x.yaml': {'semi': 'why', 'size': 'why'}}, survey=form)
+    assert stale == ['NO_FIELD x.yaml size: not needed any more, delete it']
+
+
+def test_every_option_can_be_chosen_in_semaphore():
+    import yaml
+    reg = yaml.safe_load((ROOT / 'vars' / 'configs' / 'semaphore_templates.yaml').read_text())
+    texts = chk.playbook_texts(reg['semaphore_templates'])
+    assert 'vm_state' in chk.documented_options(texts['build_ubuntu.yaml'])
+    assert chk.options_without_a_field(reg, texts) == []
+    # A field for a test slot offers exactly the slots that exist
+    slots = yaml.safe_load((ROOT / 'group_vars/all/30_pve_platform.yaml').read_text())['vm_test_slot_count']
+    offered = [f['values'] for t in reg['semaphore_templates'] for f in t.get('survey') or [] if f['name'] == 'vm_index']
+    assert offered == [[str(n) for n in range(slots)]] * 2
+
+
 def test_an_old_name_belongs_to_one_renamed_template():
     new = {'name': 'New', 'renamed_from': 'Old'}
     assert chk.rename_problems([new, {'name': 'Other'}]) == []
