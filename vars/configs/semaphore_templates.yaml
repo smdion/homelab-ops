@@ -319,6 +319,18 @@ semaphore_templates:
         type: enum
         values: "{{ form_lists.stack_hosts }}"
         description: "Empty = every machine that has the stack"
+      - name: pull_only
+        title: "Only download the images"
+        type: enum
+        values: ["no", "yes"]
+        default: "no"
+        description: "yes changes nothing that runs; the deploy afterwards is quicker"
+      - name: remove_unmanaged_override
+        title: "Set a hand-made override aside"
+        type: enum
+        values: ["no", "yes"]
+        default: "no"
+        description: "A docker-compose.override.yaml that is not in git stops the deploy; yes renames it and goes on"
   - name: "Deploy — Docker Stacks [Validate] ▾"
     renamed_from: "Deploy — Docker Stacks [Validate]"
     playbook: deploy_stacks.yaml
@@ -362,12 +374,19 @@ semaphore_templates:
     # A run writes; Dry Run only reports. Deleting a job stays a run by hand (semaphore_prune=true).
     arguments: "[\"-e\",\"semaphore_apply=true\",\"-e\",\"semaphore_apply_objects=true\"]"
     schedule: [{ cron: "*/5 * * * *", name: "After a merge to main", on_commit: true }]
-  - name: "Deploy — unRAID [User Scripts]"
+  - name: "Deploy — unRAID [User Scripts] ▾"
+    renamed_from: "Deploy — unRAID [User Scripts]"
     playbook: deploy_unraid_user_scripts.yaml
     view: Deploy
     inventory: ansible-user-ssh
     environment: docker_stacks
     arguments: "[\"-e\",\"hosts_variable=unraid\"]"
+    survey:
+      - name: user_script
+        title: "Only this script"
+        type: enum
+        values: "{{ form_lists.user_scripts }}"
+        description: "With the others of its job, when it has one. Empty = all, on both servers"
     # Twice a day for the PIA job on liberty: deploying it also repairs drift of the forwarded port
     schedule: [{ cron: "0 6,18 * * *", name: "Twice a day (PIA port forward)" }]
   # ── DR — Rebuild [VM]: the REAL disaster-recovery entry point ──
@@ -423,11 +442,30 @@ semaphore_templates:
     environment: amp
     suppress_success_alerts: true
     schedule: [{ cron: "0 3 * * 4", name: "Weekly Thursday 3AM" }]
-  - name: "Backup — B2 [Offsite]"
+  - name: "Backup — B2 [Offsite] ▾"
+    renamed_from: "Backup — B2 [Offsite]"
     playbook: backup_offsite.yaml
     view: Backups
     inventory: ansible-user-ssh
     environment: backup_offsite
+    survey:
+      - name: dry_run
+        title: "Only show what would be sent"
+        type: enum
+        values: ["no", "yes"]
+        default: "no"
+        description: "yes sends nothing; comparing still reads a little from Backblaze"
+      - name: offsite_floor_skip
+        title: "Shares that shrank on purpose"
+        description: "A share with far fewer files than expected stops the backup; name it to let it through, e.g. Photos,Backup"
+      - name: offsite_method
+        title: "Send with"
+        type: enum
+        values:
+          - { name: "restic (the normal way)", value: restic }
+          - { name: "rclone: a second, plain copy of everything. COSTS MONEY", value: rclone }
+        default: restic
+      - { name: bwlimit, title: "Speed limit", description: "Only with rclone, e.g. 10M (megabytes a second); empty = none" }
     schedule: [{ cron: "30 4 * * 0", name: "Weekly Sunday 4:30am" }]
   # The databases: every night (owner 2026-12-29), a dump stops no container. Done before 01:00, when the VM images and, on
   # Sunday, the stack backup start: that one stops the apps and dumps the same databases again, together with their files.
@@ -527,13 +565,26 @@ semaphore_templates:
     environment: unifi_protect
     suppress_success_alerts: true
     schedule: [{ cron: "0 4 * * 5", name: "Weekly Friday 4AM" }]
-  - name: "Backup — Synology [Offline]"
-    renamed_from: "Backup — unRAID [Offline]"
+  - name: "Backup — Synology [Offline] ▾"
+    renamed_from: "Backup — Synology [Offline]"
     playbook: backup_offline.yaml
     view: Backups
     inventory: ansible-user-ssh
     environment: synology
     suppress_success_alerts: true
+    survey:
+      - name: skip_vm_images
+        title: "Leave out the VM images"
+        type: enum
+        values: ["no", "yes"]
+        default: "no"
+        description: "yes copies only the files: much quicker"
+      - name: synology_skip_shutdown
+        title: "Leave the Synology on afterwards"
+        type: enum
+        values: ["no", "yes"]
+        default: "no"
+        description: "yes: switch it off yourself, or the next run does"
     schedule: [{ cron: "0 5 * * 3", name: "Weekly Wednesday 5AM" }]
 
   # ── Restore ─────────────────────────────────────────────────────
@@ -795,12 +846,23 @@ semaphore_templates:
         name: "DR rehearsal (quarterly, 10th): test VLAN isolation canary"
         active: false
         paused_reason: "D31 (owner 2026-12-22): schedule only after the first hand-run rehearsals pass; resume = remove active + paused_reason"
-  - name: "Verify — B2 [Offsite]"
+  - name: "Verify — B2 [Offsite] ▾"
+    renamed_from: "Verify — B2 [Offsite]"
     playbook: verify_offsite.yaml
     view: Verify
     inventory: ansible-user-ssh
     environment: backup_offsite
     suppress_success_alerts: true
+    survey:
+      - name: verify_offsite_subset
+        title: "Also read part of the data"
+        description: "Downloads it, so it COSTS MONEY: 1/100 = one hundredth. Empty = only the structure"
+      - name: skip_canary
+        title: "Leave out the test file"
+        type: enum
+        values: ["no", "yes"]
+        default: "no"
+        description: "no restores one small file and compares it"
     schedule:
       - cron: "0 10 15 1,4,7,10 *"
         name: "DR rehearsal (quarterly, 15th): offsite restic check + canary"
@@ -863,6 +925,12 @@ semaphore_templates:
         type: enum
         values: "{{ form_lists.proxmox_hosts }}"
         description: "A cluster node restarts when its update needs it. Empty = all, one after the other"
+      - name: force_reboot
+        title: "RESTART the others too"
+        type: enum
+        values: ["no", "yes"]
+        default: "no"
+        description: "The standalone nodes and PDM only report a needed restart. yes restarts them, with every VM on them"
     schedule: [{ cron: "0 3 * * 1", name: "Weekly Monday 3AM" }]
   # Also the Debian guests (`debian` group: the bgw-syslog CT), upgraded the same way; parked ones are skipped. The Ledgr
   # test runners come last: each waits up to 2 h until its test slots are idle (group_vars/ledgr_runners.yaml), so the run
@@ -920,19 +988,40 @@ semaphore_templates:
     # Weekly (owner D29, 2026-12-22; it was daily). Monday 06:00 = the day before the Tuesday Docker updates, so the
     # images an update replaces stay on disk for about 6 days and a rollback takes the fast local re-tag path.
     schedule: [{ cron: "0 6 * * 1", name: "Weekly Monday 6AM" }]
-  # Report only, except the UniFi client records with --extra-args '["-e","unifi_apply=true"]'.
-  - name: "Maintain — Homelab [Weekly Check]"
-    renamed_from: "Maintain — Proxmox [Weekly Check]"
+  # Report only, except the UniFi client records when the form says so
+  - name: "Maintain — Homelab [Weekly Check] ▾"
+    renamed_from: "Maintain — Homelab [Weekly Check]"
     playbook: maintain_weekly_check.yaml
     view: Maintenance
     inventory: ansible-user-ssh
     environment: blank
+    survey:
+      - name: unifi_apply
+        title: "Correct the UniFi records"
+        type: enum
+        values: ["no", "yes"]
+        default: "no"
+        description: "yes writes the fixed addresses and names of the machines to UniFi. The rest is only reported"
+      - name: unifi_vm_names
+        title: "Only this machine in UniFi"
+        type: enum
+        values: "{{ form_lists.guests }}"
+        description: "Empty = all of them"
     schedule: [{ cron: "30 7 * * 0", name: "Weekly Sunday 7:30AM" }]
-  - name: "Maintain — Guacamole [Connections]"
+  - name: "Maintain — Guacamole [Connections] ▾"
+    renamed_from: "Maintain — Guacamole [Connections]"
     playbook: maintain_guacamole.yaml
     view: Maintenance
     inventory: ansible-user-ssh
     environment: maintain_guacamole
+    survey:
+      - name: remove_unmanaged
+        title: "Clear away what is not in git"
+        type: enum
+        values: ["no", "yes"]
+        default: "no"
+        description: "no only reports such connections. yes moves them to the group Unmanaged"
+      - { name: confirm, title: "Delete them instead", description: "Type yes to delete them; only together with the field above" }
     schedule: [{ cron: "0 6 * * *", name: "Daily 6AM" }]
   - name: "Maintain — Health [Check]"
     playbook: maintain_health.yaml
@@ -965,11 +1054,26 @@ semaphore_templates:
           - { name: "Failures that a newer good run replaced (the monthly run)", value: "no" }
           - { name: "Everything older than the retention time", value: "yes" }
         default: "no"
-  - name: "Maintain — Monitoring [Sync]"
+      - name: purge_all
+        title: "EMPTY the whole database"
+        type: enum
+        values: ["no", "yes"]
+        default: "no"
+        description: "yes deletes the history of every backup, update and check; not together with the retention time"
+      - { name: confirm, title: "Confirm", description: "Only to empty the whole database: type yes" }
+  - name: "Maintain — Monitoring [Sync] ▾"
+    renamed_from: "Maintain — Monitoring [Sync]"
     playbook: maintain_monitoring.yaml
     view: Maintenance
     inventory: ansible-user-ssh
     environment: blank
+    survey:
+      - name: beszel_prune
+        title: "Also delete unknown systems in Beszel"
+        type: enum
+        values: ["no", "yes"]
+        default: "no"
+        description: "Those that match no definition; one that is up is always kept"
     schedule: [{ cron: "0 6 * * 3", name: "Weekly Wednesday 6AM" }]
   - name: "Maintain — Proxmox [Config] ▾"
     renamed_from: "Maintain — Proxmox [Config]"
