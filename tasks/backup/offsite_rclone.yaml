@@ -1,0 +1,49 @@
+---
+# Send every share to Backblaze B2 with rclone, each to <bucket>/<share>/ (backup_offsite.yaml with offsite_method=rclone;
+# Restic is the normal way). When a step here fails, the caller marks the run as failed.
+#
+# Dry run: rclone compares everything with its own --dry-run and sends nothing.
+#
+# Expects: backup_definitions; optional bwlimit, b2_transfers, b2_checkers; from the play: _rclone_env, _offsite_excludes
+# Sets:    _rclone_result: rclone's result for each share, for the message of a dry run
+
+- name: Assert rclone is installed
+  ansible.builtin.command: rclone version
+  changed_when: false
+  check_mode: false
+
+- name: Assert rclone B2 credentials are configured in vault
+  ansible.builtin.assert:
+    that:
+      - vault_b2_account_id is defined and vault_b2_account_id | length > 0
+      - vault_b2_application_key is defined and vault_b2_application_key | length > 0
+      - vault_b2_bucket_name is defined and vault_b2_bucket_name | length > 0
+    fail_msg: "B2 credentials missing from vault — set vault_b2_account_id, vault_b2_application_key, vault_b2_bucket_name"
+
+- name: Sync backups to B2 via rclone
+  ansible.builtin.command: >-
+    rclone sync
+    {{ backup_definitions.src_base_path }}{{ item }}
+    :b2:{{ vault_b2_bucket_name }}/{{ item }}
+    {% for e in _offsite_excludes if e.startswith(item ~ '/') %}--exclude /{{ e[(item | length) + 1:] }}/** {% endfor %}
+    --fast-list
+    --size-only
+    --transfers {{ b2_transfers | default(4) }}
+    --checkers {{ b2_checkers | default(4) }}
+    --retries 3
+    --low-level-retries 10
+    --stats-one-line
+    --stats 0
+    --log-level NOTICE
+    {{ '--bwlimit ' ~ bwlimit if bwlimit | default('', true) else '' }}
+    {{ '--dry-run' if ansible_check_mode else '' }}
+  become: false  # sudo would log the environment below
+  environment: "{{ _rclone_env }}"
+  loop: "{{ backup_definitions.shares }}"
+  loop_control:
+    label: "{{ item }}"
+  register: _rclone_result
+  changed_when: _rclone_result.rc == 0 and not ansible_check_mode
+  check_mode: false   # runs in a dry run too, then with --dry-run
+  timeout: 7200
+  no_log: "{{ _no_log }}"

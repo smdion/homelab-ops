@@ -1,0 +1,44 @@
+---
+# Does the collector work: rsyslog and the Beszel agent run, something listens for syslog, and the BGW answers? Fails
+# when one of these does not. How many packets came in is only reported: the BGW can be silent for 15 seconds
+# (build_bgw_syslog.yaml, on the collector, become).
+#
+# Expects: bgw_source_ip, bgw_ct_vmid, bgw_ct_bgw_ip; _bootstrap, _reboot_needed, _bgw_files (only for the summary)
+
+- name: Check collector health
+  ansible.builtin.shell: |
+    set -o pipefail
+    echo "rsyslog=$(systemctl is-active rsyslog)"
+    echo "beszel=$(systemctl is-active beszel-agent)"
+    echo "udp514=$(ss -uln | grep -c ':514 ')"
+    ping -c2 -W2 -I eth1 {{ bgw_source_ip }} >/dev/null 2>&1 && echo "bgw_reachable=yes" || echo "bgw_reachable=no"
+    echo "bgw_pkts_15s=$(timeout 15 tcpdump -ni eth1 'udp port 514 and src {{ bgw_source_ip }}' 2>/dev/null | wc -l)"
+  args:
+    executable: /bin/bash
+  register: _health
+  changed_when: false
+  check_mode: false
+
+- name: Parse collector health
+  ansible.builtin.set_fact:
+    _h: "{{ dict(_health.stdout_lines | select('search', '=') | map('split', '=', 1)) }}"
+
+- name: Assert collector is healthy
+  ansible.builtin.assert:
+    that:
+      - _h.rsyslog == 'active'
+      - _h.beszel == 'active'
+      - _h.udp514 | int > 0
+      - _h.bgw_reachable == 'yes'
+    fail_msg: "Collector unhealthy: {{ _h }}"
+    quiet: true
+  when: not ansible_check_mode
+
+- name: Display summary
+  ansible.builtin.debug:
+    msg:
+      - "═══ BGW syslog collector — CT {{ bgw_ct_vmid }} ({{ inventory_hostname }}) ═══"
+      - "Bootstrap:     {{ 'first (upgraded' ~ (', rebooted' if _reboot_needed | default(false) | bool else '') ~ ')' if _bootstrap | bool else 'existing' }}"
+      - "Files changed: {{ _bgw_files.results | selectattr('changed') | map(attribute='item.dest') | list | join(', ') or 'none' }}"
+      - "rsyslog={{ _h.rsyslog }} beszel={{ _h.beszel }} BGW reachable={{ _h.bgw_reachable }}"
+      - "BGW syslog packets in 15s: {{ _h.bgw_pkts_15s }}{{ '  ← none: check the BGW syslog target is ' + bgw_ct_bgw_ip.split('/')[0] if _h.bgw_pkts_15s | int == 0 else '' }}"

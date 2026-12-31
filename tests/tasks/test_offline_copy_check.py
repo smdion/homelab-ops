@@ -103,8 +103,8 @@ def test_the_playbook_tasks(tmp_path, pair, case, ok, detail):
         (pair[1] / 'Data' / 'f2').write_text('rotten')
     results = [{'rc': 0, 'item': 'Data' if case != 'broken' else 'Gone'}, {'rc': 3, 'item': 'NotSynced'}]
     rc, out = env.run(
-        [playbook_task('backup_offline.yaml', 'Read a part of the offline copy back and compare it with the source'),
-         playbook_task('backup_offline.yaml', 'Judge the copy check'),
+        [playbook_task('tasks/backup/offline_sync.yaml', 'Read a part of the offline copy back and compare it with the source'),
+         playbook_task('tasks/backup/offline_report.yaml', 'Judge the copy check'),
          debug('OK={{ _copy_check_ok }} DETAIL={{ _copy_check_detail }}')],
         play_vars={'_mount_point': str(pair[1]), '_sync_results': results, 'synology_check_parts': 1,
                    'synology_check_seconds': 60, '_sync_started': {'stdout': str(int(time.time()) + LATER)},
@@ -114,12 +114,12 @@ def test_the_playbook_tasks(tmp_path, pair, case, ok, detail):
 
 
 def test_the_check_sits_between_the_sync_and_the_unmount():
-    block = next(t for t in yaml.safe_load((ROOT / 'backup_offline.yaml').read_text())[0]['tasks'] if 'block' in t)
-    names = [t['name'] for t in block['block']]
+    tasks = yaml.safe_load((ROOT / 'tasks/backup/offline_sync.yaml').read_text())
+    names = [t['name'] for t in tasks]
     check = names.index('Read a part of the offline copy back and compare it with the source')
     assert names.index('Note when the sync starts (the copy check skips files changed after this)') \
         < names.index('Rsync share to Synology') < check < names.index('Unmount NFS share')
-    assert block['block'][check]['failed_when'] is False   # a bad copy still gets unmounted and the Synology shut down
+    assert tasks[check]['failed_when'] is False   # a bad copy still gets unmounted and the Synology shut down
 
 
 @pytest.mark.parametrize('extra, flag', [({}, ''), ({'verify_offsite_subset': '1/100'}, '--read-data-subset=1/100')])

@@ -1,0 +1,70 @@
+---
+# Switch the Synology off through Home Assistant and check that it went off (backup_offline.yaml). It stays on when asked
+# (synology_skip_shutdown=true), and while the backup server may still write to it.
+#
+# Nothing here fails: the alert and the log rows of the run come after it. The caller fails the run at its end.
+#
+# Reads: _pbs_in_use (tasks/backup/pbs_second_copy.yaml)
+# Sets:  _synology_off: whether it was asked to switch off
+#        _synology_still_up: true when it still answers after that (not set when it was not asked)
+
+- name: Decide whether the Synology goes off
+  ansible.builtin.set_fact:
+    _synology_off: "{{ not (synology_skip_shutdown | default(false) | bool) and not (_pbs_in_use | default(false) | bool) }}"
+
+- name: Shutdown Synology via Home Assistant
+  ansible.builtin.uri:
+    url: "{{ vault_ha_url }}/api/services/button/press"
+    method: POST
+    headers:
+      Authorization: "Bearer {{ vault_ha_bearer_token }}"
+      Content-Type: "application/json"
+    body_format: json
+    body:
+      entity_id: "{{ vault_ha_shutdown_button }}"
+  delegate_to: localhost
+  register: _ha_shutdown
+  changed_when: _ha_shutdown.status | default(0) == 200
+  # An error of Home Assistant (a 500, a restart) must not end the run before its alert and its log rows. The ping check
+  # that follows still finds a Synology that did not shut down.
+  failed_when: false
+  when:
+    - not ansible_check_mode
+    - _synology_off | bool
+  no_log: "{{ _no_log }}"
+
+- name: Verify Synology has shut down
+  ansible.builtin.shell: "ping -c 1 -W 2 {{ vault_synology_ip }}"
+  delegate_to: localhost
+  register: _shutdown_ping
+  until: _shutdown_ping.rc != 0
+  retries: 12
+  delay: 10
+  changed_when: false
+  failed_when: false  # recorded below, and failed at the end of the play
+  when:
+    - not ansible_check_mode
+    - _synology_off | bool
+
+- name: Record Synology shutdown result
+  ansible.builtin.set_fact:
+    _synology_still_up: "{{ _shutdown_ping.rc | default(1) == 0 }}"
+  when:
+    - not ansible_check_mode
+    - _synology_off | bool
+
+- name: Log Synology shutdown verification
+  ansible.builtin.debug:
+    msg: >-
+      {{ 'Synology confirmed offline' if _shutdown_ping.rc | default(1) != 0
+         else 'FAILED: Synology still responding after shutdown request — check HA entity ' ~ vault_ha_shutdown_button }}
+  when:
+    - not ansible_check_mode
+    - _synology_off | bool
+
+- name: Say why the Synology stays on
+  ansible.builtin.debug:
+    msg: >-
+      Synology left running ({{ 'the backup server may still use it' if _pbs_in_use | default(false) | bool
+      else 'synology_skip_shutdown=true' }})
+  when: not (_synology_off | bool)

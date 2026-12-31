@@ -243,88 +243,23 @@
         # ═════════════════════════════════════════════════════════
         # SNAPSHOT PATH — vm_state == 'snapshot'
         # ═════════════════════════════════════════════════════════
-        - name: Create VM snapshot
-          ansible.builtin.uri:
-            url: "{{ _pve.base }}/nodes/{{ _vm_actual_node }}/qemu/{{ _vm.vm_id }}/snapshot"
-            method: POST
-            headers:
-              Authorization: "{{ _pve.auth }}"
-            body_format: form-urlencoded
-            body:
-              snapname: "{{ snapshot_name }}"
-              vmstate: 0
-            validate_certs: false
-          register: _snapshot_task
-          changed_when: true
-          no_log: "{{ _no_log }}"
-          when: _vm_state == 'snapshot' and not ansible_check_mode
-
-        - name: Wait for the snapshot task
-          ansible.builtin.include_tasks: tasks/pve/wait_task.yaml
+        - name: Take the snapshot
+          ansible.builtin.include_tasks: tasks/vm/snapshot_take.yaml
           vars:
-            _wt_upid: "{{ _snapshot_task.json.data }}"
-            _wt_node: "{{ _vm_actual_node }}"
-            _wt_label: "snapshot {{ snapshot_name }} of {{ _vm.vm_name }}"
+            _snapshot_name: "{{ snapshot_name }}"
           when: _vm_state == 'snapshot' and not ansible_check_mode
 
         # ═════════════════════════════════════════════════════════
         # REVERT PATH — vm_state == 'revert'
         # ═════════════════════════════════════════════════════════
-        - name: Stop VM before revert
-          community.proxmox.proxmox_kvm:
-            api_host: "{{ _pve.api_host }}"
-            api_user: "{{ _pve.api_user }}"
-            api_token_id: "{{ _pve.api_token_id }}"
-            api_token_secret: "{{ _pve.api_token_secret }}"
-            validate_certs: false
-            node: "{{ _vm_actual_node }}"
-            vmid: "{{ _vm.vm_id }}"
-            state: stopped
-            force: true
-          no_log: "{{ _no_log }}"
-          failed_when: false  # best-effort — VM may already be stopped before revert
-          when: _vm_state == 'revert'
-
-        - name: Revert VM to snapshot
-          ansible.builtin.uri:
-            url: "{{ _pve.base }}/nodes/{{ _vm_actual_node }}/qemu/{{ _vm.vm_id }}/snapshot/{{ snapshot_name }}/rollback"
-            method: POST
-            headers:
-              Authorization: "{{ _pve.auth }}"
-            validate_certs: false
-          register: _rollback_task
-          changed_when: true
-          no_log: "{{ _no_log }}"
-          when: _vm_state == 'revert' and not ansible_check_mode
-
-        # The start below must not run on a half-done or failed rollback
-        - name: Wait for the rollback task
-          ansible.builtin.include_tasks: tasks/pve/wait_task.yaml
+        - name: Go back to the snapshot
+          ansible.builtin.include_tasks: tasks/vm/snapshot_revert.yaml
           vars:
-            _wt_upid: "{{ _rollback_task.json.data }}"
-            _wt_node: "{{ _vm_actual_node }}"
-            _wt_label: "rollback of {{ _vm.vm_name }} to {{ snapshot_name }}"
+            _snapshot_name: "{{ snapshot_name }}"
           when: _vm_state == 'revert' and not ansible_check_mode
 
-        - name: Start VM after revert
-          community.proxmox.proxmox_kvm:
-            api_host: "{{ _pve.api_host }}"
-            api_user: "{{ _pve.api_user }}"
-            api_token_id: "{{ _pve.api_token_id }}"
-            api_token_secret: "{{ _pve.api_token_secret }}"
-            validate_certs: false
-            node: "{{ _vm_actual_node }}"
-            vmid: "{{ _vm.vm_id }}"
-            state: started
-          no_log: "{{ _no_log }}"
-          when: _vm_state == 'revert'
-
-        - name: Wait for SSH after revert
-          ansible.builtin.wait_for:
-            host: "{{ _vm.vm_ip }}"
-            port: 22
-            delay: 5
-            timeout: 120
+        - name: Start the VM after the revert
+          ansible.builtin.include_tasks: tasks/vm/start_and_wait.yaml
           when: _vm_state == 'revert' and not ansible_check_mode
 
         - name: Record build detail
@@ -369,25 +304,9 @@
             log_subtype: "{{ maintenance_subtype }}"
             log_status: "{{ 'failed' if build_failed else 'success' }}"
 
-        - name: Stop test VM on build failure (free the slot)
-          community.proxmox.proxmox_kvm:
-            api_host: "{{ _pve.api_host }}"
-            api_user: "{{ _pve.api_user }}"
-            api_token_id: "{{ _pve.api_token_id }}"
-            api_token_secret: "{{ _pve.api_token_secret }}"
-            validate_certs: false
-            node: "{{ _vm_actual_node | default(_vm_resolved_node) }}"
-            vmid: "{{ _vm.vm_id }}"
-            state: stopped
-            force: true
-          # Never when the identity check failed: the VMID then holds another guest, which is not ours to stop
-          when: >-
-            build_failed | bool and _vm_state == 'present' and
-            not (_gi_mismatch | default(false) | bool) and
-            (_vm.vm_id | int) >= (vm_test_slot_base | int) and
-            (_vm.vm_id | int) <= ((vm_test_slot_base + vm_test_slot_count - 1) | int)
-          ignore_errors: true  # noqa: ignore-errors rescue cleanup may run before the node facts exist; best-effort — VM may already be stopped; slot cleanup is primary goal
-          no_log: "{{ _no_log }}"
+        - name: Free the test slot of a failed build
+          ansible.builtin.include_tasks: tasks/vm/free_test_slot.yaml
+          when: build_failed | bool and _vm_state == 'present'
 
         - name: Fail play if build failed
           ansible.builtin.fail:
@@ -505,25 +424,9 @@
             log_subtype: "{{ maintenance_subtype }}"
             log_status: "{{ 'failed' if bootstrap_failed else 'success' }}"
 
-        - name: Stop test VM on bootstrap failure (free the slot)
-          community.proxmox.proxmox_kvm:
-            api_host: "{{ hostvars['localhost']._pve.api_host }}"
-            api_user: "{{ hostvars['localhost']._pve.api_user }}"
-            api_token_id: "{{ hostvars['localhost']._pve.api_token_id }}"
-            api_token_secret: "{{ hostvars['localhost']._pve.api_token_secret }}"
-            validate_certs: false
-            node: "{{ hostvars['localhost']._vm_actual_node | default(hostvars['localhost']._vm_resolved_node) }}"
-            vmid: "{{ hostvars['localhost']._vm.vm_id }}"
-            state: stopped
-            force: true
-          delegate_to: localhost
-          become: false   # Semaphore has no sudo
-          when: >-
-            bootstrap_failed | bool and
-            (hostvars['localhost']._vm.vm_id | int) >= (vm_test_slot_base | int) and
-            (hostvars['localhost']._vm.vm_id | int) <= ((vm_test_slot_base + vm_test_slot_count - 1) | int)
-          ignore_errors: true  # noqa: ignore-errors rescue cleanup may run before the node facts exist; best-effort — VM may already be stopped; slot cleanup is primary goal
-          no_log: "{{ _no_log }}"
+        - name: Free the test slot of a failed bootstrap
+          ansible.builtin.include_tasks: tasks/vm/free_test_slot.yaml
+          when: bootstrap_failed | bool
 
         - name: Fail play if bootstrap failed
           ansible.builtin.fail:
@@ -647,23 +550,9 @@
             _restore_prep_detail: "{{ ansible_failed_result.msg | default('stopped at: ' ~ ansible_failed_task.name) }}"
 
       always:
-        - name: Stop test VM on restore prep failure (free the slot)
-          community.proxmox.proxmox_kvm:
-            api_host: "{{ _pve.api_host }}"
-            api_user: "{{ _pve.api_user }}"
-            api_token_id: "{{ _pve.api_token_id }}"
-            api_token_secret: "{{ _pve.api_token_secret }}"
-            validate_certs: false
-            node: "{{ _vm_actual_node | default(_vm_resolved_node) }}"
-            vmid: "{{ _vm.vm_id }}"
-            state: stopped
-            force: true
-          when: >-
-            (_restore_prep_failed | default(false)) | bool and
-            (_vm.vm_id | int) >= (vm_test_slot_base | int) and
-            (_vm.vm_id | int) < ((vm_test_slot_base + vm_test_slot_count) | int)
-          ignore_errors: true  # noqa: ignore-errors rescue cleanup may run before the node facts exist; best-effort — VM may already be stopped; slot cleanup is primary goal
-          no_log: "{{ _no_log }}"
+        - name: Free the test slot of a restore test that could not start
+          ansible.builtin.include_tasks: tasks/vm/free_test_slot.yaml
+          when: _restore_prep_failed | default(false) | bool
 
         - name: Fail play if restore prep failed
           ansible.builtin.fail:
@@ -738,11 +627,6 @@
             _restore_test_detail: "{{ ansible_failed_result.msg | default('stopped at: ' ~ ansible_failed_task.name) }}{{ (' | ' + ansible_failed_result.stdout | trim) if ansible_failed_result.stdout | default('') | trim | length > 0 else '' }}"
 
       always:
-        - name: Clean up temp restore archive on test VM
-          ansible.builtin.file:
-            path: "/tmp/restore_inplace.tar.gz"
-            state: absent
-
         - name: Send restore test notification
           ansible.builtin.include_tasks: tasks/common/notify.yaml
           vars:
