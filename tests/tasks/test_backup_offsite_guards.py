@@ -112,7 +112,7 @@ class Env:
         (self.shares / name).symlink_to(os.path.relpath(pool, self.shares))
         return pool
 
-    def run_offsite(self, method, floors, extra_env=None, extra_vars=None):
+    def run_offsite(self, method, floors, extra_env=None, extra_vars=None, check=False):
         """The real outer block of backup_offsite.yaml Play 2 (floors, restic, rclone, lifecycle) with its rescue."""
         play = _playbook_play('backup_offsite.yaml', 1)
         outer = next(t for t in play['tasks'] if 'block' in t and 'rescue' in t)
@@ -131,7 +131,7 @@ class Env:
         tasks = [
             {'name': 'init', 'ansible.builtin.set_fact': {'sync_failed': False, '_restic_summary': {}}},
             {'block': outer['block'], 'rescue': [{'ansible.builtin.set_fact': {'sync_failed': True}}]},
-            {'name': 'record', 'ansible.builtin.copy': {
+            {'name': 'record', 'check_mode': False, 'ansible.builtin.copy': {
                 'dest': str(self.result),
                 'content': "{{ {'sync_failed': sync_failed, 'violations': _share_floor_violations | default([]),"
                            " 'stats': _share_floor_stats | default({})} | to_json }}"}},
@@ -139,7 +139,8 @@ class Env:
         path = self.dir / 'play.yaml'
         path.write_text(yaml.safe_dump([{'name': 't', 'hosts': 'localhost', 'gather_facts': False,
                                          'vars': pvars, 'tasks': tasks}], sort_keys=False))
-        proc = subprocess.run([PLAYBOOK_BIN, '-i', str(self.inventory), str(path), '-e', '{"ansible_become": false}'],
+        proc = subprocess.run([PLAYBOOK_BIN, '-i', str(self.inventory), str(path), '-e', '{"ansible_become": false}',
+                               *(['--check'] if check else [])],
                               cwd=self.dir, env=dict(self.env, **(extra_env or {})), capture_output=True, text=True,
                               timeout=300, check=False)
         result = json.loads(self.result.read_text()) if self.result.exists() else None
@@ -249,6 +250,38 @@ def test_rclone_healthy_shares_sync_with_the_cache_excluded(env):
     assert result['sync_failed'] is False, proc.stdout + proc.stderr
     syncs = [c for c in env.calls() if c[:2] == ['rclone', 'sync']]
     assert len(syncs) == 1 and '/.restic-cache/**' in syncs[0], syncs
+
+
+def test_a_dry_run_compares_and_sends_nothing(env):
+    env.share('Backup', files=2, size=10)
+    proc, result = env.run_offsite('restic', FLOORS, check=True)
+    assert result['sync_failed'] is False, proc.stdout + proc.stderr
+    assert env.restic_verbs() == ['snapshots', 'backup']
+    snapshots, backup = [c for c in env.calls() if {'snapshots', 'backup'} & set(c)]
+    assert '--no-lock' in snapshots and '--dry-run' in backup
+    assert 'daysFromHidingToDeleting' not in str(env.calls())      # the bucket rule is read, not set
+
+
+def test_a_dry_run_without_a_repository_creates_none(env):
+    env.share('Backup', files=1, size=10)
+    proc, result = env.run_offsite('restic', FLOORS, extra_env={'RESTIC_SNAPSHOTS_RC': '10'}, check=True)
+    assert env.restic_verbs() == ['snapshots'], proc.stdout + proc.stderr
+
+
+def test_a_dry_run_with_rclone_sends_nothing(env):
+    env.share('Backup', files=1, size=10)
+    proc, result = env.run_offsite('rclone', FLOORS, check=True)
+    assert result['sync_failed'] is False, proc.stdout + proc.stderr
+    sync, = [c for c in env.calls() if c[:2] == ['rclone', 'sync']]
+    assert '--dry-run' in sync
+
+
+def test_a_real_run_has_no_dry_run_flags(env):
+    env.share('Backup', files=1, size=10)
+    for method in ('restic', 'rclone'):
+        env.run_offsite(method, FLOORS)
+    calls = [a for c in env.calls() for a in c]
+    assert 'backup' in calls and 'sync' in calls and '--dry-run' not in calls and '--no-lock' not in calls
 
 
 class _Ha500(http.server.BaseHTTPRequestHandler):

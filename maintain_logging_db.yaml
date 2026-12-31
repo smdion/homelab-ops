@@ -73,7 +73,7 @@
             login_password: "{{ vault_logging_db_password }}"
             login_db: "{{ vault_logging_db_name }}"
             query: "{{ item }}"
-          loop:
+          loop: &every_table
             - "TRUNCATE TABLE backups"
             - "TRUNCATE TABLE updates"
             - "TRUNCATE TABLE maintenance"
@@ -114,7 +114,7 @@
           when:
             - purge_all | default('') != 'yes'
             - not _retention_run | bool
-            - not ansible_check_mode
+          check_mode: false
           ansible.mariadb.mariadb_query:
             login_host: "{{ vault_logging_db_host }}"
             login_port: "{{ vault_logging_db_port }}"
@@ -146,7 +146,7 @@
             login_db: "{{ vault_logging_db_name }}"
             query: "{{ item.query }}"
             positional_args: "{{ item.args }}"
-          loop:
+          loop: &superseded
             - table: updates
               query: >-
                 DELETE FROM updates
@@ -207,7 +207,7 @@
             query: "{{ item }}"
             positional_args:
               - "{{ retention_days }}"
-          loop:
+          loop: &past_retention
             - "DELETE FROM health_checks WHERE timestamp < UTC_TIMESTAMP() - INTERVAL %s DAY"
             - "DELETE FROM maintenance WHERE timestamp < UTC_TIMESTAMP() - INTERVAL %s DAY"
             - "DELETE FROM backups WHERE timestamp < UTC_TIMESTAMP() - INTERVAL %s DAY"
@@ -216,6 +216,40 @@
           loop_control:
             label: "{{ item.split('FROM ')[1].split(' WHERE')[0] }}"
           no_log: "{{ _no_log }}"
+
+        # Dry run: the same statements, counting instead of deleting
+        - name: Count what a real run would delete
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+            _every_table: *every_table
+            _superseded: *superseded
+            _past_retention: *past_retention
+          become: false
+          connection: local
+          when: ansible_check_mode
+          check_mode: false
+          ansible.mariadb.mariadb_query:
+            login_host: "{{ vault_logging_db_host }}"
+            login_port: "{{ vault_logging_db_port }}"
+            login_user: "{{ vault_logging_db_user }}"
+            login_password: "{{ vault_logging_db_password }}"
+            login_db: "{{ vault_logging_db_name }}"
+            query: "{{ item.query | default(item) | regex_replace('^(DELETE FROM|TRUNCATE TABLE) ', 'SELECT COUNT(*) AS n FROM ') }}"
+            positional_args: "{{ item.args | default([retention_days] if _retention_run | bool else []) }}"
+          loop: "{{ _every_table if purge_all | default('') == 'yes' else (_past_retention if _retention_run | bool else _superseded) }}"
+          loop_control:
+            label: "{{ (item.query | default(item)).split()[2] }}"
+          register: _would_delete
+          changed_when: false
+          no_log: "{{ _no_log }}"
+
+        - name: Say what a real run would delete
+          ansible.builtin.debug:
+            msg: "Dry run: a real run would delete {{ item.query_result[0][0].n }} row(s) from {{ (item.item.query | default(item.item)).split()[2] }}."
+          loop: "{{ _would_delete.results }}"
+          loop_control:
+            label: "{{ (item.item.query | default(item.item)).split()[2] }}"
+          when: ansible_check_mode
 
       rescue:
         - name: Set maintenance failed

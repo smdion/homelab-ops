@@ -6,8 +6,8 @@
 #               (tasks/monitoring/dozzle_sync.yaml; edits the hub's own agent list and recreates only that container)
 #
 # BEST EFFORT, LOUDLY: each sync is independent (one failing never skips the other) and a monitoring failure never
-# fails the playbook that included it — but it always reaches Discord so the drift is not silent. Skipped in
-# dry-run / check mode.
+# fails the playbook that included it — but it always reaches Discord so the drift is not silent. A dry run
+# only says that they would run.
 #
 # Included from the shared play _sync_monitoring.yaml, which each playbook imports last, and from tasks/vm/post_build.yaml. It needs
 # vars/secrets.yaml, vm_definitions, host_definitions, vip_definitions and group_vars/all/50_beszel.yaml, all loaded for
@@ -19,7 +19,7 @@
 #                      Optional, default false; must be a boolean when set
 #   playbook_name      optional, the including playbook's file name for the warning text
 #
-# Contract (remediation #29): the first task checks the inputs above on every run, dry run and check mode included.
+# Contract (remediation #29): the first task checks the inputs above on every run, a dry run included.
 # A wiring mistake fails the run; only the syncs themselves are best effort.
 # Note: a run limited with --limit that excludes localhost skips this hook; maintain_health (CHECK 32 / 33) is the
 # safety net for that case.
@@ -40,10 +40,13 @@
       (got {{ beszel_hook_prune | default('unset') }})
     quiet: true
 
+- name: Say that a real run would sync the monitoring
+  ansible.builtin.debug:
+    msg: "Dry run: a real run would now bring Beszel and Dozzle in step with the definitions."
+  when: ansible_check_mode
+
 - name: Sync Beszel monitoring (best effort)
-  when:
-    - not (dry_run | default(false) | bool)
-    - not ansible_check_mode
+  when: not ansible_check_mode
   block:
     - name: Reconcile Beszel with the definitions
       ansible.builtin.include_tasks: tasks/monitoring/beszel_sync.yaml
@@ -68,9 +71,7 @@
         msg: "Beszel sync failed — monitoring may be out of date: {{ ansible_failed_result.msg | default('unknown') }}"
 
 - name: Sync Dozzle log-viewer hub (best effort)
-  when:
-    - not (dry_run | default(false) | bool)
-    - not ansible_check_mode
+  when: not ansible_check_mode
   block:
     - name: Reconcile the Dozzle hub's agent list with the definitions
       ansible.builtin.include_tasks: tasks/monitoring/dozzle_sync.yaml

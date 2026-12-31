@@ -35,7 +35,7 @@ TASKS = [
 def _queries():
     tasks = yaml.safe_load(PLAYBOOK.read_text())[0]['tasks']
     block = next(t['block'] for t in tasks if 'block' in t)
-    return [t['ansible.mariadb.mariadb_query']['query'] for t in block]
+    return [t['ansible.mariadb.mariadb_query']['query'] for t in block if t['name'].startswith('Delete ')]
 
 
 def test_failed_runs_go_only_when_a_newer_run_exists():

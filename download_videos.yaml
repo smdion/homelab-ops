@@ -422,6 +422,7 @@
         "
       register: _parsed_manifest
       changed_when: false
+      check_mode: false
       when: _manifest_raw.stdout | default('') | length > 0
 
     - name: Set downloaded videos fact
@@ -483,7 +484,9 @@
       loop: "{{ _plex_sections_to_refresh | default([]) }}"
       no_log: true
       failed_when: false
-      when: downloaded_videos | length > 0
+      when:
+        - not ansible_check_mode
+        - downloaded_videos | length > 0
 
     # Plex's scan is async, so poll (rather than assume a fixed delay is
     # enough) until the new file actually shows up — matched by the yt-dlp
@@ -511,6 +514,7 @@
       no_log: true
       failed_when: false
       when:
+        - not ansible_check_mode
         - downloaded_videos | length > 0
         - plex_section_ids[_video.extractor] is defined
 
@@ -534,6 +538,7 @@
       changed_when: false
       failed_when: false
       when:
+        - not ansible_check_mode
         - downloaded_videos | length > 0
         - plex_section_ids[_video.extractor] is defined
         - _rating_key | length > 0
@@ -634,6 +639,25 @@
       register: _batch_url_count
       changed_when: false
       check_mode: false
+
+    - name: Count the captures a dry run leaves waiting
+      become: true
+      ansible.builtin.shell: >
+        docker exec {{ metube_container }} find {{ metube_capture_dir }} -maxdepth 1 -name '*.desktop' | wc -l
+      register: _waiting_captures
+      changed_when: false
+      check_mode: false
+      when:
+        - ansible_check_mode
+        - metube_capture_dir is defined
+
+    - name: Say what a real run would do
+      ansible.builtin.debug:
+        msg: >-
+          Dry run: a real run would report {{ downloaded_videos | length }} finished video(s) and
+          {{ ('start a download for ' ~ (_waiting_captures.stdout | default('0') | trim) ~ ' new capture(s)')
+             if metube_capture_dir is defined else ('go through ' ~ (_batch_url_count.stdout | trim) ~ ' link(s) of the fixed list') }}.
+      when: ansible_check_mode
 
     # Capture profiles (on-demand) launch only when new captures arrived; static
     # profiles (channels) launch whenever their fixed batch list is non-empty.

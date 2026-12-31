@@ -14,6 +14,19 @@
     timeout: 300
   when: inventory_hostname in groups["docker_stacks"] | default([])
 
+- name: Read what could be freed (dry run)
+  become: true
+  ansible.builtin.command: docker system df
+  register: _docker_reclaimable
+  changed_when: false
+  check_mode: false
+  when: ansible_check_mode
+
+- name: Say what a real run would prune
+  ansible.builtin.debug:
+    msg: "{{ ['Dry run: a real run would remove every unused image and unnamed unused volume; containers stay.'] + _docker_reclaimable.stdout_lines }}"
+  when: ansible_check_mode
+
 # Images and volumes only (plan B5, logic review LR-S15). `docker system prune` also deletes stopped
 # containers, and on unRAID (docker_run) a stopped container is an installed app that is simply off: deleting
 # it loses its dockerman container.
