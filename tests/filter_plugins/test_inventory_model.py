@@ -8,9 +8,9 @@ import inventory_model as im
 import pytest
 import yaml
 from conftest import ROOT
+from definitions_views import resolve_profiles
 
 MODEL = {
-    'profiles': {'p': {'base': {'x': 1}}},
     'inventory': {
         'group_children': {'docker': ['docker_stacks', 'docker_run'], 'empty_parent': ['nobody']},
         'empty_groups': ['parked'],
@@ -28,6 +28,19 @@ MODEL = {
 
 def build():
     return im.build_inventory(MODEL, 'lan', 'example')
+
+
+def real_model():
+    return resolve_profiles(yaml.safe_load((ROOT / 'vars/definitions/hosts.yaml').read_text())['host_model'])
+
+
+def test_a_host_whose_profile_was_not_applied_is_refused():
+    """It could get its groups from there, and would be missing from the inventory without a word."""
+    model = {'profiles': {'p': {'groups': ['g'], 'roles': ['base']}}, 'hosts': {'x': {'hostname': 'x', 'profile': 'p'}}}
+    with pytest.raises(ValueError, match='apply the profiles first.*x'):
+        im.build_inventory(model, 'lan', 'example')
+    assert im.build_inventory(resolve_profiles(model), 'lan', 'example')['groups'] == {'g': ['x.lan'],
+                                                                                       'role_base': ['x.lan']}
 
 
 def test_build_hosts_groups_children():
@@ -59,7 +72,7 @@ def test_thresholds_become_health_vars():
              'hosts': {'x': {'hostname': 'x', 'groups': ['g'], 'profile': 'p',
                              'thresholds': {'memory': {'warn': 95, 'page': 96}, 'disk': {'warn': 60, 'page': 65}}},
                        'y': {'hostname': 'y', 'groups': ['g']}}}
-    hosts = im.build_inventory(model, 'lan', 'example')['hosts']
+    hosts = im.build_inventory(resolve_profiles(model), 'lan', 'example')['hosts']
     # the host's kind wins over the profile's; memory.page and cpu.page are Beszel's, so they set nothing here
     assert hosts == {'x.lan': {'health_cpu_load_multiplier': 3, 'health_mem_warn_pct': 95, 'health_disk_warn_pct': 60,
                                'health_disk_crit_pct': 65}, 'y.lan': {}}
@@ -80,14 +93,14 @@ def test_group_order():
 
 
 def test_the_real_group_order_names_every_host_of_its_group():
-    model = yaml.safe_load((ROOT / 'vars/definitions/hosts.yaml').read_text())['host_model']
+    model = real_model()
     for group, keys in model['inventory']['group_order'].items():
         members = [k for k, e in model['hosts'].items() if group in (e.get('groups') or [])]
         assert sorted(keys) == sorted(members), group
 
 
 def test_real_model_builds():
-    model = yaml.safe_load((ROOT / 'vars/definitions/hosts.yaml').read_text())['host_model']
+    model = real_model()
     inv = im.build_inventory(model, 'lan', 'example')
     flat = im.flat_groups(inv)
     assert 'localhost' in inv['hosts'] and inv['hosts']['localhost'] == {'ansible_connection': 'local'}
@@ -105,8 +118,7 @@ def test_real_model_builds():
 def test_every_play_names_a_group_that_exists():
     """Ansible only warns about an unknown name in `hosts:` and the run ends green with no host in it. The *_target
     groups are filled by add_host in the same run."""
-    model = yaml.safe_load((ROOT / 'vars/definitions/hosts.yaml').read_text())['host_model']
-    flat = im.flat_groups(im.build_inventory(model, 'lan', 'example'))
+    flat = im.flat_groups(im.build_inventory(real_model(), 'lan', 'example'))
     filled_at_run_time = {'bgw_syslog_ct', 'parked'}
     unknown = []
     for path in sorted(ROOT.glob('*.yaml')):

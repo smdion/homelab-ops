@@ -6,7 +6,7 @@ host_definitions.yaml and derived_definitions.yaml from these views (not compute
 
 v2 shape (validated by scripts/schemas/host_model_v2.schema.json, after resolve_profiles):
 
-    {"profiles": {<name>: {<role block>: {...}}},   # shared settings; a host takes one with "profile": <name>
+    {"profiles": {<name>: {<PROFILE_FIELDS>}},   # shared settings; a host takes one with "profile": <name>
      "hosts": {<key>: {
         # identity
         "hostname": "core",                  # short name; the FQDN is derived (see fqdn below)
@@ -52,6 +52,9 @@ ROLE_ORDER = [
 ]
 ROLE_BLOCKS = [r for r in ROLE_ORDER if r not in ('docker_host', 'iventoy')]   # these two have no settings
 REGISTRATIONS = ['beszel', 'dozzle', 'guacamole', 'unifi', 'proxy', 'backup']
+# What a profile may hold. Not a machine's own name, addresses, state, or its proxy, Guacamole and UniFi entries.
+PROFILE_FIELDS = ['domain', 'platform', 'inventory', 'groups', 'roles', 'thresholds', *ROLE_BLOCKS,
+                  'beszel', 'dozzle', 'backup']
 PAGE_ALERTS = {'cpu': 'CPU', 'memory': 'Memory', 'disk': 'Disk'}   # thresholds.<kind>.page -> beszel.alerts.<name>
 
 # vm_definitions field -> v2 path. Identity fields map to a one-element path; role settings to (block, field).
@@ -158,7 +161,7 @@ def _host_view(e):
 
 
 def resolve_profiles(model):
-    """The v2 model with every `profile:` applied: profile blocks first, the host's own fields win per block."""
+    """The v2 model with every `profile:` applied. The host's own fields win: field by field in a block, a list as a whole."""
     model = copy.deepcopy(model or {})
     profiles = model.pop('profiles', {}) or {}
     for key, e in model.get('hosts', {}).items():
