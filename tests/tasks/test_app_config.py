@@ -31,7 +31,8 @@ def run(tmp_path, fails=(), broken_template=False, live=OLD, check=False, more=N
     if broken_template:
         (templates / 'two.conf.j2').write_text('{{ not_defined_anywhere }}\n')
     log = tmp_path / 'calls'
-    stub = [f'#!/bin/sh\necho "$*" >> {log}\n']
+    # Reads what it is given: a stub that ends first can break the pipe of the caller
+    stub = [f'#!/bin/sh\necho "$*" >> {log}\ncase "$*" in "exec -i "*) cat > /dev/null;; esac\n']
     for call in fails:
         command, _, only = call.partition('!')
         service = command.split()[-1]
