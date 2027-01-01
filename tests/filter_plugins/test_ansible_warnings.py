@@ -85,10 +85,13 @@ def test_known_benign_live_warnings_are_listed_with_reason_not_counted():
             row('Maintain — Servers [Cleanup]', 4,
                 "Skipped '/tmp/backup' path due to this access issue: '/tmp/backup' is not a directory"),
             row('Deploy — App [Config]', 5,
-                'failed to look up user with uid 911. Create user up to this point in real play')]
+                'failed to look up user with uid 911. Create user up to this point in real play'),
+            row('Build — Ubuntu [VM]', 2,
+                "Skipped '/home/amp/.ampdata/instances' path due to this access issue: '/home/amp/.ampdata/instances' is not "
+                "a directory")]
     r = report(rows)
     assert r['actionable'] == [] and r['other'] == []
-    assert len(r['benign']) == 5
+    assert len(r['benign']) == 6
     assert all(e['reason'] for e in r['benign'])
 
 

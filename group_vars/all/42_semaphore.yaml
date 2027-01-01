@@ -8,11 +8,14 @@ controller_fqdn: "{{ vault_semaphore_controller_hostname }}.{{ vault_domain_loca
 semaphore_db_name: semaphore
 download_task_retention_days: 7   # delete successful Download tasks older than this from Semaphore DB
 # SQL: this row of Semaphore's `task t` is a real run. A dry run did nothing, so it is neither a failure nor the success that
-# clears one. It was asked for with Semaphore's own Dry Run box (params), the form (environment) or -e (arguments).
+# clears one, and its warnings are not counted. It was asked for with Semaphore's own Dry Run box (params), the form
+# (environment), or -e or --check (arguments). `t.arguments` holds what one run was given: a job that always runs with
+# --check (Host Config [Check]) has it in its template, so its runs count.
 semaphore_real_run_sql: >-
   INSTR(COALESCE(t.params, ''), '"dry_run":true') = 0
   AND INSTR(REPLACE(COALESCE(t.environment, ''), ' ', ''), '"dry_run":"yes"') = 0
   AND INSTR(COALESCE(t.arguments, ''), 'dry_run=yes') = 0
+  AND INSTR(COALESCE(t.arguments, ''), '"--check"') = 0
 
 # Runner dependencies (tasks/common/runner_dependencies.yaml, maintain_health CHECK 39): the Semaphore container
 # persistent appdata, the shared collections path inside it (ansible.cfg collections_path lists it first), and the
@@ -34,8 +37,8 @@ ansible_health_semaphore_docker_host: "redemption.{{ vault_domain_local }}"
 ansible_health_semaphore_container_name: semaphore
 # (maintain_ansible CHECK 3 compares every collection pinned in galaxy-requirements.yaml with Galaxy latest.)
 
-# CHECK 1 — warnings in Semaphore runs (filter_plugins/ansible_warnings.py). It reads every run on record; a warning is
-# open until most of the templates that printed it have succeeded without it since.
+# CHECK 1 — warnings in Semaphore runs (filter_plugins/ansible_warnings.py). It reads every real run on record; a warning
+# is open until most of the templates that printed it have succeeded without it since.
 # Coverage: failed runs are never pruned; successful runs are, but only by the templates that call
 # tasks/common/clean_semaphore_tasks.yaml (the Download jobs and Manage — Vault keep their newest one).
 # A [WARNING] whose wording matches one of these announces future breakage and counts like a [DEPRECATION WARNING]
@@ -60,12 +63,12 @@ ansible_health_warning_benign:
     reason: "Manage — Vault: -e action= is its documented interface (noqa var-naming[no-reserved])"
   - pattern: '^Could not match supplied host pattern, ignoring: build_target$'
     reason: "Build — Ubuntu: build_target stays empty when the run provisions no VM (provision_vm.yaml add_host fills it)"
-  - pattern: '^Could not match supplied host pattern, ignoring: dr_target$'
-    reason: "DR — Rebuild: the same, in a dry run no VM is built"
   - pattern: '^Module remote_tmp \S+ did not exist and was created with a mode of 0700'
     reason: "first become on a fresh host creates remote_tmp; harmless here (one remote user)"
   - pattern: "^Skipped '/tmp/backup' path due to this access issue: '/tmp/backup' is not a directory$"
     reason: "Maintain — Servers [Cleanup]: no leftover backup folder, so nothing to clean"
+  - pattern: "^Skipped '/home/amp/\\.ampdata/instances' path due to this access issue: '/home/amp/\\.ampdata/instances' is not a directory$"
+    reason: "Build — Ubuntu: a new AMP machine has no game servers yet (amp_new_machine.yaml looks whether there are any)"
   - pattern: '^failed to look up (user|group) with [ug]id \d+\. Create \1 up to this point in real play$'
     reason: "check mode only: a file owned by a container user (911) that has no account on the host"
   - pattern: '^Encountered \d+ template errors?\.$'
