@@ -3,8 +3,8 @@
 # Reads:  the output of every run on record (Semaphore DB); ansible_health_warning_* (group_vars/all/42_semaphore.yaml)
 # Sets:   _warn_report; maintenance_failed on a check error
 #
-# Every [WARNING] and [DEPRECATION WARNING] line of every run on record (about 15 s), classified by
-# filter_plugins/ansible_warnings.py, which drops what later runs show to be fixed (no time limit):
+# Every [WARNING] and [DEPRECATION WARNING] line of every real run on record (about 15 s; a dry run neither adds a
+# warning nor clears one: semaphore_real_run_sql), classified by filter_plugins/ansible_warnings.py, which drops what later runs show to be fixed (no time limit):
 # actionable (deprecations and [WARNING]s announcing future breakage), other (listed for review), known
 # benign and upstream-unfixable (listed, never counted). Until 2026-12 this matched [DEPRECATION WARNING]
 # only, so collection notices printed as a plain [WARNING] (ansible.mysql dropping MariaDB in 6.0.0, in 67
@@ -30,9 +30,11 @@
           FROM task__output o
           JOIN task t ON o.task_id = t.id
           JOIN project__template pt ON pt.id = t.template_id
-          LEFT JOIN (SELECT template_id, MAX(id) AS id FROM task WHERE status = 'success'
-                     GROUP BY template_id) lo ON lo.template_id = t.template_id
+          LEFT JOIN (SELECT t.template_id, MAX(t.id) AS id FROM task t WHERE t.status = 'success'
+                     AND {{ semaphore_real_run_sql }}
+                     GROUP BY t.template_id) lo ON lo.template_id = t.template_id
           WHERE t.status IN ('success', 'error')
+          AND {{ semaphore_real_run_sql }}
           AND (o.output LIKE '%[WARNING]%' OR o.output LIKE '%[DEPRECATION WARNING]%')
           GROUP BY pt.name, t.id, lo.id, o.output
       register: _warn_raw

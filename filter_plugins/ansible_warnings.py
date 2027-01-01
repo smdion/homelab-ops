@@ -1,9 +1,9 @@
 """Ansible warning filters: classify the [WARNING] / [DEPRECATION WARNING] lines of recent Semaphore runs.
 
-Used by maintain_ansible.yaml CHECK 1 (Maintain — Ansible [Health]). Its query returns one row per (template, task,
-output line) whose output contains a warning tag; these filters strip the ANSI colour codes, keep the lines that ARE
-a warning (the tag starts the line, so a debug print that merely quotes one is ignored), group them by text and
-classify each group:
+Used by maintain_ansible.yaml CHECK 1 (Maintain — Ansible [Health]). Its query leaves dry runs out and returns one row
+per (template, task, output line) whose output contains a warning tag; these filters strip the ANSI colour codes, keep
+the lines that ARE a warning (the tag starts the line, so a debug print that merely quotes one is ignored), group them
+by text and classify each group:
 
   unfixable   matches ansible_health_warning_unfixable: upstream, nothing to do here (listed, not counted)
   benign      matches ansible_health_warning_benign: known and harmless, each with its reason (listed, not counted)
