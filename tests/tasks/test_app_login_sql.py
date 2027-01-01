@@ -13,6 +13,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 SQL = (ROOT / 'files/postgres/app_login.sql').read_text()
+HELPER = (ROOT / 'files/postgres/helper_login.sql').read_text()
 BIN = os.environ.get('TEST_PG_BIN') or next(
     (str(Path(p).parent) for p in sorted(glob.glob('/usr/lib/postgresql/*/bin/initdb'), reverse=True)), '')
 pytestmark = pytest.mark.skipif(not BIN or os.geteuid() == 0, reason='no PostgreSQL server here, or running as root')
@@ -67,12 +68,17 @@ class Server:
         assert rc == 0, err
         return out
 
-    def give(self, password, parameters=''):
-        rc, out, err = self.psql('postgres', 'super', 'app', "\\set password '%s'\n%s" % (password, SQL),
-                                 '--single-transaction', '-v', 'login=app_login', '-v', 'database=app',
-                                 '-v', 'parameters=' + parameters)
+    def give(self, password, parameters='', readers='', database='app', login='app_login'):
+        rc, out, err = self.psql('postgres', 'super', database, "\\set password '%s'\n%s" % (password, SQL),
+                                 '--single-transaction', '-v', 'login=' + login, '-v', 'database=' + database,
+                                 '-v', 'parameters=' + parameters, '-v', 'readers=' + readers)
         assert rc == 0, err
         return out
+
+    def help(self, password, owner):
+        rc, _, err = self.psql('postgres', 'super', 'postgres', "\\set password '%s'\n%s" % (password, HELPER),
+                               '--single-transaction', '-v', 'login=helper', '-v', 'owner=' + owner, '-v', 'parameters=')
+        assert rc == 0, err
 
 
 @pytest.fixture
@@ -130,3 +136,37 @@ def test_the_password_of_the_vault_wins(server):
     server.give('second')
     assert server.psql('app_login', 'first', 'app', 'SELECT 1;')[0] != 0
     assert server.psql('app_login', 'second', 'app', 'SELECT 1;')[0] == 0
+
+
+def test_a_reader_reads_everything_and_writes_nothing(server):
+    server.admin('CREATE DATABASE app;', 'postgres')
+    server.admin(OBJECTS)
+    for _ in range(2):
+        server.give('first', readers='helper')                    # before the reader has a password, and again
+    assert server.psql('helper', '', 'app', 'SELECT 1;')[0] != 0
+    server.admin('CREATE DATABASE copy;', 'postgres')
+    server.give('dev', database='copy', login='dev_login')
+    server.help('h', 'dev_login')
+    # what the app makes later is covered too
+    later = 'CREATE TABLE later (id serial, n int); CREATE SCHEMA new; CREATE TABLE new.x (i serial);'
+    assert server.psql('app_login', 'first', 'app', later)[0] == 0
+    read = 'SELECT count(*) FROM t; SELECT * FROM later; SELECT * FROM new.x; SELECT last_value FROM lonely; SELECT * FROM v;'
+    rc, _, err = server.psql('helper', 'h', 'app', read)
+    assert rc == 0, err
+    for write in ("INSERT INTO t (n) VALUES ('z');", 'DROP TABLE t;', 'CREATE TABLE mine (i int);', "SELECT nextval('lonely');",
+                  'TRUNCATE later;'):
+        assert server.psql('helper', 'h', 'app', write)[0] != 0, write
+
+
+def test_a_helper_makes_the_database_of_its_app_anew_and_no_other(server):
+    for database, login in (('app', 'app_login'), ('copy', 'dev_login')):
+        server.admin(f'CREATE DATABASE {database};', 'postgres')
+        server.give('pw', database=database, login=login)
+    server.help('h', 'dev_login')
+    assert server.psql('helper', 'h', 'postgres', 'DROP DATABASE copy;')[0] == 0
+    assert server.psql('helper', 'h', 'postgres', 'CREATE DATABASE copy OWNER dev_login;')[0] == 0
+    assert server.psql('helper', 'h', 'copy', 'SET ROLE dev_login; CREATE TABLE t (i int);')[0] == 0
+    assert server.psql('dev_login', 'pw', 'copy', 'DROP TABLE t;')[0] == 0
+    for refused in ('DROP DATABASE app;', 'CREATE ROLE x;', 'ALTER ROLE app_login PASSWORD NULL;', 'SET ROLE app_login;'):
+        assert server.psql('helper', 'h', 'postgres', refused)[0] != 0, refused
+    assert 'permission denied for database' in server.psql('helper', 'h', 'app', 'SELECT 1;')[2]

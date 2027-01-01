@@ -1,6 +1,7 @@
 -- Give a database to the login of its app: all of it, and no other database (tasks/db/ensure_app_logins.yaml).
--- Runs in that database as the superuser, in one transaction, with the psql variables login, database, password and
--- parameters (server settings that only a superuser may change and this app changes too; comma separated, mostly empty).
+-- Runs in that database as the superuser, in one transaction, with the psql variables login, database, password,
+-- parameters (server settings that only a superuser may change and this app changes too) and readers (other logins that may
+-- read all of it); both comma separated, mostly empty.
 -- Running it again changes nothing. An app that is signed in goes on working, also one that still uses the superuser.
 SET lock_timeout = '15s';
 
@@ -46,3 +47,16 @@ SELECT format('ALTER TYPE %s OWNER TO %I', format_type(t.oid, NULL), :'login')
 
 SELECT 'handed over: ' || count(*) FROM to_hand_over;
 SELECT statement FROM to_hand_over \gexec
+
+-- The logins that may read all of it, also what the app creates later. One that is not there yet is made without a password
+-- and cannot sign in until its own entry gives it one.
+CREATE TEMPORARY TABLE reader ON COMMIT DROP AS SELECT name FROM unnest(string_to_array(:'readers', ',')) AS name;
+SELECT format('CREATE ROLE %I NOLOGIN', name) FROM reader WHERE name NOT IN (SELECT rolname FROM pg_roles) \gexec
+SELECT format('GRANT CONNECT ON DATABASE %I TO %I', :'database', name) FROM reader \gexec
+SELECT format('GRANT USAGE ON SCHEMA %1$I TO %2$I', nspname, name)
+  FROM pg_namespace, reader WHERE nspname !~ '^pg_' AND nspname <> 'information_schema' \gexec
+SELECT format('GRANT SELECT ON ALL %s IN SCHEMA %I TO %I', kind, nspname, name)
+  FROM pg_namespace, reader, unnest(ARRAY['TABLES', 'SEQUENCES']) AS kind
+  WHERE nspname !~ '^pg_' AND nspname <> 'information_schema' \gexec
+SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %I GRANT %s TO %I', :'login', what, name)
+  FROM reader, unnest(ARRAY['USAGE ON SCHEMAS', 'SELECT ON TABLES', 'SELECT ON SEQUENCES']) AS what \gexec
