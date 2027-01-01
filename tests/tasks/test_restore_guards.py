@@ -140,6 +140,20 @@ def test_only_a_test_vm_takes_a_size(env, extra, size):
 
 
 @needs_ansible
+@pytest.mark.parametrize('vm_name,size', [('test-vm', '8192/60'), ('core', '4096/20')])
+def test_a_whole_server_is_rehearsed_on_a_bigger_test_vm(env, vm_name, size):
+    """A real rebuild keeps the size of the definition."""
+    small = {'vm_cores': 2, 'vm_memory_mb': 4096, 'vm_disk_gb': 20}
+    sizes = yaml.safe_load((ROOT / 'group_vars/all/30_pve_platform.yaml').read_text())['vm_test_sizes']
+    rc, out = env.run(
+        [playbook_task('dr_rebuild.yaml', 'Resolve VM and stack configuration'),
+         {'ansible.builtin.debug': {'msg': 'SIZE={{ _vm.vm_memory_mb }}/{{ _vm.vm_disk_gb }}.'}}],
+        play_vars={'vm_definitions': {'test-vm': small, 'core': small}, 'vm_test_sizes': sizes,
+                   'stack_roles': {'core': []}}, extra={'vm_name': vm_name, 'role': 'core'})
+    assert rc == 0 and 'SIZE=%s.' % size in out, out
+
+
+@needs_ansible
 @pytest.mark.parametrize('group,config', [('pve:pve_standalone:pbs', 'proxmox'), ('unraid', 'unraid_os'),
                                           ('docker_run', 'docker_run'), ('amp', 'amp')])
 def test_the_settings_follow_from_the_choice(env, group, config):
