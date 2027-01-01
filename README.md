@@ -89,7 +89,7 @@ for platforms you don't have are automatically skipped.
 | `ntp_sync` | All SSH hosts | Time synchronization status |
 | `dns_resolution` | All SSH hosts | DNS resolver working |
 | `opt_orphan_entries` | `[docker_stacks]` only | Unexpected files/directories in `/opt` |
-| `reboot_required` | All SSH hosts | A reboot is pending (Ubuntu and Proxmox hosts only) |
+| `reboot_required` | All SSH hosts | A reboot is pending (Ubuntu and Proxmox hosts only); on a cluster node also when Ceph still runs the version from before its update |
 | `hardware_resilience` | Bare-metal hosts | Bare-metal hosts only (detected): hardware watchdog active and crash capture (pstore, lockup panics) in place; `not applicable` on VMs, `report only` on unRAID. See [Hardware resilience](#hardware_resilience-crash_records) |
 | `crash_records` | Bare-metal hosts | Bare-metal hosts only: a saved kernel crash record (pstore), a watchdog reset, or an unclean boot (journal ends without a shutdown: a hard freeze or power loss) that is not yet acknowledged |
 | `db_backup_coverage` | All SSH hosts | Docker hosts only: every live MariaDB/Postgres database is listed in a backup config. Warns `<container>: <db> (no backup)` or `<container>: no backup config` (see [db_backup_coverage](#db_backup_coverage)) |

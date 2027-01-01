@@ -5,10 +5,14 @@
 # Needed = /var/run/reboot-required exists (Debian/Ubuntu package hooks), or, on Proxmox hosts (proxmox group: PVE,
 # standalone PVE, PBS, PDM), a newer kernel than the running one is installed. Proxmox does not reliably create
 # /var/run/reboot-required for kernel updates (homeone ran 203 days without an automatic reboot because of that).
+# Also needed on a cluster node whose Ceph services still run the files from before an update: installing the packages
+# restarts none of them (seen on all three nodes, 2027-01-01), and the reboot is the way the update job already has to
+# take a node out of Ceph safely. It also moves the guests, which hold the old Ceph library until then.
 #
 # Sets:
 #   _reboot_needed  bool
-#   _reboot_reason  "<running> -> <newest>" for a stale kernel, "required by package updates", or ""
+#   _reboot_reason  "<running> -> <newest>" for a stale kernel, else what Ceph still runs, else "required by package
+#                   updates", or ""
 
 - name: Check if a reboot is required
   ansible.builtin.stat:
@@ -25,9 +29,26 @@
   check_mode: false
   when: inventory_hostname in groups["proxmox"] | default([])
 
+# The kernel marks the program file of a running process as deleted once the package has replaced it.
+- name: Check whether Ceph still runs the version from before an update
+  ansible.builtin.shell: |
+    for p in $(pgrep -x 'ceph-(mon|mgr|osd|mds)'); do
+      case "$(readlink /proc/$p/exe)" in *' (deleted)') cat /proc/$p/comm ;; esac
+    done | sort -u
+  become: true
+  register: _ceph_stale
+  changed_when: false
+  check_mode: false
+  when: inventory_hostname in groups["pve"] | default([])
+
 - name: Set reboot-needed flag and reason
   ansible.builtin.set_fact:
-    _reboot_needed: "{{ (_reboot_required_file.stat.exists | default(false)) or (_kernel_stale.stdout | default('') | trim | length > 0) }}"
+    _reboot_needed: >-
+      {{ (_reboot_required_file.stat.exists | default(false))
+         or (_kernel_stale.stdout | default('') | trim | length > 0)
+         or (_ceph_stale.stdout | default('') | trim | length > 0) }}
     _reboot_reason: >-
       {{ (_kernel_stale.stdout | default('') | trim)
+         or ('Ceph still runs the version from before its update (' ~ (_ceph_stale.stdout_lines | join(', ')) ~ ')'
+             if _ceph_stale.stdout | default('') | trim | length > 0 else '')
          or ('required by package updates' if _reboot_required_file.stat.exists | default(false) else '') }}
