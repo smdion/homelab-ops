@@ -213,6 +213,21 @@ def test_the_database_login_exists_before_the_files_name_it(tmp_path, check):
     assert login == [] if check else len(login) == 1 and login[0] < done['calls'].index('test one')
 
 
+@pytest.mark.parametrize('if_there, container, rc, made', [(True, '', 0, False), (True, 'abc123', 0, True), (False, '', 0, True)])
+def test_a_test_vm_without_the_database_server_makes_no_login(tmp_path, if_there, container, rc, made):
+    """A rebuild of a machine whose apps have their databases on another one. Anywhere else a missing server is an error."""
+    env, log = Env(tmp_path), tmp_path / 'calls'
+    (env.dir / 'files').symlink_to(ROOT / 'files')
+    docker = env.bin / 'docker'
+    docker.write_text(f'#!/bin/sh\necho "$*" >> {log}\ncase "$*" in "ps "*) echo "{container}";; "exec -i "*) cat > /dev/null;; esac\n')
+    docker.chmod(0o755)
+    done, out = env.run([{'ansible.builtin.include_tasks': 'tasks/db/ensure_app_logins.yaml'}], play_vars={
+        **LOGINS, '_login_on': 'localhost', '_login_if_there': if_there,
+        '_login_dbs': [{'app': 'app', 'server': 'pg', 'user': 'app', 'database': 'app'}]})
+    assert done == rc, out
+    assert any('login=app' in call for call in log.read_text().splitlines()) is made
+
+
 def test_without_its_database_login_no_file_changes(tmp_path):
     done = run(tmp_path, more=lambda _: {'db_login': 'app'}, extra=dict(LOGINS, db_servers={}))
     assert done['rc'] != 0 and done['live'] == OLD and done['calls'] == ['test one', 'test two'][:len(done['calls'])]
