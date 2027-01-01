@@ -172,49 +172,57 @@
   gather_subset: ['!all', 'date_time']
 
   tasks:
-    - name: Assert sufficient disk space on /tmp (staging)
-      ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml
-      vars:
-        assert_disk_path: /tmp
-        assert_disk_min_gb: 2
+    # A failed app is in the results and the next one follows. Anything else that fails ends the test here, and is kept
+    # for the report: a play whose only host failed would end the whole run, without a report and with the VM as it is.
+    - name: Restore the apps
+      block:
+        - name: Assert sufficient disk space on /tmp (staging)
+          ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml
+          vars:
+            assert_disk_path: /tmp
+            assert_disk_min_gb: 2
 
-    - name: Assert sufficient disk space on /opt (appdata)
-      ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml
-      vars:
-        assert_disk_path: /opt
-        assert_disk_min_gb: 5
+        - name: Assert sufficient disk space on /opt (appdata)
+          ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml
+          vars:
+            assert_disk_path: /opt
+            assert_disk_min_gb: 5
 
-    - name: Verify test VLAN isolation from production
-      ansible.builtin.include_tasks: tasks/vm/verify_network_isolation.yaml
-      vars:
-        _vm: "{{ hostvars['localhost']._vm }}"
+        - name: Verify test VLAN isolation from production
+          ansible.builtin.include_tasks: tasks/vm/verify_network_isolation.yaml
+          vars:
+            _vm: "{{ hostvars['localhost']._vm }}"
 
-    - name: Let the apps find the restored databases on this VM
-      ansible.builtin.include_tasks: tasks/vm/hold_database_address.yaml
-      vars:
-        _vm: "{{ hostvars['localhost']._vm }}"
+        - name: Let the apps find the restored databases on this VM
+          ansible.builtin.include_tasks: tasks/vm/hold_database_address.yaml
+          vars:
+            _vm: "{{ hostvars['localhost']._vm }}"
 
-    - name: Set archive maps from controller facts
-      ansible.builtin.set_fact:
-        _stack_archive_map: "{{ hostvars['localhost']._stack_archive_map }}"
-        _db_archive_map: "{{ hostvars['localhost']._db_archive_map | default({}) }}"
-        _db_roles_map: "{{ hostvars['localhost']._db_roles_map | default({}) }}"
+        - name: Set archive maps from controller facts
+          ansible.builtin.set_fact:
+            _stack_archive_map: "{{ hostvars['localhost']._stack_archive_map }}"
+            _db_archive_map: "{{ hostvars['localhost']._db_archive_map | default({}) }}"
+            _db_roles_map: "{{ hostvars['localhost']._db_roles_map | default({}) }}"
 
-    - name: Ensure shared Docker network exists on test VM
-      community.docker.docker_network:
-        name: "{{ docker_network_name }}"
-        state: present
-      become: true
+        - name: Ensure shared Docker network exists on test VM
+          community.docker.docker_network:
+            name: "{{ docker_network_name }}"
+            state: present
+          become: true
 
-    - name: Initialize test app restore results list
-      ansible.builtin.set_fact:
-        _app_restore_results: []
+        - name: Initialize test app restore results list
+          ansible.builtin.set_fact:
+            _app_restore_results: []
 
-    - name: Restore and verify — {{ _test_app }}
-      ansible.builtin.include_tasks: tasks/restore/restore_app_step.yaml
-      loop: "{{ hostvars['localhost']._test_apps }}"
-      loop_control:
-        loop_var: _test_app
+        - name: Restore and verify — {{ _test_app }}
+          ansible.builtin.include_tasks: tasks/restore/restore_app_step.yaml
+          loop: "{{ hostvars['localhost']._test_apps }}"
+          loop_control:
+            loop_var: _test_app
+      rescue:
+        - name: Keep what ended the test
+          ansible.builtin.set_fact:
+            _restore_stopped: "{{ ansible_failed_task.name }}: {{ ansible_failed_result.msg | default('no message', true) }}"
 
     - name: Report OOM-killed apps (if any)
       ansible.builtin.debug:
@@ -222,7 +230,7 @@
           OOM-killed apps detected: {{ _oom_apps | join(', ') }}.
           Consider increasing pve_guest memory_mb in hosts.yaml for this test VM.
       vars:
-        _oom_apps: "{{ _app_restore_results | selectattr('oom', 'defined') | selectattr('oom') | map(attribute='app') | list }}"
+        _oom_apps: "{{ _app_restore_results | default([]) | selectattr('oom', 'defined') | selectattr('oom') | map(attribute='app') | list }}"
       when: _oom_apps | length > 0
 
 # ═══════════════════════════════════════════════════════════════════
@@ -249,7 +257,13 @@
     - name: Collect app restore results from test VM
       ansible.builtin.set_fact:
         _all_results: >-
-          {{ hostvars[hostvars['localhost']._vm.vm_hostname]._app_restore_results | default([]) }}
+          {%- set tested = hostvars[_vm.vm_hostname] -%}
+          {%- set out = tested['_app_restore_results'] | default([]) | list -%}
+          {%- for app in _test_apps if app not in (out | map(attribute='app')) -%}
+          {%- set _ = out.append({'app': app, 'passed': false,
+                                  'detail': 'not tested, the run ended before it: ' ~ (tested['_restore_stopped'] | default('unknown'))}) -%}
+          {%- endfor -%}
+          {{ out }}
 
     - name: Set test restore overall pass/fail and summary
       ansible.builtin.set_fact:

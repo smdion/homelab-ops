@@ -8,7 +8,10 @@ Refuse-only checks, so they are proven here and never with a restore run:
   - no Semaphore template pre-fills confirm.
 """
 
+import base64
 import importlib.util
+import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -464,6 +467,26 @@ def test_the_restore_test_names_the_apps_that_ran_out_of_memory(env):
     assert rc == 0 and 'OOM-killed apps detected' not in out, out
     rc, out = env.run([task], play_vars={'_app_restore_results': [*results, {'app': 'big', 'passed': False, 'oom': True}]})
     assert rc == 0 and 'OOM-killed apps detected: big.' in out, out
+
+
+@needs_ansible
+@pytest.mark.parametrize('before, apps', [
+    ([{'assert': {'that': False, 'fail_msg': 'no room'}}], {'one': 'Check: no room', 'two': 'Check: no room'}),
+    ([{'set_fact': {'_app_restore_results': [{'app': 'one', 'passed': True}]}},
+      {'assert': {'that': False, 'fail_msg': 'no room'}}], {'one': None, 'two': 'Check: no room'}),
+    ([{'set_fact': {'_app_restore_results': [{'app': 'one', 'passed': True}, {'app': 'two', 'passed': True}]}}],
+     {'one': None, 'two': None}),
+], ids=['before-the-first', 'halfway', 'all-done'])
+def test_an_app_the_restore_test_never_reached_counts_as_failed(env, before, apps):
+    """A test that ended early was reported as successful, or not at all."""
+    block = dict(playbook_task('test_backup_restore.yaml', 'Restore the apps'), block=[dict(t, name='Check') for t in before])
+    rc, out = env.run([block, playbook_task('test_backup_restore.yaml', 'Collect app restore results from test VM'),
+                       {'debug': {'msg': 'RESULT {{ _all_results | to_json | b64encode }} END'}}],
+                      play_vars={'_vm': {'vm_hostname': 'localhost'}, '_test_apps': ['one', 'two']})
+    assert rc == 0, out
+    results = json.loads(base64.b64decode(re.search(r'RESULT (\S+) END', out)[1]))
+    assert {r['app']: r['passed'] for r in results} == {app: not why for app, why in apps.items()}
+    assert all(r['detail'].endswith('ended before it: ' + apps[r['app']]) for r in results if apps[r['app']])
 
 
 @pytest.mark.parametrize('accepts, rc, says', [
