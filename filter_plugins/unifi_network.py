@@ -89,8 +89,8 @@ def unifi_network_report(desired, networkconf):
 # Port forwards are written out (no secrets, private targets). The other sections hold domains, a public address and
 # site names that must not be in this public repo, so they are recorded as a count plus a SHA-256 of their normalized
 # content: the report says THAT a section changed (and the new fingerprint to record), the UniFi UI shows what.
-# Normalization drops ids and orders entries, so a re-save or a reorder in the API output is not drift. The members
-# of the firewall group `Port - PIA Forwarded` are left out: pia_port_forward.py rewrites them.
+# Normalization drops ids and orders entries and the lists in them, so a re-save or a reorder in the API output is not
+# drift. The members of the firewall group `Port - PIA Forwarded` are left out: pia_port_forward.py rewrites them.
 VOLATILE_GROUP_MEMBERS = ('Port - PIA Forwarded',)
 PORT_FORWARD_KEYS = ('enabled', 'proto', 'dst_port', 'fwd', 'fwd_port', 'src')
 
@@ -104,7 +104,8 @@ def _strip_ids(value):
     if isinstance(value, Mapping):
         return {k: _strip_ids(v) for k, v in value.items() if k not in NOT_CONFIG_KEYS}
     if isinstance(value, list):
-        return [_strip_ids(v) for v in value]
+        # UniFi returns the same list in another order at times (the devices of a policy, 2027-01-01)
+        return sorted((_strip_ids(v) for v in value), key=lambda v: json.dumps(v, sort_keys=True))
     return value
 
 
