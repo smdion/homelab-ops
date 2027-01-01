@@ -7,7 +7,7 @@
 # waits at most 15 seconds for a lock and changes nothing when it gets none (files/postgres/app_login.sql).
 #
 # Expects:
-#   _login_dbs - what app_logins returns: [{app, server, user, database}]
+#   _login_dbs - what app_logins returns: [{app, server, user, database, parameters}]
 # Optional:
 #   _login_on  - host the database server runs on (default: db_host of the server). A test VM passes its own name: there
 #                the copy is meant, never the live server
@@ -20,6 +20,7 @@
     [ "$there" = 1 ] || docker exec "$CONTAINER" psql -X -q -v ON_ERROR_STOP=1 -U "$ADMIN" -c "CREATE DATABASE \"$DATABASE\"" postgres
     printf '\\set password %s\n%s\n' "'$password'" "$sql" \
       | docker exec -i "$CONTAINER" psql -X -q -tA -v ON_ERROR_STOP=1 --single-transaction -v login="$LOGIN" -v database="$DATABASE" \
+          -v parameters="$PARAMETERS" \
           -U "$ADMIN" -f - "$DATABASE"
   args:
     executable: /bin/bash
@@ -29,6 +30,7 @@
     ADMIN: "{{ db_servers[item.server].db_username }}"
     LOGIN: "{{ item.user }}"
     DATABASE: "{{ item.database }}"
+    PARAMETERS: "{{ item.parameters }}"
   loop: "{{ _login_dbs }}"
   loop_control:
     label: "{{ item.database }} to {{ item.user }}"
