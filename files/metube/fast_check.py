@@ -12,7 +12,7 @@
 # code paths — yt-dlp handles site detection from the URL itself; what varies
 # per platform is only the rendered --probe-config (different cookies/
 # extractor-args per site) and state paths, both supplied by the caller
-# (the entry in vars/configs/user_scripts/fast_check.yaml), not hardcoded here.
+# (the entry in vars/configs/jobs/user_scripts/fast_check.yaml), not hardcoded here.
 #
 # What each pass does:
 #   1. Parse channel_list for the selected platform's section (same file, same

@@ -27,7 +27,7 @@
 # Plex deletes the video, not this script: the container has no mount of the video folders. Plex needs "Allow media
 # deletion" (Settings -> Library) for it.
 #
-# Deployed by IaC: the tautulli entry in vars/definitions/container_definitions.yaml lists this file under
+# Deployed by IaC: the tautulli entry in vars/definitions/stacks/tautulli.yaml lists this file under
 # copy_files, so Deploy — Docker Stacks [Apply] (deploy_stacks.yaml, stack=tautulli) copies it to the host directory
 # backing the container's /config, at /config/scripts/tautulli_watched_cleanup.py. That entry sets
 # restart: false: Tautulli execs the script fresh for every event, so a changed copy needs no container restart.
@@ -52,9 +52,9 @@
 #     automatically by Tautulli itself for every Script notification
 #     (confirmed in notifiers.py's run_script()) — nothing to configure.
 #   - TAUTULLI_CLEANUP_SECTION_IDS / TAUTULLI_CLEANUP_MIN_HOURS /
-#     TAUTULLI_CLEANUP_LOG_FILE come from the "media" stack's own
+#     TAUTULLI_CLEANUP_LOG_FILE come from the tautulli stack's own
 #     docker-compose .env, defined in this repo at
-#     vars/definitions/container_definitions.yaml (tautulli.env /
+#     vars/definitions/stacks/tautulli.yaml (tautulli.env /
 #     tautulli.compose.environment) and rendered by roles/docker_stacks/templates/env.j2 —
 #     the same mechanism every other container's custom env vars use.
 #     For manual/CLI testing outside the container, just export these
