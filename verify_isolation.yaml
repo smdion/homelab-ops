@@ -69,7 +69,7 @@
         _provision_target_group: test_target
 
 # ═══════════════════════════════════════════════════════════════════
-# Play 2 — Bootstrap (minimal — no stacks, no VIPs)
+# Play 2 — Bootstrap (minimal: no Docker, no stacks, no VIPs)
 # ═══════════════════════════════════════════════════════════════════
 - name: Bootstrap test VM
   hosts: test_target
@@ -85,20 +85,14 @@
     - name: Gather facts
       ansible.builtin.setup:
 
-    # No role injection — no keepalived, no VIPs
-
-    - name: Check if Docker is installed
-      ansible.builtin.command: docker --version
-      register: _docker_check
-      failed_when: false  # pre-flight probe — Docker may not be installed; downstream handles it
-      changed_when: false
-      become: false
-
-    - name: Bootstrap Ubuntu with Docker and security hardening
+    # The checks only ask the network, so this VM gets no Docker.
+    - name: Set up Ubuntu and its firewall, without Docker
       ansible.builtin.include_tasks: tasks/vm/bootstrap_vm.yaml
       vars:
-        _vm: "{{ hostvars['localhost']._vm }}"
-      when: hostvars[inventory_hostname]._needs_bootstrap | default(false) or _docker_check.rc != 0
+        _vm: >-
+          {{ hostvars['localhost']._vm
+             | combine({'roles': hostvars['localhost']._vm.roles | difference(['docker_host'])}) }}
+      when: hostvars[inventory_hostname]._needs_bootstrap | default(false) | bool
 
 # ═══════════════════════════════════════════════════════════════════
 # Play 3 — Run isolation checks
