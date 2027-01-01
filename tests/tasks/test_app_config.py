@@ -31,7 +31,8 @@ def run(tmp_path, fails=(), broken_template=False, live=OLD, check=False, more=N
     if broken_template:
         (templates / 'two.conf.j2').write_text('{{ not_defined_anywhere }}\n')
     log = tmp_path / 'calls'
-    stub = [f'#!/bin/sh\necho "$*" >> {log}\n']
+    # Reads what it is given: a stub that ends first can break the pipe of the caller
+    stub = [f'#!/bin/sh\necho "$*" >> {log}\ncase "$*" in "exec -i "*) cat > /dev/null;; esac\n']
     for call in fails:
         command, _, only = call.partition('!')
         service = command.split()[-1]
@@ -213,6 +214,12 @@ def test_the_database_login_exists_before_the_files_name_it(tmp_path, check):
     assert login == [] if check else len(login) == 1 and login[0] < done['calls'].index('test one')
 
 
+def test_each_of_several_apps_gets_its_login(tmp_path):
+    done = run(tmp_path, more=lambda _: {'db_login': ['app', 'other']}, extra=LOGINS)
+    assert done['rc'] == 0, done['out']
+    assert [sum(f'login={app}' in call for call in done['calls']) for app in ('app', 'other')] == [1, 1]
+
+
 @pytest.mark.parametrize('if_there, container, rc, made', [(True, '', 0, False), (True, 'abc123', 0, True), (False, '', 0, True)])
 def test_a_test_vm_without_the_database_server_makes_no_login(tmp_path, if_there, container, rc, made):
     """A rebuild of a machine whose apps have their databases on another one. Anywhere else a missing server is an error."""
@@ -275,6 +282,25 @@ def test_lines_in_a_file_of_the_app(tmp_path, fails, live, calls):
     assert fails or done['detail'] == ('nginx.conf changed, two running on it' if calls else 'nothing had to change')
 
 
+@pytest.mark.parametrize('check', [False, True])
+def test_a_file_with_a_secret_line_is_not_shown_at_all(tmp_path, check):
+    theirs = tmp_path / 'config.xml'
+    old = '<Config>\n  <Key>api-key</Key>\n  <User>admin</User>\n  <Word>old-word</Word>\n</Config>\n'
+    theirs.write_text(old)
+    line = {'dest': str(theirs), 'service': 'two'}
+    done = run(tmp_path, live=NEW, check=check, more=lambda _: {'files': [], 'lines': [
+        dict(line, name='App user', regexp=r'^\s*<User>', line='  <User>app</User>'),
+        dict(line, name='App password', regexp=r'^\s*<Word>', line='  <Word>new-word</Word>', secret=True)]})
+    assert done['rc'] == 0, done['out']
+    assert not any(word in done['out'] for word in ('api-key', 'old-word', 'new-word'))     # also not next to the user's line
+    if check:
+        assert theirs.read_text() == old and done['detail'] == 'App user, App password would change'
+        return
+    assert theirs.read_text() == old.replace('admin', 'app').replace('old-word', 'new-word')
+    assert done['calls'] == ['test two', 'reload two']
+    assert done['detail'] == 'App user, App password changed, two running on it'
+
+
 @pytest.mark.parametrize('state, ok', [('running healthy', True), ('exited unhealthy', False)])
 def test_a_container_counts_as_back_when_it_is_healthy(tmp_path, state, ok):
     env = Env(tmp_path)
@@ -313,7 +339,8 @@ def test_every_app_is_complete_and_named_in_the_header():
     assert sorted(offered) == apps
     for app, config in configs():
         names = [service['name'] for service in config['services']]
-        used = [f['service'] for f in config['files'] if 'service' in f]
+        lines = config.get('lines', [])
+        used = [f['service'] for f in config['files'] + (lines if isinstance(lines, list) else []) if 'service' in f]
         assert {name for s in used for name in (s if isinstance(s, list) else [s])} == set(names), app
         assert {o['service'] for o in config.get('owned', []) if 'service' in o} <= set(names), app
         for service in config['services']:
