@@ -17,8 +17,9 @@ OLD = {'one.conf': 'old one\n', 'two.conf': 'old two\n'}
 NEW = {'one.conf': 'new one\n', 'two.conf': 'new two\n', 'extra.conf': 'new extra\n'}   # extra.conf is not there yet
 
 
-def run(tmp_path, fails=(), broken_template=False, live=OLD, check=False, more=None):
+def run(tmp_path, fails=(), broken_template=False, live=OLD, check=False, more=None, extra=None):
     env = Env(tmp_path)
+    (env.dir / 'files').symlink_to(ROOT / 'files')
     templates = env.dir / 'templates'
     templates.mkdir()
     folder = tmp_path / 'live'
@@ -56,7 +57,7 @@ def run(tmp_path, fails=(), broken_template=False, live=OLD, check=False, more=N
          {'ansible.builtin.debug': {'msg': 'DETAIL {{ _config_detail }} END'}},
          {'ansible.builtin.fail': {'msg': 'finished as failed'}, 'when': 'maintenance_failed'}],
         play_vars={'app_config': config, '_cfg_backup_root': str(tmp_path / 'saved'),
-                   'config_ready_retries': 1, 'config_ready_delay': 0},
+                   'config_ready_retries': 1, 'config_ready_delay': 0, **(extra or {})},
         check=check)
     detail = re.search(r'DETAIL (.*?) END', ' '.join(out.split()))
     return {'rc': rc, 'out': out, 'detail': detail and detail[1],
@@ -196,6 +197,25 @@ def test_the_clean_up_always_runs_last(tmp_path, fails):
     done = run(tmp_path, fails=fails, more=more)
     assert (done['rc'] == 0) == (not fails), done['out']
     assert done['calls'][-1] == 'cleanup' and done['calls'].count('cleanup') == 1
+
+
+LOGINS = {'app_definitions': {'app': {'db_config': 'pg', 'db_names': ['app'], 'db_user': 'app', 'db_password': 'hidden-word'},
+                              'other': {'db_config': 'pg', 'db_names': ['other'], 'db_user': 'other', 'db_password': 'x'}},
+          'db_servers': {'pg': {'is_postgres': True, 'db_container_name': 'pg', 'db_username': 'admin', 'db_host': 'localhost'}}}
+
+
+@pytest.mark.parametrize('check', [False, True])
+def test_the_database_login_exists_before_the_files_name_it(tmp_path, check):
+    done = run(tmp_path, more=lambda _: {'db_login': 'app'}, extra=LOGINS, check=check)
+    assert done['rc'] == 0 and 'hidden-word' not in done['out'] + ' '.join(done['calls']), done['out']
+    login = [n for n, call in enumerate(done['calls']) if 'login=app' in call]
+    assert not any('other' in call for call in done['calls'])
+    assert login == [] if check else len(login) == 1 and login[0] < done['calls'].index('test one')
+
+
+def test_without_its_database_login_no_file_changes(tmp_path):
+    done = run(tmp_path, more=lambda _: {'db_login': 'app'}, extra=dict(LOGINS, db_servers={}))
+    assert done['rc'] != 0 and done['live'] == OLD and done['calls'] == ['test one', 'test two'][:len(done['calls'])]
 
 
 def test_one_file_can_restart_two_services(tmp_path):
