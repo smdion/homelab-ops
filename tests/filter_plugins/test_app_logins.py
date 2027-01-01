@@ -37,7 +37,9 @@ def test_a_restore_asks_for_what_it_loaded_on_that_server():
     {'db_config': 'pg', 'db_names': ['x'], 'db_user': "a'b"},
     {'db_config': 'pg', 'db_names': ['postgres'], 'db_user': 'x'},
     {'db_config': 'pg', 'db_names': ['x"; --'], 'db_user': 'x'},
-], ids=['mariadb', 'superuser', 'odd-login', 'system-database', 'odd-database'])
+    {'db_config': 'pg', 'db_names': ['x'], 'db_user': 'x', 'db_parameters': ['a b']},
+    {'db_config': 'pg', 'db_names': ['x'], 'db_user': 'x', 'db_parameters': 'not_a_list'},
+], ids=['mariadb', 'superuser', 'odd-login', 'system-database', 'odd-database', 'odd-parameter', 'parameter-no-list'])
 def test_what_is_refused(app):
     with pytest.raises(ValueError):
         app_logins({'bad': app}, SERVERS)

@@ -230,7 +230,7 @@ def test_a_test_vm_without_the_database_server_makes_no_login(tmp_path, if_there
     docker.chmod(0o755)
     done, out = env.run([{'ansible.builtin.include_tasks': 'tasks/db/ensure_app_logins.yaml'}], play_vars={
         **LOGINS, '_login_on': 'localhost', '_login_if_there': if_there,
-        '_login_dbs': [{'app': 'app', 'server': 'pg', 'user': 'app', 'database': 'app'}]})
+        '_login_dbs': [{'app': 'app', 'server': 'pg', 'user': 'app', 'database': 'app', 'parameters': ''}]})
     assert done == rc, out
     assert any('login=app' in call for call in log.read_text().splitlines()) is made
 

@@ -8,6 +8,7 @@ An app that signs in to PostgreSQL with a login of its own says so in its entry 
         db_names: [example]
         db_user: example
         db_password: "{{ <its key in the vault> }}"
+        db_parameters: [session_replication_role]   # rare: server settings only a superuser may change, and this app does
 
 The login owns the databases of the app and nothing else. MariaDB logins are not made here: they come back from the accounts
 file of the backup (tasks/db/db_restore_accounts.yaml).
@@ -21,7 +22,7 @@ SYSTEM = {'postgres', 'public'}
 
 
 def app_logins(app_definitions, db_servers, stack='', container='', databases=None):
-    """[{app, server, user, database}]: one entry for each database of each app with a login of its own.
+    """[{app, server, user, database, parameters}]: one entry for each database of each app with a login of its own.
 
     stack     -- only the apps of this stack (what a deploy starts)
     container -- only databases of this database container, and databases -- only these (what a restore has loaded)
@@ -39,11 +40,15 @@ def app_logins(app_definitions, db_servers, stack='', container='', databases=No
             continue
         if not NAME.match(str(app['db_user'])) or app['db_user'] in SYSTEM:
             raise ValueError('app_logins: %r is no usable db_user for %s' % (app['db_user'], name))
+        parameters = app.get('db_parameters') or []
+        if not isinstance(parameters, list) or not all(NAME.match(str(p)) for p in parameters):
+            raise ValueError('app_logins: db_parameters of %s has to be a list of setting names' % name)
         for database in app.get('db_names') or []:
             if not DATABASE.match(str(database)) or database in SYSTEM:
                 raise ValueError('app_logins: %r is no usable database name for %s' % (database, name))
             if databases is None or database in databases:
-                out.append({'app': name, 'server': app['db_config'], 'user': app['db_user'], 'database': database})
+                out.append({'app': name, 'server': app['db_config'], 'user': app['db_user'], 'database': database,
+                            'parameters': ','.join(parameters)})
     return out
 
 

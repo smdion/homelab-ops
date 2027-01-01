@@ -1,5 +1,6 @@
 -- Give a database to the login of its app: all of it, and no other database (tasks/db/ensure_app_logins.yaml).
--- Runs in that database as the superuser, in one transaction, with the psql variables login, database and password.
+-- Runs in that database as the superuser, in one transaction, with the psql variables login, database, password and
+-- parameters (server settings that only a superuser may change and this app changes too; comma separated, mostly empty).
 -- Running it again changes nothing. An app that is signed in goes on working, also one that still uses the superuser.
 SET lock_timeout = '15s';
 
@@ -8,6 +9,7 @@ ALTER ROLE :"login" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBY
 ALTER DATABASE :"database" OWNER TO :"login";
 -- Every login may connect to every database until this is taken away
 REVOKE ALL ON DATABASE :"database" FROM PUBLIC;
+SELECT format('GRANT SET ON PARAMETER %I TO %I', name, :'login') FROM unnest(string_to_array(:'parameters', ',')) AS name \gexec
 
 -- Everything in it that has another owner. What belongs to an extension stays with the superuser, and a sequence of a
 -- column follows its table. The schema public belongs to the owner of the database by itself.

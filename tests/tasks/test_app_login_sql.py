@@ -67,9 +67,10 @@ class Server:
         assert rc == 0, err
         return out
 
-    def give(self, password):
+    def give(self, password, parameters=''):
         rc, out, err = self.psql('postgres', 'super', 'app', "\\set password '%s'\n%s" % (password, SQL),
-                                 '--single-transaction', '-v', 'login=app_login', '-v', 'database=app')
+                                 '--single-transaction', '-v', 'login=app_login', '-v', 'database=app',
+                                 '-v', 'parameters=' + parameters)
         assert rc == 0, err
         return out
 
@@ -111,6 +112,16 @@ def test_the_login_owns_its_database_and_nothing_else(server):
     assert 'permission denied' in server.psql('app_login', 'first', 'app', 'CREATE ROLE x;')[2]
     server.admin('CREATE ROLE neighbour LOGIN PASSWORD \'n\';')
     assert 'permission denied for database' in server.psql('neighbour', 'n', 'app', 'SELECT 1;')[2]
+
+
+def test_a_setting_of_the_superuser_only_when_the_app_names_it(server):
+    server.admin('CREATE DATABASE app;', 'postgres')
+    restore = "SET session_replication_role = 'replica';"        # how an app loads its own backup without its triggers
+    server.give('first')
+    assert 'permission denied to set parameter' in server.psql('app_login', 'first', 'app', restore)[2]
+    for _ in range(2):
+        server.give('first', 'session_replication_role,log_statement')
+        assert server.psql('app_login', 'first', 'app', restore + "SET log_statement = 'all';")[0] == 0
 
 
 def test_the_password_of_the_vault_wins(server):
