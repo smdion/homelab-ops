@@ -11,11 +11,17 @@
 # Optional:
 #   _login_on  - host the database server runs on (default: db_host of the server). A test VM passes its own name: there
 #                the copy is meant, never the live server
+#   _login_if_there - true: a machine without that database container is fine, nothing happens (a test VM of a machine
+#                     whose apps have their databases on another one)
 
 - name: Give each database to the login of its app
   ansible.builtin.shell: |
     set -eo pipefail
     { IFS= read -r password; sql=$(cat); }   # both on stdin: sudo logs environment values and arguments
+    if [ "$IF_THERE" = yes ] && [ -z "$(docker ps -aq --filter "name=^$CONTAINER\$")" ]; then
+      echo "no $CONTAINER here, handed over: 0"
+      exit 0
+    fi
     there=$(docker exec "$CONTAINER" psql -X -tA -U "$ADMIN" -c "SELECT 1 FROM pg_database WHERE datname = '$DATABASE'" postgres)
     [ "$there" = 1 ] || docker exec "$CONTAINER" psql -X -q -v ON_ERROR_STOP=1 -U "$ADMIN" -c "CREATE DATABASE \"$DATABASE\"" postgres
     printf '\\set password %s\n%s\n' "'$password'" "$sql" \
@@ -29,6 +35,7 @@
     ADMIN: "{{ db_servers[item.server].db_username }}"
     LOGIN: "{{ item.user }}"
     DATABASE: "{{ item.database }}"
+    IF_THERE: "{{ 'yes' if _login_if_there | default(false) | bool else 'no' }}"
   loop: "{{ _login_dbs }}"
   loop_control:
     label: "{{ item.database }} to {{ item.user }}"

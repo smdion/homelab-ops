@@ -167,7 +167,7 @@ def plan(app):
 @pytest.mark.parametrize('app,stack,containers,paths', [
     ('authentik', 'authentik', ['authentik', 'authentik_worker'], ['/opt/authentik_worker']),
     ('seerr', 'seerr', ['seerr'], ['/opt/jellyseerr']),                    # the folder kept its old name
-    ('ledgr', '', ['ledgr'], []),                                          # never stops the dev stack
+    ('ledgr', '', ['ledgr'], []),                                          # databases only
     ('dev_ledgr', '', [], []),
     ('sonarr', '', ['sonarr'], ['/mnt/user/appdata/sonarr']),
     ('filerun', '', ['FileRun'], ['/mnt/user/appdata/filerun']),

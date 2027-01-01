@@ -562,7 +562,7 @@ semaphore_templates:
       - name: only_host
         title: "Only this machine"
         type: enum
-        values: "{{ form_lists.docker_hosts }}"
+        values: "{{ form_lists.docker_backup_hosts }}"
         description: "Its apps stop during the backup. Empty = all of them, or every machine that has the stack"
     schedule: [{ cron: "0 1 * * 0", name: "Weekly Sunday 1AM" }]
   - name: "Backup — PiKVM [Config]"
@@ -877,21 +877,20 @@ semaphore_templates:
     environment: amp
     arguments: "[\"-e hosts_variable=amp -e update_scope=software\"]"
     schedule: [{ cron: "0 3 * * 6", name: "Weekly Saturday 3AM" }]
-  # The unRAID containers, then the Compose stacks. Without dev, like the Ubuntu update below (owner 2026-12-30): an update
-  # restarts code-server while the owner works there. A run with its own arguments can still update dev by hand.
+  # The unRAID containers, then the Compose stacks. On dev it can recreate code-server, which ends every session there.
   - name: "Update — Docker [Containers] ▾"
     renamed_from: "Update — Docker [Containers]"
     playbook: update_systems.yaml
     view: Updates
     inventory: ansible-user-ssh
     environment: docker
-    arguments: "[\"--limit\", \"docker:localhost:!dev\"]"
+    arguments: "[\"--limit\", \"docker:localhost\"]"
     survey:
       - name: stack
         title: "Stack"
         type: enum
         values: "{{ form_lists.stacks }}"
-        description: "Only this stack. Every field empty = everything. This job leaves dev out"
+        description: "Only this stack. Every field empty = everything"
       - name: unraid_container
         title: "unRAID container"
         type: enum
@@ -942,7 +941,7 @@ semaphore_templates:
     schedule: [{ cron: "0 3 * * 1", name: "Weekly Monday 3AM" }]
   # Also the Debian guests (`debian` group: the bgw-syslog CT), upgraded the same way; parked ones are skipped. The Ledgr
   # test runners come last: each waits up to 2 h until its test slots are idle (group_vars/ledgr_runners.yaml), so the run
-  # can take the whole morning, but by then every other host is done. Without dev (owner 2026-12-30, see Docker above).
+  # can take the whole morning, but by then every other host is done.
   - name: "Update — Ubuntu [OS] ▾"
     renamed_from: "Update — Ubuntu [OS]"
     playbook: update_systems.yaml
@@ -950,14 +949,14 @@ semaphore_templates:
     inventory: ansible-user-ssh
     environment: ubuntu_os
     # The hosts are named here and not only in the environment: the pending-reboot check reads them (updates_paused)
-    arguments: "[\"-e\", \"hosts_variable=ubuntu:debian:ledgr_runners\", \"--limit\", \"ubuntu:debian:ledgr_runners:localhost:!dev\"]"
+    arguments: "[\"-e\", \"hosts_variable=ubuntu:debian:ledgr_runners\", \"--limit\", \"ubuntu:debian:ledgr_runners:localhost\"]"
     suppress_success_alerts: true
     survey:
       - name: only_host
         title: "Only this machine"
         type: enum
         values: "{{ form_lists.ubuntu_hosts }}"
-        description: "Empty = all, one after the other. This job leaves dev out"
+        description: "Empty = all, one after the other"
       - name: reboot
         title: "Restart"
         type: enum

@@ -58,7 +58,7 @@ def test_no_override_passes(env, tmp_path):
 
 
 def test_managed_override_is_left_alone(env, tmp_path):
-    # the dev stack: stacks/dev/docker-compose.override.j2 renders it, so the deploy stages it
+    # code_server: stacks/code_server/docker-compose.override.j2 renders it, so the deploy stages it
     d = stack_dir(tmp_path, with_override=True)
     rc, out = guard(env, d, staged=True)
     assert rc == 0, out

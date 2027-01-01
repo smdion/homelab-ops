@@ -213,7 +213,8 @@ def form_lists(hosts):
       hardware_guests  the same, with the hosts whose VM size is checked too (Maintain — VM [Hardware])
       user_scripts     every entry of the unRAID User Scripts plugin, shown with its server (Deploy — unRAID [User Scripts])
     The lists for "Only this machine" (only_host) hold host names, not keys, and follow the inventory groups of the job:
-      docker_hosts, ubuntu_hosts   the weekly updates, which leave dev out
+      docker_hosts, ubuntu_hosts   the weekly updates
+      docker_backup_hosts          Backup — Docker, which leaves dev out
       proxmox_hosts, unraid_hosts  every Proxmox machine; both unRAID servers
       config_hosts                 Backup — Servers [Config]
       restore_hosts                Restore — Files [Host] (restore_host): every kind it offers
@@ -228,8 +229,9 @@ def form_lists(hosts):
         return [e['hostname'] for k, e in hosts.items()
                 if set(groups) & set(e.get('groups') or []) and not e.get('unmanaged') and k != leave_out]
     return {
-        'docker_hosts': in_groups('docker_run', 'docker_stacks', leave_out='dev'),
-        'ubuntu_hosts': in_groups('ubuntu', 'debian', 'ledgr_runners', leave_out='dev'),
+        'docker_hosts': in_groups('docker_run', 'docker_stacks'),
+        'docker_backup_hosts': in_groups('docker_run', 'docker_stacks', leave_out='dev'),
+        'ubuntu_hosts': in_groups('ubuntu', 'debian', 'ledgr_runners'),
         'proxmox_hosts': in_groups('pve', 'pve_standalone', 'pbs', 'pdm'),
         'unraid_hosts': in_groups('unraid'),
         'config_hosts': in_groups('pve', 'pve_standalone', 'pbs', 'unraid'),
