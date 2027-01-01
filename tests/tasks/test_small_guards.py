@@ -33,7 +33,7 @@ def test_unknown_debian_release_is_refused(env, release, ok):
         'msg': '{{ _pve_node_releases[pve_node_debian_release].ceph }}|{{ _pve_node_releases[pve_node_debian_release].previous }}|'}}
     rc, out = env.run(tasks[:2] + [probe], extra={'pve_node_debian_release': release})
     assert (rc == 0) is ok, out
-    want = {'bookworm': 'ceph-reef||', 'trixie': 'ceph-squid|bookworm|', 'forky': 'No repo file was changed'}
+    want = {'bookworm': 'ceph-reef||', 'trixie': 'ceph-tentacle|bookworm|', 'forky': 'No repo file was changed'}
     assert want[release] in out
 
 
