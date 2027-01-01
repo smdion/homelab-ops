@@ -2,8 +2,9 @@
 # May this Proxmox node join the cluster? Reads only, and fails with the reason when it may not (build_pve.yaml with
 # cluster_join=yes; tasks/pve/join_cluster.yaml does the join).
 #
-# Refused: a node in another cluster, a standalone node, the join target itself, a node with guests, and a cluster
-# without quorum. A node that is in THIS cluster already has nothing to join: never a re-join.
+# Refused: a node in another cluster, a standalone node, the join target itself, a node with guests, a node with older
+# Ceph packages than the cluster, and a cluster without quorum. A node that is in THIS cluster already has nothing to
+# join: never a re-join.
 #
 # Expects: _cluster_master, _master_host, _master_ip, _node_short (vars of the play)
 # Sets:    _join_needed: false when the node is a member already
@@ -80,3 +81,27 @@
         that: _guest_count.stdout | trim | int == 0
         fail_msg: "{{ _node_short }} has {{ _guest_count.stdout | trim }} guest(s); pvecm add needs an empty node. Move or remove them first."
         quiet: true
+
+    # The cluster's Ceph keys are of the newer type aes256k (2027-01-01), which older Ceph packages cannot use: such a node
+    # would join and then not open the shared storage. Not in a dry run, which has not upgraded the node's packages.
+    - name: Compare the Ceph packages of the node and the cluster
+      when: not ansible_check_mode
+      block:
+        - name: Read the Ceph version of the node
+          ansible.builtin.command: dpkg-query -W -f ${Version} ceph-common
+          register: _node_ceph
+          changed_when: false
+
+        - name: Read the Ceph version of the cluster
+          ansible.builtin.command: dpkg-query -W -f ${Version} ceph-common
+          delegate_to: "{{ _master_host }}"
+          register: _cluster_ceph
+          changed_when: false
+
+        - name: Refuse a node with older Ceph packages than the cluster
+          ansible.builtin.assert:
+            that: _node_ceph.stdout is version(_cluster_ceph.stdout, '>=')
+            fail_msg: >-
+              {{ _node_short }} has Ceph {{ _node_ceph.stdout }}, the cluster {{ _cluster_ceph.stdout }}: it could not open the
+              shared storage. Check its Ceph package source (roles/pve_node/tasks/repos.yaml) and upgrade it first.
+            quiet: true

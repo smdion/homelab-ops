@@ -19,13 +19,18 @@ def status(*members, quorate=1):
     return [{'type': 'cluster', 'name': 'c', 'quorate': quorate}] + [{'type': 'node', 'name': m} for m in members]
 
 
-def check(tmp_path, cluster, guests='', **extra):
+def check(tmp_path, cluster, guests='', ceph=('20.2.5-pve1', '20.2.5-pve1'), **extra):
+    """ceph: the version of the node, then the cluster's (the task asks in that order)."""
     env = Env(tmp_path)
     header = 'VMID NAME\n'
     for name, answer in (('pvesh', json.dumps(cluster)), ('qm', header + guests), ('pct', header)):
         stub = env.bin / name
         stub.write_text(f"#!/bin/sh\ncat <<'EOF'\n{answer.rstrip()}\nEOF\n")
         stub.chmod(0o755)
+    asked = tmp_path / 'ceph_asked'
+    stub = env.bin / 'dpkg-query'
+    stub.write_text(f'#!/bin/sh\nif [ -e {asked} ]; then printf {ceph[1]}; else touch {asked}; printf {ceph[0]}; fi\n')
+    stub.chmod(0o755)
     rc, out = env.run([include(TASK), SAY], extra={
         'vault_pve_vrrp_password': 'x', '_cluster_master': 'node-a', '_master_host': 'localhost',
         '_master_ip': '192.0.2.1', '_node_short': 'node-d', 'pve_definitions': {}, **extra})
@@ -37,7 +42,13 @@ def test_an_empty_node_may_join(tmp_path):
     assert rc == 0 and 'join needed: True' in out, out
 
 
+def test_a_node_with_newer_ceph_may_join(tmp_path):
+    rc, out = check(tmp_path, status('node-a'), ceph=('20.2.10-pve1', '20.2.5-pve1'))
+    assert rc == 0 and 'join needed: True' in out, out
+
+
 @pytest.mark.parametrize('cluster, guests, extra, reason', [
+    (status('node-a'), '', {'ceph': ('19.2.3-pve4', '20.2.5-pve1')}, 'node-d has Ceph 19.2.3-pve4, the cluster 20.2.5-pve1'),
     (status('node-a', quorate=0), '', {}, 'is not quorate'),
     (status('node-a'), '100 web\n', {}, 'has 1 guest(s)'),
     (status('node-a', 'node-d'), '', {}, 'stale member'),
