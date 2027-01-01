@@ -3,7 +3,7 @@
 # Ansible skips a play whose hosts match nothing ("skipping: no hosts matched") and still ends with success: a group name
 # with a typo, or a --limit that leaves out the chosen machine, then looks like a finished backup or update.
 #
-# Enabled in ansible.cfg (callbacks_enabled = change_log, no_target). It must come last there: it ends the run, and the
+# Enabled in ansible.cfg (callbacks_enabled). It must come last there: it ends the run, and the
 # other plugins clean up at the same moment.
 #
 # The run fails when both are true:

@@ -93,7 +93,7 @@ def _sync(tmp_path, server, *args):
              'controller_fqdn': 'controller.lan', '_no_log': False, 'pve_pool_exclude_vmids': [105],
              'pve_pool_production': 'production', 'pve_pool_hosted': 'hosted', 'pve_pool_hosted_vmid_min': 800,
              'pve_pool_hosted_vmid_max': 899, 'pve_pool_public_hosted': 'public_hosted',
-             'pve_pool_public_hosted_vlan': 1682, 'pve_pool_test': 'test', 'vault_test_vlan_id': 1683}
+             'pve_pool_public_hosted_vlan': 1682, 'pve_pool_test': 'test', 'pve_pool_test_vlan': 1683}
     env = dict(os.environ, ANSIBLE_FILTER_PLUGINS=str(ROOT / 'filter_plugins'), ANSIBLE_NOCOLOR='1',
                ANSIBLE_LOCALHOST_WARNING='false', ANSIBLE_INVENTORY_UNPARSED_WARNING='false')
     env.pop('ANSIBLE_CONFIG', None)

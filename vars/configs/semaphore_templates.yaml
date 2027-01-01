@@ -22,8 +22,9 @@
 #                         answer as an extra var. One job with a drop-down instead of one template per choice, for jobs that
 #                         are started by hand. A schedule fills in no form, so a SCHEDULED job does every target in each run,
 #                         or keeps a template per target: the overdue and failed-run checks look at the latest run of each.
-#                         The name of a template with a form ends with " ▾", so the job list shows it (owner, 2026-12-30).
-#                         Comments and docs leave the mark out.
+#                         The name of a template with fields of its own ends with " ▾", so the job list shows it (owner,
+#                         2026-12-30). Comments and docs leave the mark out. Every job also has the field "Dry run"
+#                         (semaphore_template_defaults), which does not count for the mark.
 #                         { name: <extra var>, title, description, type: enum|int (left out = text), required,
 #                           values: [a, b] or [{ name: <shown>, value: <passed> }], default }. Quote yes and no.
 #                         A list of machines, stacks or containers is never typed here: values: "{{ form_lists.<name> }}"
@@ -49,6 +50,15 @@ semaphore_template_defaults:
   vault_key: ansible-vault                 # the vault password key attached to every template (without it secrets.yaml cannot be read)
   allow_override_args_in_task: true        # docs/runbooks/common-changes.md: both overrides on for every template
   allow_override_branch_in_task: true
+  # The last fields of every form. dry_run=yes is the same as Semaphore's own Dry Run box and --check: it switches check mode
+  # on (inventory_plugins/homelab_definitions.py), and a run that would ignore it stops (callback_plugins/dry_run.py).
+  survey:
+    - name: dry_run
+      title: Dry run
+      description: "yes = only show what would change"
+      type: enum
+      values: ["no", "yes"]
+      default: "no"
 
 # ── Project objects (plan PR 21, remediation #9) ────────────────────────────────────────────────────────────────
 # The views, inventories, environments, keys and repository the templates refer to by name. The same sync compares
@@ -173,26 +183,6 @@ semaphore_templates:
         values: ["no", "yes"]
         default: "no"
         description: "yes fails when the second round still changes something: a test of the setup itself"
-  # Deleting here takes only the VM away; Retire — VM [Delete] also cleans up what points to it
-  - name: "Build — AMP [Game Server] ▾"
-    renamed_from: "Build — AMP [Game Server]"
-    playbook: bootstrap_amp.yaml
-    view: Machines
-    inventory: ansible-user-ssh
-    environment: amp
-    survey:
-      - { name: confirm, title: "Confirm", required: true, description: "To build it and restore its newest backups: type yes. To delete it: type amp" }
-      - name: restore_host
-        title: "Backups of another game server"
-        description: "Its name, when the old server was called something else; empty = amp"
-      - name: vm_state
-        title: "What to do"
-        type: enum
-        values:
-          - { name: "build it", value: present }
-          - { name: "DELETE it", value: absent }
-        default: present
-        description: "Deleting removes only the VM. Retire — VM [Delete] also cleans up what points to it"
   - name: "Build — BGW Syslog [LXC] ▾"
     renamed_from: "Build — BGW Syslog [LXC]"
     playbook: build_bgw_syslog.yaml
@@ -264,11 +254,23 @@ semaphore_templates:
         description: "Deleting removes only the VM. Retire — VM [Delete] also cleans up what points to it"
       - { name: snapshot_name, title: "Name of the snapshot", description: "Only to take a snapshot or set the VM back to one" }
       - { name: confirm, title: "Confirm", description: "Only to delete it or set it back: type the name of the VM again" }
+      - name: amp_restore
+        title: "Game servers on a new AMP"
+        type: enum
+        values:
+          - { name: "restore them from their newest backups", value: "yes" }
+          - { name: "none, an empty AMP", value: "no" }
+        description: "Only for a machine with AMP that has none yet. Left alone: empty, and restored for a restore test"
+      - name: restore_host
+        title: "Take the game servers of"
+        type: enum
+        values: "{{ form_lists.amp_hosts }}"
+        description: "Only with game servers from backups. Left alone: the machine's own"
       - name: role
         title: "Then test a restore of"
         type: enum
-        values: "{{ form_lists.stack_vms }}"
-        description: "Only with test-vm: restores the backups of this machine on the slot"
+        values: "{{ form_lists.restore_tests }}"
+        description: "Only with test-vm: restores the backups of this machine on the slot. AMP is not started there"
       - name: stack
         title: "Restore only this stack"
         type: enum
@@ -458,7 +460,8 @@ semaphore_templates:
         required: true
         description: "PRODUCTION: type the same name again. Rehearsal: type test-vm"
       - { name: confirm, title: "Confirm", required: true, description: "Type the VM to overwrite once more" }
-      - { name: allow_missing, title: "May have no backup", description: "Stacks to leave out when they have none, e.g. homebox,tools" }
+      - { name: allow_missing, title: "May have no backup", description: "Stacks or databases to leave out when they have none, e.g. homebox,tools" }
+      - { name: restore_date, title: "Backup of", description: "YYYY-MM-DD; empty = the newest of each" }
       - name: keep_test_vm
         title: "Keep the test VM"
         type: enum

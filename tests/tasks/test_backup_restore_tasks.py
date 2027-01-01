@@ -544,13 +544,14 @@ def test_a_backup_run_checks_what_it_stored(tmp_path, spoilt):
     """The real plays after the databases, with stand-ins for the backup and for the look into the archives: a bad archive
     and an app without its dump each fail the run and are named. h2 stored nothing, so there is nothing to look into."""
     stamp, base = '2027-01-03_020000', tmp_path / 'share'
-    for host, kind, name, ext in (('h1', 'appdata', 'web', 'tar.gz'), ('db', 'database', 'mariadb.site', 'sql.gz')):
+    for host, kind, name, ext in (('h1', 'appdata', 'web', 'tar.gz'), ('db', 'database', 'mariadb.site', 'sql.gz'),
+                                  ('db', 'dbroles', 'mariadb', 'sql.gz')):
         path = Path(backup_path(str(base), '%s_%s_%s_%s.%s' % (host, kind, name, stamp, ext)))
         path.parent.mkdir(parents=True)
         path.write_text('x')
     files = [dict(backup_parse(p.name), file=p.name, size=1) for p in base.rglob('*.gz')]
     if spoilt == 'dump':
-        next(base.rglob('*.sql.gz')).unlink()
+        next(base.rglob('*_database_*.sql.gz')).unlink()
     (base / 'h1/manifest').mkdir()
     (base / 'h1/manifest' / ('h1_manifest_docker_stacks_%s.json' % stamp)).write_text(json.dumps(
         {'format': 1, 'run': stamp, 'failed': [], 'files': [{k: f[k] for k in ('file', 'host', 'kind', 'name', 'size')}
@@ -810,7 +811,7 @@ def test_vm_restore_sends_each_dump_to_its_own_server(env, tmp_path):
     # semaphore is on MariaDB, the others on the primary PostgreSQL; mealie has no dump (allow_missing), so no item
     facts = {'_db_archive_map': {n: dumps[n] for n in ('semaphore', 'authentik')},
              '_db_restore_servers': ['db_primary_mariadb', 'db_primary_postgres'],
-             '_db_pg_roles_map': {'postgres': str(roles)}}
+             '_db_roles_map': {'postgres': str(roles)}}
     rc, out = env.run([{'ansible.builtin.set_fact': facts}, *tasks],
                       extra={'app_definitions': APPS, **DB_PASSWORDS}, vars_files=DB_SERVERS)
     assert rc == 0, out

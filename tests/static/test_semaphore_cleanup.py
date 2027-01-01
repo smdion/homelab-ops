@@ -12,11 +12,11 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 TASK_FILE = 'tasks/db/clean_semaphore_history.yaml'
-NEWEST = ("NOT IN (SELECT id FROM (SELECT MAX(id) AS id FROM task WHERE INSTR(COALESCE(params, ''), '\"dry_run\":true') = 0 "
-          "GROUP BY template_id) AS newest)")
+REAL = '{{ semaphore_real_run_sql }}'
+NEWEST = 'NOT IN (SELECT id FROM (SELECT MAX(t.id) AS id FROM task t WHERE %s GROUP BY t.template_id) AS newest)' % REAL
 DRY = '{"diff":true,"dry_run":true}'
 
-# (id, template_id, status, params, kept?)
+# (id, template_id, status, params, kept?). The other ways to ask for a dry run: filter_plugins/test_attention_dry_runs.py
 TASKS = [
     (1, 10, 'error', '{}', False),      # fixed by run 2
     (2, 10, 'success', '{}', True),
@@ -47,9 +47,10 @@ def test_the_scheduled_run_leaves_semaphore_alone():
 
 def test_failed_runs_go_only_when_a_newer_run_exists():
     db = sqlite3.connect(':memory:')
-    db.execute('CREATE TABLE task (id INTEGER PRIMARY KEY, template_id INTEGER, status TEXT, params TEXT)')
-    db.executemany('INSERT INTO task VALUES (?, ?, ?, ?)', [t[:4] for t in TASKS])
-    db.execute(_queries()[0])
+    db.execute('CREATE TABLE task (id INTEGER PRIMARY KEY, template_id INTEGER, status TEXT, params TEXT, environment, arguments)')
+    db.executemany('INSERT INTO task (id, template_id, status, params) VALUES (?, ?, ?, ?)', [t[:4] for t in TASKS])
+    real = yaml.safe_load((ROOT / 'group_vars/all/42_semaphore.yaml').read_text())['semaphore_real_run_sql']
+    db.execute(_queries()[0].replace(REAL, real))
     assert [r[0] for r in db.execute('SELECT id FROM task ORDER BY id')] == [t[0] for t in TASKS if t[4]]
 
 

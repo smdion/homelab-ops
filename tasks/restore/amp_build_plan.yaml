@@ -1,0 +1,97 @@
+---
+# What a build puts on AMP, decided and looked up before anything is built (build_ubuntu.yaml, on localhost).
+#
+#   - a machine whose definition has the role `amp`: with amp_restore=yes every game server from its newest backup,
+#     without it an empty AMP;
+#   - a test VM with role=<that machine>: the same on a copy, restored unless amp_restore=no.
+#
+# Expects: vm_name; optional role, amp_restore, restore_host (extra vars of build_ubuntu.yaml)
+# Sets:    _amp_test             true when a test VM is set up as an AMP machine
+#          _amp_slot             what the test VM takes from the definition of that machine ({} otherwise)
+#          _amp_restore          true when backups are restored
+#          only when backups are restored:
+#          _restore_instances    the names of the game servers, _restore_archive_map name: its archive
+#          _restore_missing      the names of those AMP has but no backup has
+#          _amp_registry_content the slurped list of game servers (instances.json)
+
+- name: Refuse a restore test of a machine that has nothing to restore
+  ansible.builtin.assert:
+    that: role in stack_roles or 'amp' in (vm_definitions[role] | default({})).roles | default([])
+    fail_msg: "Nothing was changed: role={{ role | default('') }} is not a machine with Docker stacks or AMP."
+    quiet: true
+  when: role is defined
+
+- name: Work out whether this run tests AMP
+  ansible.builtin.set_fact:
+    _amp_test: "{{ role is defined and role not in stack_roles }}"
+    _amp_machine: "{{ role | default(vm_name) }}"
+
+- name: Refuse a choice about AMP on a machine without AMP
+  ansible.builtin.assert:
+    that: "'amp' in vm_definitions[_amp_machine].roles"
+    fail_msg: >-
+      Nothing was changed: amp_restore and restore_host are only for a machine with AMP, and {{ _amp_machine }} has none.
+      For a test VM add role=<the machine with AMP>.
+    quiet: true
+  when: amp_restore is defined or restore_host is defined
+
+- name: Decide what goes on AMP
+  ansible.builtin.set_fact:
+    _amp_restore: "{{ amp_restore | default(_amp_test) | bool }}"
+    # Never the SSH key that opens the other machines: this test needs nothing from them
+    _amp_slot: >-
+      {{ vm_test_sizes.medium | combine({'roles': vm_definitions[role].roles, 'deploy_ssh_key': false,
+         'ufw_rules': vm_definitions[role].ufw_rules | default([]),
+         'extra_apt_packages': vm_definitions[role].extra_apt_packages | default([])}) if _amp_test | bool else {} }}
+
+- name: Refuse another machine's backups when none are restored
+  ansible.builtin.assert:
+    that: _amp_restore | bool
+    fail_msg: "Nothing was changed: restore_host says whose backups to restore, and this run restores none. Add amp_restore=yes."
+    quiet: true
+  when: restore_host is defined
+
+# AMP's own list counts: the backup of a game server that was removed from AMP is kept, but does not come back
+- name: Find the newest backup of every game server
+  when: _amp_restore | bool
+  vars:
+    _from: "{{ restore_host | default(vm_definitions[_amp_machine].vm_hostname) }}"
+    _registry: "{{ backup_base_dir | backup_latest('inventory', 'amp_registry', host=_from) }}"
+    _backed_up: "{{ backup_base_dir | backup_files('game', host=_from) | map(attribute='name') | unique | list }}"
+  block:
+    - name: Refuse to build without the list of game servers
+      ansible.builtin.assert:
+        that: _registry | length > 0
+        fail_msg: >-
+          Nothing was changed: {{ backup_base_dir }} has no backup of the list of game servers (instances.json) of {{ _from }}.
+          Another machine's backups: restore_host=<name>. An empty AMP: leave amp_restore out, or amp_restore=no for a test.
+        quiet: true
+
+    - name: Read the list of game servers
+      ansible.builtin.slurp:
+        src: "{{ _registry }}"
+      register: _amp_registry_content
+
+    - name: Match the list with the backups
+      ansible.builtin.set_fact:
+        _restore_instances: "{{ _listed | intersect(_backed_up) | sort }}"
+        _restore_missing: "{{ _listed | difference(_backed_up) | sort }}"
+      vars:
+        _listed: "{{ _amp_registry_content.content | b64decode | from_json | map(attribute='InstanceName') | list }}"
+
+    - name: Refuse to build when there is nothing to restore
+      ansible.builtin.assert:
+        that: _restore_instances | length > 0
+        fail_msg: "Nothing was changed: {{ backup_base_dir }} has no backup of any game server of {{ _from }}."
+        quiet: true
+
+    - name: Find the newest archive of each
+      ansible.builtin.set_fact:
+        _restore_archive_map: >-
+          {{ backup_base_dir | backup_latest_each(_restore_instances, 'game', host=_from) | items2dict(key_name='item', value_name='stdout') }}
+
+    - name: Show what will be restored
+      ansible.builtin.debug:
+        msg: >-
+          {{ _restore_instances | length }} game server(s) of {{ _from }}: {{ _restore_archive_map.values() | map('basename') | join(', ') }}{{
+             '; without a backup: ' ~ _restore_missing | join(', ') if _restore_missing else '' }}

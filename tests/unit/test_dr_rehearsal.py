@@ -1,4 +1,4 @@
-"""DR rehearsal (plan §6 / B-DR; owner decisions D3, D30, D31).
+"""DR rehearsal (plan §6 / B-DR; owner decisions D30, D31).
 
 - The registry: the three quarterly rehearsal schedules exist, are registry-PAUSED (D31: only after the first hand runs
   pass), run on distinct days at 10:00, and the production DR templates never carry a schedule (CI guard).
@@ -248,8 +248,35 @@ def test_dr_rebuild_rehearsal_mode():
     assert '_dr_is_test_slot | bool' in task['when'] and '_dr_restore_ok | bool' in task['when']
     # a rehearsal deploys in test mode (skip_start), a production rebuild does not
     restore = next(p for p in plays if p['name'] == 'Restore and deploy stacks')
-    incl = restore['tasks'][next(i for i, t in enumerate(restore['tasks']) if 'block' in t)]['block'][0]
+    incl = next(t for t in _restore_block(restore) if t['name'] == 'Run restore-deploy-verify pipeline')
     assert 'vm_test_slot_base' in incl['vars']['_test_mode']
+
+
+def _restore_block(play):
+    return next(t for t in play['tasks'] if 'block' in t)['block']
+
+
+def test_dr_rebuild_restores_the_databases_too():
+    first = yaml.safe_load((ROOT / 'dr_rebuild.yaml').read_text())[0]['tasks']
+    by_name = {t['name']: t for t in first if 'name' in t}
+    assert by_name['Discover the stack archives and database dumps (read-only)']['vars']['discover_db_of_stacks'] is True
+    facts = by_name['Set the database facts tasks/restore/restore_and_deploy.yaml reads']['ansible.builtin.set_fact']
+    assert facts == {'_db_archive_map': '{{ _da_db_map }}', '_db_roles_map': '{{ _da_roles_map }}',
+                     '_db_restore_servers': '{{ _da_db_servers }}'}
+
+
+def test_dr_rebuild_keeps_a_vm_that_is_still_there():
+    plays = yaml.safe_load((ROOT / 'dr_rebuild.yaml').read_text())
+    block = next(t for t in plays[0]['tasks'] if 'block' in t)['block']
+    names = [t['name'] for t in block]
+    snap = block[names.index('Keep the disk of a VM that is still there')]
+    assert snap['ansible.builtin.include_tasks'] == 'tasks/vm/snapshot_take.yaml'
+    assert snap['when'] == '_vm_exists | bool and not ansible_check_mode'
+    # named in the alert, since it is deleted by hand
+    assert '_dr_snapshot' in block[names.index('Record build detail')]['ansible.builtin.set_fact']['_build_detail']
+    # its containers are still before their files and databases are overwritten
+    steps = [t['name'] for t in _restore_block(next(p for p in plays if p['name'] == 'Restore and deploy stacks'))]
+    assert steps == ['Stop every container of a VM that was there already', 'Run restore-deploy-verify pipeline']
 
 
 def test_test_backup_restore_logs_and_destroys_on_success_only():

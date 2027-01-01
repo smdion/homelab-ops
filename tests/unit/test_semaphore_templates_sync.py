@@ -558,6 +558,19 @@ def test_no_form_on_either_side_is_not_drift(run, live):
     assert fake.writes()[0][2]['survey_vars'] == []
 
 
+@pytest.mark.parametrize('own', [None, [{'name': 'target', 'title': 'Target'}]])
+def test_the_fields_in_the_defaults_end_every_form(run, own):
+    reg = copy.deepcopy(REGISTRY)
+    reg['templates'][0]['survey'] = own
+    reg['defaults']['survey'] = [{'name': 'dry_run', 'title': 'Dry run', 'type': 'enum', 'values': ['no', 'yes'], 'default': 'no'}]
+    live = dict(LIVE_TEMPLATE, survey_vars=LIVE_TEMPLATE['survey_vars'] if own else [])
+    rc, res, _, _ = run([live], reg, derived={PLAYBOOK: OLD_DESC})
+    assert (rc, res['details']['changed']) == (2, ['Maintain — Example (survey)'])   # a job without the field is drift
+    form = run([live], reg, '--apply', derived={PLAYBOOK: OLD_DESC})[2].writes()[0][2]['survey_vars']
+    assert [f['name'] for f in form] == (['target'] if own else []) + ['dry_run']
+    assert form[-1]['default_value'] == 'no' and [v['value'] for v in form[-1]['values']] == ['no', 'yes']
+
+
 def _renamed():
     reg = copy.deepcopy(REGISTRY)
     reg['templates'][0].update(name='Maintain — Better', renamed_from='Maintain — Example',

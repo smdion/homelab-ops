@@ -1,7 +1,7 @@
 """The choices that delete or set back a machine, or delete Semaphore jobs: nothing happens without the right name typed.
 
 They are fields of a form since 2026-12-31, so a wrong click must not be enough:
-  - build_ubuntu.yaml and bootstrap_amp.yaml: vm_state=absent (delete) and revert want the name of the VM in confirm;
+  - build_ubuntu.yaml: vm_state=absent (delete) and revert want the name of the VM in confirm;
   - a vm_state that does not exist is refused, or it would build;
   - a restore test takes only a stack or an app of the machine it tests;
   - vm_index is one of the test slots;
@@ -16,7 +16,7 @@ import yaml
 from test_backup_restore_tasks import Env, PLAYBOOK_BIN, include, playbook_task
 
 ROOT = Path(__file__).resolve().parents[2]
-UBUNTU, AMP = 'build_ubuntu.yaml', 'bootstrap_amp.yaml'
+UBUNTU = 'build_ubuntu.yaml'
 
 pytestmark = pytest.mark.skipif(not PLAYBOOK_BIN, reason='ansible-playbook not installed')
 
@@ -80,23 +80,6 @@ def test_ubuntu_checks_before_it_asks_proxmox():
     names = [t['name'] for t in yaml.safe_load((ROOT / UBUNTU).read_text())[0]['pre_tasks']]
     assert names.index('Refuse to delete or revert a VM whose name is not confirmed') < \
         names.index('Resolve PVE API endpoint for target node')
-
-
-@pytest.mark.parametrize('extra,ok', [
-    ({'confirm': 'yes'}, True), ({'confirm': 'yes', 'vm_state': 'present'}, True), ({'confirm': 'amp', 'vm_state': 'absent'}, True),
-    ({}, False), ({'confirm': 'amp'}, False), ({'confirm': 'yes', 'vm_state': 'absent'}, False), ({'vm_state': 'absent'}, False),
-])
-def test_amp_is_deleted_only_when_its_name_is_typed(env, extra, ok):
-    guards = _pre_tasks(AMP, 'Provision AMP VM on Proxmox', 'Assert safety gate', 'Refuse to delete the VM when its name is not confirmed')
-    rc, out = env.run(guards, extra=extra)
-    assert (rc == 0) is ok, out
-
-
-def test_amp_refuses_an_unknown_action_before_anything_else(env):
-    first = yaml.safe_load((ROOT / AMP).read_text())[0]['pre_tasks']
-    assert [t['name'] for t in first][:2] == ['Refuse a choice without a value', 'Refuse an action that does not exist']
-    rc, out = env.run(first[:2], extra={'vm_state': 'delete'})
-    assert rc != 0 and 'is not absent' in out
 
 
 @pytest.mark.parametrize('slot,ok', [('0', True), (9, True), ('10', False), ('-1', False), ('x', False), ('', False)])

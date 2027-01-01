@@ -76,6 +76,19 @@ def test_the_name_shows_whether_a_job_has_a_form():
         assert len(chk.form_mark_problems([bad])) == 1, bad
 
 
+def test_every_form_has_the_one_dry_run_field():
+    field = {'name': 'dry_run', 'title': 'Dry run', 'type': 'enum', 'values': ['no', 'yes'], 'default': 'no'}
+
+    def problems(shared=(field,), envs=(), **job):
+        return chk.dry_run_problems({'semaphore_template_defaults': {'survey': list(shared)}, 'semaphore_environments': list(envs),
+                                     'semaphore_templates': [dict(job, name='Build — X')]})
+    assert problems() == problems(survey=[{'name': 'a', 'title': 'A'}], arguments='["-e","a=b"]') == []
+    for shared in ((), (dict(field, default='yes'),), (dict(field, values=['no', 'yes', 'maybe']),), (dict(field, name='check'),)):
+        assert len(problems(shared)) == 1, shared
+    assert len(problems(survey=[field])) == len(problems(arguments='["-e","dry_run=yes"]')) == 1
+    assert len(problems(envs=[{'name': 'e', 'json': {'dry_run': 'yes'}}], environment='e')) == 1
+
+
 def test_a_name_is_verb_target_detail():
     good = ('Download — Series', 'Renumber — VM ▾', 'Backup — Docker [Appdata + Databases] ▾', 'DR — Rebuild [VM] ▾')
     assert chk.name_problems([{'name': n} for n in good]) == []
@@ -174,9 +187,10 @@ def test_the_forms_only_offer_what_exists():
     assert offered == {c for names in derived['unraid_update_containers'].values() for c in names}
     assert 'sonarr' in offered and not offered & set(derived['update_exclude_containers'])
     vms = load('vars/definitions/generated/vm_definitions.yaml')['vm_definitions']
-    # amp has its own build job; freshjams is not built here
-    assert set(lists['build']) == set(vms) - {'amp', 'freshjams'}
+    assert set(lists['build']) == set(vms) - {'freshjams'}    # not built here
     assert set(lists['stack_vms']) == {n for n, v in vms.items() if v.get('stacks')}
+    assert set(lists['restore_tests']) == set(lists['stack_vms']) | {n for n, v in vms.items() if 'amp' in v['roles']}
+    assert 'amp' in lists['restore_tests'] and lists['amp_hosts'] == ['amp']
     everything = {**vms, **load('vars/definitions/generated/host_definitions.yaml')['host_definitions']}
     assert set(lists['setup']) == {n for n, m in everything.items() if 'base' in m['roles'] and not m.get('unmanaged')}
     assert set(lists['pve_nodes']) == set(load('vars/definitions/generated/derived_definitions.yaml')['pve_definitions'])

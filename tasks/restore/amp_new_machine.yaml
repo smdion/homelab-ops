@@ -1,0 +1,131 @@
+---
+# After the build of a machine with AMP: put the game servers on it from their backups, or start an empty AMP, and send
+# one alert for all of it. Nothing happens where AMP already has game servers. Called by build_ubuntu.yaml (become).
+#
+# On a test VM (_amp_test) the restored copy is never started: AMP would sign in with the licence of the real server, and
+# start its game servers. There the proof is that AMP itself lists every one of them.
+#
+# Expects as facts of localhost (tasks/restore/amp_build_plan.yaml): _amp_test, _amp_restore, _restore_instances,
+#          _restore_missing, _restore_archive_map, _amp_registry_content; and _vm
+
+- name: List the game servers on this machine
+  ansible.builtin.find:
+    paths: "{{ amp_home }}/.ampdata/instances"
+    file_type: directory
+  register: _amp_present
+
+- name: Leave an AMP with game servers as it is
+  ansible.builtin.debug:
+    msg: "AMP has {{ _amp_present.files | length }} game server(s) here already: nothing to do."
+  when: _amp_present.files | length > 0
+
+- name: Give the new AMP its game servers
+  when: _amp_present.files | length == 0 and not ansible_check_mode
+  vars:
+    maintenance_name: "AMP"
+    maintenance_type: "Servers"
+    maintenance_subtype: "{{ 'Test Restore' if _test else 'Build' }}"
+    _plan: "{{ hostvars['localhost'] }}"
+    _test: "{{ _plan._amp_test | bool }}"
+    _restore: "{{ _plan._amp_restore | bool }}"
+    _restore_instances: "{{ _plan._restore_instances | default([]) }}"
+    _restore_archive_map: "{{ _plan._restore_archive_map | default({}) }}"
+    _amp_registry_content: "{{ _plan._amp_registry_content | default({}) }}"
+    _amp_restored: "{{ _amp_restore_results | rejectattr('failed') | map(attribute='instance') | list }}"
+    _amp_not_restored: "{{ _amp_restore_results | selectattr('failed') | map(attribute='instance') | list }}"
+  block:
+    - name: Start the record with the game servers that have no backup
+      ansible.builtin.set_fact:
+        _amp_failed: false
+        _amp_detail: ""
+        _amp_restore_results: >-
+          {{ _plan._restore_missing | default([]) | map('community.general.dict_kv', 'instance')
+             | map('combine', {'archive': '', 'failed': true, 'reason': 'it has no backup'}) | list }}
+
+    - name: Restore the game servers
+      ansible.builtin.include_tasks: tasks/restore/amp_first_restore.yaml
+      when: _restore
+
+    - name: Create an empty AMP
+      ansible.builtin.include_tasks: tasks/host/amp_create_empty.yaml
+      when: not _restore
+
+    - name: Start AMP
+      ansible.builtin.include_tasks: tasks/host/amp_first_start.yaml
+      when: not (_test and _restore)
+
+    - name: Check that AMP knows the restored game servers
+      ansible.builtin.include_tasks: tasks/restore/amp_check_copy.yaml
+      when: _test and _restore
+
+    # The ones that could be restored are there by now, so a missing one is reported at the end
+    - name: Record what was done
+      ansible.builtin.set_fact:
+        _amp_failed: "{{ _amp_not_restored | length > 0 }}"
+        _amp_detail: >-
+          {{ 'An empty AMP runs. Log in on its web page to give it a licence' if not _restore
+             else _amp_restored | length ~ ' of ' ~ _amp_restore_results | length ~ ' game server(s) restored'
+                  ~ (', listed by AMP and not started (test)' if _test else ' and started')
+                  ~ ('; not restored: ' ~ _amp_not_restored | join(', ') if _amp_not_restored else '') }}
+
+  rescue:
+    - name: Record where it stopped
+      ansible.builtin.set_fact:
+        _amp_failed: true
+        _amp_detail: "{{ ansible_failed_task.name }}: {{ ansible_failed_result.msg | default('no reason was given', true) }}"
+
+  always:
+    - name: Send notification
+      ansible.builtin.include_tasks: tasks/common/notify.yaml
+      vars:
+        discord_name: "{{ maintenance_name }}"
+        discord_operation: "{{ 'Restore Test' if _test else 'Install and Restore' if _restore else 'Install' }}"
+        discord_status: "{{ 'failed' if _amp_failed else 'successful' }}"
+        discord_color: "{{ discord_color_failure if _amp_failed else discord_color_success }}"
+        discord_author: "{{ controller_fqdn }}"
+        discord_fields: >-
+          {%- set rows = [{'name': 'Test VM' if _test else 'Machine', 'value': _plan._vm.vm_name}] -%}
+          {%- for r in _amp_restore_results -%}
+          {%-   set _ = rows.append({'name': ('❌ ' if r.failed else '✅ ') ~ r.instance, 'inline': true,
+                  'value': 'not restored: ' ~ (r.reason | default('no reason was recorded', true)) if r.failed
+                           else (r.archive | backup_when)}) -%}
+          {%- endfor -%}
+          {{ rows + [{'name': 'Detail', 'value': _amp_detail}] }}
+
+    - name: Log the result to MariaDB
+      ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
+      vars:
+        log_table: maintenance
+        log_application: "{{ maintenance_name }}"
+        log_hostname: "{{ controller_fqdn if _test else inventory_hostname }}"
+        log_type: "{{ maintenance_type }}"
+        log_subtype: "{{ maintenance_subtype }}"
+        log_status: "{{ 'failed' if _amp_failed else 'success' }}"
+
+    # A test counts for the controller, as every restore test: a slot is gone tomorrow, and its row would stay
+    - name: Log each restored game server to MariaDB
+      ansible.builtin.include_tasks: tasks/restore/log_restore.yaml
+      loop: "{{ _amp_restore_results }}"
+      loop_control:
+        loop_var: _amp_result
+        label: "{{ _amp_result.instance }}"
+      vars:
+        log_hostname: "{{ controller_fqdn if _test else inventory_hostname }}"
+        restore_application: "{{ maintenance_name }} — {{ _amp_result.instance }}"
+        restore_source_file: "{{ _amp_result.archive }}"
+        restore_type: "{{ maintenance_type }}"
+        restore_subtype: "Config"
+        restore_operation: "{{ 'test_restore' if _test else 'restore' }}"
+        restore_status: "{{ 'failed' if _amp_result.failed else 'success' }}"
+        restore_detail: >-
+          {{ 'not restored: ' ~ (_amp_result.reason | default('see the alert of this run', true)) if _amp_result.failed
+             else 'AMP instance ' + _amp_result.instance + ' restored from backup' }}
+
+    - name: Free the test slot of a failed test
+      ansible.builtin.include_tasks: tasks/vm/free_test_slot.yaml
+      when: _amp_failed | bool
+
+    - name: Fail the run when AMP or a game server is not there
+      ansible.builtin.fail:
+        msg: "AMP: {{ _amp_detail }}"
+      when: _amp_failed | bool

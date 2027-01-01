@@ -10,14 +10,21 @@ instead of looking the host up in the global lists:
   host_stacks      its Docker stacks in deploy order, [] for none
   host_vip         its entry in vip_definitions, {} for none
 localhost and hosts added at run time have none of the four from here; group_vars/all gives them empty ones.
+
+It also switches check mode on for a run with dry_run=yes, the "Dry run" field of every job's form in Semaphore. The
+inventory is the last thing Ansible reads before it looks at check mode, so such a run is exactly one with --check.
+callback_plugins/dry_run.py stops the run if that ever changes.
 """
 
 import importlib.util
 import os
 
+from ansible import context
 from ansible.errors import AnsibleParserError
 from ansible.plugins.inventory import BaseInventoryPlugin
 from ansible.template import trust_as_template
+from ansible.utils.context_objects import CLIArgs
+from ansible.utils.vars import load_extra_vars
 
 DOCUMENTATION = r'''
 name: homelab_definitions
@@ -78,6 +85,8 @@ class InventoryModule(BaseInventoryPlugin):
 
     def parse(self, inventory, loader, path, cache=True):
         super().parse(inventory, loader, path, cache)
+        if load_extra_vars(loader).get('dry_run') == 'yes':
+            context.CLIARGS = CLIArgs({**context.CLIARGS, 'check': True})
         self._read_config_data(path)
         base = os.path.dirname(os.path.abspath(path))
         secrets = loader.load_from_file(os.path.join(base, self.get_option('secrets'))) or {}

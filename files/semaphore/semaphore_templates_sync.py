@@ -351,7 +351,7 @@ def derive_descriptions(repo_root):
 
 def wanted_view(d, defaults, ids, derived=None):
     """The registry entry resolved to the same shape (names -> ids). `derived` = playbook -> header-derived description;
-    an explicit `description:` in the registry entry overrides it."""
+    an explicit `description:` in the registry entry overrides it. The form fields in the defaults end every form."""
     return {
         "name": d["name"],
         "playbook": d["playbook"],
@@ -360,7 +360,7 @@ def wanted_view(d, defaults, ids, derived=None):
         "environment_id": ids["environments"].get(d["environment"]),
         "environment_ids": [ids["environments"][d["environment"]]] if d["environment"] in ids["environments"] else [],
         "arguments": norm_args(d.get("arguments")),
-        "survey": survey_view(d.get("survey")),
+        "survey": survey_view((d.get("survey") or []) + (defaults.get("survey") or [])),
         "description": norm_text(d.get("description") or (derived or {}).get(d["playbook"])),
         "suppress_success_alerts": bool(d.get("suppress_success_alerts")),
         "allow_override_args_in_task": bool(defaults.get("allow_override_args_in_task", True)),

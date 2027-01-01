@@ -1,0 +1,75 @@
+---
+# amp role: AMP (CubeCoders), the game server manager, installed on a machine that does not have it yet.
+# Caller: tasks/vm/bootstrap_vm.yaml. Inputs: meta/argument_specs.yaml.
+#
+# Leaves AMP installed, without a game server and not running: tasks/restore/amp_new_machine.yaml puts the backups in, or
+# starts an empty one. Where AMP is installed already this changes nothing, and it never deletes AMP's data. New versions
+# come from the update job (tasks/update/amp.yaml).
+
+- name: Look for AMP
+  become: true
+  ansible.builtin.stat:
+    path: /usr/bin/ampinstmgr
+  register: _amp_installed
+
+- name: Say that AMP is missing
+  ansible.builtin.debug:
+    msg: "Dry run: AMP is not installed here. A real run would install it."
+  changed_when: true
+  when: ansible_check_mode and not _amp_installed.stat.exists
+
+- name: Install AMP
+  when: not _amp_installed.stat.exists and not ansible_check_mode
+  block:
+    - name: Create the AMP user
+      become: true
+      ansible.builtin.user:
+        name: "{{ amp_user }}"
+        home: "{{ amp_home }}"
+        shell: /bin/bash
+        create_home: true
+        system: true
+
+    # It runs as root, so only the version that was read runs (amp_installer_sha256 in defaults/main.yaml).
+    # A checksum error means CubeCoders published a new one: read it, then update the checksum.
+    - name: Download the AMP installer
+      become: true
+      ansible.builtin.get_url:
+        url: "{{ amp_installer_url }}"
+        dest: /root/getamp.sh
+        checksum: "sha256:{{ amp_installer_sha256 }}"
+        owner: root
+        group: root
+        mode: "0700"
+
+    # SKIP_INSTALL: everything except a first, empty AMP
+    - name: Run the AMP installer without questions
+      become: true
+      ansible.builtin.shell: |
+        while IFS= read -r kv; do export "$kv"; done  # the two passwords, on stdin: sudo logs environment values
+        exec /bin/bash /root/getamp.sh < /dev/null
+      args:
+        creates: /usr/bin/ampinstmgr
+        stdin: "ANSWER_SYSPASSWORD={{ amp_system_password }}\nANSWER_AMPPASS={{ amp_admin_password }}"
+      environment:
+        USE_ANSWERS: "y"
+        ANSWER_AMPUSER: "{{ amp_admin_user }}"
+        ANSWER_INSTALLJAVA: "y"
+        ANSWER_INSTALLSRCDSLIBS: "y"
+        ANSWER_INSTALLDOCKER: "y"
+        ANSWER_HTTPS: "n"
+        SKIP_INSTALL: "y"
+      no_log: "{{ _no_log }}"
+
+    - name: Let the AMP user run containers
+      become: true
+      ansible.builtin.user:
+        name: "{{ amp_user }}"
+        groups: docker
+        append: true
+
+    - name: Remove the AMP installer
+      become: true
+      ansible.builtin.file:
+        path: /root/getamp.sh
+        state: absent

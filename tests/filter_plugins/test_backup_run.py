@@ -110,8 +110,10 @@ SERVERS = {'pg': {'db_container_name': 'postgres', 'is_postgres': True},
 @pytest.mark.parametrize('app,parts', [
     ({'stack': 'auth', 'db_config': 'pg', 'db_names': ['a', 'b']},
      [('appdata', 'auth', 'core'), ('database', 'postgres.a', ''), ('database', 'postgres.b', ''), ('dbroles', 'postgres', '')]),
-    ({'db_config': 'my', 'db_names': ['x']}, [('appdata', 'docker_run', 'core'), ('database', 'mariadb.x', '')]),
-    ({'stack': 'dev', 'appdata_dir': 'none', 'db_config': 'my', 'db_names': ['x']}, [('database', 'mariadb.x', '')]),
+    ({'db_config': 'my', 'db_names': ['x']},
+     [('appdata', 'docker_run', 'core'), ('database', 'mariadb.x', ''), ('dbroles', 'mariadb', '')]),
+    ({'stack': 'dev', 'appdata_dir': 'none', 'db_config': 'my', 'db_names': ['x']},
+     [('database', 'mariadb.x', ''), ('dbroles', 'mariadb', '')]),
     ({'stack': 'auth'}, [('appdata', 'auth', 'core')]),
 ])
 def test_what_an_app_needs(app, parts):
@@ -177,7 +179,7 @@ def test_what_a_restore_touches(app, stack, containers, paths):
 
 def test_the_health_labels_of_an_app():
     found = plan('authentik')
-    assert (found['health_status'], found['health_timeout']) == ('204', 420) and found['health_url'].startswith('http')
+    assert (found['health_status'], found['health_timeout']) == ('200', 420) and found['health_url'].startswith('http')
     assert (plan('sonarr')['health_url'], plan('sonarr')['health_timeout']) == ('', 0)
 
 

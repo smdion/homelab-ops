@@ -1,0 +1,69 @@
+---
+# Create the accounts of a MariaDB server from its accounts file (tasks/db/db_dump_grants.yaml), after its databases.
+#
+# A database dump holds no accounts, so without this an app with its own login cannot sign in to a new server. After the
+# databases, because some rights are on single tables. Only accounts the server does not have: an existing one keeps its
+# password and rights, so this changes nothing on a live server (filter_plugins/mariadb_accounts.py).
+#
+# Expects:
+#   _db_container, _db_username, _db_password - the server and its superuser
+#   _db_source_file - path of the accounts file (.sql.gz) on the host this task runs on
+# Optional:
+#   _db_delegate_host - host running the container (default: inventory_hostname)
+
+- name: "Read the accounts file — {{ _db_container }}"
+  ansible.builtin.command:
+    argv: [gzip, -dc, "{{ _db_source_file }}"]
+  register: _db_accounts_file
+  become: true
+  delegate_to: "{{ _db_delegate_host | default(inventory_hostname) }}"
+  changed_when: false
+  no_log: "{{ _no_log | default(true) | bool }}"
+
+- name: "Look which accounts and tables are there — {{ _db_container }}"
+  ansible.builtin.shell: |
+    set -e -o pipefail
+    while IFS= read -r kv; do export "$kv"; done  # DB_PASSWORD, on stdin: sudo logs environment values
+    docker exec -e MYSQL_PWD="$DB_PASSWORD" {{ _db_container }} mysql -N -r -u {{ _db_username }} -e "
+      SELECT CONCAT('account ', user, '@', host) FROM mysql.user;
+      SELECT CONCAT('table ', schema_name, '.') FROM information_schema.schemata;
+      SELECT CONCAT('table ', table_schema, '.', table_name) FROM information_schema.tables;"
+  args:
+    executable: /bin/bash
+    stdin: "DB_PASSWORD={{ _db_password | default('') }}"
+  register: _db_accounts_there
+  become: true
+  delegate_to: "{{ _db_delegate_host | default(inventory_hostname) }}"
+  changed_when: false
+  no_log: "{{ _no_log | default(true) | bool }}"
+
+- name: "Pick the accounts to create — {{ _db_container }}"
+  ansible.builtin.set_fact:
+    _db_accounts: >-
+      {{ _db_accounts_file.stdout | mariadb_accounts(
+           _there | select('match', 'account ') | map('regex_replace', '^account ', '') | list,
+           _there | select('match', 'table ') | map('regex_replace', '^table ', '') | list) }}
+  vars:
+    _there: "{{ _db_accounts_there.stdout_lines }}"
+  no_log: "{{ _no_log | default(true) | bool }}"
+
+- name: "Create the missing accounts — {{ _db_container }}"
+  ansible.builtin.shell: |
+    set -e -o pipefail
+    IFS= read -r kv; export "$kv"  # DB_PASSWORD, the first line of stdin; the statements follow it
+    docker exec -i -e MYSQL_PWD="$DB_PASSWORD" {{ _db_container }} mysql -u {{ _db_username }}
+  args:
+    executable: /bin/bash
+    stdin: "DB_PASSWORD={{ _db_password | default('') }}\n{{ _db_accounts.sql }}"
+  when: _db_accounts.sql | length > 0
+  become: true
+  delegate_to: "{{ _db_delegate_host | default(inventory_hostname) }}"
+  changed_when: true
+  no_log: "{{ _no_log | default(true) | bool }}"
+
+- name: "Say what became of the accounts — {{ _db_container }}"
+  ansible.builtin.debug:
+    msg: >-
+      Accounts created: {{ _db_accounts.created | join(', ') or 'none' }}.
+      {{- ' Left out until their database is restored: ' ~ _db_accounts.waiting | join(', ') ~ '.' if _db_accounts.waiting else '' }}
+      {{- ' Rights left out, the table no longer exists: ' ~ _db_accounts.gone | join(', ') ~ '.' if _db_accounts.gone else '' }}

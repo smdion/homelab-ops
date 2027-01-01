@@ -204,7 +204,7 @@
         fail_msg: >-
           cloud-init ipconfig0 does not contain expected IP {{ _vm.vm_ip }}.
           Actual: {{ _vm_config_check.json.data.ipconfig0 | default('not set') }}
-          Check that vault_test_vm_ip_prefix and vault_test_vm_ip_offset resolve to a valid subnet IP.
+          Check the machine's ip in vars/definitions/hosts.yaml.
       when: not ansible_check_mode
 
     # Names only, never values: the config holds cloud-init credentials (cipassword, sshkeys).
@@ -352,7 +352,8 @@
         name: "{{ _vm.vm_hostname }}"
         ansible_host: "{{ _vm.vm_ip }}"
         ansible_user: "{{ vm_user }}"
-        groups: "{{ _provision_target_group | default('build_target') }}"
+        # A test VM with AMP is in no group of its own, and the settings of AMP are in group_vars/amp.yaml
+        groups: "{{ [_provision_target_group | default('build_target')] + (['amp'] if 'amp' in _vm.roles else []) }}"
         # True only when this run created the VM: bootstrap_vm then upgrades and reboots. A re-run on an existing VM
         # skips both unless -e bootstrap_upgrade=true.
         _needs_bootstrap: "{{ not (_vm_already_exists | bool) }}"
@@ -360,7 +361,7 @@
     - name: Derive PVE pool from VLAN tag and VMID range
       ansible.builtin.set_fact:
         _provision_pool: >-
-          {{ pve_pool_test if (_vm.vm_vlan_tag | default('') | string) == (vault_test_vlan_id | default('') | string)
+          {{ pve_pool_test if (_vm.vm_vlan_tag | default('') | string) == (pve_pool_test_vlan | string)
              else pve_pool_public_hosted if (_vm.vm_vlan_tag | default('') | string) == (pve_pool_public_hosted_vlan | default('') | string)
              else pve_pool_hosted if _vm.vm_vlan_tag is not defined and (_vm.vm_id | int) >= pve_pool_hosted_vmid_min and (_vm.vm_id | int) <= pve_pool_hosted_vmid_max
              else pve_pool_production if _vm.vm_vlan_tag is not defined

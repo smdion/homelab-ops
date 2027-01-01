@@ -147,7 +147,7 @@ def production_dr_scheduled(templates):
 
 
 CONFIRM_TARGET_PLAYBOOKS = {"restore_hosts.yaml", "restore_databases.yaml", "restore_app.yaml",
-                            "rollback_docker.yaml", "dr_rebuild.yaml", "build_ubuntu.yaml", "bootstrap_amp.yaml",
+                            "rollback_docker.yaml", "dr_rebuild.yaml", "build_ubuntu.yaml",
                             "deploy_semaphore_templates.yaml"}
 
 
@@ -225,6 +225,23 @@ def survey_problems(templates, lists=None):
                 problems.append(f"{where}: default {default!r} must be text, and one of the choices")
             if t.get("schedule") and f.get("required") and not default:
                 problems.append(f"{where}: required without a default, but the template has a schedule")
+    return problems
+
+
+def dry_run_problems(reg):
+    """Every form ends with the same "Dry run" field, from semaphore_template_defaults. Its values are fixed: the inventory
+    plugin, callback_plugins/dry_run.py and semaphore_real_run_sql look for exactly these. No job answers it itself."""
+    shared = (reg.get("semaphore_template_defaults") or {}).get("survey") or []
+    field = next((f for f in shared if f.get("name") == "dry_run"), {})
+    problems = survey_problems([{"name": "semaphore_template_defaults", "survey": shared}])
+    if (field.get("values"), field.get("default")) != (["no", "yes"], "no"):
+        problems.append('semaphore_template_defaults: survey needs the field dry_run with the values "no" and "yes", default "no"')
+    names = {f.get("name") for f in shared}
+    envs = {e.get("name"): e.get("json") or {} for e in reg.get("semaphore_environments") or []}
+    for t in reg.get("semaphore_templates") or []:
+        own = {f.get("name") for f in t.get("survey") or []} | set(envs.get(t.get("environment"), {}))
+        own |= set(re.findall(r"([a-z_][a-z0-9_]+)=", t.get("arguments") or ""))
+        problems += [f"{t['name']}: {n} is a field of every form already, a job must not set it" for n in sorted(own & names)]
     return problems
 
 
@@ -308,8 +325,8 @@ FORM_MARK = " ▾"
 
 
 def form_mark_problems(templates):
-    """The name of a template with a form ends with the mark, and no other name has it, so the job list always says which
-    jobs ask something first."""
+    """The name of a template with fields of its own ends with the mark, and no other name has it, so the job list always
+    says which jobs have more to choose than the "Dry run" that every form has."""
     problems = []
     for t in templates:
         marked = t["name"].endswith(FORM_MARK)
@@ -464,6 +481,7 @@ def main():
     problems += prefilled_confirm(reg)
     lists = form_lists()
     problems += survey_problems(templates, lists)
+    problems += dry_run_problems(reg)
     problems += typed_machine_lists(templates, {name for names in lists.values() for name in names
                                                  if isinstance(name, str)})   # stacks and containers are dicts
     problems += options_without_a_field(reg, playbook_texts(templates))

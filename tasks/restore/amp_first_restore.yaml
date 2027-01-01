@@ -1,13 +1,24 @@
 ---
-# Put every game server's backup on a freshly installed AMP, which has no data yet. Included by bootstrap_amp.yaml
-# (become), after tasks/host/amp_install.yaml. On a machine with game servers: tasks/restore/restore_amp_instances.yaml.
+# Put every game server's backup on a freshly installed AMP, which has no data yet, and leave it stopped. Included by
+# tasks/restore/amp_new_machine.yaml (become). On a machine with game servers: tasks/restore/restore_amp_instances.yaml.
 #
 # Expects: _restore_instances    names of the game servers
 #          _restore_archive_map  name: its archive on the controller
 #          _amp_registry_content the slurped list of game servers (instances.json)
-#          _amp_restore_results  [] from the caller
+#          _amp_restore_results  from the caller: [], or a row for each game server without a backup
 # Sets:    _amp_restore_results, one row per game server. One that fails does not stop the others: the caller reads
 #          `failed` in the rows.
+
+# Both act on the list of game servers by themselves, so not before it is complete. Off at boot as well: a copy on a test
+# VM must not start its game servers when the VM is started again. tasks/host/amp_first_start.yaml switches both on.
+- name: Keep AMP and its own timer still, also after a restart of the machine
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    state: stopped
+    enabled: false
+  loop: [ampinstmgr.service, amptasks.timer]
+  register: _amp_stop
+  failed_when: _amp_stop is failed and 'Could not find the requested service' not in _amp_stop.msg
 
 - name: Create .ampdata directory structure
   ansible.builtin.file:
@@ -25,8 +36,8 @@
     group: "{{ amp_user }}"
     mode: "0644"
 
-- name: Restore AMP instance {{ _amp_instance }}
-  ansible.builtin.include_tasks: tasks/restore/bootstrap_amp_restore_instance.yaml
+- name: Restore every game server
+  ansible.builtin.include_tasks: tasks/restore/amp_first_restore_instance.yaml
   loop: "{{ _restore_instances }}"
   loop_control:
     loop_var: _amp_instance
@@ -34,17 +45,3 @@
 - name: Fix AMP file permissions
   ansible.builtin.command: ampinstmgr fixperms
   changed_when: true
-
-- name: Start ampinstmgr service
-  ansible.builtin.service:
-    name: ampinstmgr
-    state: started
-    enabled: true
-
-- name: Wait for ampinstmgr service to be active
-  ansible.builtin.command: systemctl is-active ampinstmgr  # noqa: command-instead-of-module read-only probe; the systemd module cannot poll is-active
-  register: _ampinstmgr_active
-  until: _ampinstmgr_active.rc == 0
-  retries: 12
-  delay: 5
-  changed_when: false

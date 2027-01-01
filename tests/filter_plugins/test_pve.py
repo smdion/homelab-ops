@@ -678,7 +678,7 @@ def test_pve_ha_plan_reports_a_defined_guest_that_does_not_exist():
 # ── maintain_pve.yaml: resource pool sync ───────────────────────────────────────
 
 POOL_VARS = {'pve_pool_hosted_vmid_min': 800, 'pve_pool_hosted_vmid_max': 899, 'pve_pool_public_hosted_vlan': 1682,
-             'vault_test_vlan_id': 1683, 'pve_pool_exclude_vmids': [200, '201', 202]}
+             'pve_pool_test_vlan': 1683, 'pve_pool_exclude_vmids': [200, '201', 202]}
 
 
 def _cfg(vmid, net0=None, failed=False, **extra):
@@ -772,9 +772,9 @@ def test_pve_pool_vmids_and_new(case, members, frozen):
 
 
 def test_pve_pool_vmids_real_config(repo_vars):
-    """The repo's real pool settings (pve_platform.yaml) with a test VLAN id from secrets.yaml.example."""
+    """The repo's real pool settings (pve_platform.yaml); the test VLAN is a reference there, so its value is given."""
     variables = {k: v for k, v in repo_vars.items() if k.startswith('pve_pool_')}
-    variables.update(vault_test_vlan_id=1683, _vm_configs={'results': copy.deepcopy(VM_CONFIGS)},
+    variables.update(pve_pool_test_vlan=1683, _vm_configs={'results': copy.deepcopy(VM_CONFIGS)},
                      **copy.deepcopy(POOL_MEMBER_CASES['typical']))
     site = render(call_site('tasks/pve/pve_pool_sync.yaml', '_pool_vmids', 'pve_pool_vmids'), variables)
     assert site['production'] and site['test'] == [910, 911]
