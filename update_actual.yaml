@@ -12,7 +12,8 @@
 #
 # Not part of the weekly Docker update, which never moves a container to another pinned version.
 #
-# Dry Run (--check): says which version runs and which one git has, and what would change. Nothing stops.
+# Dry Run (--check): says which version runs and which one git has, and what would change, and asks the API that runs now
+# for the budget. Nothing stops. When both run what git says it ends there too, unless even_if_current=yes.
 #
 # Optional extra vars:
 #   even_if_current=yes   — do all of it although the version is right already, to try the job
@@ -102,7 +103,6 @@
 
         - name: Check that the API reads the budget
           ansible.builtin.include_tasks: tasks/docker/verify_actual_api.yaml
-          when: not ansible_check_mode
 
       rescue:
         - name: Set maintenance failed
@@ -120,3 +120,8 @@
                  else 'Server and HTTP API: ' ~ _running ~ ' → ' ~ _wanted ~ '. The API reads the budget.' }}
             finish_notify: "{{ not ansible_check_mode }}"
             finish_log: "{{ not ansible_check_mode }}"
+
+    - name: Fail when the logging database went away
+      ansible.builtin.fail:
+        msg: "Actual is updated, but the logging database did not answer; nothing was logged from here on: {{ _log_db_down }}"
+      when: _log_db_down is defined
