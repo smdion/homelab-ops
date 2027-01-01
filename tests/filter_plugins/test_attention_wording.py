@@ -53,7 +53,7 @@ def test_stale_schedule(cron, last_run, events, listed):
     db.create_function('GREATEST', 2, max)
     db.create_function('CONCAT', -1, lambda *a: ''.join(map(str, a)))
     db.execute("ATTACH ':memory:' AS s")
-    db.execute('CREATE TABLE s.task (id INTEGER PRIMARY KEY, template_id, status, params, environment, arguments, created)')
+    db.execute('CREATE TABLE s.task (id INTEGER PRIMARY KEY, template_id, status, params, environment, arguments, created, start)')
     db.execute('CREATE TABLE s.project__template (id, name)')
     db.execute('CREATE TABLE s.project__schedule (id, template_id, cron_format, active, repository_id)')
     db.execute('CREATE TABLE s.event (object_type, object_id, description, created)')

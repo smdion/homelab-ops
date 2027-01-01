@@ -2,8 +2,8 @@
 # CHECK 17 — Ceph health. Play 2 (each SSH host in health_check, minus parked) of maintain_health.yaml, which
 # includes this file and sets the run order.
 # Checks: ceph health (pve group only).
-# Reads:  group_names
-# Sets:   _ceph_out, _ceph_ok; the ceph_health row in host_health_issues (value check_error if the check itself fails)
+# Reads:  group_names, groups
+# Sets:   _ceph_out, _ceph_ok, _ceph_muted; the ceph_health row in host_health_issues (value check_error if the check itself fails)
 
 # ── CHECK 17: Ceph health (PVE nodes only) ────────────────────────────────
 - name: Check Ceph health
@@ -38,6 +38,16 @@
             or _ceph_out in ['CEPH_NOT_INSTALLED', 'CEPH_NOT_CONFIGURED']
           }}
 
+    # A muted warning is still a problem: the old key type of every Ceph key was muted by hand and then forgotten
+    # (2027-01-01). The cluster has one list, so one node reports it: the first that is not parked.
+    - name: Read which Ceph warnings are muted
+      ansible.builtin.set_fact:
+        _ceph_muted: >-
+          {{
+            (_ceph_out | regex_search('\(muted: (.*)\)$', '\1') | default([''], true) | first).split()
+            if inventory_hostname == (groups['pve'] | reject('in', groups['parked'] | default([])) | first) else []
+          }}
+
     - name: Record Ceph health result
       ansible.builtin.set_fact:
         host_health_issues: >-
@@ -45,17 +55,18 @@
             host_health_issues + [{
               'check_name': 'ceph_health',
               'status': (
-                'ok' if _ceph_ok
+                ('warning' if _ceph_muted else 'ok') if _ceph_ok
                 else ('warning' if ('HEALTH_WARN' in _ceph_out or _ceph_out == 'CEPH_UNREACHABLE')
                 else 'critical')
               ),
               'value': (
                 'not configured' if _ceph_out in ['CEPH_NOT_INSTALLED', 'CEPH_NOT_CONFIGURED']
                 else ('unreachable' if _ceph_out == 'CEPH_UNREACHABLE'
+                else ((_ceph_muted | length) ~ ' muted') if (_ceph_ok and _ceph_muted)
                 else _ceph_out | truncate(60))
               ),
               'detail': (
-                '' if _ceph_ok
+                ('Healthy, but muted by hand: ' ~ (_ceph_muted | join(', ')) if _ceph_muted else '') if _ceph_ok
                 else ('ceph probe unreachable (privilege escalation/SSH timeout)' if _ceph_out == 'CEPH_UNREACHABLE'
                 else _ceph_out)
               )
