@@ -110,8 +110,10 @@ SERVERS = {'pg': {'db_container_name': 'postgres', 'is_postgres': True},
 @pytest.mark.parametrize('app,parts', [
     ({'stack': 'auth', 'db_config': 'pg', 'db_names': ['a', 'b']},
      [('appdata', 'auth', 'core'), ('database', 'postgres.a', ''), ('database', 'postgres.b', ''), ('dbroles', 'postgres', '')]),
-    ({'db_config': 'my', 'db_names': ['x']}, [('appdata', 'docker_run', 'core'), ('database', 'mariadb.x', '')]),
-    ({'stack': 'dev', 'appdata_dir': 'none', 'db_config': 'my', 'db_names': ['x']}, [('database', 'mariadb.x', '')]),
+    ({'db_config': 'my', 'db_names': ['x']},
+     [('appdata', 'docker_run', 'core'), ('database', 'mariadb.x', ''), ('dbroles', 'mariadb', '')]),
+    ({'stack': 'dev', 'appdata_dir': 'none', 'db_config': 'my', 'db_names': ['x']},
+     [('database', 'mariadb.x', ''), ('dbroles', 'mariadb', '')]),
     ({'stack': 'auth'}, [('appdata', 'auth', 'core')]),
 ])
 def test_what_an_app_needs(app, parts):

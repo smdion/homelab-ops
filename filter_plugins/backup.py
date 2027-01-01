@@ -209,7 +209,7 @@ def app_backup_parts(app_name, app_definitions, db_servers, host=''):
     """What a restore of one app needs from one backup run: [{kind, name, host}], for backup_run (backup_names.py).
 
     The archive of its stack, or of all containers (docker_run) for an app on unRAID, which has no stack; none for an app
-    with appdata_dir none. Each of its databases, and the roles file of a PostgreSQL server.
+    with appdata_dir none. Each of its databases, and the roles file of their server.
 
     host -- where the app runs. A dump is looked for on any host: its name holds the database server.
     """
@@ -223,8 +223,7 @@ def app_backup_parts(app_name, app_definitions, db_servers, host=''):
         server = db_servers[app['db_config']]
         container = server['db_container_name']
         out += [{'kind': 'database', 'name': '%s.%s' % (container, db), 'host': ''} for db in app['db_names']]
-        if server['is_postgres']:
-            out.append({'kind': 'dbroles', 'name': container, 'host': ''})
+        out.append({'kind': 'dbroles', 'name': container, 'host': ''})
     return out
 
 

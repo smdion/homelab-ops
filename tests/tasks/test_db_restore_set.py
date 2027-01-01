@@ -20,6 +20,10 @@ POSTGRES = {'db_container_name': 'postgres', 'db_username': 'postgres', 'db_pass
             'is_mariadb': False}
 MARIADB = {'db_container_name': 'mariadb', 'db_username': 'root', 'db_password': 'pw', 'is_postgres': False,
            'is_mariadb': True}
+ACCOUNTS = b"""GRANT USAGE ON *.* TO `semaphore`@`%` IDENTIFIED BY PASSWORD '*AB';
+GRANT ALL PRIVILEGES ON `semaphore`.* TO `semaphore`@`%`;
+GRANT USAGE ON *.* TO `old`@`%` IDENTIFIED BY PASSWORD '*CD';
+"""
 
 
 @pytest.fixture
@@ -40,8 +44,8 @@ def restore(env, tmp_path, server, names, *, roles=False, safety=True, extra=Non
     if safety:
         set_vars['_set_safety_dir'] = str(keep)
     if roles:
-        path = share / 'core_dbroles_postgres_2026-12-29_001500.sql.gz'
-        path.write_bytes(gzip.compress(b'CREATE ROLE zipline;\n' * 20))
+        path = share / ('core_dbroles_%s_2026-12-29_001500.sql.gz' % server['db_container_name'])
+        path.write_bytes(gzip.compress(b'CREATE ROLE zipline;\n' * 20 if server['is_postgres'] else ACCOUNTS))
         set_vars['_set_roles'] = str(path)
     rc, out = env.run([include('tasks/db/db_restore_set.yaml', **set_vars),
                        debug('COUNTS={{ _db_count_results | default({}) | to_json }}')],
@@ -61,7 +65,9 @@ def steps(env):
             out.append('dump ' + call['argv'][call['argv'].index('pg_dump') + 1])
         elif 'mysqldump' in call['argv']:
             out.append('dump ' + call['argv'][-1])
-        elif 'information_schema.tables' in argv and 'DROP' not in argv:
+        elif argv == 'accounts':
+            out.append('accounts')
+        elif 'information_schema.tables' in argv and 'DROP' not in argv and 'mysql.user' not in argv:
             out.append('count')
     return out
 
@@ -79,11 +85,31 @@ def test_postgres_order(env, tmp_path):
 
 
 @needs_ansible
-def test_mariadb_without_safety_dump_ignores_a_roles_file(env, tmp_path):
-    rc, out, keep, _ = restore(env, tmp_path, MARIADB, ['semaphore'], roles=True, safety=False)
+def test_mariadb_gets_its_missing_accounts_after_the_databases(env, tmp_path):
+    rc, out, keep, _ = restore(env, tmp_path, MARIADB, ['semaphore'], roles=True, safety=False,
+                               environment={'MARIADB_THERE': 'account root@%\naccount old@%\ntable semaphore.'})
     assert rc == 0, out
-    assert steps(env) == ['copy semaphore', 'count'], env.docker_calls()
+    assert steps(env) == ['copy semaphore', 'accounts', 'count'], env.docker_calls()
     assert list(keep.iterdir()) == []
+    sql = next(c['sql'] for c in env.docker_calls() if c['argv'] == ['accounts'])
+    assert sql.strip().splitlines() == ACCOUNTS.decode().splitlines()[:2]      # `old` keeps its password
+    assert 'Accounts created: semaphore@%.' in out and '*AB' not in out, out
+
+
+@needs_ansible
+def test_no_account_is_touched_when_all_are_there(env, tmp_path):
+    rc, out, _, _ = restore(env, tmp_path, MARIADB, ['semaphore'], roles=True, safety=False,
+                            environment={'MARIADB_THERE': 'account semaphore@%\naccount old@%\ntable semaphore.'})
+    assert rc == 0 and 'Accounts created: none.' in out, out
+    assert steps(env) == ['copy semaphore', 'count'], env.docker_calls()
+
+
+@needs_ansible
+def test_a_database_that_reads_another_comes_last(env, tmp_path):
+    server = dict(MARIADB, restore_last=['ansible_logging'])
+    rc, out, _, _ = restore(env, tmp_path, server, ['ansible_logging', 'filerun', 'semaphore'], safety=False)
+    assert rc == 0, out
+    assert steps(env)[:3] == ['copy filerun', 'copy semaphore', 'copy ansible_logging'], env.docker_calls()
 
 
 @needs_ansible
@@ -148,13 +174,13 @@ def _task(path, name):
 @pytest.mark.parametrize('path,name,known', [
     ('restore_databases.yaml', 'Restore the databases',
      {'db_server': POSTGRES, 'db_container_name': 'postgres', '_da_db_map': {'zipline': 'DUMP'},
-      '_da_pg_roles_map': {'postgres': 'ROLES'}, '_restore_run_dir': 'RUN', 'backup_tmp_dir': 'KEEP'}),
+      '_da_roles_map': {'postgres': 'ROLES'}, '_restore_run_dir': 'RUN', 'backup_tmp_dir': 'KEEP'}),
     ('restore_databases.yaml', 'Restore the databases',       # allow_missing named the roles file
      {'db_server': POSTGRES, 'db_container_name': 'postgres', '_da_db_map': {'zipline': 'DUMP'},
-      '_da_pg_roles_map': {}, '_restore_run_dir': 'RUN', 'backup_tmp_dir': 'KEEP'}),
+      '_da_roles_map': {}, '_restore_run_dir': 'RUN', 'backup_tmp_dir': 'KEEP'}),
     ('tasks/restore/restore_app_step.yaml', 'Restore the databases on the test VM — {{ _test_app }}',
      {'_db_server': POSTGRES, '_test_app': 'x', '_cur_db_names': ['zipline'],
-      '_db_archive_map': {'zipline': 'DUMP', 'other': 'nowhere'}, '_db_pg_roles_map': {'postgres': 'ROLES'}}),
+      '_db_archive_map': {'zipline': 'DUMP', 'other': 'nowhere'}, '_db_roles_map': {'postgres': 'ROLES'}}),
 ], ids=['databases', 'databases-no-roles', 'app-step'])
 def test_what_each_caller_hands_over(env, tmp_path, path, name, known):
     (tmp_path / 'run').mkdir()
@@ -195,7 +221,8 @@ def test_no_restore_path_has_its_own_copy():
             users.setdefault(target, set()).add(str(path.relative_to(ROOT)))
     assert users['tasks/db/db_restore.yaml'] == {'tasks/db/db_restore_set.yaml',
                                                   'tasks/restore/verify_databases.yaml'}
-    for single in ('tasks/db/db_restore_pg_roles.yaml', 'tasks/restore/pre_restore_safety_dump.yaml'):
+    for single in ('tasks/db/db_restore_pg_roles.yaml', 'tasks/db/db_restore_accounts.yaml',
+                   'tasks/restore/pre_restore_safety_dump.yaml'):
         assert users[single] == {'tasks/db/db_restore_set.yaml'}
     assert users['tasks/db/db_restore_set.yaml'] == {
         'restore_databases.yaml', 'tasks/restore/restore_and_deploy.yaml', 'tasks/restore/restore_app_step.yaml',

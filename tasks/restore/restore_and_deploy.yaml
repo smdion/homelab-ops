@@ -9,7 +9,7 @@
 #   hostvars['localhost']._archive_files     — list of appdata archive paths
 #   hostvars['localhost']._stacks            — list of stacks to deploy
 #   hostvars['localhost']._db_archive_map    — dict of db_name -> archive path ({}: no database is restored)
-#   hostvars['localhost']._db_pg_roles_map   — dict of postgres container -> roles file path
+#   hostvars['localhost']._db_roles_map      — dict of database container -> roles file path
 #   hostvars['localhost']._db_restore_servers — the servers (names in db_servers) those databases go to
 #   hostvars['localhost']._vm                — VM definition dict
 #
@@ -92,7 +92,7 @@
   when: hostvars['localhost']._db_archive_map | default({}) | length > 0
 
 # Per server, every database with a dump: one without (allow_missing) or left out (skip_dbs) is not in _db_archive_map.
-# No safety dumps: the databases on this VM are new and empty.
+# No safety dumps: the databases on this VM are new and empty, or dr_rebuild.yaml took a snapshot of the whole VM.
 - name: Restore the databases of each server
   ansible.builtin.include_tasks: tasks/db/db_restore_set.yaml
   loop: "{{ hostvars['localhost']._db_restore_servers }}"
@@ -104,7 +104,7 @@
       {{ hostvars['localhost']._db_archive_map | dict2items
          | selectattr('key', 'in', db_servers[_db_server_name].db_names) | items2dict }}
     _set_dir: /tmp/db_restore_staging
-    _set_roles: "{{ hostvars['localhost']._db_pg_roles_map[db_servers[_db_server_name].db_container_name] | default('') }}"
+    _set_roles: "{{ hostvars['localhost']._db_roles_map[db_servers[_db_server_name].db_container_name] | default('') }}"
 
 - name: Clean up DB restore staging directory
   ansible.builtin.file:

@@ -13,7 +13,8 @@
 # Optional:
 #   _set_host       — the host the server's container runs on (default: inventory_hostname). Never read from _set_server:
 #                     a restore test puts the same server on a test VM
-#   _set_roles      — path of the server's roles file on the controller ('' = none), PostgreSQL only
+#   _set_roles      — path of the server's roles file on the controller ('' = none): the PostgreSQL roles, the MariaDB
+#                     accounts. Only those the server does not have are created
 #   _set_safety_dir — folder for the safety dumps, which must outlive the run ('' = no safety dumps)
 #   _set_there      — true: the dumps are already in _set_dir on the server's host (safety dumps, to go back to them)
 # Sets: _db_count_results {database: tables} (tasks/db/db_count.yaml), _safety_dump_files (when there are any), and
@@ -30,7 +31,8 @@
   vars:
     _set_on: "{{ _set_host | default(inventory_hostname, true) }}"
     _set_folder: "{{ _set_dir | regex_replace('/+$', '') }}"
-    _set_roles_file: "{{ (_set_roles | default('', true)) if _set_server.is_postgres | bool else '' }}"
+    _set_roles_file: "{{ _set_roles | default('', true) }}"
+    _set_last: "{{ _set_server.restore_last | default([]) }}"
   block:
     # copy, not rsync: synchronize cannot send from the controller to a host the task is delegated to
     - name: Copy the dumps to the database host
@@ -45,7 +47,7 @@
         label: "{{ item.key }}"
       when: not (_set_there | default(false) | bool)
 
-    - name: Copy the PostgreSQL roles file to the database host
+    - name: Copy the roles file to the database host
       ansible.builtin.copy:
         src: "{{ _set_roles_file }}"
         dest: "{{ _set_folder }}/{{ _set_roles_file | basename }}"
@@ -76,14 +78,16 @@
         _db_username: "{{ _set_server.db_username }}"
         _db_source_file: "{{ _set_folder }}/{{ _set_roles_file | basename }}"
         _db_delegate_host: "{{ _set_on }}"
-      when: _set_roles_file | length > 0
+      when:
+        - _set_server.is_postgres | bool
+        - _set_roles_file | length > 0
 
     - name: Restore each database of the set
       ansible.builtin.include_tasks:
         file: tasks/db/db_restore.yaml
         apply:
           delegate_to: "{{ _set_on }}"
-      loop: "{{ _set_dumps | list }}"
+      loop: "{{ (_set_dumps | list | reject('in', _set_last) | list) + (_set_dumps | list | select('in', _set_last) | list) }}"
       loop_control:
         loop_var: _set_db
       vars:
@@ -94,6 +98,18 @@
         _db_source_file: "{{ _set_folder }}/{{ _set_dumps[_set_db] | basename }}"
         _db_is_postgres: "{{ _set_server.is_postgres }}"
         _db_is_mariadb: "{{ _set_server.is_mariadb }}"
+
+    - name: Restore the MariaDB accounts
+      ansible.builtin.include_tasks: tasks/db/db_restore_accounts.yaml
+      vars:
+        _db_container: "{{ _set_server.db_container_name }}"
+        _db_username: "{{ _set_server.db_username }}"
+        _db_password: "{{ _set_server.db_password | default('') }}"
+        _db_source_file: "{{ _set_folder }}/{{ _set_roles_file | basename }}"
+        _db_delegate_host: "{{ _set_on }}"
+      when:
+        - _set_server.is_mariadb | bool
+        - _set_roles_file | length > 0
 
     - name: Count the tables of each restored database
       ansible.builtin.include_tasks:

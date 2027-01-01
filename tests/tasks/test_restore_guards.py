@@ -12,6 +12,7 @@ import importlib.util
 import subprocess
 from pathlib import Path
 
+import jinja2
 import pytest
 import yaml
 from test_backup_restore_tasks import (Env, PLAYBOOK_BIN, include, make_tar,
@@ -140,6 +141,20 @@ def test_only_a_test_vm_takes_a_size(env, extra, size):
 
 
 @needs_ansible
+@pytest.mark.parametrize('vm_name,size', [('test-vm', '8192/60'), ('core', '4096/20')])
+def test_a_whole_server_is_rehearsed_on_a_bigger_test_vm(env, vm_name, size):
+    """A real rebuild keeps the size of the definition."""
+    small = {'vm_cores': 2, 'vm_memory_mb': 4096, 'vm_disk_gb': 20}
+    sizes = yaml.safe_load((ROOT / 'group_vars/all/30_pve_platform.yaml').read_text())['vm_test_sizes']
+    rc, out = env.run(
+        [playbook_task('dr_rebuild.yaml', 'Resolve VM and stack configuration'),
+         {'ansible.builtin.debug': {'msg': 'SIZE={{ _vm.vm_memory_mb }}/{{ _vm.vm_disk_gb }}.'}}],
+        play_vars={'vm_definitions': {'test-vm': small, 'core': small}, 'vm_test_sizes': sizes,
+                   'stack_roles': {'core': []}}, extra={'vm_name': vm_name, 'role': 'core'})
+    assert rc == 0 and 'SIZE=%s.' % size in out, out
+
+
+@needs_ansible
 @pytest.mark.parametrize('group,config', [('pve:pve_standalone:pbs', 'proxmox'), ('unraid', 'unraid_os'),
                                           ('docker_run', 'docker_run'), ('amp', 'amp')])
 def test_the_settings_follow_from_the_choice(env, group, config):
@@ -236,6 +251,23 @@ def test_clean_up_and_alert_come_before_the_logging_database(playbook):
     for clean_up in ('state: absent', 'ansible.builtin.raw: ro'):
         assert clean_up not in text[first_row:], clean_up
     assert 'tasks/common/notify.yaml' in text[:first_row]
+
+
+def test_a_failed_rebuild_frees_its_slot_before_the_logging_database():
+    """Its row was refused once, and the test VM ran on."""
+    text = (ROOT / 'dr_rebuild.yaml').read_text()
+    assert text.index('Free the test slot of a failed restore') < text.index('Log restore to maintenance table')
+
+
+@pytest.mark.parametrize('names,length', [(1, 47), (7, 255)])
+def test_the_record_of_a_whole_server_fits_its_field(names, length):
+    """Seven archive names are longer than source_file (sql/init.sql), and the whole row was refused."""
+    assert 'source_file VARCHAR(255)' in ' '.join((ROOT / 'sql/init.sql').read_text().split())
+    arg = playbook_task('tasks/restore/log_restore.yaml', 'Log restore to MariaDB')
+    arg = arg['ansible.mariadb.mariadb_query']['positional_args'][2]
+    files = ', '.join(['core_appdata_authentik_2026-12-30_140502.tar.gz'[:47]] * names)
+    out = jinja2.Environment(autoescape=False).from_string(arg).render(restore_source_file=files)
+    assert len(out) == length and files.startswith(out.removesuffix(' …')), out
 
 
 # ── G12: a config archive never lands on the running system ─────────────────────────────────────────────────────

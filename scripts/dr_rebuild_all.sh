@@ -5,8 +5,7 @@
 #
 # !! PRODUCTION WARNING: this REUSES AND RESTORES OVER THE PRODUCTION VMs. Use it for a real disaster only. Never
 # !! schedule it or run it as a test; rehearse with the "DR — Rebuild [VM]" template and vm_name=test-vm (a
-# !! test-pool slot). DR restores appdata only (owner decision D3): restore the databases afterwards with the
-# !! Restore — Database [Server] template.
+# !! test-pool slot). The databases of a role's own database servers are restored too, before its apps start.
 #
 # Usage (confirm= repeats the roles; the script stops before touching anything when it does not):
 #   scripts/dr_rebuild_all.sh core,apps,dev confirm=core,apps,dev -e deploy_ssh_key=yes -e debug_no_log=yes
