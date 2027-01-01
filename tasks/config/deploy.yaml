@@ -13,6 +13,7 @@
 #              a restart, ready (succeeds once it is back). Instead of apply: steps, a task file
 #   Optional:
 #   quiet      true: no alert when nothing changed, for an app on a schedule (a failure is always sent)
+#   db_login   the app (in app_definitions) whose own database login the files name: it exists before they are written
 #   folders    folders to create first: path, mode; optional owner, group
 #   assets     folders copied as they are, for what no template can write (fonts, pictures): name, src, dest, owner, group
 #   lines      lines to keep in a file the app itself owns: dest, regexp (finds the line), line, service; optional
@@ -69,6 +70,12 @@
     - name: Note that a saved copy exists (a failure puts it back)
       ansible.builtin.set_fact:
         _config_saved: "{{ not ansible_check_mode }}"
+
+    - name: Give the app its own database login
+      ansible.builtin.include_tasks: tasks/db/ensure_app_logins.yaml
+      vars:
+        _login_dbs: "{{ {app_config.db_login: app_definitions[app_config.db_login]} | app_logins(db_servers) }}"
+      when: app_config.db_login | default('') | length > 0 and not ansible_check_mode
 
     - name: Create the folders
       ansible.builtin.file:
