@@ -810,7 +810,7 @@ def test_vm_restore_sends_each_dump_to_its_own_server(env, tmp_path):
     # semaphore is on MariaDB, the others on the primary PostgreSQL; mealie has no dump (allow_missing), so no item
     facts = {'_db_archive_map': {n: dumps[n] for n in ('semaphore', 'authentik')},
              '_db_restore_servers': ['db_primary_mariadb', 'db_primary_postgres'],
-             '_db_pg_roles_map': {'postgres': str(roles)}}
+             '_db_roles_map': {'postgres': str(roles)}}
     rc, out = env.run([{'ansible.builtin.set_fact': facts}, *tasks],
                       extra={'app_definitions': APPS, **DB_PASSWORDS}, vars_files=DB_SERVERS)
     assert rc == 0, out

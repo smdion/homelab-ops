@@ -213,8 +213,8 @@ def roles_discover(env, base, **include_vars):
         {'name': 'discover', 'ansible.builtin.include_tasks': 'tasks/restore/discover_archives.yaml',
          'vars': include_vars},
         {'name': 'show', 'ansible.builtin.debug': {
-            'msg': 'RESULT {{ {"roles": _da_pg_roles_map | dict2items | map(attribute="key") | list,'
-                   ' "roles_files": _da_pg_roles_map.values() | map("basename") | list,'
+            'msg': 'RESULT {{ {"roles": _da_roles_map | dict2items | map(attribute="key") | list,'
+                   ' "roles_files": _da_roles_map.values() | map("basename") | list,'
                    ' "summary": _da_summary} | to_json }}'}},
     ]
     return env.run(tasks, play_vars={'backup_base_dir': str(base)},
@@ -223,7 +223,7 @@ def roles_discover(env, base, **include_vars):
 
 def test_roles_file_present_picks_newest_of_that_server(env, tmp_path):
     rc, out = roles_discover(env, roles_base(tmp_path), discover_db_names=['authentik'],
-                             discover_pg_roles_containers=['postgres'])
+                             discover_roles_containers=['postgres'])
     assert rc == 0, out
     r = result(out)
     assert r['roles'] == ['postgres'] and r['roles_files'] == ['core_dbroles_postgres_2026-12-14_020000.sql.gz'], r
@@ -232,37 +232,37 @@ def test_roles_file_present_picks_newest_of_that_server(env, tmp_path):
 
 def test_roles_list_given_as_text(env, tmp_path):
     # restore_app / test_backup_restore build the list with a multi-line template, which can arrive as text
-    rc, out = roles_discover(env, roles_base(tmp_path), discover_pg_roles_containers="['postgres-immich']")
+    rc, out = roles_discover(env, roles_base(tmp_path), discover_roles_containers="['postgres-immich']")
     assert rc == 0, out
     assert result(out)['roles_files'] == ['nas_dbroles_postgres-immich_2026-12-14_040000.sql.gz'], out
 
 
 def test_missing_roles_file_fails_clearly(env, tmp_path):
     rc, out = roles_discover(env, db_base(tmp_path), discover_db_names=['authentik'],
-                             discover_pg_roles_containers=['postgres'])
+                             discover_roles_containers=['postgres'])
     assert rc != 0, out
-    assert 'No backup archive for roles file pg_roles_postgres' in out, out
+    assert 'No backup archive for roles file roles_postgres' in out, out
     assert 'roles 0/1' in out and 'zipline' in out, out          # the message says why it matters
-    assert 'allow_missing=pg_roles_postgres' in out, out
+    assert 'allow_missing=roles_postgres' in out, out
 
 
 def test_missing_roles_file_allowed(env, tmp_path):
     rc, out = roles_discover(env, db_base(tmp_path), discover_db_names=['authentik'],
-                             discover_pg_roles_containers=['postgres'], allow_missing='pg_roles_postgres')
+                             discover_roles_containers=['postgres'], allow_missing='roles_postgres')
     assert rc == 0, out
     r = result(out)
-    assert r['roles'] == [] and r['summary'] == 'stacks 0/0, DBs 1/1, roles 0/1 (allowed missing: pg_roles_postgres)', r
+    assert r['roles'] == [] and r['summary'] == 'stacks 0/0, DBs 1/1, roles 0/1 (allowed missing: roles_postgres)', r
 
 
 def test_no_roles_asked_keeps_the_summary(env, tmp_path):
-    # MariaDB-only and stack-only callers (dr_rebuild) ask for no roles: the summary is unchanged
+    # Stack-only callers ask for no roles: the summary is unchanged
     rc, out = roles_discover(env, roles_base(tmp_path), discover_db_names=['authentik'])
     assert rc == 0, out
     assert result(out)['summary'] == 'stacks 0/0, DBs 1/1', out
 
 
-def test_db_scope_adds_the_postgres_roles_file(env, tmp_path):
-    # The restore test sets discover_db_of_stacks: the in-scope PostgreSQL server needs its roles file, MariaDB none
+def test_db_scope_adds_the_roles_file_of_each_server(env, tmp_path):
+    # discover_db_of_stacks: a server in scope needs its roles file too, PostgreSQL roles or MariaDB accounts
     base = tmp_path / 'backup'
     touch(base / 'core' / 'appdata' / 'core_appdata_databases_2026-12-14_020000.tar.gz', 1)
     rc, out = env.run(
@@ -271,5 +271,4 @@ def test_db_scope_adds_the_postgres_roles_file(env, tmp_path):
         play_vars={'backup_base_dir': str(base), 'container_definitions': CONTAINERS},
         vars_files=SERVER_FILES)
     assert rc != 0, out
-    assert 'roles file pg_roles_postgres' in out and 'pg_roles_mariadb' not in out, out
-    assert 'roles 0/1' in out, out
+    assert 'roles_postgres' in out and 'roles_mariadb' in out and 'roles 0/2' in out, out

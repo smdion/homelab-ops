@@ -261,7 +261,7 @@ def test_dr_rebuild_restores_the_databases_too():
     by_name = {t['name']: t for t in first if 'name' in t}
     assert by_name['Discover the stack archives and database dumps (read-only)']['vars']['discover_db_of_stacks'] is True
     facts = by_name['Set the database facts tasks/restore/restore_and_deploy.yaml reads']['ansible.builtin.set_fact']
-    assert facts == {'_db_archive_map': '{{ _da_db_map }}', '_db_pg_roles_map': '{{ _da_pg_roles_map }}',
+    assert facts == {'_db_archive_map': '{{ _da_db_map }}', '_db_roles_map': '{{ _da_roles_map }}',
                      '_db_restore_servers': '{{ _da_db_servers }}'}
 
 

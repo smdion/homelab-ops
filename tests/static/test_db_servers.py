@@ -19,7 +19,9 @@ def test_every_server_has_every_key():
     keys = {'db_host', 'db_container_name', 'db_username', 'db_password', 'is_mariadb', 'is_postgres', 'backup_tmp_dir',
             'db_names', 'db_container_deps'}
     for name, server in SERVERS.items():
-        assert set(server) == keys, name
+        assert set(server) - {'restore_last'} == keys, name
+        last = [db for app in APPS.values() if app.get('db_config') == name for db in app.get('db_names', [])]
+        assert set(server.get('restore_last', [])) <= set(last), name
         assert server['is_mariadb'] is not server['is_postgres'], name
         # both lists are derived, for this server
         assert server['db_names'] == "{{ app_definitions | db_server_names('%s') }}" % name
@@ -38,7 +40,7 @@ def test_each_server_has_its_job_settings_file():
 
 def test_job_settings_pass_on_every_key_of_the_server():
     settings = _load('vars/configs/jobs/db_server.yaml')
-    for key in next(iter(SERVERS.values())):
+    for key in set(next(iter(SERVERS.values()))) - {'restore_last'}:     # db_restore_set.yaml reads it from the server
         assert settings[key] == '{{ db_server.%s }}' % key
 
 

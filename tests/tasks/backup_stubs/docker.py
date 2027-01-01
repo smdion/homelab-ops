@@ -13,6 +13,7 @@ Plays the database containers the backup / restore tasks talk to and logs every 
   APP_STATE         "<status> <health>" of every container (default "running healthy")
   APP_RESTARTS      1: every look finds another start time
   START_FAIL        1: `docker start` fails
+  MARIADB_THERE     the accounts and tables db_restore_accounts.yaml finds (default: root only)
   TABLE_COUNT       what the table count of a PostgreSQL database prints (default 1); 0 for the database EMPTY_DB
 """
 
@@ -133,6 +134,10 @@ def main(argv):
     if prog == 'mysql':
         if 'information_schema.tables' in cmd[-1] and 'DROP' in cmd[-1]:     # db_restore.yaml empties the database
             print('DROP TABLE IF EXISTS `left_over`;')
+        if 'mysql.user' in cmd[-1]:                                            # db_restore_accounts.yaml looks around
+            print(os.environ.get('MARIADB_THERE', 'account root@%'))
+        if '-i' in argv[:i]:                                                   # and creates what is missing
+            log({'argv': ['accounts'], 'sql': sys.stdin.read()})
         return 0
     if prog == 'sh' and cmd[1] == '-c':
         # The script runs here, on the test machine: container paths in its arguments map to $FAKE_CTR, `mysql` is
