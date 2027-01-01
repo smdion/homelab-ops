@@ -1,26 +1,25 @@
 ---
 # Category: Test & Verify
-# Schedule: quarterly, 14th of Jan/Apr/Jul/Oct (DR rehearsal, owner D31); registry-paused until the first hand runs pass
-# Test all app restores on a disposable VM.
+# Schedule: quarterly, 14th of Jan/Apr/Jul/Oct (DR rehearsal, owner D31)
+# Test the restore of apps on a disposable VM.
 # Provisions VM, restores each app from production backups, verifies health, reverts.
 #
 # Usage:
-#   # Test all apps
-#   ansible-playbook test_backup_restore.yaml -e source_host=<fqdn>
+#   # What the schedule does: the apps of vars/configs/jobs/restore_tests.yaml
+#   ansible-playbook test_backup_restore.yaml
 #
-#   # Test a subset of apps
-#   ansible-playbook test_backup_restore.yaml -e source_host=<fqdn> -e test_apps=authentik,seerr
+#   # Other apps
+#   ansible-playbook test_backup_restore.yaml -e test_apps=authentik,seerr
 #
 # DR rehearsal (plan §6 / B-DR): every app writes a restores row (operation "backup_restore_test"; Needs Attention
 # stale_proof watches it), and a test-pool slot is destroyed after a fully successful run (-e keep_test_vm=yes keeps
 # it). A failed run reverts the slot to its pre-test snapshot and keeps it, as before.
 #
 # Optional extra vars:
-#   source_host      — the host whose apps to test, by its short or its full name (default: core, as the schedule does)
 #   keep_test_vm=yes — do not remove the test VM after a good run
 #   vm_name         — key in vm_definitions (default: test-vm); anything but a test-pool slot is refused
 #   vm_index         — test-vm slot 0..9; auto-detected (lowest non-running slot) if omitted
-#   test_apps        — comma-separated subset of app_definitions keys (default: all)
+#   test_apps        — comma-separated app_definitions keys (default: restore_test_apps, vars/configs/jobs/restore_tests.yaml)
 #   deploy_ssh_key   — =yes to install ansible SSH key on VM (for cross-host delegate_to)
 
 # ═══════════════════════════════════════════════════════════════════
@@ -30,21 +29,21 @@
   hosts: localhost
   gather_facts: true
   gather_subset: ['!all', 'date_time']
+  vars_files:
+    - vars/configs/jobs/restore_tests.yaml
   vars:
     maintenance_name: "Docker"
     maintenance_type: "Servers"
     maintenance_subtype: "Test Backup Restore"
 
   pre_tasks:
-    - name: Default to the apps of core, on test-vm
+    - name: Default to test-vm
       ansible.builtin.set_fact:
         vm_name: "{{ vm_name | default('test-vm') }}"
-        source_host: "{{ source_host | default('core') }}"
 
     - name: Run shared test pre-flight assertions
       ansible.builtin.include_tasks: tasks/vm/pre_test_assertions.yaml
       vars:
-        _require_source_host: true
         _require_test_slot: true
 
     - name: Run standard pre-flight assertions for test_backup_restore
@@ -73,7 +72,7 @@
         _test_apps: >-
           {{ (test_apps | default('') | string).split(',') | map('trim') | select('ne', '') | list
              if test_apps | default('') | length > 0
-             else app_definitions.keys() | list }}
+             else restore_test_apps }}
 
     - name: Assert all test_apps exist in app_definitions
       ansible.builtin.assert:
@@ -94,7 +93,7 @@
       ansible.builtin.include_tasks: tasks/restore/discover_archives.yaml
       vars:
         discover_stacks: "{{ _test_apps | map('extract', app_definitions) | map(attribute='stack') | unique | list }}"
-        # No discover_host: the default test list covers apps of every host
+        # No discover_host: the apps can be of any host
         discover_db_names: "{{ _all_test_db_names }}"
         # The roles file of each database server the test apps use: on the fresh test VM an app database owned by its own
         # role (zipline) needs it to restore, and an app with its own MariaDB account (filerun) to sign in.
@@ -289,7 +288,7 @@
         discord_name: "{{ maintenance_name }}"
         discord_operation: "App Restore Test"
         discord_status: "{{ 'failed' if _any_failed else 'successful' }}"
-        discord_detail: "{{ source_host }}"
+        discord_detail: "{{ _all_results | selectattr('passed') | list | length }} of {{ _all_results | length }} apps came back from their backup"
         discord_color: "{{ discord_color_failure if _any_failed else discord_color_success }}"
         discord_author: "{{ controller_fqdn }}"
         discord_fields: "{{ _app_discord_fields }}"
