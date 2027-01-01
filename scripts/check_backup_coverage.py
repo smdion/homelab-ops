@@ -38,6 +38,7 @@ NOT_BACKED_UP = {     # (container, mount source): why
     ("code_server", "dev"): "NFS mount of this host's /opt, backed up by its stacks",
     ("code_server", "vps"): "NFS mount of another host's /opt, backed up there",
     ("code_server", "/opt/CLAUDE.md"): "deployed from this repo",
+    ("docs", "/opt/repos/homelab-docs/site"): "built from git by Deploy - Docs; also in code-server's archive (/opt/repos)",
     ("ledgr", "ledgr_data"): "the app's own pre-upgrade dumps; its database is dumped",
     ("ledgrdemo", "ledgrdemo_data"): "demo data",
     ("nfs", "/opt"): "exports the folders of the other containers",

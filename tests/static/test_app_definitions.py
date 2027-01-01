@@ -2,7 +2,7 @@
 
 docker_stop.yaml stops app_definitions `containers` by name, so a name that differs from the live unRAID container
 makes a selective restore fail (immich-server against the live `immich`, filerun against `FileRun`, until 2026-12).
-And a restore of a dev-stack app must never stop or extract the dev stack, which runs code-server.
+And the Ledgr apps have no files of their own: a restore puts back their databases and nothing else.
 """
 
 from pathlib import Path
@@ -72,10 +72,11 @@ def test_apps_whose_database_is_elsewhere_name_its_host():
     assert checked > 5
 
 
-def test_dev_stack_apps_are_db_only():
-    for name, app in APPS.items():
-        if app.get('stack') == 'dev':
-            assert app.get('appdata_dir') == 'none', f"{name}: a dev-stack app restore must be DB-only"
-            assert app.get('db_names'), f"{name}: a DB-only app needs db_names"
-            assert 'db_host' in app, f"{name}: its databases live on core, so it needs db_host"
-            assert isinstance(app.get('containers'), list), f"{name}: list its own containers (may be empty)"
+def test_the_ledgr_apps_are_db_only():
+    ledgr = {name: app for name, app in APPS.items() if app.get('stack') == 'ledgr'}
+    assert set(ledgr) == {'ledgr', 'ledgrdemo', 'dev_ledgr'}
+    for name, app in ledgr.items():
+        assert app.get('appdata_dir') == 'none', f"{name}: a Ledgr restore must be DB-only"
+        assert app.get('db_names'), f"{name}: a DB-only app needs db_names"
+        assert 'db_host' in app, f"{name}: its databases live on core, so it needs db_host"
+        assert isinstance(app.get('containers'), list), f"{name}: list its own containers (may be empty)"
