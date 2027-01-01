@@ -3,7 +3,6 @@
 They are fields of a form since 2026-12-31, so a wrong click must not be enough:
   - build_ubuntu.yaml: vm_state=absent (delete) and revert want the name of the VM in confirm;
   - a vm_state that does not exist is refused, or it would build;
-  - a restore test takes only a stack or an app of the machine it tests;
   - vm_index is one of the test slots;
   - dr_rebuild.yaml restores a whole machine, never one app;
   - deploy_semaphore_templates.yaml deletes jobs only with confirm=delete.
@@ -35,9 +34,7 @@ def _pre_tasks(playbook, play, first, last):
 
 def _ubuntu(env, **extra):
     guards = _pre_tasks(UBUNTU, 'Manage Ubuntu VM on Proxmox', 'Refuse a choice without a value', 'Refuse a snapshot without a usable name')
-    facts = {'vm_definitions': {'core': {}, 'test-vm': {}}, 'stack_roles': {'core': ['authentik', 'proxy'], 'apps': ['mealie']},
-             'app_definitions': {'authentik': {'stack': 'authentik'}, 'mealie': {'stack': 'mealie'}, 'sonarr': {}}}
-    return env.run(guards, play_vars=facts, extra=extra)
+    return env.run(guards, play_vars={'vm_definitions': {'core': {}, 'test-vm': {}}}, extra=extra)
 
 
 @pytest.mark.parametrize('extra,word', [
@@ -57,21 +54,6 @@ def _ubuntu(env, **extra):
 ])
 def test_ubuntu_deletes_or_reverts_only_the_vm_that_is_typed(env, extra, word):
     rc, out = _ubuntu(env, **extra)
-    assert (rc == 0) is (word is None), out
-    assert word is None or word in ' '.join(out.split()), out
-
-
-@pytest.mark.parametrize('extra,word', [
-    ({'role': 'core', 'stack': 'proxy'}, None),
-    ({'role': 'core', 'restore_app': 'authentik', 'allow_missing': 'proxy'}, None),
-    ({'role': 'core', 'restore_app': 'mealie'}, 'the app mealie is not in the Docker stacks of core'),
-    ({'role': 'core', 'restore_app': 'sonarr'}, 'the app sonarr is not in'),
-    ({'role': 'core', 'stack': 'mealie'}, 'the stack mealie is not in'),
-    ({'stack': 'proxy'}, 'this run has none'),
-    ({'skip_dbs': 'authentik'}, 'this run has none'),
-])
-def test_a_restore_test_takes_only_what_the_machine_has(env, extra, word):
-    rc, out = _ubuntu(env, vm_name='test-vm', **extra)
     assert (rc == 0) is (word is None), out
     assert word is None or word in ' '.join(out.split()), out
 

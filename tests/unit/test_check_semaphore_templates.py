@@ -189,8 +189,7 @@ def test_the_forms_only_offer_what_exists():
     vms = load('vars/definitions/generated/vm_definitions.yaml')['vm_definitions']
     assert set(lists['build']) == set(vms) - {'freshjams'}    # not built here
     assert set(lists['stack_vms']) == {n for n, v in vms.items() if v.get('stacks')}
-    assert set(lists['restore_tests']) == set(lists['stack_vms']) | {n for n, v in vms.items() if 'amp' in v['roles']}
-    assert 'amp' in lists['restore_tests'] and lists['amp_hosts'] == ['amp']
+    assert lists['amp_vms'] == [n for n, v in vms.items() if 'amp' in v['roles']] == lists['amp_hosts'] == ['amp']
     everything = {**vms, **load('vars/definitions/generated/host_definitions.yaml')['host_definitions']}
     assert set(lists['setup']) == {n for n, m in everything.items() if 'base' in m['roles'] and not m.get('unmanaged')}
     assert set(lists['pve_nodes']) == set(load('vars/definitions/generated/derived_definitions.yaml')['pve_definitions'])

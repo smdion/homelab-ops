@@ -4,13 +4,13 @@
 # Unified VM lifecycle orchestrator for Proxmox.
 # Play 1 (localhost): Create, destroy, snapshot, or revert a VM.
 # Play 2 (new VM): Bootstrap Ubuntu with security hardening (Docker optional per VM def).
-# Play 3 (localhost): Discover backups and snapshot clean state (restore test, role required).
-# Play 4 (build_target): Restore, deploy stacks, and verify health (restore test).
-# Play 5 (localhost): Revert to clean snapshot after restore test.
-# Play 6 (build_target): A machine with AMP: its game servers from the backups, or an empty AMP.
-# Play 7 (localhost): Auto-destroy ephemeral test VMs after successful build.
-# Play 8 (localhost): Post-build registration (tasks/vm/post_build.yaml): monitoring, UniFi, Guacamole, known_hosts,
+# Play 3 (build_target): A machine with AMP: its game servers from the backups, or an empty AMP.
+# Play 4 (localhost): Auto-destroy ephemeral test VMs after successful build.
+# Play 5 (localhost): Post-build registration (tasks/vm/post_build.yaml): monitoring, UniFi, Guacamole, known_hosts,
 #                     inventory check. Fails the run when the VM is missing from inventory.yaml.
+#
+# It restores nothing on a machine with Docker stacks. Bringing one back, or trying that on a test VM: dr_rebuild.yaml; a
+# restore test of single apps: test_backup_restore.yaml.
 #
 # The cloud-init template is created automatically on first run (one-time per cluster).
 # It downloads the Ubuntu Noble cloud image and converts it to a Proxmox template
@@ -19,7 +19,6 @@
 # Usage:
 #   ansible-playbook build_ubuntu.yaml -e vm_name=test-vm                          # build + auto-destroy
 #   ansible-playbook build_ubuntu.yaml -e vm_name=test-vm -e vm_cleanup=no         # build + keep
-#   ansible-playbook build_ubuntu.yaml -e vm_name=test-vm -e role=apps             # build + restore test + revert
 #   ansible-playbook build_ubuntu.yaml -e vm_name=core                             # build prod (keep)
 #   ansible-playbook build_ubuntu.yaml -e vm_name=amp -e amp_restore=yes           # new AMP server with its game servers
 #   ansible-playbook build_ubuntu.yaml -e vm_name=test-vm -e role=amp              # the same on a test VM, never started
@@ -36,9 +35,9 @@
 #   vm_state=revert   — revert to a named snapshot, restart VM, wait for SSH
 #   snapshot_name     — required when vm_state is snapshot or revert
 #   confirm=<name>    — the vm_name again; required for vm_state=absent and revert, which throw away what is on its disk
-#   role=core|apps|dev|amp — run restore test after build (snapshot → restore → verify → revert); only with
-#                       vm_name=test-vm. amp: AMP is installed and restored on the slot, and must list every game server;
-#                       it is not started, because the copy carries the licence of the real one. The slot is then deleted
+#   role=amp          — try the build of this AMP machine on a test slot; only with vm_name=test-vm. AMP is installed and
+#                       restored there, and must list every game server; it is not started, because the copy carries the
+#                       licence of the real one. The slot is then deleted
 #   amp_restore=yes|no — on a new machine with AMP: its game servers from their newest backups, then start them. Without
 #                       it an empty AMP. A test (role=amp) restores unless this is no
 #   restore_host=<name> — take the AMP backups of this host (default: the machine itself), e.g. of the old AMP server
@@ -46,14 +45,9 @@
 #   vm_size=medium|large — a bigger test VM than its definition (vm_test_sizes in group_vars/all/30_pve_platform.yaml);
 #                       only with vm_name=test-vm. A stopped leftover on the slot is used again and keeps its disk size:
 #                       run "Test — Cleanup [VMs]" first. The size of a real server is in vars/definitions/hosts.yaml
-#   restore_app=<name> — a single app and its stack (with role)
-#   deploy_ssh_key=yes|no — inject SSH key for cross-host operations; overrides the definition's deploy_ssh_key (a test
-#                       slot has none there and gets the key with role: its restore copies from other hosts)
+#   deploy_ssh_key=yes|no — inject SSH key for cross-host operations; overrides the definition's deploy_ssh_key
 #   bootstrap_upgrade=true — on an existing VM, also apt dist-upgrade (a re-run otherwise only converges config;
 #                            a VM created by this run is always upgraded, then rebooted if a reboot is needed)
-#   skip_dbs=<csv>    — exclude DBs from restore (with role)
-#   allow_missing=<csv> — stacks / DBs that may have no archive (with role; default: every one must have one)
-#   stack=<name>      — single stack to deploy (with role)
 
 # ═══════════════════════════════════════════════════════════════════
 # Play 1 — Manage VM on Proxmox (create / destroy / snapshot / revert)
@@ -71,8 +65,8 @@
     - name: Refuse a choice without a value
       ansible.builtin.include_tasks: tasks/common/refuse_empty_vars.yaml
       vars:
-        _not_empty: [vm_name, role, vm_size, vm_cleanup, vm_state, snapshot_name, stack, restore_app, skip_dbs, allow_missing,
-                     deploy_ssh_key, bootstrap_upgrade, amp_restore, restore_host]
+        _not_empty: [vm_name, role, vm_size, vm_cleanup, vm_state, snapshot_name, deploy_ssh_key, bootstrap_upgrade, amp_restore,
+                     restore_host]
 
     # An unknown vm_state would match none of the paths below and still go on to set up the VM
     - name: Refuse an action that does not exist
@@ -80,26 +74,6 @@
         that: vm_state | default('present') in ['present', 'absent', 'snapshot', 'revert']
         fail_msg: "Nothing was changed: vm_state={{ vm_state | default('') }} is not one of absent, snapshot, revert (left out = build)."
         quiet: true
-
-    - name: Refuse a choice for the restore test without a restore test
-      ansible.builtin.assert:
-        that: role is defined
-        fail_msg: >-
-          Nothing was changed: stack, restore_app, skip_dbs and allow_missing say what the restore test restores, and this
-          run has none. Add role=<core, apps or dev> with vm_name=test-vm, or leave them out.
-        quiet: true
-      when: stack is defined or restore_app is defined or skip_dbs is defined or allow_missing is defined
-
-    - name: Refuse a stack or an app of another machine
-      ansible.builtin.assert:
-        that: _only_stack in stack_roles[role] | default([])
-        fail_msg: >-
-          Nothing was changed: {{ 'the app ' ~ restore_app if restore_app is defined else 'the stack ' ~ stack }} is not in the
-          Docker stacks of {{ role }}.
-        quiet: true
-      vars:
-        _only_stack: "{{ (app_definitions[restore_app] | default({})).stack | default('') if restore_app is defined else stack }}"
-      when: role is defined and (stack is defined or restore_app is defined)
 
     - name: Assert vm_name is defined and exists in vm_definitions
       ansible.builtin.assert:
@@ -138,7 +112,7 @@
           {{ vm_test_sizes | join(', ') }}. The size of a real server is in vars/definitions/hosts.yaml.
       when: vm_size is defined
 
-    # Before anything is built: with role, plays 3 to 5 restore over vm_name and revert it to a snapshot
+    # Before anything is built: with role, vm_name is set up as another machine and filled from its backups
     - name: Refuse a restore test on anything but a test-pool slot
       ansible.builtin.include_tasks: tasks/vm/pre_test_assertions.yaml
       vars:
@@ -155,7 +129,7 @@
         _pve_target_node: "{{ vm_definitions[vm_name].pve_target_node | default('') }}"
       when: vm_name == 'test-vm' and (vm_state | default('present')) == 'present'
 
-    - name: Auto-select test-vm slot (test-vm uses the 199–208 VMID pool; skipped for absent/snapshot/revert)
+    - name: Auto-select test-vm slot (skipped for absent/snapshot/revert)
       ansible.builtin.include_tasks: tasks/vm/resolve_test_vm_index.yaml
       when: vm_name == 'test-vm' and (vm_state | default('present')) == 'present'
 
@@ -163,8 +137,6 @@
       ansible.builtin.set_fact:
         _vm: "{{ vm_definitions[vm_name] | combine(_amp_slot | default({}), vm_test_sizes[vm_size] if vm_size is defined else {}) }}"
         _vm_state: "{{ vm_state | default('present') }}"
-        # Plays 3 to 5: a restore test of a machine with Docker stacks
-        _stack_test: "{{ role is defined and role in stack_roles and (vm_state | default('present')) == 'present' }}"
 
     - name: Resolve PVE API endpoint for target node
       ansible.builtin.include_tasks: tasks/pve/resolve_pve_api.yaml
@@ -452,253 +424,7 @@
           when: bootstrap_failed
 
 # ═══════════════════════════════════════════════════════════════════
-# Play 3 — Prepare restore test: discover backups, snapshot clean state
-#          (only with a role that has Docker stacks)
-# ═══════════════════════════════════════════════════════════════════
-- name: Prepare restore test
-  hosts: localhost
-  gather_facts: false
-  vars:
-    maintenance_name: "{{ role | default('DR') | capitalize }}"
-    maintenance_type: "Servers"
-    maintenance_subtype: "Test Restore"
-
-  tasks:
-    - name: Skip restore test (no role with Docker stacks)
-      ansible.builtin.debug:
-        msg: "No restore test of Docker stacks — skipping plays 3 to 5"
-      when: not (_stack_test | bool)
-
-    - name: Discover backups and snapshot clean state
-      when: _stack_test | bool
-      block:
-        - name: Run shared test pre-flight assertions
-          ansible.builtin.include_tasks: tasks/vm/pre_test_assertions.yaml
-          vars:
-            _require_source_or_role: true
-
-        - name: Resolve test VM and target stack configuration
-          vars:
-            _role_vm: "{{ vm_definitions[role] | default({}) if role is defined else {} }}"
-            _role_nfs: >-
-              {{ {}
-                 | combine({'nfs_mounts': _role_vm.nfs_mounts} if _role_vm.nfs_mounts is defined else {})
-                 | combine({'nfs_exports': _role_vm.nfs_exports} if _role_vm.nfs_exports is defined else {}) }}
-          ansible.builtin.set_fact:
-            _vm: "{{ _vm | combine(_role_nfs) }}"
-            _stacks: >-
-              {{ [app_definitions[restore_app].stack] if restore_app is defined
-                 else [stack] if stack is defined
-                 else stack_roles[role] if role is defined and source_host is not defined
-                 else stack_assignments[source_host] if source_host in stack_assignments
-                 else stack_assignments[source_host ~ '.' ~ vault_domain_local] }}
-
-        - name: Rewrite NFS addresses for test VM network isolation
-          vars:
-            _tp: "{{ vm_test_ip_prefix }}"
-            _core_tvip: "{{ _tp }}{{ docker_test_vip_offsets['core'] }}"
-            _apps_tvip: "{{ _tp }}{{ docker_test_vip_offsets['apps'] }}"
-            _dev_tvip: "{{ _tp }}{{ docker_test_vip_offsets['dev'] }}"
-          ansible.builtin.set_fact:
-            _vm: >-
-              {%- set _mounts = [] -%}
-              {%- for m in _vm.nfs_mounts | default([]) -%}
-              {%-   set _src = m.src
-                      | replace(vip_definitions.core.vip, _core_tvip)
-                      | replace(vip_definitions.apps.vip, _apps_tvip)
-                      | replace(vip_definitions.dev.vip, _dev_tvip) -%}
-              {%-   set _ = _mounts.append(m | combine({'src': _src})) -%}
-              {%- endfor -%}
-              {%- set _exports = [] -%}
-              {%- for e in _vm.nfs_exports | default([]) -%}
-              {%-   set _cl = e.clients
-                      | replace(host_ips.dev, vm_test_subnet)
-                      | replace(vip_definitions.core.vip, _core_tvip)
-                      | replace(vip_definitions.apps.vip, _apps_tvip)
-                      | replace(vip_definitions.dev.vip, _dev_tvip) -%}
-              {%-   set _ = _exports.append(e | combine({'clients': _cl})) -%}
-              {%- endfor -%}
-              {{ _vm
-                 | combine({'nfs_mounts': _mounts} if _vm.nfs_mounts is defined else {})
-                 | combine({'nfs_exports': _exports} if _vm.nfs_exports is defined else {}) }}
-          when: vm_name | default('test-vm') == 'test-vm'
-
-        # ===== FIND BACKUP ARCHIVES (stacks + the databases of restored DB containers) =====
-        # Shared with dr_rebuild / restore_app (tasks/restore/discover_archives.yaml): every stack and every in-scope
-        # database needs an archive, unless -e allow_missing=<csv>.
-        - name: Discover the stack archives and database dumps (read-only)
-          ansible.builtin.include_tasks: tasks/restore/discover_archives.yaml
-          vars:
-            discover_stacks: "{{ _stacks }}"
-            discover_host: "{{ source_host | default(role | default('')) }}"
-            discover_db_of_stacks: true
-
-        - name: Set the database facts tasks/restore/restore_and_deploy.yaml reads
-          ansible.builtin.set_fact:
-            _db_archive_map: "{{ _da_db_map }}"
-            _db_roles_map: "{{ _da_roles_map }}"
-            _db_restore_servers: "{{ _da_db_servers }}"
-
-        - name: Verify archive integrity
-          ansible.builtin.shell: |
-            {{ _gz_detect }}
-            $_gz -t "{{ item }}"
-          loop: "{{ _archive_files }}"
-          become: false
-          changed_when: false
-          check_mode: false
-
-        # ===== SNAPSHOT CLEAN STATE ===== (a dry run has no test VM to take one of)
-        - name: Say what a real run would restore
-          ansible.builtin.debug:
-            msg: >-
-              Dry run: every backup is there and readable. A real run would restore {{ _stacks | join(', ') }} on the test VM,
-              check the containers and set the VM back.
-          when: ansible_check_mode
-
-        - name: Take the snapshot that play 5 goes back to
-          ansible.builtin.include_tasks: tasks/vm/test_snapshot_take.yaml
-          when: not ansible_check_mode
-
-      rescue:
-        - name: Set restore prep failed flag
-          ansible.builtin.set_fact:
-            _restore_prep_failed: true
-            _restore_prep_detail: "{{ ansible_failed_result.msg | default('stopped at: ' ~ ansible_failed_task.name) }}"
-
-      always:
-        - name: Free the test slot of a restore test that could not start
-          ansible.builtin.include_tasks: tasks/vm/free_test_slot.yaml
-          when: _restore_prep_failed | default(false) | bool
-
-        - name: Fail play if restore prep failed
-          ansible.builtin.fail:
-            msg: "Restore prep failed: {{ _restore_prep_detail | default('no reason was recorded') }}"
-          when: _restore_prep_failed | default(false)
-
-# ═══════════════════════════════════════════════════════════════════
-# Play 4 — Restore, deploy stacks, and verify health (restore test)
-# ═══════════════════════════════════════════════════════════════════
-- name: Restore and verify on test VM
-  hosts: build_target
-  become: true
-  gather_facts: true
-  gather_subset: ['!all', 'date_time']
-  vars:
-    maintenance_name: "{{ role | default('DR') | capitalize }}"
-    maintenance_type: "Servers"
-    maintenance_subtype: "Test Restore"
-    backup_tmp_dir: "/tmp"
-
-  tasks:
-    - name: Resolve Semaphore task URL for notifications
-      ansible.builtin.include_tasks: tasks/common/resolve_semaphore_task.yaml
-
-    - name: Skip restore (no role with Docker stacks)
-      ansible.builtin.meta: end_host
-      when: not (hostvars['localhost']._stack_test | bool)
-
-    - name: Assert sufficient disk space on /tmp (staging)
-      ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml
-      vars:
-        assert_disk_path: /tmp
-        assert_disk_min_gb: 2
-
-    - name: Assert sufficient disk space on /opt (appdata)
-      ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml
-      vars:
-        assert_disk_path: /opt
-        assert_disk_min_gb: 5
-
-    - name: Resolve Docker stack scope via role injection
-      ansible.builtin.include_tasks: tasks/common/resolve_scope.yaml
-
-    - name: Initialize restore test state
-      ansible.builtin.set_fact:
-        _restore_test_failed: false
-        _restore_test_detail: ""
-
-    - name: Ensure shared Docker network exists on test VM
-      community.docker.docker_network:
-        name: "{{ docker_network_name }}"
-        state: present
-      become: true
-
-    - block:
-        - name: Run restore-deploy-verify pipeline
-          ansible.builtin.include_tasks: tasks/restore/restore_and_deploy.yaml
-          vars:
-            _test_mode: true
-
-      rescue:
-        - name: Set restore test failed flag
-          ansible.builtin.set_fact:
-            _restore_test_failed: true
-            _restore_test_detail: "{{ ansible_failed_result.msg | default('stopped at: ' ~ ansible_failed_task.name) }}{{ (' | ' + ansible_failed_result.stdout | trim) if ansible_failed_result.stdout | default('') | trim | length > 0 else '' }}"
-
-      always:
-        - name: Send restore test notification
-          ansible.builtin.include_tasks: tasks/common/notify.yaml
-          vars:
-            discord_name: "{{ maintenance_name }}"
-            discord_operation: "Restore Test"
-            discord_status: "{{ 'failed' if _restore_test_failed else 'successful' }}"
-            discord_detail: >-
-              {{ source_host | default(role | default('unknown')) }}{{ ' (' + restore_app + ')' if restore_app | default('') | length > 0 else '' }}
-            discord_color: "{{ discord_color_failure if _restore_test_failed else discord_color_success }}"
-            discord_author: "{{ controller_fqdn }}"
-            discord_fields:
-              - name: "Source"
-                value: "{{ source_host | default('role: ' + role | default('unknown')) }}"
-                inline: true
-              - name: "Test VM"
-                value: "{{ hostvars['localhost']._vm.vm_name }}"
-                inline: true
-              - name: "Stacks"
-                value: "{{ hostvars['localhost']._stacks | join(', ') }}"
-              - name: "Detail"
-                value: "{{ _restore_test_detail }}"
-
-        - name: Log restore test to restores table
-          ansible.builtin.include_tasks: tasks/restore/log_restore.yaml
-          vars:
-            log_hostname: "{{ controller_fqdn }}"
-            restore_application: "{{ maintenance_name }}"
-            restore_source_file: "{{ hostvars['localhost']._archive_files | map('basename') | join(', ') }}"
-            restore_type: "{{ maintenance_type }}"
-            restore_subtype: "Appdata"
-            restore_operation: "test_restore"
-            restore_status: "{{ 'failed' if _restore_test_failed else 'success' }}"
-            restore_detail: "{{ _restore_test_detail | default('no reason was recorded') }}"
-
-# ═══════════════════════════════════════════════════════════════════
-# Play 5 — Revert to clean state after restore test
-# ═══════════════════════════════════════════════════════════════════
-- name: Revert test VM to clean state
-  hosts: localhost
-  gather_facts: false
-
-  tasks:
-    - name: Stop here in a dry run (no VM was built, so there is nothing to set back)
-      ansible.builtin.meta: end_play
-      when: ansible_check_mode
-
-    - name: Skip revert (no role with Docker stacks)
-      ansible.builtin.debug:
-        msg: "No restore test of Docker stacks — skipping revert"
-      when: not (_stack_test | bool)
-
-    - name: Revert test VM to pre-test snapshot
-      ansible.builtin.include_tasks: tasks/vm/test_snapshot_revert.yaml
-      when: _stack_test | bool
-
-    - name: Fail if restore test failed
-      ansible.builtin.fail:
-        msg: "Restore test failed: {{ hostvars[_vm.vm_hostname]._restore_test_detail | default('no reason was recorded') }}"
-      when: _stack_test | bool and (hostvars[_vm.vm_hostname]._restore_test_failed | default(false))
-
-# ═══════════════════════════════════════════════════════════════════
-# Play 6 — A machine with AMP: its game servers from the backups, or an empty AMP (one alert for all of it)
+# Play 3 — A machine with AMP: its game servers from the backups, or an empty AMP (one alert for all of it)
 # ═══════════════════════════════════════════════════════════════════
 - name: Fill a new AMP
   hosts: build_target
@@ -717,8 +443,8 @@
       ansible.builtin.include_tasks: tasks/restore/amp_new_machine.yaml
 
 # ═══════════════════════════════════════════════════════════════════
-# Play 7 — Auto-destroy ephemeral test VM after successful build
-#          (skipped for prod VMs, restore tests of Docker stacks, failures, or vm_cleanup=no)
+# Play 4 — Auto-destroy ephemeral test VM after successful build
+#          (skipped for prod VMs, failures, or vm_cleanup=no)
 # ═══════════════════════════════════════════════════════════════════
 - name: Cleanup ephemeral test VM
   hosts: localhost
@@ -735,13 +461,11 @@
         msg: >-
           Skipping cleanup — {{ 'not a test VM' if not (_is_test_vm | bool)
             else 'vm_cleanup=no' if not (_do_cleanup | bool)
-            else 'restore test of Docker stacks (revert handles cleanup)' if _stack_test | bool
             else 'vm_state is not present' if (vm_state | default('present')) != 'present'
             else 'build or bootstrap failed' }}
       when: >-
         not (_is_test_vm | bool) or
         not (_do_cleanup | bool) or
-        (_stack_test | bool) or
         (vm_state | default('present')) != 'present' or
         (build_failed | default(false) | bool) or
         (hostvars[_vm.vm_hostname | default('')].bootstrap_failed | default(false) | bool)
@@ -755,13 +479,12 @@
       when: >-
         (_is_test_vm | bool) and
         (_do_cleanup | bool) and
-        not (_stack_test | bool) and
         (vm_state | default('present')) == 'present' and
         not (build_failed | default(false) | bool) and
         not (hostvars[_vm.vm_hostname | default('')].bootstrap_failed | default(false) | bool)
 
 # ═══════════════════════════════════════════════════════════════════
-# Play 8 — Post-build registration (tasks/vm/post_build.yaml): monitoring (Beszel + Dozzle), UniFi, Guacamole,
+# Play 5 — Post-build registration (tasks/vm/post_build.yaml): monitoring (Beszel + Dozzle), UniFi, Guacamole,
 # known_hosts, inventory check. Shared with dr_rebuild.yaml and test_backup_restore.yaml.
 # ═══════════════════════════════════════════════════════════════════
 - name: "Post-build registration (monitoring, UniFi, Guacamole, known_hosts, inventory)"

@@ -130,7 +130,7 @@ def test_proof_operations_match_what_the_playbooks_write():
     writes = {
         'isolation_verify': 'verify_isolation.yaml',
         'dr_rehearsal': 'dr_rebuild.yaml',
-        'test_restore': 'build_ubuntu.yaml',
+        'test_restore': 'tasks/restore/amp_new_machine.yaml',
         'backup_restore_test': 'test_backup_restore.yaml',
         'offsite_verify': 'verify_offsite.yaml',
         'offline_verify': 'tasks/backup/offline_report.yaml',
