@@ -158,9 +158,8 @@ def test_stale_proof_sql_renders_from_the_config():
 
 # ── skip_start (D30) ────────────────────────────────────────────────────────────────────────────────────────────
 
-GENERATED = ROOT / 'vars' / 'definitions' / 'generated'
-DEFS = yaml.safe_load((GENERATED / 'container_definitions.yaml').read_text())['container_definitions']
-STACKS = yaml.safe_load((GENERATED / 'stack_definitions.yaml').read_text())['stack_definitions']
+LISTS = _load('filter_plugins/definitions.py', 'definitions').load()
+DEFS, STACKS = LISTS['container_definitions'], LISTS['stack_definitions']
 SECRETS = yaml.safe_load((ROOT / 'vars' / 'secrets.yaml.example').read_text())
 
 

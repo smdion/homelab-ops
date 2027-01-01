@@ -14,10 +14,10 @@ import re
 import sys
 from pathlib import Path
 
-import yaml
-
 ROOT = Path(__file__).resolve().parent.parent
-DEFS = ROOT / "vars" / "definitions" / "generated"
+sys.path.insert(0, str(ROOT / "filter_plugins"))
+import definitions  # noqa: E402
+
 # roles/docker_stacks/templates/env.j2 _global_map: stack globals name -> the .env variable it writes.
 GLOBALS = {"mem_limit": "MEM_LIMIT", "restart": "RESTART", "tz": "TZ", "puid": "PUID", "pgid": "PGID",
            "umask": "UMASK", "appsdir": "APPSDIR"}
@@ -58,8 +58,8 @@ def unfed(text, defined):
 
 
 def main() -> int:
-    containers = yaml.safe_load((DEFS / "container_definitions.yaml").read_text())["container_definitions"]
-    stacks = yaml.safe_load((DEFS / "stack_definitions.yaml").read_text())["stack_definitions"]
+    defs = definitions.load()
+    containers, stacks = defs["container_definitions"], defs["stack_definitions"]
     errors = []
     for stack, stack_def in stacks.items():
         members = {n: d for n, d in containers.items() if (d or {}).get("stack") == stack}

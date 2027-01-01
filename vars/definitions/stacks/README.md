@@ -14,15 +14,16 @@ kind:
   file changes nothing that runs. The weekly check compares the two, the values of the settings included (by fingerprint,
   so no password leaves the machine). A password changed on the Docker page is changed in the vault too.
 
-After every edit run `python3 scripts/gen_definitions.py`. It joins the files into `../generated/`, which the playbooks
-read. CI fails when that is forgotten, when a container or app is in two files, or when no machine runs a stack.
+An edit counts from the next run on: every run joins the files again (`filter_plugins/definitions.py`). See the result
+with `python3 scripts/show_definitions.py container_definitions <container>`. CI, and the run itself, fail when a container
+or app is in two files, or when no machine runs a stack.
 
 `no_stack.yaml` holds images a job runs by itself.
 
 ## Adding, moving, removing
 
 - **New stack:** a file here (lower case, `_` and not `-`: the name is also a host group, `stack_<name>`), the name in the
-  machine's list in `hosts.yaml`, then the script. A folder `stacks/<name>/` at the top of the repo is only needed for an
+  machine's list in `hosts.yaml`. A folder `stacks/<name>/` at the top of the repo is only needed for an
   override (`docker-compose.override.j2`), a test override (`docker-compose.test.j2`) or `custom-*` init files.
 - **How big a stack is:** one app and its helpers. Two apps share a stack only when one does not work without the other.
   Backup, restore, update and rollback stop all of it.

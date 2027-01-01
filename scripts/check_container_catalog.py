@@ -2,7 +2,7 @@
 """The unRAID container catalog is complete and would run as compose (plan PR 20a). Static: no vault, no hosts.
 
 The stacks an unRAID server runs (vars/definitions/stacks/) record containers that unRAID's dockerman deploys, so no deploy
-ever proves an entry right. This check reads them from vars/definitions/generated/ and does what it can without one:
+ever proves an entry right. This check does what it can without one:
 
   1. every stack is known, used by a host (`unraid_host.stacks` in hosts.yaml), has containers and is not a Compose stack
      as well; no key is also a Compose container's
@@ -31,6 +31,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "filter_plugins"))
+import definitions  # noqa: E402
 import unraid_catalog as uc  # noqa: E402
 from service_catalog import split_port_mapping  # noqa: E402
 
@@ -44,18 +45,16 @@ ENTRY_FIELDS = {"image", "tag", "stack", "env", "compose"}
 
 
 def load(root=ROOT):
-    def read(rel, key):
-        return yaml.safe_load((root / "vars" / "definitions" / rel).read_text())[key]
-    unraid = "generated/unraid_container_definitions.yaml"
+    defs = definitions.load(root)
+    networks = yaml.safe_load((root / "vars" / "definitions" / "network_definitions.yaml").read_text())
     return {
-        "containers": read(unraid, "unraid_container_definitions"),
-        "stacks": read(unraid, "unraid_stack_definitions"),
-        "networks": read("network_definitions.yaml", "unraid_docker_networks"),
-        "hosts": {k: h["unraid_host"]["stacks"] for k, h in read("hosts.yaml", "host_model")["hosts"].items()
-                  if "unraid_host" in h},
-        "apps": read("generated/app_definitions.yaml", "app_definitions"),
-        "compose_containers": read("generated/container_definitions.yaml", "container_definitions"),
-        "compose_stacks": read("generated/stack_definitions.yaml", "stack_definitions"),
+        "containers": defs["unraid_container_definitions"],
+        "stacks": defs["unraid_stack_definitions"],
+        "networks": networks["unraid_docker_networks"],
+        "hosts": defs["unraid_host_stacks"],
+        "apps": defs["app_definitions"],
+        "compose_containers": defs["container_definitions"],
+        "compose_stacks": defs["stack_definitions"],
     }
 
 
@@ -73,14 +72,14 @@ def stack_problems(cat):
         if stack not in used:
             out.append("stack %s: no unRAID host runs it" % stack)
         if stack in cat["compose_stacks"]:
-            out.append("stack %s: also in stack_definitions.yaml" % stack)
+            out.append("stack %s: also in stack_definitions" % stack)
         if not uc.host_entries([stack], cat["containers"]):
             out.append("stack %s: no containers" % stack)
     for key, entry in cat["containers"].items():
         if entry.get("stack") not in cat["stacks"]:
             out.append("%s: unknown stack %s" % (key, entry.get("stack")))
         if key in cat["compose_containers"]:
-            out.append("%s: also a key in container_definitions.yaml" % key)
+            out.append("%s: also a key in container_definitions" % key)
     return out
 
 

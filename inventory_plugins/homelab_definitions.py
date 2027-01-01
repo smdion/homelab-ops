@@ -11,6 +11,9 @@ instead of looking the host up in the global lists:
   host_vip         its entry in vip_definitions, {} for none
 localhost and hosts added at run time have none of the four from here; group_vars/all gives them empty ones.
 
+The global lists come from here as well, as variables of the group `all`: every name in NAMES of filter_plugins/definitions.py
+(vm_definitions, container_definitions, ...), worked out from hosts.yaml and the stack files at every load.
+
 It also switches check mode on for a run with dry_run=yes, the "Dry run" field of every job's form in Semaphore. The
 inventory is the last thing Ansible reads before it looks at check mode, so such a run is exactly one with --check.
 callback_plugins/dry_run.py stops the run if that ever changes.
@@ -28,9 +31,10 @@ from ansible.utils.vars import load_extra_vars
 
 DOCUMENTATION = r'''
 name: homelab_definitions
-short_description: Hosts and groups from vars/definitions/hosts.yaml
+short_description: Hosts, groups and definitions from vars/definitions/hosts.yaml and vars/definitions/stacks/
 description:
   - Builds every host, group and managed connection variable from the host model.
+  - Gives every play the definitions made from the host model and the stack files, which are in C(stacks/) beside it.
   - The two domains come from the vault, so the vault password is needed to load the inventory.
 options:
   plugin:
@@ -43,9 +47,6 @@ options:
   secrets:
     description: The file that holds the two domains, relative to the inventory file.
     default: vars/secrets.yaml
-  unraid_containers:
-    description: The unRAID container catalog, relative to the inventory file. Read when a host has an C(unraid_host) block.
-    default: vars/definitions/generated/unraid_container_definitions.yaml
 '''
 
 DOMAINS = ('vault_vm_search_domain', 'vault_domain_ext')
@@ -69,9 +70,8 @@ def _trusted(value):
     return trust_as_template(value) if isinstance(value, str) else value
 
 
-def _own_entries(model, catalog):
-    """{key in hosts.yaml: its host_* variables}, from the same views scripts/gen_definitions.py writes to files."""
-    views = _code('definitions_views').definitions_views(_code('unraid_catalog').with_unraid_containers(model, catalog))
+def _own_entries(views):
+    """{key in hosts.yaml: its host_* variables}."""
     return {key: _trusted({'host_key': key, 'host_definition': entry, 'host_stacks': entry.get('stacks') or [],
                            'host_vip': views['vip_definitions'].get(key) or {}})
             for key, entry in views['all_definitions'].items()}
@@ -96,19 +96,20 @@ class InventoryModule(BaseInventoryPlugin):
         # trusted_as_template: as Ansible's own yaml inventory plugin loads its file; this one is ours too.
         model = (loader.load_from_file(os.path.join(base, self.get_option('definitions')), trusted_as_template=True)
                  or {}).get('host_model')
+        definitions = _code('definitions')
         try:
-            model = _code('definitions_views').resolve_profiles(model)
+            model = definitions.dv.resolve_profiles(model)
             built = _code('inventory_model').build_inventory(model, *(str(secrets[name]) for name in DOMAINS))
-            catalog = {}
-            if any('unraid_host' in entry for entry in (model.get('hosts') or {}).values()):
-                catalog = loader.load_from_file(os.path.join(base, self.get_option('unraid_containers')),
-                                                trusted_as_template=True)['unraid_container_definitions']
-            entries = _own_entries(model, catalog)
+            if not built['hosts']:
+                raise AnsibleParserError('homelab_definitions: no hosts in %s' % self.get_option('definitions'))
+            stacks = definitions.stack_files(base, lambda file: loader.load_from_file(file, trusted_as_template=True))
+            views = definitions.build_views(model, definitions.join_stacks(stacks, model['hosts']))
+            entries = _own_entries(views)
         except (KeyError, TypeError, ValueError) as e:
             raise AnsibleParserError('homelab_definitions: %s: %s' % (self.get_option('definitions'), e)) from e
-        if not built['hosts']:
-            raise AnsibleParserError('homelab_definitions: no hosts in %s' % self.get_option('definitions'))
 
+        for name in definitions.NAMES:
+            inventory.set_variable('all', name, _trusted(views[name]))
         for group in list(built['groups']) + list(built['children']):
             inventory.add_group(group)
         for host, hostvars in built['hosts'].items():

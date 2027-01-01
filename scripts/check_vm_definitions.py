@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail if vm_definitions (generated from vars/definitions/hosts.yaml) breaks the VM identity rules. Static: needs no vault.
+"""Fail if vm_definitions (made from vars/definitions/hosts.yaml) breaks the VM identity rules. Static: needs no vault.
 
 Checks (homelab-docs infrastructure/vmid-scheme.md):
   * unique VMID, vm_name, MAC and IP across definitions (values that are Jinja templates, e.g. vault IPs, are skipped)
@@ -22,11 +22,8 @@ import os
 import re
 import sys
 
-import yaml
-
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-VM_FILE = os.path.join(ROOT, "vars/definitions/generated/vm_definitions.yaml")
-HOST_FILE = os.path.join(ROOT, "vars/definitions/generated/host_definitions.yaml")
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "filter_plugins"))
+import definitions  # noqa: E402
 
 MAC_EXCEPTIONS = {
     "core": "pre-re-scheme MAC kept: UniFi records are keyed by it (vmid-scheme.md, exception)",
@@ -35,19 +32,6 @@ MAC_EXCEPTIONS = {
     "freshjams": "hand-built VM with a Proxmox-generated MAC (unmanaged)",
 }
 MAC_RE = re.compile(r"^02:00:00:00:([0-9a-f]{2}):([0-9a-f]{2})$")
-
-
-class _Loader(yaml.SafeLoader):
-    pass
-
-
-_Loader.add_constructor("!vault", lambda loader, node: "<vault>")
-
-
-def _load(path, key):
-    with open(path) as f:
-        data = yaml.load(f, Loader=_Loader) or {}
-    return data.get(key) or {}
 
 
 def _literal(value):
@@ -89,8 +73,8 @@ def _backup_problems(label, d):
 
 
 def main():
-    vms = _load(VM_FILE, "vm_definitions")
-    hosts = _load(HOST_FILE, "host_definitions")
+    defs = definitions.load()
+    vms, hosts = defs["vm_definitions"], defs["host_definitions"]
     problems = []
     seen = {"VMID": {}, "vm_name": {}, "MAC": {}, "IP": {}}
 
@@ -132,8 +116,8 @@ def main():
             problems.extend(_backup_problems(f"vm_definitions.{name}", d))
 
     # Beszel: agent none needs a reason
-    for src, defs in (("vm_definitions", vms), ("host_definitions", hosts)):
-        for name, d in defs.items():
+    for src, entries in (("vm_definitions", vms), ("host_definitions", hosts)):
+        for name, d in entries.items():
             b = d.get("beszel") if isinstance(d, dict) else None
             if isinstance(b, dict) and b.get("agent") == "none" and not str(b.get("reason") or "").strip():
                 problems.append(f"{src}.{name}: beszel agent none needs a reason (beszel: {{ agent: none, reason: ... }})")

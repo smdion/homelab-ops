@@ -1,8 +1,8 @@
 """Host model v2: one entry per machine, and the views that compute today's definitions from it.
 
 Plan Phase 1, PR 4 + PR 5 + PR 6 (homelab-docs tasks/repo-structure-proposal.md §1.1 and §3.2). Since PR 5 the
-stored form is vars/definitions/hosts.yaml (`host_model:`); scripts/gen_definitions.py writes the files in
-vars/definitions/generated/ from these views (not computed at run time: see that script).
+stored form is vars/definitions/hosts.yaml (`host_model:`); filter_plugins/definitions.py makes the
+lists the plays read from these views.
 
 v2 shape (validated by scripts/schemas/host_model_v2.schema.json, after resolve_profiles):
 
@@ -219,7 +219,7 @@ def form_lists(hosts):
       config_hosts                 Backup — Servers [Config]
       restore_hosts                Restore — Files [Host] (restore_host): every kind it offers
     tests/unit/test_check_semaphore_templates.py compares them with the hosts the jobs really cover.
-    The lists of stacks and unRAID containers need the container catalogs, the list of apps app_definitions.yaml:
+    The lists of stacks and unRAID containers need the container catalogs, the list of apps app_definitions:
     container_choices and app_choices below.
     """
     def pick(role, *more, also=lambda k, e: True):
@@ -268,7 +268,7 @@ def app_choices(apps, hosts, unraid_containers):
 def container_choices(hosts, containers, unraid_containers):
     """The choices that need a container catalog, as {name: <shown>, value: <passed>}, by name:
       stacks             every Compose stack of a machine; the shown text names its containers, so one field answers both
-                         "which stack" and "which app". container_definitions.yaml gives the containers
+                         "which stack" and "which app". container_definitions gives the containers
       unraid_containers  every container the update job may touch, with its server(s). unraid_containers: {host: [names]}
     """
     stacks = {s for e in hosts.values() for s in (e.get('docker_stacks') or {}).get('stacks', [])}

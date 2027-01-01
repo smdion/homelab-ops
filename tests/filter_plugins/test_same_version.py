@@ -2,8 +2,8 @@
 import importlib.util
 from pathlib import Path
 
+import definitions
 import pytest
-import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 _spec = importlib.util.spec_from_file_location('same_version', ROOT / 'filter_plugins' / 'same_version.py')
@@ -33,6 +33,4 @@ def test_what_ci_refuses(change, says):
 
 
 def test_actual_and_its_api_are_a_pair():
-    path = ROOT / 'vars/definitions/generated/container_definitions.yaml'
-    containers = yaml.safe_load(path.read_text())['container_definitions']
-    assert 'actual-http-api=actual-budget' in sv.same_version_pairs(containers)
+    assert 'actual-http-api=actual-budget' in sv.same_version_pairs(definitions.load()['container_definitions'])

@@ -12,6 +12,9 @@ import yaml
 from ansible.parsing.vault import VaultLib, VaultSecret
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'filter_plugins'))
+import definitions  # noqa: E402
+
 PASSWORD = 'test-only'
 MODEL = {'host_model': {
     'inventory': {'group_children': {'docker': ['stacks']}, 'empty_groups': ['parked'], 'group_order': {'stacks': ['b', 'a']},
@@ -20,6 +23,8 @@ MODEL = {'host_model': {
                     'inventory': {'ansible_host': True}, 'docker_stacks': {'stacks': ['web', 'db']},
                     'vip': {'router_id': 5, 'address': '{{ vault_other }}'}},
               'b': {'hostname': 'b', 'domain': 'ext', 'groups': ['stacks']}}}}
+STACKS = {'web': {'stack': {'description': 'w'}, 'containers': {'site': {'image': 'i', 'env': {'KEY': '{{ vault_other }}'}}}},
+          'db': {'stack': {'description': 'd'}}}
 SECRETS = {'vault_vm_search_domain': 'lan', 'vault_domain_ext': 'example', 'vault_other': '{{ vault_domain_ext }}'}
 
 
@@ -28,7 +33,6 @@ def repo(tmp_path):
     for name in ('ansible.cfg', 'filter_plugins', 'inventory_plugins'):
         src = ROOT / name
         shutil.copytree(src, tmp_path / name) if src.is_dir() else shutil.copy(src, tmp_path / name)
-    (tmp_path / 'vars/definitions').mkdir(parents=True)
     (tmp_path / 'inventory.yaml').write_text('---\nplugin: homelab_definitions\n')
     (tmp_path / 'password').write_text(PASSWORD)
     write(tmp_path)
@@ -36,6 +40,9 @@ def repo(tmp_path):
 
 
 def write(repo, model=MODEL, secrets=SECRETS):
+    (repo / 'vars/definitions/stacks').mkdir(parents=True, exist_ok=True)
+    for name, content in STACKS.items():
+        (repo / f'vars/definitions/stacks/{name}.yaml').write_text(yaml.safe_dump(content))
     (repo / 'vars/definitions/hosts.yaml').write_text(yaml.safe_dump(model, sort_keys=False))
     vault = VaultLib([('default', VaultSecret(PASSWORD.encode()))])
     (repo / 'vars/secrets.yaml').write_bytes(vault.encrypt(yaml.safe_dump(secrets).encode()))
@@ -55,10 +62,14 @@ def test_hosts_groups_and_vars(repo):
     assert data['docker']['children'] == ['stacks'] and data['role_vip']['hosts'] == ['a.lan']
     assert data['stack_web']['hosts'] == data['stack_db']['hosts'] == ['a.lan']
     # Ansible itself adds an empty ansible_local to every host while facts are not injected as variables
-    hostvars = {host: {k: v for k, v in found.items() if k != 'ansible_local'}
+    lists = {host: {k: v for k, v in found.items() if k in definitions.NAMES}
+             for host, found in data['_meta']['hostvars'].items()}
+    hostvars = {host: {k: v for k, v in found.items() if k not in (*definitions.NAMES, 'ansible_local')}
                 for host, found in data['_meta']['hostvars'].items()}
     assert hostvars['localhost'] == {'ansible_connection': 'local'}
-    # plain text, not __ansible_unsafe
+    # every host, localhost too, has every global list; plain text, not __ansible_unsafe
+    assert lists['localhost'] == lists['a.lan'] == lists['b.example'] == definitions.load(repo)
+    assert lists['a.lan']['container_definitions'] == {'site': {'stack': 'web', 'image': 'i', 'env': {'KEY': '{{ vault_other }}'}}}
     assert hostvars['a.lan'] == {
         'ansible_host': '10.0.0.1', 'host_key': 'a', 'host_stacks': ['web', 'db'],
         'host_vip': {'vrrp_router_id': 5, 'vip': '{{ vault_other }}'},
@@ -88,6 +99,8 @@ def test_each_host_of_the_real_inventory_carries_the_entry_the_global_lists_hold
     ({'host_model': {'hosts': {}}}, SECRETS, 'no hosts in'),
     ({'host_model': {'hosts': {'a': {'hostname': 'a', 'groups': ['a'], 'inventory': {'ansible_host': True}}}}}, SECRETS,
      'it has no ip'),
+    ({'host_model': {'hosts': {'a': {**MODEL['host_model']['hosts']['a'], 'docker_stacks': {'stacks': ['web']}}}}}, SECRETS,
+     'db: no machine runs it in hosts.yaml'),
 ])
 def test_a_broken_source_stops_the_run(repo, model, secrets, message):
     write(repo, model, secrets)

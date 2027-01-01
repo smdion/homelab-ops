@@ -4,7 +4,7 @@
 The backup of a stack takes its compose dir and the homelab.backup.paths labels of its containers
 (tasks/backup/backup_single_stack.yaml). A new container whose data folder has no label would be left out without a
 word, as AirTrail's uploads and Dozzle's settings were until 2026-12-27. So for every container of a Compose stack
-(vars/definitions/stacks/, read from generated/container_definitions.yaml):
+(vars/definitions/stacks/):
 
   1. each data mount (${APPSDIR}/..., /opt/..., a named volume) is under a homelab.backup.paths of a container of the
      same stack, or is in NOT_BACKED_UP with the reason
@@ -17,9 +17,9 @@ Usage: python3 scripts/check_backup_coverage.py     (exit 1 with the problems li
 import sys
 from pathlib import Path
 
-import yaml
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "filter_plugins"))
+import definitions  # noqa: E402
 
-ROOT = Path(__file__).resolve().parent.parent
 APPSDIR = "/opt"      # docker_appsdir
 NOT_BACKED_UP = {     # (container, mount source): why
     ("mariadb", "/opt/mariadb"): "live database files; every database is dumped (Backup - Database)",
@@ -76,11 +76,7 @@ def problems(containers, exempt):
 
 
 def main():
-    class Loader(yaml.SafeLoader):
-        pass
-    Loader.add_multi_constructor("!", lambda loader, suffix, node: None)
-    text = (ROOT / "vars" / "definitions" / "generated" / "container_definitions.yaml").read_text()
-    containers = yaml.load(text, Loader)["container_definitions"]
+    containers = definitions.load()["container_definitions"]
     found = problems(containers, NOT_BACKED_UP)
     print("\n".join(found) if found else "backup coverage: %d containers OK" % len(containers))
     return 1 if found else 0

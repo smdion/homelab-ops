@@ -34,6 +34,9 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "filter_plugins"))
+import definitions  # noqa: E402
+
 LISTS = Path("tests/snapshots/host_steps")
 # result of every call: (changed, the files asked for exist). The first is a new machine and gives the list; the second
 # is a run over a finished one, which takes other branches and must only not fail.
@@ -157,8 +160,7 @@ def made_up_vault(tree):
                 names.update(re.findall(r"\bvault_[a-z0-9_]+", path.read_text(errors="replace")))
     values = {n: f"192.0.2.{10 + zlib.crc32(n.encode()) % 200}" if n.endswith(("_ip", "_vip")) else f"made-up-{n}"
               for n in sorted(names - known)}
-    derived = yaml.safe_load((tree / "vars/definitions/generated/derived_definitions.yaml").read_text())
-    values["vault_docker_vrrp_priorities"] = dict.fromkeys(derived["vip_definitions"], 100)
+    values["vault_docker_vrrp_priorities"] = dict.fromkeys(definitions.load(tree)["vip_definitions"], 100)
     return values
 
 

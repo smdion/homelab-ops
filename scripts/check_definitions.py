@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
-"""Fail if the host model v2 breaks its schema, or the generated definition files are stale. Static: no vault.
+"""Fail if the host model v2 breaks its schema, or the stack files do not fit it. Static: no vault.
 
 Plan Phase 1, PR 5 + PR 6 (homelab-docs tasks/repo-structure-proposal.md §3.2). vars/definitions/hosts.yaml and the
-stack files (vars/definitions/stacks/) are the source; scripts/gen_definitions.py writes vars/definitions/generated/
+stack files (vars/definitions/stacks/) are the source; filter_plugins/definitions.py makes the lists the plays read
 from them. This check:
 
   1. applies the profiles, then validates every host against scripts/schemas/host_model_v2.schema.json (roles <->
      settings blocks, field types); a profile may not hold what is one machine's own (definitions_views.PROFILE_FIELDS)
-  2. fails when the stack files do not fit together or with hosts.yaml (gen_definitions.join_stacks), or a generated file
-     differs from what gen_definitions.py would write now (edit the source, not the generated file)
+  2. fails when the stack files do not fit together or with hosts.yaml (definitions.join_stacks)
   3. checks the derived views the schema cannot: VRRP router ids and instances are unique, every vip block has a
      test offset, every ha block's guest has a vmid and no vmid is HA twice, and no hand-kept copy of a derived
      variable is left in a group_vars file that loads later (pve_platform.yaml once held pve_pool_exclude_vmids)
   4. renders the Jinja views in vars/definitions/definition_views.yaml (stack_roles, host_roles, all_definitions)
-     from the generated data with placeholder domains and compares them with the Python views
+     from the machine lists with placeholder domains and compares them with the Python views
   5. every Guacamole entry (hosts, containers, PiKVM, extra) is in a group of vars/configs/apps/guacamole.yaml and has its
      own name there
 
@@ -27,9 +26,8 @@ import yaml
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'filter_plugins'))
-sys.path.insert(0, os.path.join(ROOT, 'scripts'))
+import definitions  # noqa: E402
 import definitions_views as dv  # noqa: E402
-import gen_definitions as gen  # noqa: E402
 
 SCHEMA = os.path.join(ROOT, 'scripts/schemas/host_model_v2.schema.json')
 DOMAIN_LOCAL, DOMAIN_EXT = 'home.example', 'example.com'   # placeholders: host_roles is checked structurally
@@ -41,7 +39,7 @@ def _file(rel):
 
 
 def _render_views(vm, host):
-    """The Jinja views of definition_views.yaml, rendered from the generated data with placeholder domains."""
+    """The Jinja views of definition_views.yaml, rendered from the machine lists with placeholder domains."""
     from jinja2.nativetypes import NativeEnvironment
     from ansible.plugins.filter.core import FilterModule as CoreFilters
     from ansible.plugins.filter.mathstuff import FilterModule as MathFilters
@@ -85,7 +83,7 @@ def _guacamole_entries(hosts, containers, settings):
 def run(root=ROOT):
     """(problems, number of hosts)."""
     problems = []
-    model = gen.load_model(root)
+    model = definitions.load_model(root)
 
     for name, profile in (model.get('profiles') or {}).items():
         extra = sorted(set(profile) - set(dv.PROFILE_FIELDS))
@@ -107,22 +105,12 @@ def run(root=ROOT):
             problems.append('schema: %s: %s' % ('/'.join(str(p) for p in err.path), err.message))
 
     try:
-        catalog = gen.load_catalog(root)
+        catalog = definitions.load_catalog(root)
     except ValueError as e:
         return problems + [str(e)], 0
 
-    for rel, text in gen.render(model, catalog).items():
-        try:
-            with open(os.path.join(root, rel)) as f:
-                current = f.read()
-        except FileNotFoundError:
-            current = None
-        if current != text:
-            problems.append('%s is stale: edit vars/definitions/hosts.yaml or vars/definitions/stacks/ and run '
-                            'python3 scripts/gen_definitions.py' % rel)
-
     hosts = resolved['hosts']
-    views = gen.build_views(model, catalog, DOMAIN_LOCAL, DOMAIN_EXT)
+    views = definitions.build_views(model, catalog, DOMAIN_LOCAL, DOMAIN_EXT)
     for field in ('vrrp_router_id', 'vrrp_instance'):
         seen = {}
         for key, v in views['vip_definitions'].items():
@@ -140,7 +128,7 @@ def run(root=ROOT):
     for key in ('pve_pool_exclude_vmids',):
         if key in _file('group_vars/all/30_pve_platform.yaml'):
             problems.append('%s is derived since PR 6: remove it from group_vars/all/30_pve_platform.yaml (it would '
-                            'override the generated value)' % key)
+                            'override the derived value)' % key)
 
     rendered = _render_views(views['vm_definitions'], views['host_definitions'])
     for name in ('stack_roles', 'host_roles', 'all_definitions'):
@@ -160,7 +148,7 @@ def main():
         for p in problems:
             print('  - ' + p)
         return 1
-    print('check_definitions: ok (%d hosts in vars/definitions/hosts.yaml; generated files up to date)' % n)
+    print('check_definitions: ok (%d hosts in vars/definitions/hosts.yaml)' % n)
     return 0
 
 

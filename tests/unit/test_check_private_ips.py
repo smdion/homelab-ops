@@ -59,9 +59,8 @@ def test_only_limits_the_literals_of_an_entry(tmp_path):
 
 def test_symlinks_are_skipped(tmp_path):
     root = make_repo(tmp_path, {"vars/definitions/host_definitions.yaml": "ip: 10.10.10.18\n"})
-    (root / "group_vars" / "all").mkdir(parents=True)
-    (root / "group_vars" / "all" / "20_host_definitions.yaml").symlink_to(
-        root / "vars" / "definitions" / "host_definitions.yaml")
+    (root / "vars" / "configs").mkdir(parents=True)
+    (root / "vars" / "configs" / "link.yaml").symlink_to(root / "vars" / "definitions" / "host_definitions.yaml")
     assert cpi.check(root) == []
 
 

@@ -26,7 +26,6 @@ def run(tmp_path):
     for name in ('filter_plugins', 'inventory_plugins', 'callback_plugins'):
         shutil.copytree(ROOT / name, tmp_path / name)
     shutil.copy(ROOT / 'ansible.cfg', tmp_path)
-    (tmp_path / 'vars/definitions').mkdir(parents=True)
     (tmp_path / 'inventory.yaml').write_text('---\nplugin: homelab_definitions\n')
     (tmp_path / 'hosts.ini').write_text('localhost ansible_connection=local\n')
     (tmp_path / 'password').write_text(PASSWORD)

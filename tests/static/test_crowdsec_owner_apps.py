@@ -8,21 +8,20 @@ definitions and check its shape and safety rules; cscli explain proofs against r
 
 import json
 import re
+import sys
 from pathlib import Path
 
 import jinja2
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'filter_plugins'))
+import definitions  # noqa: E402
+
 TEMPLATE = ROOT / 'templates' / 'crowdsec' / 'owner-apps-whitelist.yaml.j2'
 DEFS = yaml.safe_load((ROOT / 'vars' / 'definitions' / 'crowdsec_definitions.yaml').read_text())['crowdsec']
-CONTAINERS, VMS, HOSTS = (yaml.safe_load((ROOT / 'vars' / 'definitions' / 'generated' / f'{n}_definitions.yaml').read_text())
-                          for n in ('container', 'vm', 'host'))
+MACHINES_AND_CONTAINERS = [definitions.load()[f'{n}_definitions'] for n in ('container', 'vm', 'host')]
 DOMAIN = 'example.test'
-
-
-def _defs_root(doc, key):
-    return doc.get(key, doc) if isinstance(doc, dict) else doc
 
 
 def render():
@@ -38,12 +37,7 @@ def render():
 
 def _find_app(app):
     """Where an app's definition lives (containers, VMs or hosts), with its proxy settings."""
-    for doc in (CONTAINERS, VMS, HOSTS):
-        for root in (_defs_root(doc, 'container_definitions'), _defs_root(doc, 'vm_definitions'),
-                     _defs_root(doc, 'host_definitions')):
-            if isinstance(root, dict) and app in root and isinstance(root[app], dict):
-                return root[app]
-    return None
+    return next((entries[app] for entries in MACHINES_AND_CONTAINERS if app in entries), None)
 
 
 def _subdomains(entry):

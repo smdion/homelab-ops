@@ -1,10 +1,13 @@
 """vars/definitions/db_servers.yaml is the one list of database servers: everything that names a server agrees with it."""
 
+import sys
 from pathlib import Path
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'filter_plugins'))
+import definitions  # noqa: E402
 
 
 def _load(path):
@@ -12,7 +15,7 @@ def _load(path):
 
 
 SERVERS = _load('vars/definitions/db_servers.yaml')['db_servers']
-APPS = _load('vars/definitions/generated/app_definitions.yaml')['app_definitions']
+APPS = definitions.load()['app_definitions']
 
 
 def test_every_server_has_every_key():
@@ -46,7 +49,7 @@ def test_job_settings_pass_on_every_key_of_the_server():
 
 def test_apps_and_labels_name_known_servers():
     assert {a['db_config'] for a in APPS.values() if a.get('db_config')} == set(SERVERS)
-    containers = _load('vars/definitions/generated/container_definitions.yaml')['container_definitions']
+    containers = definitions.load()['container_definitions']
     labels = {c: ((d.get('compose') or {}).get('labels') or {}).get('homelab.restore.db_config')
               for c, d in containers.items() if isinstance((d.get('compose') or {}).get('labels'), dict)}
     named = {c: v for c, v in labels.items() if v}

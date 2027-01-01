@@ -20,6 +20,9 @@ import sys
 import yaml
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "filter_plugins"))
+import definitions  # noqa: E402
+
 EXEMPT = {}
 
 # Project objects (plan PR 21): registry key -> (naming field, allowed fields). The allowed lists are closed on
@@ -175,9 +178,8 @@ FORM_LIST = re.compile(r"\{\{ form_lists\.(\w+) \}\}")
 
 
 def form_lists():
-    """The generated machine lists (scripts/gen_definitions.py). Ansible fills them in when the sync reads the registry."""
-    with open(os.path.join(ROOT, "vars", "definitions", "generated", "derived_definitions.yaml")) as f:
-        return yaml.safe_load(f)["form_lists"]
+    """The lists a form can offer (filter_plugins/definitions.py). Ansible fills them in when the sync reads the registry."""
+    return definitions.load()["form_lists"]
 
 
 def typed_machine_lists(templates, machines):

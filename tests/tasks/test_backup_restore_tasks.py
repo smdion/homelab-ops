@@ -26,6 +26,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'filter_plugins'))
+import definitions      # noqa: E402
 from backup_names import backup_parse, backup_path      # noqa: E402
 
 STUBS = Path(__file__).resolve().parent / 'backup_stubs'
@@ -81,7 +82,12 @@ class Env:
         self.env.pop('ANSIBLE_CONFIG', None)
 
     def run(self, tasks, play_vars=None, extra=None, env=None, gather=False, vars_files=None, hosts='localhost',
-            check=False):
+            check=False, real_apps=False):
+        """real_apps: give the play the repo's app_definitions, which the inventory plugin gives every real play."""
+        if real_apps:
+            apps = {'app_definitions': definitions.load()['app_definitions']}
+            (self.dir / 'app_definitions.yaml').write_text(yaml.safe_dump(apps))
+            vars_files = ['app_definitions.yaml', *(vars_files or [])]
         play = {'name': 'test', 'hosts': hosts, 'serial': 1, 'gather_facts': gather,
                 'vars': dict({'_gz_detect': GZ_DETECT, '_no_log': False, 'rsync_timeout': 30}, **(play_vars or {})),
                 'tasks': tasks}
@@ -191,8 +197,7 @@ def test_restore_appdata_extract_root(env, tmp_path, case):
                  '_restore_app_name': 'auth'}
     if root:
         task_vars['_restore_extract_root'] = root
-    rc, out = env.run([include('tasks/restore/restore_appdata.yaml', **task_vars)],
-                      vars_files=['vars/definitions/generated/app_definitions.yaml'])
+    rc, out = env.run([include('tasks/restore/restore_appdata.yaml', **task_vars)], real_apps=True)
     landed = sorted(str(p.relative_to(env.root)) for p in env.root.rglob('*') if p.is_file())
     if expected is None:
         assert rc != 0, out
@@ -217,7 +222,7 @@ def test_restore_keeps_the_live_compose_dir_unless_asked(env, tmp_path, asked):
     staging.mkdir()
     rc, out = env.run([include('tasks/restore/restore_appdata.yaml', _restore_archive_path=str(archive),
                                backup_tmp_dir=str(staging), _restore_app_name='auth')],
-                      vars_files=['vars/definitions/generated/app_definitions.yaml'],
+                      real_apps=True,
                       extra={'restore_compose_dir': 'yes'} if asked else None)
     assert rc == 0, out
     assert (env.root / 'opt' / 'crowdsec' / 'x.yaml').exists()
@@ -746,7 +751,7 @@ def _rollback_stack(env, tmp_path, ages_days, snapshot_age_days):
                    extra={'rollback_snapshot': {'timestamp': _utc(now - snapshot_age_days * 86400),
                                                 'containers': {}},
                           '_snapshot_ts_map': {'auth': _utc(now - snapshot_age_days * 86400)}},
-                   vars_files=['vars/definitions/generated/app_definitions.yaml'])
+                   real_apps=True)
 
 
 def test_rollback_stack_picks_newest_backup_before_snapshot(env, tmp_path):

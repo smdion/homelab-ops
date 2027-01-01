@@ -16,6 +16,7 @@ import json
 import os
 import re
 import stat
+import sys
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,8 @@ from ansible.template import Templar, trust_as_template
 ROOT = Path(__file__).resolve().parents[2]
 init_plugin_loader()
 filter_loader.add_directory(str(ROOT / 'filter_plugins'))
+sys.path.insert(0, str(ROOT / 'filter_plugins'))
+import definitions  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location('attention_feed', ROOT / 'files' / 'attention' / 'attention_feed.py')
 feed = importlib.util.module_from_spec(_spec)
@@ -202,9 +205,7 @@ def test_build_uses_utc_now():
 
 # ── the container definition, rendered with the repo's templates ────────────────────────────────────────────────
 
-DEFS = yaml.safe_load((ROOT / 'vars' / 'definitions' / 'generated' / 'container_definitions.yaml').read_text())
-CONTAINERS = DEFS['container_definitions']
-STACKS = yaml.safe_load((ROOT / 'vars/definitions/generated/stack_definitions.yaml').read_text())['stack_definitions']
+CONTAINERS, STACKS = (definitions.load()[name] for name in ('container_definitions', 'stack_definitions'))
 SECRETS = yaml.safe_load((ROOT / 'vars' / 'secrets.yaml.example').read_text())
 
 
