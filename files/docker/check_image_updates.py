@@ -21,7 +21,11 @@
 #
 # Usage:
 #   check_image_updates.py [--skopeo-image IMG] [--exclude a,b,c] [--timeout SECS]
+#                          [--same-version follower=leader,...]
 #   --exclude matches a container NAME or a substring of the image ref.
+#   --same-version: two containers that only work together on the same version (`same_version_as` in the definitions).
+#   Only a version that BOTH images have is offered, on the leader's row (its repo names both images). The follower's
+#   row is never newer, so the pair is one item, and only when it can be updated.
 #   Exit code is always 0 unless argument parsing fails; per-image problems are
 #   reported as {"error": ...} so one bad image never fails the health run.
 
@@ -132,7 +136,9 @@ def newest_in_family(cur_nums, cur_suffix, tags):
     return (best[0], best[1][0]) if best else None
 
 
-def check_container(container, image, args):
+def check_container(container, image, args, follower_image=None):
+    """One result row, or None for a tag that is no version. With follower_image (the image of the container that must run
+    the same version) only the tags both repositories have count."""
     repo, tag = split_ref(image)
     if tag.lower() in ROLLING_TAGS:
         return None  # rolling — not our concern
@@ -144,6 +150,11 @@ def check_container(container, image, args):
               "latest": tag, "newer": False, "error": None}
     try:
         tags = skopeo_tags(repo, args.skopeo_image, args.timeout)
+        if follower_image:
+            follower_repo = split_ref(follower_image)[0]
+            result["repo"] = f"{repo} + {follower_repo}"
+            both = set(skopeo_tags(follower_repo, args.skopeo_image, args.timeout))
+            tags = [t for t in tags if t in both]
     except subprocess.TimeoutExpired:
         result["error"] = "skopeo timeout"
         return result
@@ -182,10 +193,17 @@ def running_containers():
     return out, None
 
 
+def follower_row(container, image):
+    """The row of a container whose leader carries the pair's update: known, and nothing to do here."""
+    repo, tag = split_ref(image)
+    return {"container": container, "repo": repo, "current": tag, "latest": tag, "newer": False, "error": None}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--skopeo-image", default="quay.io/skopeo/stable")
     ap.add_argument("--exclude", default="", help="comma list of container names or image substrings")
+    ap.add_argument("--same-version", default="", help="comma list of follower=leader container names")
     ap.add_argument("--timeout", type=int, default=60, help="per-image skopeo timeout (s)")
     # Test hook: check a single image ref without docker ps.
     ap.add_argument("--image", help="check one image ref (container name defaults to '_test')")
@@ -199,11 +217,18 @@ def main():
     else:
         pairs, error = running_containers()
 
+    checked = {name: image for name, image in pairs if not is_excluded(name, image, excludes)}
+    # Only pairs that both run here; a follower alone is checked like any other container
+    leader_of = {follower: leader for follower, _, leader in (p.strip().partition("=") for p in args.same_version.split(","))
+                 if follower in checked and leader in checked}
+    follower_of = {leader: follower for follower, leader in leader_of.items()}
+
     results = []
-    for name, image in pairs:
-        if is_excluded(name, image, excludes):
-            continue
-        r = check_container(name, image, args)
+    for name, image in checked.items():
+        if name in leader_of:
+            r = follower_row(name, image)
+        else:
+            r = check_container(name, image, args, checked.get(follower_of.get(name)))
         if r is not None:
             results.append(r)
     output = {"results": results}

@@ -156,3 +156,31 @@ def test_main_excludes_and_reports(monkeypatch, capsys):
     out = json.loads(capsys.readouterr().out)
     assert out == {'results': [{'container': 'mqtt', 'repo': 'eclipse-mosquitto', 'current': '2',
                                 'latest': '3.0.1', 'newer': True, 'error': None}]}
+
+
+SERVER = ['26.12.0', '27.1.0']
+
+
+@pytest.mark.parametrize('wrapper,latest,newer', [
+    (['26.12.0', '26.12.1'], '26.12.0', False),             # each has a newer one, but not the same: nothing to do yet
+    (['26.12.0', '26.12.1', '27.1.0'], '27.1.0', True),     # now both have it
+])
+def test_a_same_version_pair_is_one_item_once_both_have_the_version(wrapper, latest, newer, monkeypatch, capsys):
+    monkeypatch.setattr(ciu, 'running_containers',
+                        lambda: ([('api', 'x/api:26.12.0'), ('server', 'x/server:26.12.0')], None))
+    monkeypatch.setattr(ciu, 'skopeo_tags', lambda repo, img, timeout: SERVER if repo == 'x/server' else wrapper)
+    monkeypatch.setattr('sys.argv', ['check_image_updates.py', '--same-version', 'api=server'])
+    ciu.main()
+    rows = {r['container']: r for r in json.loads(capsys.readouterr().out)['results']}
+    assert (rows['server']['latest'], rows['server']['newer']) == (latest, newer)
+    assert rows['server']['repo'] == 'x/server + x/api'
+    assert (rows['api']['latest'], rows['api']['newer'], rows['api']['error']) == ('26.12.0', False, None)
+
+
+def test_a_follower_whose_leader_does_not_run_here_is_checked_alone(monkeypatch, capsys):
+    monkeypatch.setattr(ciu, 'running_containers', lambda: ([('api', 'x/api:26.12.0')], None))
+    monkeypatch.setattr(ciu, 'skopeo_tags', lambda repo, img, timeout: ['26.12.0', '26.12.1'])
+    monkeypatch.setattr('sys.argv', ['check_image_updates.py', '--same-version', 'api=server'])
+    ciu.main()
+    (row,) = json.loads(capsys.readouterr().out)['results']
+    assert (row['latest'], row['newer']) == ('26.12.1', True)

@@ -69,7 +69,7 @@ def test_duplicate_subdomain_and_alias_fail():
 
 def test_cleanuparr_style_double_entry_is_caught_by_the_real_catalog():
     # Labels with a subdomain plus a proxy: block, without homelab.proxy.complex, render two site-confs (#21).
-    module = check._catalog_module()
+    module = check._filter_module('service_catalog')
     definition = {'stack': 'media', 'compose': {'labels': {'homelab.proxy.subdomain': 'app'}}, 'proxy': {'subdomain': 'app'}}
     catalog = module.service_catalog({'app': definition}, {}, {}, '')
     assert check.proxy_conflicts(catalog)

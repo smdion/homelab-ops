@@ -104,6 +104,8 @@
     # Per-row upsert (loop, not a single multi-row INSERT) to stay injection-safe
     # with positional_args and avoid the json_query/jmespath dependency. The set of
     # version-pinned containers is tiny, so the extra round-trips are negligible.
+    # Without an update the memory of the last alert goes too: a version that could not be installed yet (one half of a
+    # same-version pair) is announced when it can.
     - name: Upsert image-update state
       vars:
         ansible_python_interpreter: "{{ ansible_playbook_python }}"
@@ -120,6 +122,7 @@
           ON DUPLICATE KEY UPDATE
             image = VALUES(image), current_version = VALUES(current_version),
             latest_version = VALUES(latest_version), update_available = VALUES(update_available),
+            last_notified_version = IF(VALUES(update_available) = 0, NULL, last_notified_version),
             last_checked = UTC_TIMESTAMP()
         positional_args:
           - "{{ item.hostname }}"
