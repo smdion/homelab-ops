@@ -7,7 +7,6 @@ import re
 from pathlib import Path
 
 import pytest
-import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('check_container_catalog', ROOT / 'scripts/check_container_catalog.py')
@@ -30,10 +29,6 @@ OLD_BACKUP_EXCLUDE = ['ansible', 'semaphore', 'mariadb', 'beszel-agent', 'dozzle
 OLD_UPDATE_EXCLUDE = ['semaphore', 'mariadb', 'ansible']
 
 
-def _generated(name, key):
-    return yaml.safe_load((ROOT / 'vars' / 'definitions' / 'generated' / name).read_text())[key]
-
-
 def _names(cat, host):
     return [uc.container_name(k, e) for k, e in uc.host_entries(cat['hosts'][host], cat['containers']).items()]
 
@@ -48,7 +43,7 @@ def test_repo_catalog_passes():
 
 
 def test_unraid_containers_are_the_old_lists():
-    hosts = _generated('host_definitions.yaml', 'host_definitions')
+    hosts = check.definitions.load()['host_definitions']
     assert {h: hosts[h]['unraid_containers'] for h in PRESENCE} == PRESENCE
 
 
@@ -62,7 +57,7 @@ def test_every_live_container_is_in_the_catalog(cat):
 def test_excludes_match_the_same_containers_as_before(cat, key, old):
     """docker_stop.yaml and update_systems.yaml use the list as `grep -viE '(a|b)'`. The old lists also named ansible
     and mariadb, which run on neither unRAID host."""
-    new = _generated('derived_definitions.yaml', key)
+    new = check.definitions.load()[key]
     assert new
     names = _names(cat, 'redemption') + _names(cat, 'liberty')
 
@@ -72,8 +67,8 @@ def test_excludes_match_the_same_containers_as_before(cat, key, old):
     assert 'semaphore' in matched(new), 'the job would stop the container that is running it'
 
 
-def test_no_later_file_overrides_the_generated_excludes():
-    settings = [p for p in (ROOT / 'group_vars').rglob('*.yaml') if not p.is_symlink()]
+def test_no_later_file_overrides_the_derived_excludes():
+    settings = [*(ROOT / 'group_vars').rglob('*.yaml')]
     assert settings
     for path in [*(ROOT / 'vars' / 'configs').rglob('*.yaml'), *settings]:
         assert not re.search(r'^(backup|update)_exclude_containers:', path.read_text(), re.M), path.name

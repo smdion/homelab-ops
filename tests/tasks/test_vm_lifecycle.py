@@ -25,6 +25,9 @@ from urllib.parse import parse_qs, unquote, urlparse
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'filter_plugins'))
+import definitions  # noqa: E402
+
 NODE = 'pve1'
 
 
@@ -540,11 +543,9 @@ def test_wait_task_times_out(tmp_path, stub_factory):
 
 
 def test_auto_advance_moves_the_mac_with_the_index(tmp_path):
-    definitions = ROOT / 'vars' / 'definitions' / 'generated' / 'vm_definitions.yaml'
     running = [{'vmid': v, 'name': 'test-vm%d' % (v - 1300), 'type': 'qemu', 'node': NODE, 'status': 'running'}
                for v in (1300, 1301, 1302)]
     rc, out = run_tasks(tmp_path, [
-        {'name': 'Load the real definitions', 'ansible.builtin.include_vars': {'file': str(definitions)}},
         {'name': 'Slot 0 as build_ubuntu resolves it', 'ansible.builtin.set_fact': {
             '_vm': "{{ vm_definitions['test-vm'] }}",
             '_cluster_vms': {'json': {'data': running}}}},
@@ -559,7 +560,8 @@ def test_auto_advance_moves_the_mac_with_the_index(tmp_path):
             "_vm.vm_id | int == vm_definitions['test-vm'].vm_id | int",
             "_vm.vm_name == vm_definitions['test-vm'].vm_name",
             "_vm.vm_ip == vm_definitions['test-vm'].vm_ip"]}},
-    ], extra_vars={'vm_index': 0, 'vm_test_slot_base': 1300, 'vm_test_slot_count': 10,
+    ], extra_vars={'vm_definitions': definitions.load()['vm_definitions'],
+                   'vm_index': 0, 'vm_test_slot_base': 1300, 'vm_test_slot_count': 10,
                    'vm_test_ip_prefix': '10.99.13.', 'vm_test_ip_offset': 30,
                    'vm_test_gateway': '10.99.13.1', 'pve_pool_test_vlan': 1683,
                    'vault_vm_search_domain': 'example.test'})

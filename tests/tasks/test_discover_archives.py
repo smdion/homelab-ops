@@ -43,8 +43,7 @@ def discover(env, base, **include_vars):
                    ' "servers": _da_db_servers,'
                    ' "summary": _da_summary} | to_json }}'}},
     ]
-    return env.run(tasks, play_vars={'backup_base_dir': str(base)},
-                   vars_files=['vars/definitions/generated/app_definitions.yaml'])
+    return env.run(tasks, play_vars={'backup_base_dir': str(base)}, real_apps=True)
 
 
 def result(out):
@@ -164,7 +163,7 @@ def test_skip_dbs_leaves_a_name_out(env, tmp_path):
 
 
 CONTAINERS = {'postgres': {'stack': 'databases'}, 'mariadb': {'stack': 'databases'}}
-SERVER_FILES = ['vars/definitions/generated/app_definitions.yaml', 'vars/definitions/db_servers.yaml']
+SERVER_FILES = ['vars/definitions/db_servers.yaml']
 
 
 def test_db_scope_follows_container_definitions(env, tmp_path):
@@ -178,7 +177,7 @@ def test_db_scope_follows_container_definitions(env, tmp_path):
         [{'name': 'discover', 'ansible.builtin.include_tasks': 'tasks/restore/discover_archives.yaml',
           'vars': dict(tasks_vars, discover_stacks=['databases'])}],
         play_vars={'backup_base_dir': str(base), 'container_definitions': CONTAINERS},
-        vars_files=SERVER_FILES)
+        vars_files=SERVER_FILES, real_apps=True)
     # every in-scope DB has no dump here, so the run fails: proof that the databases were in scope at all
     assert rc != 0, out
     assert 'No backup archive for database ' in out, out
@@ -190,7 +189,7 @@ def test_db_scope_follows_container_definitions(env, tmp_path):
           'vars': dict(tasks_vars, discover_stacks=['infra', 'dev'], allow_missing='infra,dev')},
          {'name': 'show', 'ansible.builtin.debug': {'msg': 'SCOPE {{ _da_db_servers | length }} {{ _da_summary }}'}}],
         play_vars={'backup_base_dir': str(base), 'container_definitions': CONTAINERS},
-        vars_files=SERVER_FILES)
+        vars_files=SERVER_FILES, real_apps=True)
     assert rc == 0, out
     assert 'SCOPE 0 stacks 0/2 (allowed missing: infra, dev), DBs 0/0' in out, out
 
@@ -217,8 +216,7 @@ def roles_discover(env, base, **include_vars):
                    ' "roles_files": _da_roles_map.values() | map("basename") | list,'
                    ' "summary": _da_summary} | to_json }}'}},
     ]
-    return env.run(tasks, play_vars={'backup_base_dir': str(base)},
-                   vars_files=['vars/definitions/generated/app_definitions.yaml'])
+    return env.run(tasks, play_vars={'backup_base_dir': str(base)}, real_apps=True)
 
 
 def test_roles_file_present_picks_newest_of_that_server(env, tmp_path):
@@ -269,6 +267,6 @@ def test_db_scope_adds_the_roles_file_of_each_server(env, tmp_path):
         [{'name': 'discover', 'ansible.builtin.include_tasks': 'tasks/restore/discover_archives.yaml',
           'vars': {'discover_stacks': ['databases'], 'discover_db_of_stacks': True}}],
         play_vars={'backup_base_dir': str(base), 'container_definitions': CONTAINERS},
-        vars_files=SERVER_FILES)
+        vars_files=SERVER_FILES, real_apps=True)
     assert rc != 0, out
     assert 'roles_postgres' in out and 'roles_mariadb' in out and 'roles 0/2' in out, out

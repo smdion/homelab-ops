@@ -5,11 +5,15 @@ checks what would really run and not how it is written.
 """
 
 import re
+import sys
 from pathlib import Path
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'filter_plugins'))
+import definitions  # noqa: E402
+
 STEPS = ROOT / 'tests/snapshots/host_steps'
 
 
@@ -41,8 +45,8 @@ def test_only_the_vps_uses_dockers_own_package_source():
 
 
 def test_watchtower_asks_for_an_api_version_docker_29_still_answers():
-    model = yaml.safe_load((ROOT / 'vars/definitions/generated/container_definitions.yaml').read_text())['container_definitions']
-    major, minor = model['watchtower']['compose']['environment']['DOCKER_API_VERSION'].split('.')
+    containers = definitions.load()['container_definitions']
+    major, minor = containers['watchtower']['compose']['environment']['DOCKER_API_VERSION'].split('.')
     assert (int(major), int(minor)) >= (1, 44)
 
 

@@ -12,6 +12,7 @@ from ansible.errors import AnsibleFilterError
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'filter_plugins'))
+import definitions  # noqa: E402
 from grafana import (  # noqa: E402
     BACKUP_PANEL, _panels, grafana_dashboard, grafana_provision_drift, grafana_query_body, grafana_query_errors,
 )
@@ -83,8 +84,7 @@ def test_dashboard_variable_and_container_match_the_config():
     """The dashboard's datasource variable names the fixed uid, and the container has the env var and both mounts."""
     current = next(v['current'] for v in REPO['templating']['list'] if v['type'] == 'datasource')
     assert current == {'text': CONFIG['grafana_datasource']['name'], 'value': UID}
-    text = (ROOT / 'vars' / 'definitions' / 'generated' / 'container_definitions.yaml').read_text()
-    grafana = yaml.safe_load(text)['container_definitions']['grafana']
+    grafana = definitions.load()['container_definitions']['grafana']
     env = CONFIG['grafana_datasource_password_env']
     assert grafana['env'][env] == '{{ vault_logging_db_password }}'
     assert grafana['compose']['environment'][env] == '${%s}' % env

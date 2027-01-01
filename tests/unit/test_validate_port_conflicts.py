@@ -27,10 +27,10 @@ _spec.loader.exec_module(vpc)
     ('127.0.0.1:53:53/UDP', ('53', 'udp')),
     ('127.0.0.1::80', None),                     # random host port: nothing to collide with
     ('80', None),                                # container port only
-    ('{{ vault_x }}:80', None),                  # unrendered Jinja, after _load_yaml_with_jinja
+    ('{{ vault_x }}:80', None),                  # unrendered Jinja
 ])
 def test_parse_host_port(mapping, expected):
-    assert vpc._parse_host_port(mapping.replace('{{ vault_x }}', vpc._JINJA_PLACEHOLDER)) == expected
+    assert vpc._parse_host_port(mapping) == expected
 
 
 VMS = {'apps': {'stacks': ['a', 'b']}, 'other': {'stacks': ['c']}}
@@ -79,7 +79,7 @@ def test_real_definitions_have_no_conflicts():
     assert json.loads(proc.stdout) == []
 
 
-def test_missing_definitions_dir_is_exit_2(tmp_path):
-    proc = subprocess.run([sys.executable, str(SCRIPT), '--definitions-dir', str(tmp_path)], capture_output=True,
+def test_a_folder_without_definitions_is_exit_2(tmp_path):
+    proc = subprocess.run([sys.executable, str(SCRIPT), '--root', str(tmp_path)], capture_output=True,
                           text=True, timeout=60)
     assert proc.returncode == 2

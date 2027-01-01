@@ -178,21 +178,21 @@ def test_the_forms_only_offer_what_exists():
     assert chk.survey_problems(templates, lists) == []
     machines = {name for names in lists.values() for name in names if isinstance(name, str)}
     assert chk.typed_machine_lists(templates, machines) == []
-    derived = load('vars/definitions/generated/derived_definitions.yaml')
+    defs = chk.definitions.load()
     on_hosts = {s for m in load('vars/definitions/hosts.yaml')['host_model']['hosts'].values()
                 for s in m.get('docker_stacks', {}).get('stacks', [])}
     assert {s['value'] for s in lists['stacks']} == on_hosts and len(lists['stacks']) == len(on_hosts)
     assert any(s['value'] == 'media_tools' and 'profilarr' in s['name'] for s in lists['stacks'])
     offered = {c['value'] for c in lists['unraid_containers']}
-    assert offered == {c for names in derived['unraid_update_containers'].values() for c in names}
-    assert 'sonarr' in offered and not offered & set(derived['update_exclude_containers'])
-    vms = load('vars/definitions/generated/vm_definitions.yaml')['vm_definitions']
+    assert offered == {c for names in defs['unraid_update_containers'].values() for c in names}
+    assert 'sonarr' in offered and not offered & set(defs['update_exclude_containers'])
+    vms = defs['vm_definitions']
     assert set(lists['build']) == set(vms) - {'freshjams'}    # not built here
     assert set(lists['stack_vms']) == {n for n, v in vms.items() if v.get('stacks')}
     assert lists['amp_vms'] == [n for n, v in vms.items() if 'amp' in v['roles']] == lists['amp_hosts'] == ['amp']
-    everything = {**vms, **load('vars/definitions/generated/host_definitions.yaml')['host_definitions']}
+    everything = {**vms, **defs['host_definitions']}
     assert set(lists['setup']) == {n for n, m in everything.items() if 'base' in m['roles'] and not m.get('unmanaged')}
-    assert set(lists['pve_nodes']) == set(load('vars/definitions/generated/derived_definitions.yaml')['pve_definitions'])
+    assert set(lists['pve_nodes']) == set(defs['pve_definitions'])
     servers = set(load('vars/definitions/db_servers.yaml')['db_servers'])
     offered = {f['name']: {v if isinstance(v, str) else v['value'] for v in f['values']} for t in templates for f in t.get('survey') or []
                if t['playbook'] in ('restore_databases.yaml', 'backup_databases.yaml') and f.get('type') == 'enum'}
@@ -200,24 +200,19 @@ def test_the_forms_only_offer_what_exists():
 
 
 def test_the_restore_forms_offer_what_the_playbooks_accept():
-    import yaml
-    load = lambda p: yaml.safe_load((ROOT / p).read_text())  # noqa: E731
-    lists = chk.form_lists()
-    apps = load('vars/definitions/generated/app_definitions.yaml')['app_definitions']
+    defs = chk.definitions.load()
+    lists, apps, vms = defs['form_lists'], defs['app_definitions'], defs['vm_definitions']
     assert {a['value'] for a in lists['apps']} == {n for n, a in apps.items() if a.get('stack') or a.get('containers')}
     # one machine each, or restore_app.yaml could not tell where the app runs
     assert all(a['name'].count('(') == 1 and '()' not in a['name'] and ',' not in a['name'] for a in lists['apps'])
-    vms = load('vars/definitions/generated/vm_definitions.yaml')['vm_definitions']
     assert set(lists['image_vms']) == {n for n, v in vms.items() if 'vm_name' in v and 'pbs' in v.get('backup', {})}
     assert {'core', 'liberty', 'sentinel', 'amp'} <= set(lists['restore_hosts'])
 
 
 def test_the_machine_forms_offer_only_what_iac_manages():
-    import yaml
-    load = lambda p: yaml.safe_load((ROOT / p).read_text())  # noqa: E731
-    lists = chk.form_lists()
-    vms = {k: v for k, v in load('vars/definitions/generated/vm_definitions.yaml')['vm_definitions'].items() if not v.get('unmanaged')}
-    hosts = load('vars/definitions/generated/host_definitions.yaml')['host_definitions']
+    defs = chk.definitions.load()
+    lists, hosts = defs['form_lists'], defs['host_definitions']
+    vms = {k: v for k, v in defs['vm_definitions'].items() if not v.get('unmanaged')}
     containers = {k for k, h in hosts.items() if 'lxc' in h}
     assert set(lists['guests']) == set(vms) | containers and containers
     assert set(lists['hardware_guests']) == set(vms) | containers | {k for k, h in hosts.items() if 'vm_hardware' in h}

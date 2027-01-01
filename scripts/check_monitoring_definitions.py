@@ -20,24 +20,17 @@ See homelab-docs infrastructure/monitoring.md.
 import os
 import sys
 
-import yaml
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "filter_plugins"))
+import definitions  # noqa: E402
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BESZEL = {"container", "binary", "none"}
 DOZZLE = {"hub", "agent", "none"}
 AGENT_STACKS = {"infra", "vpn"}  # stacks that always deploy a beszel-agent container
 
 
-def load(name, key):
-    with open(os.path.join(ROOT, "vars", "definitions", "generated", name)) as f:
-        data = yaml.safe_load(f)
-    return data.get(key, data)
-
-
 def main():
-    defs = {}
-    for name, key in (("vm_definitions.yaml", "vm_definitions"), ("host_definitions.yaml", "host_definitions")):
-        defs.update({k: v for k, v in load(name, key).items() if isinstance(v, dict)})
+    lists = definitions.load()
+    defs = {**lists["vm_definitions"], **lists["host_definitions"]}
     problems, hubs = [], []
     for k, v in sorted(defs.items()):
         stacks = set(v.get("stacks") or [])

@@ -242,16 +242,16 @@ SMBIOS UUID (`hardware/system-uuid.txt`). Full steps: `unraid-system/RESTORE.txt
 | `group_vars/all/42_semaphore.yaml` | Semaphore's address, what its container needs, and which warnings in its runs are harmless |
 | `vars/definitions/hosts.yaml` | **Every machine, defined once** (host model v2: identity, roles, settings, registrations), and which stacks run on it |
 | `vars/definitions/stacks/` | **Every stack, one file each**: its settings, its containers, and what a restore of its apps needs. The same format for Compose and unRAID ([how to write one](vars/definitions/stacks/README.md)) |
-| `vars/definitions/generated/` | What the playbooks read, generated from the two rows above. Never edit it: change `hosts.yaml` or a stack file, then run `python3 scripts/gen_definitions.py` (CI fails on a stale file) |
+| `filter_plugins/definitions.py` | Makes the lists the playbooks read (`vm_definitions`, `container_definitions` and so on) from the two rows above, at the start of every run: an edit counts by itself. See one with `python3 scripts/show_definitions.py vm_definitions core` |
 | `vars/definitions/definition_views.yaml` | Derived views over the definitions (`stack_roles`, `host_roles`, `all_definitions`, Dozzle agents) and the Ledgr Node/pnpm pins, as `group_vars/all/25_views.yaml` |
 | `vars/definitions/pve_cluster.yaml` | The PVE cluster outside guests and nodes (storage, vzdump jobs, datacenter options, metric servers, HA rules, firewall, SDN, Ceph pools, access by name, notification targets, the standalone node): **report only**, `maintain_pve.yaml` Play 10 lists drift |
 | `group_vars/all/30_pve_platform.yaml` | Proxmox platform settings (API, template, pools, disk flags) |
 | `group_vars/all/70_hardware_resilience.yaml` | Hardware watchdog drivers, crash-capture sysctls and pstore settings for bare-metal hosts (`roles/pve_node`, health CHECK 38) |
-| `group_vars/all/` | Loaded for every play: the shared settings (`00_main.yaml`, `40_health.yaml`, `45_docker.yaml` and so on) plus symlinks to the secrets and every `vars/definitions` file (numbered so a later file wins) |
+| `group_vars/all/` | Loaded for every play: the shared settings (`00_main.yaml`, `40_health.yaml`, `45_docker.yaml` and so on) plus symlinks to the secrets and the other `vars/definitions` files (numbered so a later file wins) |
 | `filter_plugins/` | Data transforms as tested Python filters (`tests/filter_plugins/`), instead of long inline Jinja |
 | `tasks/<area>/` | Shared task files by area (common, host, pve, vm, docker, db, backup, restore, monitoring, guacamole, health); include them by full path |
 | `roles/` | Host roles |
-| `inventory.yaml`, `inventory_plugins/` | The inventory, built from `vars/definitions/hosts.yaml` on every run: a host's `groups`, a `role_<name>` group per role, and `host_model.inventory` for groups of groups and host order |
+| `inventory.yaml`, `inventory_plugins/` | The inventory and the definitions, built from `vars/definitions/hosts.yaml` and the stack files on every run: a host's `groups`, a `role_<name>` group per role, and `host_model.inventory` for groups of groups and host order |
 
 ## Documentation
 

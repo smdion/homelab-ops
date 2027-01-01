@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 """Detect host-port conflicts across stacks assigned to the same VM role.
 
-Loads container_definitions.yaml, stack_definitions.yaml, and vm_definitions.yaml
-(+ host_definitions.yaml) to build a role -> stacks -> containers -> ports mapping,
-then reports any host-port collisions within a role.
+Builds a role -> stacks -> containers -> ports mapping from the definitions, then reports any host-port collisions within a role.
 
 Containers with Docker Compose profiles are tracked separately — two containers
 with non-overlapping profiles never conflict even if they bind the same host port.
@@ -21,39 +19,15 @@ Exit codes:
 
 import argparse
 import json
-import re
 import sys
 from pathlib import Path
 
-# ---------------------------------------------------------------------------
-# YAML loading — handle Jinja2 {{ }} expressions as literal strings
-# ---------------------------------------------------------------------------
-
-try:
-    import yaml
-except ImportError:
-    print("ERROR: PyYAML is required. Install with: pip install pyyaml", file=sys.stderr)
-    sys.exit(2)
+import yaml
 
 # The compose port parser lives in filter_plugins/service_catalog.py (pure Python, no Ansible imports).
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "filter_plugins"))
+import definitions  # noqa: E402
 from service_catalog import split_port_mapping  # noqa: E402
-
-
-# Jinja2 expressions inside YAML values break the parser.  Replace them with
-# a placeholder before parsing so the structural data (ports, profiles, stacks)
-# is accessible.  We only need the literal strings for port mappings and list
-# membership — Jinja2 expressions in those fields would be unusual but we
-# handle them gracefully by skipping unresolvable values.
-_JINJA_RE = re.compile(r"\{\{.*?\}\}")
-_JINJA_PLACEHOLDER = "__JINJA__"
-
-
-def _load_yaml_with_jinja(path: Path) -> dict:
-    """Load a YAML file, neutralising Jinja2 template expressions."""
-    raw = path.read_text()
-    sanitised = _JINJA_RE.sub(_JINJA_PLACEHOLDER, raw)
-    return yaml.safe_load(sanitised) or {}
 
 
 # ---------------------------------------------------------------------------
@@ -69,11 +43,11 @@ def _parse_host_port(mapping: str) -> tuple[str, str] | None:
       "host:container/udp"      -> (host, "udp")
       "ip:host:container[/p]"   -> (host, p): the bind address is not the port
 
-    Returns None if the mapping contains unresolved Jinja2 placeholders, publishes
+    Returns None if the mapping contains a Jinja expression, publishes
     no fixed host port (a bare container port, or "ip::container"), or is
     otherwise unparseable.
     """
-    if _JINJA_PLACEHOLDER in str(mapping):
+    if "{{" in str(mapping):
         return None
     host_port, _container, protocol = split_port_mapping(mapping)
     if not host_port:
@@ -244,56 +218,19 @@ def main() -> int:
         help="Output format (default: table)",
     )
     parser.add_argument(
-        "--definitions-dir", type=Path, default=None,
-        help="Path to vars/definitions/generated/ (auto-detected if omitted)",
+        "--root", type=Path, default=definitions.ROOT,
+        help="The repo whose definitions are read (default: this one)",
     )
     args = parser.parse_args()
 
-    # Locate definitions directory
-    if args.definitions_dir:
-        defs_dir = args.definitions_dir
-    else:
-        # Walk up from script location to find vars/definitions/generated/
-        script_dir = Path(__file__).resolve().parent
-        repo_root = script_dir.parent
-        defs_dir = repo_root / "vars" / "definitions" / "generated"
-
-    required_files = {
-        "container": defs_dir / "container_definitions.yaml",
-        "stack": defs_dir / "stack_definitions.yaml",
-        "vm": defs_dir / "vm_definitions.yaml",
-    }
-    optional_files = {
-        "host": defs_dir / "host_definitions.yaml",
-    }
-
-    for label, path in required_files.items():
-        if not path.is_file():
-            print(f"ERROR: {label} definitions not found: {path}", file=sys.stderr)
-            return 2
-
     try:
-        container_defs = _load_yaml_with_jinja(required_files["container"]).get(
-            "container_definitions", {}
-        )
-        vm_defs = _load_yaml_with_jinja(required_files["vm"]).get(
-            "vm_definitions", {}
-        )
-        stack_defs = _load_yaml_with_jinja(required_files["stack"]).get(
-            "stack_definitions", {}
-        )
-
-        host_path = optional_files["host"]
-        host_defs = {}
-        if host_path.is_file():
-            host_defs = _load_yaml_with_jinja(host_path).get(
-                "host_definitions", {}
-            )
-    except Exception as exc:
+        defs = definitions.load(args.root)
+    except (OSError, ValueError, yaml.YAMLError) as exc:
         print(f"ERROR: Failed to load definitions: {exc}", file=sys.stderr)
         return 2
 
-    conflicts = detect_conflicts(container_defs, vm_defs, host_defs, stack_defs)
+    conflicts = detect_conflicts(defs["container_definitions"], defs["vm_definitions"], defs["host_definitions"],
+                                 defs["stack_definitions"])
 
     if args.format == "table":
         print(_format_table(conflicts))

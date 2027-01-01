@@ -8,6 +8,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'filter_plugins'))
+import definitions  # noqa: E402
 from unifi_test_zone import LAST, unifi_test_zone_findings  # noqa: E402
 
 DOMAINS = yaml.safe_load((ROOT / 'vars' / 'configs' / 'jobs' / 'test_network.yaml').read_text())['test_egress']['allow_domains']
@@ -121,9 +122,7 @@ def test_no_network_or_no_zone():
 def test_every_image_registry_is_on_the_list():
     """A registry a container uses and the list misses would only show in a rehearsal."""
     known = {'docker.io': 'registry-1.docker.io', 'ghcr.io': 'ghcr.io', 'lscr.io': 'lscr.io'}
-    text = (ROOT / 'vars' / 'definitions' / 'generated' / 'container_definitions.yaml').read_text()
-    images = [line.split('image:', 1)[1].strip().strip('"\'') for line in text.splitlines()
-              if line.strip().startswith('image:')]
+    images = [c['image'] for c in definitions.load()['container_definitions'].values() if 'image' in c]
     first = {i.split('/')[0] for i in images if '/' in i}
     used = {f for f in first if '.' in f} | {'docker.io'}
     assert len(images) > 40

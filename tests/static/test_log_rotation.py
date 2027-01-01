@@ -10,6 +10,7 @@
 import base64
 import json
 import re
+import sys
 from pathlib import Path
 
 import yaml
@@ -17,15 +18,14 @@ from ansible.parsing.dataloader import DataLoader
 from ansible.template import Templar, trust_as_template
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'filter_plugins'))
+import definitions  # noqa: E402
 
-GENERATED = ROOT / 'vars' / 'definitions' / 'generated'
-DEFS = yaml.safe_load((GENERATED / 'container_definitions.yaml').read_text())['container_definitions']
-STACKS = yaml.safe_load((GENERATED / 'stack_definitions.yaml').read_text())['stack_definitions']
+DEFS, STACKS = (definitions.load()[name] for name in ('container_definitions', 'stack_definitions'))
 SECRETS = yaml.safe_load((ROOT / 'vars' / 'secrets.yaml.example').read_text())
 DEFAULT = yaml.safe_load((ROOT / 'group_vars' / 'all' / '45_docker.yaml').read_text())['docker_logging_default']
 # Vault keys the definitions read that the example vault does not hold: a placeholder each, so every stack renders.
-PLACEHOLDERS = {k: '10.0.0.1' for k in sorted(set(re.findall(
-    r'\bvault_[a-z0-9_]+', (GENERATED / 'container_definitions.yaml').read_text())) - set(SECRETS))}
+PLACEHOLDERS = {k: '10.0.0.1' for k in sorted(set(re.findall(r'\bvault_[a-z0-9_]+', str(DEFS))) - set(SECRETS))}
 
 
 def _trust(value):

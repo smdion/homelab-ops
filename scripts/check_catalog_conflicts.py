@@ -25,19 +25,12 @@ import re
 import sys
 from pathlib import Path
 
-import yaml
-
 ROOT = Path(__file__).resolve().parent.parent
-DEFS = ROOT / "vars" / "definitions" / "generated"
 # roles/docker_stacks/templates/env.j2 _global_map (scripts/check_stack_env_refs.py keeps the same copy, pinned by its test).
 GLOBALS = {"mem_limit": "MEM_LIMIT", "restart": "RESTART", "tz": "TZ", "puid": "PUID", "pgid": "PGID",
            "umask": "UMASK", "appsdir": "APPSDIR"}
 DEFAULT_GLOBALS = list(GLOBALS)
 ENV_LINE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
-
-
-def _load(name, key):
-    return (yaml.safe_load((DEFS / name).read_text()) or {}).get(key) or {}
 
 
 def _filter_module(name):
@@ -117,11 +110,10 @@ def proxy_conflicts(catalog):
 
 
 def main() -> int:
-    containers = _load("container_definitions.yaml", "container_definitions")
-    stacks = _load("stack_definitions.yaml", "stack_definitions")
-    hosts = _load("host_definitions.yaml", "host_definitions")
-    vms = _load("vm_definitions.yaml", "vm_definitions")
-    catalog = _filter_module("service_catalog").service_catalog(containers, vms, hosts, "")
+    defs = _filter_module("definitions").load()
+    containers, stacks = defs["container_definitions"], defs["stack_definitions"]
+    catalog = _filter_module("service_catalog").service_catalog(containers, defs["vm_definitions"],
+                                                                defs["host_definitions"], "")
     versions = _filter_module("same_version").same_version_problems(containers)
     for error in versions:
         print(f"ERROR: {error}")

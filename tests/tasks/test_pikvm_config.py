@@ -4,7 +4,7 @@ import subprocess
 
 import pytest
 import yaml
-from test_backup_restore_tasks import ROOT, Env, debug
+from test_backup_restore_tasks import ROOT, Env, debug, definitions
 
 CONFIG = yaml.safe_load((ROOT / 'vars/configs/apps/pikvm.yaml').read_text())['app_config']
 CHECKS = yaml.safe_load((ROOT / 'tasks/config/pikvm_check.yaml').read_text())
@@ -16,15 +16,13 @@ def installed(tmp_path_factory):
     tmp = tmp_path_factory.mktemp('pikvm')
     tasks = [{'ansible.builtin.template': {'src': str(ROOT / 'templates' / file['src']), 'dest': file['dest'],
                                            'mode': file['mode']}} for file in CONFIG['files']]
-    definitions = {}
-    for name in ('pikvm_definitions', 'generated/derived_definitions'):
-        definitions.update(yaml.safe_load((ROOT / 'vars/definitions' / (name + '.yaml')).read_text()))
+    defs = {**definitions.load(), **yaml.safe_load((ROOT / 'vars/definitions/pikvm_definitions.yaml').read_text())}
     code, out = Env(tmp).run(tasks, dict(
-        {k: definitions[k] for k in ('pikvm_definitions', 'pve_definitions', 'host_ips')}, pikvm_script_dir=str(tmp),
+        {k: defs[k] for k in ('pikvm_definitions', 'pve_definitions', 'host_ips')}, pikvm_script_dir=str(tmp),
         pikvm_override_file=str(tmp / 'override.yaml'), pikvm_vnc_access_file=str(tmp / 'allowed-hosts.conf'),
         vault_ha_url='http://ha.example', vault_ha_bearer_token='t0ken'))
     assert code == 0, out
-    return tmp, definitions['host_ips']
+    return tmp, defs['host_ips']
 
 
 def test_the_installed_override_is_the_one_from_the_definitions(installed):

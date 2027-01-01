@@ -1,9 +1,9 @@
 """The unRAID container catalog (the stacks of vars/definitions/stacks/ an unRAID server runs), by host and by label.
 
-Plan PR 20a (homelab-docs tasks/repo-structure-proposal.md 1.4 and 1.6). Used by scripts/gen_definitions.py, which
-writes the lists the playbooks read as plain data, and by scripts/check_container_catalog.py. The lists are generated,
-not computed at run time: a run-time expression that fails behind a `default([])` would turn into an empty exclude
-list, and the appdata backup would then stop the Semaphore container that is running it.
+Plan PR 20a (homelab-docs tasks/repo-structure-proposal.md 1.4 and 1.6). Used by filter_plugins/definitions.py, which
+makes the lists the playbooks read, and by scripts/check_container_catalog.py. The lists are made while the inventory
+loads, not by an expression in a play: one that fails behind a `default([])` would turn into an empty exclude list, and
+the appdata backup would then stop the Semaphore container that is running it. A failing inventory stops the run.
 
 unraid_catalog_report (plan PR 20b) is the one Ansible filter: tasks/monitoring/unraid_catalog_check.yaml.
 """

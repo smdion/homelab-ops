@@ -5,13 +5,17 @@ makes a selective restore fail (immich-server against the live `immich`, filerun
 And the Ledgr apps have no files of their own: a restore puts back their databases and nothing else.
 """
 
+import sys
 from pathlib import Path
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-APPS = yaml.safe_load((ROOT / 'vars' / 'definitions' / 'generated' / 'app_definitions.yaml').read_text())['app_definitions']
-HOSTS = yaml.safe_load((ROOT / 'vars' / 'definitions' / 'generated' / 'host_definitions.yaml').read_text())['host_definitions']
+sys.path.insert(0, str(ROOT / 'filter_plugins'))
+import definitions  # noqa: E402
+
+DEFS = definitions.load()
+APPS, HOSTS, CONTAINERS = DEFS['app_definitions'], DEFS['host_definitions'], DEFS['container_definitions']
 UNRAID = {c for h in HOSTS.values() if isinstance(h, dict) for c in h.get('unraid_containers', [])}
 # Containers a docker_run app stops/starts that are not web-UI containers, so unraid_containers (the presence list
 # of web UIs) does not name them. Each was checked live on its unRAID host.
@@ -37,32 +41,27 @@ def test_db_container_deps_name_real_containers():
     """restore_databases.yaml stops db_container_deps by name, and since plan PR 6 it is derived from app_definitions
     (filter_plugins/backup.py; the rendered values are pinned in tests/filter_plugins/test_backup.py).
     Every app `containers` name it can produce must be a defined compose container or a live unRAID name."""
-    defined = set(yaml.safe_load((ROOT / 'vars' / 'definitions' / 'generated' / 'container_definitions.yaml').read_text())[
-        'container_definitions'])
     for name, app in APPS.items():
         for container in app.get('containers') or []:
-            assert container in defined | UNRAID | NOT_WEB_UI, (
+            assert container in set(CONTAINERS) | UNRAID | NOT_WEB_UI, (
                 f"app_definitions.{name}: container '{container}' is neither defined nor a live unRAID name")
 
 
 def _roles_with(stack):
     """The roles (VMs and hosts) whose stack list holds this stack."""
-    vms = yaml.safe_load((ROOT / 'vars' / 'definitions' / 'generated' / 'vm_definitions.yaml').read_text())['vm_definitions']
-    return {r for r, d in {**vms, **HOSTS}.items() if stack in (d.get('stacks') or [])}
+    return {r for r, d in {**DEFS['vm_definitions'], **HOSTS}.items() if stack in (d.get('stacks') or [])}
 
 
 def test_apps_whose_database_is_elsewhere_name_its_host():
     """restore_app.yaml does the database work on db_host, else on the app's own host (mealie and airtrail run on apps
     with their Postgres on core, and had no db_host until 2026-12)."""
-    containers = yaml.safe_load((ROOT / 'vars' / 'definitions' / 'generated' / 'container_definitions.yaml').read_text())[
-        'container_definitions']
     servers = yaml.safe_load((ROOT / 'vars' / 'definitions' / 'db_servers.yaml').read_text())['db_servers']
     checked = 0
     for name, app in APPS.items():
         if not app.get('db_names') or not ({'stack', 'containers'} & set(app)):
             continue     # no databases, or a backup-only entry (semaphore): no app restore accepts it
         cfg = servers[app['db_config']]
-        server_stack = containers.get(cfg['db_container_name'], {}).get('stack')
+        server_stack = CONTAINERS.get(cfg['db_container_name'], {}).get('stack')
         beside_it = 'stack' in app and server_stack and _roles_with(app['stack']) == _roles_with(server_stack)
         if not beside_it:
             assert app.get('db_host') == cfg['db_host'], (

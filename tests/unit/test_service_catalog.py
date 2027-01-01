@@ -8,10 +8,10 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'filter_plugins'))
+import definitions  # noqa: E402
 import service_catalog as sc  # noqa: E402
 
 
@@ -130,16 +130,9 @@ def test_dashboard_tiles_address_and_hide():
     assert tiles['app']['href'] == 'https://app.example.test'
 
 
-def _real():
-    out = {}
-    for rel in ('vm_definitions', 'host_definitions', 'container_definitions'):
-        out.update(yaml.safe_load((ROOT / 'vars' / 'definitions' / 'generated' / f'{rel}.yaml').read_text()) or {})
-    return out
-
-
 def test_real_definitions():
     """Every proxied container on the real definitions gets a numeric port, never a bind address."""
-    v = _real()
+    v = definitions.load()
     proxies = sc.swag_proxies(v['container_definitions'], v['vm_definitions'], v['host_definitions'], 'core')
     assert proxies
     for p in proxies:

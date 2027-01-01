@@ -50,9 +50,7 @@ tests run in three parts next to the other checks, and the final job `checks` pa
    templates, `tests/snapshots/` compares with a recorded result
 3. **shellcheck** on the shell scripts in `scripts/`, `files/` and the dev init scripts
 4. every **`scripts/check_*.py`**: definitions (`check_definitions.py`: `vars/definitions/hosts.yaml` against its
-   schema, the stack files in `vars/definitions/stacks/`, and everything in `vars/definitions/generated/` up to
-   date: edit `hosts.yaml` or a stack file, then run
-   `python3 scripts/gen_definitions.py`), monitoring hooks, the Semaphore registry and schedule exemptions,
+   schema, and the stack files in `vars/definitions/stacks/`), monitoring hooks, the Semaphore registry and schedule exemptions,
    task include paths, VM identity rules, private IP literals, and that every `${VAR}` a stack's compose uses is defined in
    that stack's `.env` (`check_stack_env_refs.py`: put the value in the container's `env:`), and that **every task
    file parses** (`check_task_parse.py`: a generated stub statically imports each `tasks/**` and role task/handler
@@ -67,7 +65,7 @@ tests run in three parts next to the other checks, and the final job `checks` pa
 make venv          # once: a .venv with CI's tool versions (needs uv)
 make check         # every step above, side by side
 make lint tests    # or only some: ruff tests shell inventory repo syntax lint
-make generate      # rewrite the generated definitions and host step lists, and show what changed in the lists
+make generate      # rewrite the host step lists, and show what changed in them
 ```
 
 CI and `make check` both run `scripts/ci.sh`, so a new check goes there. Locally it works in a scratch copy of the
@@ -125,8 +123,7 @@ ansible-playbook backup_hosts.yaml -i inventory.yaml \
    `platform_config: <platform>` (see `group_vars/pikvm.yaml`). One with several jobs on the same hosts: a
    `platform_jobs` list there, one entry per job, which `config_file` picks from (see `group_vars/unraid.yaml`).
    `vars/example.yaml` explains the settings
-2. Add the hosts to `vars/definitions/hosts.yaml` with the new group in `groups`, then run
-   `python3 scripts/gen_definitions.py`
+2. Add the hosts to `vars/definitions/hosts.yaml` with the new group in `groups`
 3. Add its Semaphore variable group (`hosts_variable` and `config_file`) and templates to
    `vars/configs/semaphore_templates.yaml`; never create them by hand in the Semaphore UI
 4. If `update_systems.yaml` updates its OS, set `update_engine` (`apt` or `pikvm`, or a new file in `tasks/update/`) and
@@ -205,7 +202,7 @@ Never commit:
 |---|---|
 | Passwords, tokens, API keys | `vars/secrets.yaml` (vault) |
 | Domain names | `vars/secrets.yaml` (vault): `vault_vm_search_domain`, `vault_domain_ext` |
-| Private IPs of hosts | `vars/definitions/hosts.yaml`, then `python3 scripts/gen_definitions.py` |
+| Private IPs of hosts | `vars/definitions/hosts.yaml` |
 | Gateways, subnets, VLANs | `vars/definitions/network_definitions.yaml` |
 | Non-sensitive deployment config | `vars/configs/<folder>/*.yaml` (plain, use `vault_*` references) |
 

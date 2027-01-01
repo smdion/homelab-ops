@@ -1,14 +1,17 @@
 """The User Scripts entries in hosts.yaml and the job files they name (deploy_unraid_user_scripts.yaml) agree."""
 
+import sys
 from pathlib import Path
 
 import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'filter_plugins'))
+import definitions  # noqa: E402
+
 JOBS = ROOT / 'vars' / 'configs' / 'jobs' / 'user_scripts'
-DERIVED = yaml.safe_load((ROOT / 'vars/definitions/generated/derived_definitions.yaml').read_text())
-ENTRIES = {(host, name): entry for host, entries in DERIVED['unraid_host_user_scripts'].items()
+ENTRIES = {(host, name): entry for host, entries in definitions.load()['unraid_host_user_scripts'].items()
            for name, entry in entries.items()}
 
 
