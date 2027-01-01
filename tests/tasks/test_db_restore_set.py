@@ -158,6 +158,7 @@ def test_nothing_to_restore_does_nothing(env, tmp_path):
 @needs_ansible
 def test_a_restored_database_goes_to_the_login_of_its_app(env, tmp_path):
     """A backup from before the app had its own login gives everything to the superuser."""
+    (env.dir / 'files').symlink_to(ROOT / 'files')
     apps = {'authentik': {'db_config': 'pg', 'db_names': ['authentik'], 'db_user': 'authentik', 'db_password': "it's"},
             'zipline': {'db_config': 'pg', 'db_names': ['zipline']}}
     rc, out, _, _ = restore(env, tmp_path, POSTGRES, ['authentik', 'zipline'], safety=False,

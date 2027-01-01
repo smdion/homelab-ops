@@ -51,7 +51,7 @@ class Env:
     def __init__(self, tmp_path):
         self.dir = tmp_path / 'play'
         self.dir.mkdir()
-        for name in ('tasks', 'vars', 'filter_plugins', 'files'):
+        for name in ('tasks', 'vars', 'filter_plugins'):
             (self.dir / name).symlink_to(ROOT / name)
         self.bin = tmp_path / 'bin'
         self.bin.mkdir()
