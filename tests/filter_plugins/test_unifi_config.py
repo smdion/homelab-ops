@@ -51,6 +51,16 @@ def test_ids_and_order_do_not_matter():
     assert unifi_config_report(desired(), state)['in_sync']
 
 
+def test_the_order_of_a_list_in_a_policy_does_not_matter():
+    """2027-01-01: one policy came back with the same devices in another order."""
+    def policy(*macs):
+        return [dict(POLICIES[0], source={'zone_id': 'z1', 'client_macs': list(macs)})]
+
+    first = unifi_fingerprint('firewall_policies', policy('aa', 'bb'))
+    assert unifi_fingerprint('firewall_policies', policy('bb', 'aa')) == first
+    assert unifi_fingerprint('firewall_policies', policy('aa', 'cc')) != first
+
+
 def test_policy_hit_counters_are_not_drift():
     """Task 31775: after a controller restart the policies carry hits / last_hit, which move with traffic."""
     state = live()
