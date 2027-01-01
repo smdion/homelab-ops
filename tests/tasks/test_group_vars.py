@@ -129,7 +129,7 @@ def test_every_update_template_finds_an_engine_for_every_host(repo, inventory):
     ('Update — Docker [Containers] ▾', 'docker_run', 'docker_stacks'),
     ('Update — Ubuntu [OS] ▾', 'ubuntu', 'ledgr_runners'),     # a runner can wait for hours
 ])
-def test_the_weekly_updates_go_in_order_and_leave_dev_out(repo, inventory, name, first, last):
+def test_the_weekly_updates_reach_every_host_in_order(repo, inventory, name, first, last):
     registry = yaml.safe_load((ROOT / 'vars/configs/semaphore_templates.yaml').read_text())
     template = next(t for t in registry['semaphore_templates'] if t['name'] == name)
     pattern = dict(_update_templates())[name]['hosts_variable']
@@ -137,10 +137,7 @@ def test_the_weekly_updates_go_in_order_and_leave_dev_out(repo, inventory, name,
     here, targets = (re.findall(r'^    (\S+)$', repo('ansible', hosts, '--list-hosts', *json.loads(template['arguments'])), re.M)
                      for hosts in ('localhost', pattern))
     assert here == ['localhost']      # the parked check and the on-demand VMs need it
-    dev = set(inventory['dev']['hosts'])
-    assert dev and not dev & set(targets)
-    wanted = {h for group in pattern.split(':') for h in _hosts(inventory, group)}
-    assert set(targets) == wanted - dev
+    assert set(targets) == {h for group in pattern.split(':') for h in _hosts(inventory, group)}
     assert targets[0] in inventory[first]['hosts'] and targets[-1] in inventory[last]['hosts']
     kinds = [h in inventory[last]['hosts'] for h in targets]
     assert kinds == sorted(kinds)     # the last group only after all others
