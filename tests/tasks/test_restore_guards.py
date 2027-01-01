@@ -400,6 +400,30 @@ def test_isolation_check_fails_on_an_untagged_slot(env, vm, ok):
 
 
 @needs_ansible
+@pytest.mark.parametrize('vm_id,host,rc_ok,put', [
+    ('1301', '192.0.2.5', True, 'address replace 192.0.2.5/32 dev lo\nallow proto tcp to 192.0.2.5 port 5432,3306'),
+    ('101', '192.0.2.5', False, ''),                  # a production VM never answers for the live databases
+    ('1301', 'no-such-host.invalid', False, ''),
+])
+def test_only_a_test_slot_holds_the_address_of_the_databases(env, tmp_path, vm_id, host, rc_ok, put):
+    log = tmp_path / 'ip.log'
+    for name in ('ip', 'ufw'):
+        (env.bin / name).write_text('#!/bin/sh\ncase "$*" in "address replace"*|allow*) echo "$*" >> %s;; esac\n' % log)
+        (env.bin / name).chmod(0o755)
+    rc, out = env.run([include('tasks/vm/hold_database_address.yaml')],
+                      play_vars=dict(SLOTS, _vm={'vm_id': vm_id}, vault_db_host_primary=host))
+    assert (rc == 0) is rc_ok, out
+    assert (log.read_text().strip() if log.exists() else '') == put, out
+
+
+def test_the_apps_are_restored_after_the_address_is_set():
+    """Before it, a restored app would look for the live database, which the test network blocks."""
+    text = (ROOT / 'test_backup_restore.yaml').read_text()
+    order = [text.index('tasks/vm/%s.yaml' % n) for n in ('verify_network_isolation', 'hold_database_address')]
+    assert order == sorted(order) and order[1] < text.index('tasks/restore/restore_app_step.yaml')
+
+
+@needs_ansible
 def test_the_restore_test_names_the_apps_that_ran_out_of_memory(env):
     """A good restore has no 'oom' field at all; the report stopped every run with "No test named 'default'"."""
     task = playbook_task('test_backup_restore.yaml', 'Report OOM-killed apps (if any)')
