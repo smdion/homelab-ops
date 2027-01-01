@@ -203,7 +203,7 @@ def form_lists(hosts):
     """The machines each kind of job can be started for, in the order of hosts.yaml:
       setup       Apply — Host: what the host setup applies to, without the hosts IaC leaves alone (unmanaged)
       build       Build — Ubuntu [VM]: every VM with the base role; unmanaged ones too, those are built when wanted
-      restore_tests  whose backups Build — Ubuntu [VM] can test on a test VM: the VMs with Docker stacks or AMP
+      amp_vms     the AMP machines Build — Ubuntu [VM] can try on a test VM (role)
       amp_hosts   whose game servers a new AMP can take over (restore_host, a host name)
       stack_vms   the VMs with Docker stacks (a rebuild, all stacks of a machine)
       stack_hosts every machine with Docker stacks, the VPS too
@@ -238,7 +238,7 @@ def form_lists(hosts):
         'restore_hosts': in_groups('docker_stacks', 'docker_run', 'amp', 'pve', 'pve_standalone', 'pbs', 'unraid'),
         'setup': pick('base', also=lambda k, e: not e.get('unmanaged')),
         'build': pick('base', 'pve_guest'),
-        'restore_tests': pick('docker_stacks', 'pve_guest') + pick('amp', 'pve_guest'),
+        'amp_vms': pick('amp', 'pve_guest'),
         'amp_hosts': in_groups('amp'),
         'stack_vms': pick('docker_stacks', 'pve_guest'),
         'stack_hosts': pick('docker_stacks'),

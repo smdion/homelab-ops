@@ -54,7 +54,7 @@ def _plan(env, base, **extra):
                'protected={{ "vm_protection" in _amp_slot }} key={{ _amp_slot.deploy_ssh_key | default("-") }} '
                'files={{ (_restore_archive_map | default({})).values() | map("basename") | join("+") }} '
                'missing={{ _restore_missing | default([]) | join("+") }}'}}
-    facts = {'vm_definitions': MACHINES, 'stack_roles': {'core': ['proxy']}, 'backup_base_dir': str(base),
+    facts = {'vm_definitions': MACHINES, 'backup_base_dir': str(base),
              'vm_test_sizes': {'medium': {'vm_disk_gb': 60}}}
     rc, out = env.run([include('tasks/restore/amp_build_plan.yaml'), show], play_vars=facts, extra=extra)
     return rc, ' '.join(out.split())
@@ -66,7 +66,6 @@ NEWEST = 'files=amp_game_ADS01_2026-12-30_010000.tar.gz+amp_game_Valtry01_2026-1
 @needs_ansible
 @pytest.mark.parametrize('extra,said', [
     ({'vm_name': 'core'}, 'test=False restore=False roles= '),
-    ({'vm_name': 'test-vm', 'role': 'core'}, 'test=False restore=False roles= '),
     ({'vm_name': 'amp'}, 'test=False restore=False roles= '),
     ({'vm_name': 'amp', 'amp_restore': 'yes'}, NEWEST),
     # A test takes the roles of the machine, never its protection against removal or the SSH key
@@ -81,7 +80,9 @@ def test_what_goes_on_amp(env, tmp_path, extra, said):
 
 @needs_ansible
 @pytest.mark.parametrize('extra,word', [
-    ({'vm_name': 'test-vm', 'role': 'sandbox'}, 'role=sandbox is not a machine with Docker stacks or AMP'),
+    ({'vm_name': 'test-vm', 'role': 'sandbox'}, 'role=sandbox is not a machine with AMP'),
+    # its restore is tried by other jobs; a run must not build an empty VM and call that a test
+    ({'vm_name': 'test-vm', 'role': 'core'}, 'role=core is not a machine with AMP. To try the restore of a machine with Docker stacks use'),
     ({'vm_name': 'core', 'amp_restore': 'yes'}, 'core has none'),
     ({'vm_name': 'test-vm', 'amp_restore': 'yes'}, 'test-vm has none'),
     ({'vm_name': 'amp', 'restore_host': 'amp'}, 'this run restores none'),
