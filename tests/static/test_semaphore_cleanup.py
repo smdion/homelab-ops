@@ -47,7 +47,8 @@ def test_the_scheduled_run_leaves_semaphore_alone():
 
 def test_failed_runs_go_only_when_a_newer_run_exists():
     db = sqlite3.connect(':memory:')
-    db.execute('CREATE TABLE task (id INTEGER PRIMARY KEY, template_id INTEGER, status TEXT, params TEXT, environment, arguments)')
+    db.execute('CREATE TABLE task (id INTEGER PRIMARY KEY, template_id INTEGER, status TEXT, params TEXT, environment, arguments,'
+               " start DEFAULT '10:00')")
     db.executemany('INSERT INTO task (id, template_id, status, params) VALUES (?, ?, ?, ?)', [t[:4] for t in TASKS])
     real = yaml.safe_load((ROOT / 'group_vars/all/42_semaphore.yaml').read_text())['semaphore_real_run_sql']
     db.execute(_queries()[0].replace(REAL, real))

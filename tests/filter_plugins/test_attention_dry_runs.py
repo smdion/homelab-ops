@@ -28,17 +28,20 @@ DRY = '{"diff":true,"dry_run":true}'
     ([('error', '{}'), ('success', '{}', None, '["-e", "dry_run=no"]')], []),
     ([('error', '{}', None, '["-e","stack=mealie","--check"]')], []),
     ([('error', '{}'), ('success', '{}', None, '["--check"]')], [1]),
+    # stopped while it still waited: it never started, so the run before it decides (2027-01-01)
+    ([('success', '{}'), ('stopped', '{}', None, None, None)], []),
+    ([('error', '{}'), ('stopped', '{}', None, None, None)], [1]),
 ])
 def test_failed_run(runs, listed):
     sql = _attention_source('failed_run')
     source = 'SELECT t.id FROM s.task t' + sql.split('FROM s.task t', 1)[1]
     db = sqlite3.connect(':memory:')
     db.execute("ATTACH ':memory:' AS s")
-    db.execute('CREATE TABLE s.task (id INTEGER PRIMARY KEY, template_id, status, params, environment, arguments)')
+    db.execute('CREATE TABLE s.task (id INTEGER PRIMARY KEY, template_id, status, params, environment, arguments, start)')
     db.execute('CREATE TABLE s.project__template (id, name)')
     db.execute("INSERT INTO s.project__template VALUES (7, 'Job')")
-    db.executemany('INSERT INTO s.task (template_id, status, params, environment, arguments) VALUES (7, ?, ?, ?, ?)',
-                   [(*run, None, None)[:4] for run in runs])
+    db.executemany('INSERT INTO s.task (template_id, status, params, environment, arguments, start) VALUES (7, ?, ?, ?, ?, ?)',
+                   [run + (None, None, '10:00')[len(run) - 2:] for run in runs])
     assert [r[0] for r in db.execute(source)] == listed
 
 
@@ -56,11 +59,11 @@ def test_a_dry_run_neither_adds_a_warning_nor_clears_one():
     block = yaml.safe_load((ROOT / 'tasks/ansible/ansible_warnings.yaml').read_text())[0]['block']
     query = block[0]['ansible.mariadb.mariadb_query']['query'].replace('{{ semaphore_real_run_sql }}', real)
     db = sqlite3.connect(':memory:')
-    db.execute('CREATE TABLE task (id INTEGER PRIMARY KEY, template_id, status, params, environment, arguments)')
+    db.execute('CREATE TABLE task (id INTEGER PRIMARY KEY, template_id, status, params, environment, arguments, start)')
     db.execute('CREATE TABLE project__template (id, name)')
     db.execute('CREATE TABLE task__output (task_id, output)')
     db.execute("INSERT INTO project__template VALUES (7, 'Job')")
-    db.executemany('INSERT INTO task VALUES (?, 7, ?, ?, ?, ?)', [
+    db.executemany("INSERT INTO task VALUES (?, 7, ?, ?, ?, ?, '10:00')", [
         (1, 'success', '{}', None, None),
         (2, 'success', DRY, None, None),
         (3, 'error', '{}', '{"dry_run":"yes"}', None),
