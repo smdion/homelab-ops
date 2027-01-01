@@ -33,9 +33,6 @@ def repo(tmp_path):
     for name in ('ansible.cfg', 'filter_plugins', 'inventory_plugins'):
         src = ROOT / name
         shutil.copytree(src, tmp_path / name) if src.is_dir() else shutil.copy(src, tmp_path / name)
-    (tmp_path / 'vars/definitions/stacks').mkdir(parents=True)
-    for name, content in STACKS.items():
-        (tmp_path / f'vars/definitions/stacks/{name}.yaml').write_text(yaml.safe_dump(content))
     (tmp_path / 'inventory.yaml').write_text('---\nplugin: homelab_definitions\n')
     (tmp_path / 'password').write_text(PASSWORD)
     write(tmp_path)
@@ -43,6 +40,9 @@ def repo(tmp_path):
 
 
 def write(repo, model=MODEL, secrets=SECRETS):
+    (repo / 'vars/definitions/stacks').mkdir(parents=True, exist_ok=True)
+    for name, content in STACKS.items():
+        (repo / f'vars/definitions/stacks/{name}.yaml').write_text(yaml.safe_dump(content))
     (repo / 'vars/definitions/hosts.yaml').write_text(yaml.safe_dump(model, sort_keys=False))
     vault = VaultLib([('default', VaultSecret(PASSWORD.encode()))])
     (repo / 'vars/secrets.yaml').write_bytes(vault.encrypt(yaml.safe_dump(secrets).encode()))
