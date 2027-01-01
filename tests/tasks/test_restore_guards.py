@@ -401,14 +401,15 @@ def test_isolation_check_fails_on_an_untagged_slot(env, vm, ok):
 
 @needs_ansible
 @pytest.mark.parametrize('vm_id,host,rc_ok,put', [
-    ('1301', '192.0.2.5', True, 'address replace 192.0.2.5/32 dev lo'),
+    ('1301', '192.0.2.5', True, 'address replace 192.0.2.5/32 dev lo\nallow proto tcp to 192.0.2.5 port 5432,3306'),
     ('101', '192.0.2.5', False, ''),                  # a production VM never answers for the live databases
     ('1301', 'no-such-host.invalid', False, ''),
 ])
 def test_only_a_test_slot_holds_the_address_of_the_databases(env, tmp_path, vm_id, host, rc_ok, put):
     log = tmp_path / 'ip.log'
-    (env.bin / 'ip').write_text('#!/bin/sh\ncase "$*" in "address replace"*) echo "$*" >> %s;; esac\n' % log)
-    (env.bin / 'ip').chmod(0o755)
+    for name in ('ip', 'ufw'):
+        (env.bin / name).write_text('#!/bin/sh\ncase "$*" in "address replace"*|allow*) echo "$*" >> %s;; esac\n' % log)
+        (env.bin / name).chmod(0o755)
     rc, out = env.run([include('tasks/vm/hold_database_address.yaml')],
                       play_vars=dict(SLOTS, _vm={'vm_id': vm_id}, vault_db_host_primary=host))
     assert (rc == 0) is rc_ok, out
