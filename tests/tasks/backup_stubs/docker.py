@@ -106,6 +106,11 @@ def main(argv):
                 os.remove(ctr_path(path))
         return 0
     if prog == 'psql':
+        if '-f' in cmd and cmd[cmd.index('-f') + 1] == '-':                    # ensure_app_logins.yaml
+            log({'argv': ['login'], 'database': cmd[-1], 'sql': sys.stdin.read(),
+                 'set': [cmd[n + 1] for n, a in enumerate(cmd) if a == '-v']})
+            print('handed over: 3')
+            return 0
         if '-f' in cmd:
             if 'ON_ERROR_STOP=1' not in cmd:
                 sys.stderr.write('stub: psql -f called without ON_ERROR_STOP=1\n')
