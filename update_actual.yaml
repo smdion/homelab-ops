@@ -1,0 +1,122 @@
+---
+# Category: Update
+# Bring Actual Budget and its HTTP API to the version in git: back both up, update them together, check that the API
+# reads the budget.
+#
+# The two only work together on the same version (same_version_as in vars/definitions/stacks/budget.yaml). Needs Attention
+# says when both have the same newer one. Raising both tags in git is the decision; this job does the rest. It starts
+# after every merge and ends at once when both run what git says.
+#
+# The backup comes first because a newer server changes the data for good: an older version cannot read it any more, so
+# the way back is this backup and the old version in git. Both are away for about a minute.
+#
+# Not part of the weekly Docker update, which never moves a container to another pinned version.
+#
+# Dry Run (--check): says which version runs and which one git has, and what would change. Nothing stops.
+#
+# Optional extra vars:
+#   even_if_current=yes   — do all of it although the version is right already, to try the job
+
+- name: Update Actual to the version in git
+  hosts: stack_budget   # the host whose definition has the stack (one, tests/static/test_playbook_hosts.py)
+  gather_facts: true
+  gather_subset: ['!all', 'date_time', 'hardware']
+  vars:
+    maintenance_name: "Actual Budget"
+    maintenance_type: "Servers"
+    maintenance_subtype: "Update"
+    log_db_continue: true   # a logging database that is down must not stop this between the backup and the update
+    # What tasks/backup/host.yaml needs from its playbook: the stack backup of a Docker host
+    stack: budget
+    config_file: docker_stacks
+    _is_one_archive: false
+    _backup_stops_docker: false
+    _wanted: "{{ container_definitions.actual_budget.tag }}"
+
+  pre_tasks:
+    - name: Run standard pre-flight assertions
+      ansible.builtin.include_tasks: tasks/common/pre_task_assertions.yaml
+      vars:
+        pre_playbook: "update_actual.yaml"
+
+  tasks:
+    - name: Read which versions run
+      become: true
+      ansible.builtin.command:
+        argv: [docker, inspect, --format, "{% raw %}{{.Config.Image}}{% endraw %}", actual-budget, actual-http-api]
+      register: _actual_images
+      changed_when: false
+      check_mode: false
+
+    - name: Compare them with git
+      ansible.builtin.set_fact:
+        _running: "{{ _actual_images.stdout_lines | map('regex_replace', '^.*:', '') | unique | join(' and ') }}"
+
+    - name: Say what this run finds
+      ansible.builtin.debug:
+        msg: "Running: {{ _running }}. In git: {{ _wanted }}."
+
+    - name: Stop here when both run the version in git
+      ansible.builtin.meta: end_host
+      when:
+        - _running == _wanted
+        - even_if_current | default('no') != 'yes'
+
+    - name: Initialize maintenance state
+      ansible.builtin.set_fact:
+        maintenance_failed: false
+        _update_step: "the backup; nothing was updated"
+
+    - name: Back up, update and check
+      block:
+        - name: Back up both
+          ansible.builtin.include_tasks: tasks/backup/host.yaml
+
+        - name: Look inside the new backup
+          ansible.builtin.include_tasks: tasks/restore/verify_job.yaml
+          vars:
+            verify_max_age_days: 1   # made just now: an older one means that this run did not store it
+          when: not ansible_check_mode
+
+        - name: Stop when the backup is not usable
+          ansible.builtin.assert:
+            that: _verify_problems | default([]) | length == 0
+            fail_msg: "{{ _verify_problems | default([]) | join('. ') }}"
+
+        - name: Note that the update starts
+          ansible.builtin.set_fact:
+            _update_step: "the update. The backup is good: {{ _stack_backup_results | map(attribute='file') | join(', ') }}"
+
+        - name: Update both containers
+          ansible.builtin.include_role:
+            name: docker_stacks
+          vars:
+            docker_stacks_list: ["{{ stack }}"]
+            docker_stacks_stage_only: "{{ ansible_check_mode }}"
+
+        - name: Note that the check starts
+          ansible.builtin.set_fact:
+            _update_step: >-
+              the check: both run {{ _wanted }}, but the API does not read the budget.
+              The backup from before: {{ _stack_backup_results | map(attribute='file') | join(', ') }}
+
+        - name: Check that the API reads the budget
+          ansible.builtin.include_tasks: tasks/docker/verify_actual_api.yaml
+          when: not ansible_check_mode
+
+      rescue:
+        - name: Set maintenance failed
+          ansible.builtin.set_fact:
+            maintenance_failed: true
+
+      always:
+        - name: Finish (alert, log, fail on failure)
+          ansible.builtin.include_tasks: tasks/common/maintenance_finish.yaml
+          vars:
+            finish_what: "Actual Budget update"
+            finish_operation: "Update"
+            finish_summary: >-
+              {{ 'It stopped at ' ~ _update_step if maintenance_failed | bool
+                 else 'Server and HTTP API: ' ~ _running ~ ' → ' ~ _wanted ~ '. The API reads the budget.' }}
+            finish_notify: "{{ not ansible_check_mode }}"
+            finish_log: "{{ not ansible_check_mode }}"
