@@ -8,7 +8,7 @@
 # Safe to re-run — skips the VLAN if it already exists.
 #
 # PREREQUISITE (manual, one-time — too risky to automate):
-#   Add vault_test_vlan_id to the Proxmox uplink port profile in Unifi UI before running:
+#   Add the test VLAN to the Proxmox uplink port profile in Unifi UI before running:
 #     Devices → Switch → Ports → click a Proxmox uplink port → note profile name
 #     Settings → Profiles → Port Profiles → <profile> → Tagged Networks → add VLAN
 #   Save — additive change, no outage.
@@ -24,10 +24,9 @@
 #   it compares UniFi's rules with the list. A gap is only reported until test_egress.enforced is true; then it fails
 #   the run.
 #
+# The VLAN and its addresses: network_definitions.networks.test (vars/definitions/network_definitions.yaml).
+#
 # Required vault vars:
-#   vault_test_vlan_id           — VLAN ID (the live value is 1683)
-#   vault_test_vlan_gateway      — gateway IP on the test VLAN (placeholder: 10.0.0.1)
-#   vault_test_vlan_subnet       — network CIDR (placeholder: 10.0.0.0/24)
 #   vault_pve_port_profile_name  — Unifi switch port profile used by Proxmox uplinks
 #   vault_unifi_network_api_key        — Unifi Network API key (already in vault)
 #
@@ -86,7 +85,7 @@
         _test_vlan_net_id: >-
           {{ (_all_networks.json.data
              | selectattr('vlan', 'defined')
-             | selectattr('vlan', 'equalto', vault_test_vlan_id | int)
+             | selectattr('vlan', 'equalto', pve_pool_test_vlan | int)
              | list | first | default({})).get('_id', '') }}
 
     - name: Assert VLAN network exists and is not excluded from port profile
@@ -95,10 +94,10 @@
           - _test_vlan_net_id | length > 0
           - _test_vlan_net_id not in (_pve_profile.excluded_networkconf_ids | default([]))
         fail_msg: >-
-          VLAN {{ vault_test_vlan_id }} is not tagged on port profile '{{ vault_pve_port_profile_name }}'.
+          VLAN {{ pve_pool_test_vlan }} is not tagged on port profile '{{ vault_pve_port_profile_name }}'.
           Add it manually in Unifi UI first:
             Settings → Profiles → Port Profiles → {{ vault_pve_port_profile_name }}
-            → Tagged Networks → add test-isolation (VLAN {{ vault_test_vlan_id }})
+            → Tagged Networks → add test-isolation (VLAN {{ pve_pool_test_vlan }})
           Then re-run this playbook.
 
     # ═══════════════════════════════════════════════════════════
@@ -109,7 +108,7 @@
         _test_vlan_exists: >-
           {{ _all_networks.json.data
              | selectattr('vlan', 'defined')
-             | selectattr('vlan', 'equalto', vault_test_vlan_id | int)
+             | selectattr('vlan', 'equalto', pve_pool_test_vlan | int)
              | list | length > 0 }}
 
     - name: Create test-isolation VLAN network
@@ -122,9 +121,9 @@
         body:
           name: "test-isolation"
           purpose: "corporate"
-          vlan: "{{ vault_test_vlan_id | int }}"
+          vlan: "{{ pve_pool_test_vlan | int }}"
           vlan_enabled: true
-          ip_subnet: "{{ vault_test_vlan_gateway }}/24"
+          ip_subnet: "{{ network_definitions.networks.test.subnet }}"
           dhcpd_enabled: false
           ipv6_interface_type: "none"
         validate_certs: false
@@ -145,7 +144,7 @@
       ansible.builtin.debug:
         msg:
           - "In UniFi: Settings → Firewall & Security (Zones and Policies)"
-          - "First: a zone 'Test' with only the test network (VLAN {{ vault_test_vlan_id }}) in it."
+          - "First: a zone 'Test' with only the test network (VLAN {{ pve_pool_test_vlan }}) in it."
           - "Then these rules, in this order for each pair of zones:"
           - "  1. 'Allow Server to Test': Allow, Server → Test, any"
           - "  2. 'Allow Test to DNS': Allow, Test → Gateway, port 53, TCP and UDP"
@@ -170,7 +169,7 @@
       ansible.builtin.set_fact:
         _test_zone_findings: >-
           {{ _firewall.results[1].json
-             | unifi_test_zone_findings(_firewall.results[0].json, _all_networks.json.data, vault_test_vlan_id,
+             | unifi_test_zone_findings(_firewall.results[0].json, _all_networks.json.data, pve_pool_test_vlan,
                                         test_egress.allow_domains) }}
 
     - name: Show what the rules let a test VM reach
@@ -205,14 +204,14 @@
         that: >-
           _verify_networks.json.data
           | selectattr('vlan', 'defined')
-          | selectattr('vlan', 'equalto', vault_test_vlan_id | int)
+          | selectattr('vlan', 'equalto', pve_pool_test_vlan | int)
           | list | length > 0
-        fail_msg: "test-isolation VLAN {{ vault_test_vlan_id }} not found"
+        fail_msg: "test-isolation VLAN {{ pve_pool_test_vlan }} not found"
       when: not ansible_check_mode
 
     - name: Print summary
       ansible.builtin.debug:
         msg:
-          - "VLAN {{ vault_test_vlan_id }}: {{ _vlan_status }}"
+          - "VLAN {{ pve_pool_test_vlan }}: {{ _vlan_status }}"
           - "Firewall rules: {{ (_test_zone_findings | length) ~ ' gaps, listed above' if _test_zone_findings else 'right' }}"
           - "Next, once they are right: verify_isolation.yaml proves the effect from a test VM."

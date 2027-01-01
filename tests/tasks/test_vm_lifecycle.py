@@ -560,7 +560,8 @@ def test_auto_advance_moves_the_mac_with_the_index(tmp_path):
             "_vm.vm_name == vm_definitions['test-vm'].vm_name",
             "_vm.vm_ip == vm_definitions['test-vm'].vm_ip"]}},
     ], extra_vars={'vm_index': 0, 'vm_test_slot_base': 1300, 'vm_test_slot_count': 10,
-                   'vault_test_vm_ip_prefix': '10.99.13.', 'vault_test_vm_ip_offset': 30,
+                   'vm_test_ip_prefix': '10.99.13.', 'vm_test_ip_offset': 30,
+                   'vm_test_gateway': '10.99.13.1', 'pve_pool_test_vlan': 1683,
                    'vault_vm_search_domain': 'example.test'})
     assert 'SLOT id=1303 name=test-vm3 ip=10.99.13.33 mac=02:00:00:00:13:03 exists=False' in out, out
     assert rc == 0, out
