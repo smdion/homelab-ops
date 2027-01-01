@@ -1,0 +1,134 @@
+---
+stack:
+  description: "Personal finance — Ledgr and its public demo"
+  globals: [mem_limit, restart, tz, puid, pgid, umask, appsdir]
+  compose_volumes:
+    # Ledgr's /app/data (its automatic pre-upgrade backups) — a named volume
+    # inherits the image's ownership of that directory (non-root uid 1001).
+    - ledgr_data
+    - ledgrdemo_data
+
+containers:
+  ledgr:
+    image: "ledgr"
+    tag: "latest"
+    dashboard:
+      group: Finance
+      name: Ledgr
+      icon: https://raw.githubusercontent.com/smdion/ledgr/main/src/app/icon.svg
+      description: personal finance
+    env:
+      LEDGR_DATABASE_URL: "postgresql://{{ docker_postgres_user }}:{{ vault_docker_postgres_password }}@{{ vault_db_host_primary }}:5432/ledgr"
+      LEDGR_NEXTAUTH_SECRET: "{{ vault_docker_ledgr_nextauth_secret }}"
+      LEDGR_NEXTAUTH_URL: "https://ledgr.{{ vault_domain_ext }}"
+      LEDGR_CRON_SECRET: "{{ vault_docker_ledgr_cron_secret }}"
+      LEDGR_AUTH_AUTHENTIK_ISSUER: "https://auth.{{ vault_domain_ext }}/application/o/ledgr/"
+      LEDGR_AUTH_AUTHENTIK_ID: "{{ vault_docker_ledgr_authentik_client_id }}"
+      LEDGR_AUTH_AUTHENTIK_SECRET: "{{ vault_docker_ledgr_authentik_client_secret }}"
+      # Required by ledgr >= v0.5.0 for AES-256-GCM at-rest encryption of
+      # api_connections.config (YNAB/Actual API tokens). The vault key is
+      # named _ynab_ for historical reasons — it was provisioned when the
+      # feature was YNAB-only — but the value is a generic 32-byte base64
+      # key used for all budget API credential encryption.
+      LEDGR_ENCRYPTION_KEY: "{{ vault_docker_ledgr_ynab_encryption_key }}"
+    compose:
+      base: base
+      ports: ["3000:3000"]
+      # CPU weight, no cap (Ledgr decision Q-POOL-SHARES, owner 2026-12-07; replaces the cpus: 2 cap of
+      # Q-POOL-CORES / Q-POOL-CAPS): Ledgr >= v0.11.3 sizes its Simulation worker pool from availableParallelism, so
+      # it starts 4 workers and uses all of dev's cores while the VM is idle. Half the default weight (1024) makes it
+      # yield to code-server and the other containers under contention. ~+450 MB, inside the stack mem_limit.
+      cpu_shares: 512
+      read_only: true
+      tmpfs: ["/tmp"]
+      cap_drop: ["ALL"]
+      security_opt: ["no-new-privileges:true"]
+      labels:
+        # No backup path: its data is in Postgres, and its checkout is in code-server's archive (/opt/repos)
+        homelab.proxy.subdomain: "ledgr"
+        homelab.proxy.port: "3000"
+        homelab.restore.app: "ledgr"
+        homelab.restore.db_config: "db_primary_postgres"
+        homelab.restore.db_names: "ledgr"
+        homelab.restore.health_url: "http://localhost:3000/"
+      # Persistent /app/data: Ledgr writes its automatic pre-upgrade backup
+      # here before a migration (otherwise it lands in tmpfs /tmp and is lost
+      # on recreate).
+      volumes:
+        - "ledgr_data:/app/data"
+      environment:
+        DATABASE_URL: "${LEDGR_DATABASE_URL}"
+        NEXTAUTH_URL: "${LEDGR_NEXTAUTH_URL}"
+        NEXTAUTH_SECRET: "${LEDGR_NEXTAUTH_SECRET}"
+        AUTH_TRUST_HOST: "true"
+        CRON_SECRET: "${LEDGR_CRON_SECRET}"
+        ENCRYPTION_KEY: "${LEDGR_ENCRYPTION_KEY}"
+        AUTH_AUTHENTIK_ISSUER: "${LEDGR_AUTH_AUTHENTIK_ISSUER}"
+        AUTH_AUTHENTIK_ID: "${LEDGR_AUTH_AUTHENTIK_ID}"
+        AUTH_AUTHENTIK_SECRET: "${LEDGR_AUTH_AUTHENTIK_SECRET}"
+      healthcheck:
+        test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:3000/api/health || exit 1"]
+        interval: "30s"
+        timeout: "10s"
+        retries: 3
+        start_period: "60s"
+  ledgrdemo:
+    image: "ledgr"
+    tag: "latest"
+    dashboard:
+      hide: true   # public demo instance, not a personal dashboard tile
+    env:
+      LEDGRDEMO_DATABASE_URL: "postgresql://{{ docker_postgres_user }}:{{ vault_docker_postgres_password }}@{{ vault_db_host_primary }}:5432/ledgrdemo"
+      LEDGRDEMO_NEXTAUTH_SECRET: "{{ vault_docker_ledgr_nextauth_secret }}"
+      LEDGRDEMO_NEXTAUTH_URL: "https://ledgrdemo.{{ vault_domain_ext }}"
+      LEDGRDEMO_CRON_SECRET: "{{ vault_docker_ledgr_cron_secret }}"
+      # Its own key, never prod's: Ledgr encrypts stored credentials with it
+      LEDGRDEMO_ENCRYPTION_KEY: "{{ vault_docker_ledgrdemo_encryption_key }}"
+    compose:
+      base: base
+      ports: ["3004:3000"]
+      cpus: 1                          # public demo: a visitor can't take cores from prod or dev (Q-POOL-CAPS)
+      read_only: true
+      tmpfs: ["/tmp"]
+      cap_drop: ["ALL"]
+      security_opt: ["no-new-privileges:true"]
+      labels:
+        homelab.proxy.subdomain: "ledgrdemo"
+        homelab.proxy.auth: "false"
+      volumes:
+        - "ledgrdemo_data:/app/data"
+      environment:
+        DATABASE_URL: "${LEDGRDEMO_DATABASE_URL}"
+        NEXTAUTH_URL: "${LEDGRDEMO_NEXTAUTH_URL}"
+        NEXTAUTH_SECRET: "${LEDGRDEMO_NEXTAUTH_SECRET}"
+        AUTH_TRUST_HOST: "true"
+        CRON_SECRET: "${LEDGRDEMO_CRON_SECRET}"
+        ENCRYPTION_KEY: "${LEDGRDEMO_ENCRYPTION_KEY}"
+        DEMO_ONLY: "true"
+      healthcheck:
+        test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:3000/api/health || exit 1"]
+        interval: "30s"
+        timeout: "10s"
+        retries: 3
+        start_period: "60s"
+
+apps:
+  # The Ledgr apps keep everything in Postgres on core: DB-only restores (appdata_dir: none).
+  dev_ledgr:
+    appdata_dir: none
+    containers: []                          # local dev database: no container to stop
+    db_config: db_primary_postgres
+    db_host: "{{ vault_db_host_primary }}"
+    db_names: [dev_ledgr]
+  ledgr:
+    appdata_dir: none
+    containers: [ledgr]
+    db_config: db_primary_postgres
+    db_host: "{{ vault_db_host_primary }}"
+    db_names: [ledgr]
+  ledgrdemo:
+    appdata_dir: none
+    containers: [ledgrdemo]
+    db_config: db_primary_postgres
+    db_host: "{{ vault_db_host_primary }}"
+    db_names: [ledgrdemo]

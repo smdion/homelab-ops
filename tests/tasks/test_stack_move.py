@@ -15,7 +15,13 @@ STUB = r'''#!/usr/bin/env python3
 import json, os, sys
 argv = sys.argv[1:]
 containers = json.loads(os.environ['STATE'])         # name: [project, working_dir]
-if argv[0] == 'inspect':
+volumes = json.loads(os.environ.get('VOLUMES', '{}'))   # name: [number of options, compose key, folder]
+if argv[0] == 'inspect' and '.Mounts' in ' '.join(argv):
+    print('\n'.join(v for v in volumes if not v.startswith('seerr_')))
+elif argv[:2] == ['volume', 'inspect']:
+    options, key, folder = volumes[argv[-1]]
+    print(folder if argv[3] == '{{.Mountpoint}}' else '%s %s %s' % (options, key, folder))
+elif argv[0] == 'inspect':
     if argv[-1] not in containers:
         sys.exit(1)
     print(' '.join(containers[argv[-1]]))
@@ -103,6 +109,37 @@ def test_a_failed_step_ends_it(host, fail, last):
     rc, out = run(host, tasks('take_over.yaml'), {}, dict(MOVE, _docker_stacks_dir=str(host.dir)), {'FAIL': fail})
     assert rc != 0, out
     assert [c['argv'][0] for c in host.docker_calls()][-1:] == last         # nothing was removed
+
+
+def volumes(host):
+    """The volumes of the containers that move: one with data, a bind mount, one compose did not make. And the new one."""
+    folders = {n: host.dir / 'volumes' / n for n in ('media_app_data', 'media_core', 'by_hand', 'seerr_app_data')}
+    for folder in folders.values():
+        folder.mkdir(parents=True)
+        (folder / folder.name).write_text('x')
+    keys = {'media_app_data': [0, 'app_data'], 'media_core': [3, 'core'], 'by_hand': [0, ''], 'seerr_app_data': [0, 'app_data']}
+    return folders, {'VOLUMES': json.dumps({n: [*keys[n], str(folders[n])] for n in keys})}
+
+
+def test_the_data_in_a_named_volume_moves_along(host):
+    folders, env = volumes(host)
+    rc, out = run(host, tasks('take_over.yaml'), {}, dict(MOVE, _docker_stacks_dir=str(host.dir)), env)
+    assert rc == 0, out
+    calls = [c['argv'] for c in host.docker_calls()][1:]
+    assert [c[:2] for c in calls] == [['stop', 'a'], ['volume', 'create'], ['rm', 'a']]      # one volume, while stopped
+    assert calls[1][2:] == ['--label', 'com.docker.compose.project=seerr', '--label', 'com.docker.compose.volume=app_data',
+                            'seerr_app_data']
+    assert {p.name for p in folders['seerr_app_data'].iterdir()} == {'media_app_data', 'seerr_app_data'}
+    assert (folders['media_app_data'] / 'media_app_data').exists()                          # the old one stays
+
+
+def test_a_failed_copy_starts_the_old_containers_again(host):
+    folders, env = volumes(host)
+    (folders['media_app_data'] / 'media_app_data').unlink()
+    folders['media_app_data'].rmdir()
+    rc, out = run(host, tasks('take_over.yaml'), {}, dict(MOVE, _docker_stacks_dir=str(host.dir)), env)
+    assert rc != 0 and 'run in their old stack again' in out, out
+    assert [c['argv'][0] for c in host.docker_calls()][-1] == 'start'                       # and nothing was removed
 
 
 def stack_dir(host, name, first='x-base: &base', extra=()):
