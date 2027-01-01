@@ -1,0 +1,51 @@
+---
+# Ask Actual's HTTP API for the accounts of the budget. Healthy containers do not show that it works: when the two versions
+# do not fit together, the API starts and answers, and only reading the budget fails.
+#
+# One request at a time, and the first one may take long: it loads the budget and runs its migrations. Requests side by side
+# right after a start disturb each other.
+#
+# The budget is asked for by its groupId, which is in the metadata.json of the API's own copy. The id in its list of
+# budgets comes from folder names and can be wrong.
+
+- name: Find the API's copies of budgets
+  become: true
+  ansible.builtin.find:
+    paths: "{{ docker_appsdir }}/actual_http_api/data"
+    patterns: metadata.json
+    recurse: true
+    depth: 2
+  register: _actual_copies
+
+- name: Stop when there is none
+  ansible.builtin.assert:
+    that: _actual_copies.files | length > 0
+    fail_msg: "The API has no copy of a budget in {{ docker_appsdir }}/actual_http_api/data, so there is nothing to ask for."
+
+# The newest: a budget that was deleted in Actual can leave its folder behind
+- name: Read which budget it used last
+  become: true
+  ansible.builtin.slurp:
+    src: "{{ (_actual_copies.files | sort(attribute='mtime') | last).path }}"
+  register: _actual_metadata
+
+- name: Ask the API for the accounts of that budget
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ _port }}/v1/budgets/{{ (_actual_metadata.content | b64decode | from_json).groupId }}/accounts"
+    headers:
+      x-api-key: "{{ vault_docker_actual_http_api_key }}"
+    timeout: 180
+    return_content: true
+  vars:
+    _port: "{{ container_definitions.actual_http_api.compose.ports[0].split(':')[0] }}"
+  register: _actual_accounts
+  check_mode: false
+  until: _actual_accounts is succeeded
+  retries: 3
+  delay: 20
+  no_log: "{{ _no_log }}"   # the key, and the accounts with their names
+
+- name: Stop when it has no accounts
+  ansible.builtin.assert:
+    that: _actual_accounts.json.data | default([]) | length > 0
+    fail_msg: "The API answers, but the budget has no accounts."
