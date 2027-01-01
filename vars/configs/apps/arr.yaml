@@ -1,0 +1,67 @@
+---
+# How Sonarr, Radarr and Prowlarr sign in to PostgreSQL, written by deploy_app_config.yaml with app=arr.
+#
+# The apps own their config.xml and write it themselves; only these two lines in it are ours. Everything else is set in
+# their own UI, and the weekly check compares it (vars/configs/records/media_apps.yaml).
+#
+# One after the other: each answers again, database included, before the next restarts. Its ping asks the database.
+
+app_config:
+  title: "Sonarr, Radarr and Prowlarr"
+  log_type: "Local"
+  hosts: liberty   # the unRAID server they run on
+  db_login: [sonarr, radarr, prowlarr]
+  files: []
+  lines:
+    - dest: /mnt/user/appdata/sonarr/config.xml
+      name: Sonarr user
+      regexp: '^\s*<PostgresUser>'
+      line: "  <PostgresUser>{{ app_definitions.sonarr.db_user }}</PostgresUser>"
+      insertbefore: '^</Config>'
+      service: Sonarr
+    - dest: /mnt/user/appdata/sonarr/config.xml
+      name: Sonarr password
+      regexp: '^\s*<PostgresPassword>'
+      line: "  <PostgresPassword>{{ app_definitions.sonarr.db_password }}</PostgresPassword>"
+      insertbefore: '^</Config>'
+      secret: true
+      service: Sonarr
+    - dest: /mnt/user/appdata/radarr/config.xml
+      name: Radarr user
+      regexp: '^\s*<PostgresUser>'
+      line: "  <PostgresUser>{{ app_definitions.radarr.db_user }}</PostgresUser>"
+      insertbefore: '^</Config>'
+      service: Radarr
+    - dest: /mnt/user/appdata/radarr/config.xml
+      name: Radarr password
+      regexp: '^\s*<PostgresPassword>'
+      line: "  <PostgresPassword>{{ app_definitions.radarr.db_password }}</PostgresPassword>"
+      insertbefore: '^</Config>'
+      secret: true
+      service: Radarr
+    - dest: /mnt/user/appdata/prowlarr/config.xml
+      name: Prowlarr user
+      regexp: '^\s*<PostgresUser>'
+      line: "  <PostgresUser>{{ app_definitions.prowlarr.db_user }}</PostgresUser>"
+      insertbefore: '^</Config>'
+      service: Prowlarr
+    - dest: /mnt/user/appdata/prowlarr/config.xml
+      name: Prowlarr password
+      regexp: '^\s*<PostgresPassword>'
+      line: "  <PostgresPassword>{{ app_definitions.prowlarr.db_password }}</PostgresPassword>"
+      insertbefore: '^</Config>'
+      secret: true
+      service: Prowlarr
+  services:
+    - name: Sonarr
+      test: tail -n 1 /mnt/user/appdata/sonarr/config.xml | grep '^</Config>'   # the apps have no test of their own
+      apply: docker restart sonarr
+      ready: docker exec sonarr curl -fsS -m 5 http://localhost:8989/sonarr/ping
+    - name: Radarr
+      test: tail -n 1 /mnt/user/appdata/radarr/config.xml | grep '^</Config>'
+      apply: docker restart radarr
+      ready: docker exec radarr curl -fsS -m 5 http://localhost:7878/radarr/ping
+    - name: Prowlarr
+      test: tail -n 1 /mnt/user/appdata/prowlarr/config.xml | grep '^</Config>'
+      apply: docker restart prowlarr
+      ready: docker exec prowlarr curl -fsS -m 5 http://localhost:9696/prowlarr/ping

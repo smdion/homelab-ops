@@ -213,6 +213,12 @@ def test_the_database_login_exists_before_the_files_name_it(tmp_path, check):
     assert login == [] if check else len(login) == 1 and login[0] < done['calls'].index('test one')
 
 
+def test_each_of_several_apps_gets_its_login(tmp_path):
+    done = run(tmp_path, more=lambda _: {'db_login': ['app', 'other']}, extra=LOGINS)
+    assert done['rc'] == 0, done['out']
+    assert [sum(f'login={app}' in call for call in done['calls']) for app in ('app', 'other')] == [1, 1]
+
+
 def test_without_its_database_login_no_file_changes(tmp_path):
     done = run(tmp_path, more=lambda _: {'db_login': 'app'}, extra=dict(LOGINS, db_servers={}))
     assert done['rc'] != 0 and done['live'] == OLD and done['calls'] == ['test one', 'test two'][:len(done['calls'])]
@@ -260,6 +266,20 @@ def test_lines_in_a_file_of_the_app(tmp_path, fails, live, calls):
     assert fails or done['detail'] == ('nginx.conf changed, two running on it' if calls else 'nothing had to change')
 
 
+def test_a_secret_line_is_written_but_not_shown(tmp_path):
+    theirs = tmp_path / 'config.xml'
+    theirs.write_text('<Config>\n  <User>admin</User>\n  <Word>old-word</Word>\n</Config>\n')
+    line = {'dest': str(theirs), 'service': 'two'}
+    done = run(tmp_path, live=NEW, more=lambda _: {'files': [], 'lines': [
+        dict(line, name='App user', regexp=r'^\s*<User>', line='  <User>app</User>'),
+        dict(line, name='App password', regexp=r'^\s*<Word>', line='  <Word>new-word</Word>', secret=True)]})
+    assert done['rc'] == 0, done['out']
+    assert theirs.read_text() == '<Config>\n  <User>app</User>\n  <Word>new-word</Word>\n</Config>\n'
+    assert '+  <User>app</User>' in done['out'] and '<Word>new' not in done['out']
+    assert done['calls'] == ['test two', 'reload two']
+    assert done['detail'] == 'App user, App password changed, two running on it'
+
+
 @pytest.mark.parametrize('state, ok', [('running healthy', True), ('exited unhealthy', False)])
 def test_a_container_counts_as_back_when_it_is_healthy(tmp_path, state, ok):
     env = Env(tmp_path)
@@ -298,7 +318,8 @@ def test_every_app_is_complete_and_named_in_the_header():
     assert sorted(offered) == apps
     for app, config in configs():
         names = [service['name'] for service in config['services']]
-        used = [f['service'] for f in config['files'] if 'service' in f]
+        lines = config.get('lines', [])
+        used = [f['service'] for f in config['files'] + (lines if isinstance(lines, list) else []) if 'service' in f]
         assert {name for s in used for name in (s if isinstance(s, list) else [s])} == set(names), app
         assert {o['service'] for o in config.get('owned', []) if 'service' in o} <= set(names), app
         for service in config['services']:

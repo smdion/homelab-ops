@@ -13,11 +13,12 @@
 #              a restart, ready (succeeds once it is back). Instead of apply: steps, a task file
 #   Optional:
 #   quiet      true: no alert when nothing changed, for an app on a schedule (a failure is always sent)
-#   db_login   the app (in app_definitions) whose own database login the files name: it exists before they are written
+#   db_login   the app (in app_definitions), or a list of them, whose own database login the files name: it exists before
+#              they are written
 #   folders    folders to create first: path, mode; optional owner, group
 #   assets     folders copied as they are, for what no template can write (fonts, pictures): name, src, dest, owner, group
 #   lines      lines to keep in a file the app itself owns: dest, regexp (finds the line), line, service; optional
-#              insertbefore or insertafter; state: absent removes it instead
+#              insertbefore or insertafter; state: absent removes it instead; name and secret as for files
 #   owned      folders where this app alone writes: path, pattern, service. A file there that is not in files is a
 #              leftover and is removed (_config_leftovers: their paths); optional keep: names to leave alone
 #   before     a task file that fails when the app is not ready for the config, and works out what the templates need;
@@ -74,7 +75,8 @@
     - name: Give the app its own database login
       ansible.builtin.include_tasks: tasks/db/ensure_app_logins.yaml
       vars:
-        _login_dbs: "{{ {app_config.db_login: app_definitions[app_config.db_login]} | app_logins(db_servers) }}"
+        _login_apps: "{{ [app_config.db_login] | flatten }}"
+        _login_dbs: "{{ dict(_login_apps | zip(_login_apps | map('extract', app_definitions))) | app_logins(db_servers) }}"
       when: app_config.db_login | default('') | length > 0 and not ansible_check_mode
 
     - name: Create the folders
@@ -125,7 +127,8 @@
         state: "{{ item.state | default('present') }}"
       loop: "{{ app_config.lines | default([]) }}"
       loop_control:
-        label: "{{ item.dest }}"
+        label: "{{ item.name | default(item.dest) }}"
+      diff: "{{ not (item.secret | default(false)) }}"
       register: _config_lines
 
     - name: Remove the leftovers
