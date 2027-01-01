@@ -16,6 +16,9 @@
    with its labels and its proxy: block until homelab.proxy.complex was set, #21); an alias equal to another
    entry's subdomain or alias is a duplicate nginx server_name. The entries come from
    filter_plugins/service_catalog.py, the same function SWAG and Homepage use.
+
+3. Two containers that only work together on the same version (`same_version_as`, filter_plugins/same_version.py) and
+   are pinned to different ones.
 """
 import importlib.util
 import re
@@ -37,8 +40,8 @@ def _load(name, key):
     return (yaml.safe_load((DEFS / name).read_text()) or {}).get(key) or {}
 
 
-def _catalog_module():
-    spec = importlib.util.spec_from_file_location("service_catalog", ROOT / "filter_plugins" / "service_catalog.py")
+def _filter_module(name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "filter_plugins" / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -118,13 +121,17 @@ def main() -> int:
     stacks = _load("stack_definitions.yaml", "stack_definitions")
     hosts = _load("host_definitions.yaml", "host_definitions")
     vms = _load("vm_definitions.yaml", "vm_definitions")
-    catalog = _catalog_module().service_catalog(containers, vms, hosts, "")
+    catalog = _filter_module("service_catalog").service_catalog(containers, vms, hosts, "")
+    versions = _filter_module("same_version").same_version_problems(containers)
+    for error in versions:
+        print(f"ERROR: {error}")
     errors = env_conflicts(containers, stacks) + proxy_conflicts(catalog)
     for error in errors:
         print(f"ERROR: {error}")
     if errors:
         print("Give each .env key one value per stack and each proxy subdomain/alias one owner "
               "(a container with a proxy: block sets homelab.proxy.complex: \"true\" on its labels).")
+    if errors or versions:
         return 1
     print(f"OK: no .env key conflicts in {len(stacks)} stacks, no duplicate names in {len(catalog)} proxy entries")
     return 0
