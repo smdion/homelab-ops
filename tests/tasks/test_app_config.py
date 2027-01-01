@@ -266,16 +266,21 @@ def test_lines_in_a_file_of_the_app(tmp_path, fails, live, calls):
     assert fails or done['detail'] == ('nginx.conf changed, two running on it' if calls else 'nothing had to change')
 
 
-def test_a_secret_line_is_written_but_not_shown(tmp_path):
+@pytest.mark.parametrize('check', [False, True])
+def test_a_file_with_a_secret_line_is_not_shown_at_all(tmp_path, check):
     theirs = tmp_path / 'config.xml'
-    theirs.write_text('<Config>\n  <User>admin</User>\n  <Word>old-word</Word>\n</Config>\n')
+    old = '<Config>\n  <Key>api-key</Key>\n  <User>admin</User>\n  <Word>old-word</Word>\n</Config>\n'
+    theirs.write_text(old)
     line = {'dest': str(theirs), 'service': 'two'}
-    done = run(tmp_path, live=NEW, more=lambda _: {'files': [], 'lines': [
+    done = run(tmp_path, live=NEW, check=check, more=lambda _: {'files': [], 'lines': [
         dict(line, name='App user', regexp=r'^\s*<User>', line='  <User>app</User>'),
         dict(line, name='App password', regexp=r'^\s*<Word>', line='  <Word>new-word</Word>', secret=True)]})
     assert done['rc'] == 0, done['out']
-    assert theirs.read_text() == '<Config>\n  <User>app</User>\n  <Word>new-word</Word>\n</Config>\n'
-    assert '+  <User>app</User>' in done['out'] and '<Word>new' not in done['out']
+    assert not any(word in done['out'] for word in ('api-key', 'old-word', 'new-word'))     # also not next to the user's line
+    if check:
+        assert theirs.read_text() == old and done['detail'] == 'App user, App password would change'
+        return
+    assert theirs.read_text() == old.replace('admin', 'app').replace('old-word', 'new-word')
     assert done['calls'] == ['test two', 'reload two']
     assert done['detail'] == 'App user, App password changed, two running on it'
 
