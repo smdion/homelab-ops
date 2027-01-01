@@ -177,7 +177,7 @@ def test_what_a_restore_touches(app, stack, containers, paths):
 
 def test_the_health_labels_of_an_app():
     found = plan('authentik')
-    assert (found['health_status'], found['health_timeout']) == ('204', 420) and found['health_url'].startswith('http')
+    assert (found['health_status'], found['health_timeout']) == ('200', 420) and found['health_url'].startswith('http')
     assert (plan('sonarr')['health_url'], plan('sonarr')['health_timeout']) == ('', 0)
 
 
