@@ -99,6 +99,18 @@
         _db_is_postgres: "{{ _set_server.is_postgres }}"
         _db_is_mariadb: "{{ _set_server.is_mariadb }}"
 
+    # A dump from before an app got its own login gives its tables to the superuser
+    - name: Give the restored databases to the logins of their apps
+      ansible.builtin.include_tasks: tasks/db/ensure_app_logins.yaml
+      vars:
+        _login_dbs: >-
+          {{ app_definitions | default({}) | app_logins(db_servers | default({}), container=_set_server.db_container_name,
+                                                        databases=_set_dumps | list) }}
+        _login_on: "{{ _set_on }}"
+      when:
+        - _set_server.is_postgres | bool
+        - _login_dbs | length > 0
+
     - name: Restore the MariaDB accounts
       ansible.builtin.include_tasks: tasks/db/db_restore_accounts.yaml
       vars:

@@ -1,0 +1,40 @@
+---
+# Give apps their own PostgreSQL login: create it, set its password from the vault, and hand it the databases of the app.
+#
+# Only for apps with a db_user in their entry (filter_plugins/app_logins.py says how). Runs before a deploy starts the
+# stack of the app, so giving an app its own login is a change of its entry and a normal deploy, and after a restore,
+# because a backup from before the change gives everything back to the superuser. Safe to repeat; on a live database it
+# waits at most 15 seconds for a lock and changes nothing when it gets none (files/postgres/app_login.sql).
+#
+# Expects:
+#   _login_dbs - what app_logins returns: [{app, server, user, database}]
+# Optional:
+#   _login_on  - host the database server runs on (default: db_host of the server). A test VM passes its own name: there
+#                the copy is meant, never the live server
+
+- name: Give each database to the login of its app
+  ansible.builtin.shell: |
+    set -eo pipefail
+    { IFS= read -r password; sql=$(cat); }   # both on stdin: sudo logs environment values and arguments
+    there=$(docker exec "$CONTAINER" psql -X -tA -U "$ADMIN" -c "SELECT 1 FROM pg_database WHERE datname = '$DATABASE'" postgres)
+    [ "$there" = 1 ] || docker exec "$CONTAINER" psql -X -q -v ON_ERROR_STOP=1 -U "$ADMIN" -c "CREATE DATABASE \"$DATABASE\"" postgres
+    printf '\\set password %s\n%s\n' "'$password'" "$sql" \
+      | docker exec -i "$CONTAINER" psql -X -q -tA -v ON_ERROR_STOP=1 --single-transaction -v login="$LOGIN" -v database="$DATABASE" \
+          -U "$ADMIN" -f - "$DATABASE"
+  args:
+    executable: /bin/bash
+    stdin: "{{ app_definitions[item.app].db_password | replace(\"'\", \"''\") }}\n{{ lookup('ansible.builtin.file', 'files/postgres/app_login.sql') }}"
+  environment:
+    CONTAINER: "{{ db_servers[item.server].db_container_name }}"
+    ADMIN: "{{ db_servers[item.server].db_username }}"
+    LOGIN: "{{ item.user }}"
+    DATABASE: "{{ item.database }}"
+  loop: "{{ _login_dbs }}"
+  loop_control:
+    label: "{{ item.database }} to {{ item.user }}"
+  register: _login_result
+  changed_when: "'handed over: 0' not in _login_result.stdout"
+  become: true
+  delegate_to: "{{ _login_on | default(db_servers[item.server].db_host, true) }}"
+  when: not ansible_check_mode
+  no_log: "{{ _no_log }}"

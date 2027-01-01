@@ -155,6 +155,21 @@ def test_nothing_to_restore_does_nothing(env, tmp_path):
     assert rc == 0 and env.docker_calls() == [], out
 
 
+@needs_ansible
+def test_a_restored_database_goes_to_the_login_of_its_app(env, tmp_path):
+    """A backup from before the app had its own login gives everything to the superuser."""
+    apps = {'authentik': {'db_config': 'pg', 'db_names': ['authentik'], 'db_user': 'authentik', 'db_password': "it's"},
+            'zipline': {'db_config': 'pg', 'db_names': ['zipline']}}
+    rc, out, _, _ = restore(env, tmp_path, POSTGRES, ['authentik', 'zipline'], safety=False,
+                            extra={'app_definitions': apps, 'db_servers': {'pg': POSTGRES}})
+    assert rc == 0 and "it's" not in out, out
+    given = [c for c in env.docker_calls() if c['argv'] == ['login']]
+    assert [c['database'] for c in given] == ['authentik']
+    assert {'login=authentik', 'database=authentik'} <= set(given[0]['set'])
+    assert given[0]['sql'].startswith("\\set password 'it''s'\n") and 'ALTER ROLE' in given[0]['sql']
+    assert "it's" not in json.dumps([c['argv'] for c in env.docker_calls()])
+
+
 def _task(path, name):
     def walk(node):
         if isinstance(node, list):
