@@ -7,7 +7,8 @@
 # Sends notification + logs each backup to MariaDB, then checks what it stored.
 #
 # The hosts go one by one. A host that fails, or does not answer when its turn comes, is recorded; the next one still gets
-# its backup, and the run fails at the end with every host that has a problem.
+# its backup, and the run fails at the end with every host that has a problem. A connection lost halfway is tried again for
+# some minutes (serial_ssh_retries); a host that stays away then ends the run, so the VPS, reached over the internet, is last.
 #
 # tasks/backup/host.yaml does the work of one host: checks, reporting, cleanup. How a host is backed up follows its
 # backup_kind (group_vars/<group>.yaml; `host` in group_vars/all):
@@ -48,7 +49,7 @@
 # Usage:
 #   ansible-playbook backup_hosts.yaml -e hosts_variable=unraid -e backup_set=config -e only_host=liberty
 #   ansible-playbook backup_hosts.yaml -e hosts_variable=pve:pve_standalone:pbs:unraid -e backup_set=config
-#   ansible-playbook backup_hosts.yaml -e hosts_variable=docker_stacks:docker_run -e backup_set=appdata -e with_databases=yes
+#   ansible-playbook backup_hosts.yaml -e hosts_variable=docker_run:docker_stacks -e backup_set=appdata -e with_databases=yes
 #   ansible-playbook backup_hosts.yaml -e hosts_variable=proxmox
 #   ansible-playbook backup_hosts.yaml -e hosts_variable=docker_stacks
 #   ansible-playbook backup_hosts.yaml -e hosts_variable=docker_stacks -e stack=proxy
@@ -78,6 +79,7 @@
   vars:
     config_file: &config_file "{{ (backup_sets | default({}))[backup_set | default('')] | default(platform_config | default(hosts_variable)) }}"
     log_db_continue: true   # a logging database that is down must not leave the later hosts without a backup
+    ansible_ssh_retries: "{{ serial_ssh_retries }}"
     # The backup is one file for the whole host, reported as one line
     _is_one_archive: "{{ backup_kind not in ['docker_stacks', 'amp'] }}"
     # An unRAID host is backed up twice, with its own config_file each time: only the appdata one stops the containers

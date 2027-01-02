@@ -599,7 +599,7 @@ def test_a_failed_host_does_not_cost_the_later_ones_their_backup(env, tmp_path):
         {'ansible.builtin.fail': {'msg': 'backup failed, see notification'}, 'when': "inventory_hostname == 'h1'"},
         {'ansible.builtin.debug': {'msg': 'DONE {{ inventory_hostname }}'}}]))
     (tmp_path / 'inventory.yaml').write_text(yaml.safe_dump({'all': {
-        'vars': {'ansible_python_interpreter': sys.executable, 'backup_kind': 'host'},
+        'vars': {'ansible_python_interpreter': sys.executable, 'backup_kind': 'host', 'serial_ssh_retries': 0},
         'hosts': {'h1': {'ansible_connection': 'local'}, 'gone': {'ansible_host': '127.0.0.1', 'ansible_port': 1},
                   'h3': {'ansible_connection': 'local'}}}}))
     (tmp_path / 'play.yaml').write_text(yaml.safe_dump(plays, sort_keys=False))
