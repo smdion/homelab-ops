@@ -66,6 +66,9 @@ def test_hosts_groups_and_vars(repo):
              for host, found in data['_meta']['hostvars'].items()}
     hostvars = {host: {k: v for k, v in found.items() if k not in (*definitions.NAMES, 'ansible_local')}
                 for host, found in data['_meta']['hostvars'].items()}
+    by_name = [{k: found.pop(k) for k in definitions.WITH_DOMAINS} for found in hostvars.values()]
+    assert by_name == [{'host_roles': {'a.lan': 'a', 'a.example': 'a'},
+                        'stack_assignments': {'a.lan': ['web', 'db'], 'a.example': ['web', 'db']}}] * len(hostvars)
     assert hostvars['localhost'] == {'ansible_connection': 'local'}
     # every host, localhost too, has every global list; plain text, not __ansible_unsafe
     assert lists['localhost'] == lists['a.lan'] == lists['b.example'] == definitions.load(repo)

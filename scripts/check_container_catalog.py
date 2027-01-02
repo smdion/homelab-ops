@@ -30,8 +30,9 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "filter_plugins"))
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "filter_plugins")]
 import definitions  # noqa: E402
+import stack_env  # noqa: E402
 import unraid_catalog as uc  # noqa: E402
 from service_catalog import split_port_mapping  # noqa: E402
 
@@ -174,7 +175,7 @@ def render_stack(stack, cat):
         container_definitions=cat["containers"], stack_definitions=cat["stacks"], _current_stack=stack)
     values = dict(GLOBALS)
     for entry_key, entry in uc.host_entries([stack], cat["containers"]).items():
-        prefix = entry["compose"].get("image_var") or entry_key.upper().replace("-", "_")
+        prefix = stack_env.image_prefix(entry_key, entry)
         values[prefix + "_IMAGE"], values[prefix + "_TAG"] = entry["image"], entry["tag"]
 
     def fill(node):

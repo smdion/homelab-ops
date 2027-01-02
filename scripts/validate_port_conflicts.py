@@ -59,14 +59,14 @@ def _parse_host_port(mapping: str) -> tuple[str, str] | None:
 # Role -> stack -> container collection
 # ---------------------------------------------------------------------------
 
-def _build_role_stacks(vm_defs: dict, host_defs: dict) -> dict[str, list[str]]:
-    """Derive stack_roles: role name -> ordered stack list."""
-    roles = {}
-    for name, spec in {**vm_defs, **host_defs}.items():
-        stacks = spec.get("stacks")
-        if stacks:
-            roles[name] = list(stacks)
-    return roles
+def _active_profiles(stack_def: dict, host_def: dict) -> list[str] | None:
+    """The Compose profiles of a stack that run on a host: the value its `profile_from` names there. None: not known."""
+    if "profile_from" not in stack_def:
+        return None
+    value = host_def
+    for field in stack_def["profile_from"].split("."):
+        value = (value or {}).get(field)
+    return [value] if value else None
 
 
 def _collect_port_bindings(container_defs: dict) -> dict[str, list[dict]]:
@@ -114,8 +114,8 @@ def _is_active(profiles: list[str], active_profiles: list[str] | None) -> bool:
     """Return True if a binding's profiles are active for a given role.
 
     - No profiles ([]) means the service always runs -> always active.
-    - active_profiles is None when the stack has no role_profiles entry for
-      this role — conservatively assume active (preserves prior behaviour).
+    - active_profiles is None when the stack or the host does not say which —
+      conservatively assume active.
     - Otherwise the binding is active only if it shares a profile with the
       role's active set.
     """
@@ -128,8 +128,7 @@ def _is_active(profiles: list[str], active_profiles: list[str] | None) -> bool:
 
 def detect_conflicts(
     container_defs: dict,
-    vm_defs: dict,
-    host_defs: dict,
+    all_defs: dict,
     stack_defs: dict | None = None,
 ) -> list[dict]:
     """Return a list of conflict records.
@@ -142,17 +141,16 @@ def detect_conflicts(
     }
     """
     stack_defs = stack_defs or {}
-    role_stacks = _build_role_stacks(vm_defs, host_defs)
     stack_ports = _collect_port_bindings(container_defs)
 
     conflicts = []
-    for role, stacks in sorted(role_stacks.items()):
+    for role, host_def in sorted(all_defs.items()):
         # Collect all port bindings for this role, dropping bindings whose
-        # profile isn't active for this role (per stack_definitions.role_profiles)
+        # profile isn't active for this role (profile_from of the stack)
         # Key: (host_port, protocol) -> list of binding dicts
         port_map: dict[tuple[str, str], list[dict]] = {}
-        for stack in stacks:
-            active_profiles = stack_defs.get(stack, {}).get("role_profiles", {}).get(role)
+        for stack in host_def.get("stacks") or []:
+            active_profiles = _active_profiles(stack_defs.get(stack) or {}, host_def)
             for binding in stack_ports.get(stack, []):
                 if not _is_active(binding["profiles"], active_profiles):
                     continue
@@ -229,8 +227,7 @@ def main() -> int:
         print(f"ERROR: Failed to load definitions: {exc}", file=sys.stderr)
         return 2
 
-    conflicts = detect_conflicts(defs["container_definitions"], defs["vm_definitions"], defs["host_definitions"],
-                                 defs["stack_definitions"])
+    conflicts = detect_conflicts(defs["container_definitions"], defs["all_definitions"], defs["stack_definitions"])
 
     if args.format == "table":
         print(_format_table(conflicts))

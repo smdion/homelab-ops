@@ -54,7 +54,7 @@ def test_bind_address_mappings():
         'y': _c('b', '127.0.0.1:9090:90'),   # same address, other port: no conflict (was a false one)
         'z': _c('b', '8080:8080'),           # same host port as x: a real conflict (was missed)
     }
-    assert _pairs(vpc.detect_conflicts(containers, VMS, {})) == [('apps', '8080', 'tcp', ('x', 'z'))]
+    assert _pairs(vpc.detect_conflicts(containers, VMS)) == [('apps', '8080', 'tcp', ('x', 'z'))]
 
 
 def test_protocol_role_and_profiles():
@@ -65,11 +65,14 @@ def test_protocol_role_and_profiles():
         'p1': _c('a', '7000:7000', profiles=['one']),
         'p2': _c('b', '7000:7000', profiles=['two']),
     }
-    stack_defs = {'a': {'role_profiles': {'apps': ['one']}}, 'b': {'role_profiles': {'apps': ['one']}}}
+    stack_defs = {'a': {'profile_from': 'logs.role'}, 'b': {'profile_from': 'logs.role'}}
+    hosts = {**VMS, 'apps': {**VMS['apps'], 'logs': {'role': 'one'}}}
     # p2's profile is not active on apps, so only an unprofiled clash would count.
-    assert vpc.detect_conflicts(containers, VMS, {}, stack_defs) == []
-    # With no role_profiles entry both are assumed active.
-    assert _pairs(vpc.detect_conflicts(containers, VMS, {})) == [('apps', '7000', 'tcp', ('p1', 'p2'))]
+    assert vpc.detect_conflicts(containers, hosts, stack_defs) == []
+    # When the stack, or the host, does not say which, both are assumed active.
+    both = [('apps', '7000', 'tcp', ('p1', 'p2'))]
+    assert _pairs(vpc.detect_conflicts(containers, hosts)) == both
+    assert _pairs(vpc.detect_conflicts(containers, VMS, stack_defs)) == both
 
 
 def test_real_definitions_have_no_conflicts():

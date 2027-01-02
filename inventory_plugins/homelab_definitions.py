@@ -11,8 +11,9 @@ instead of looking the host up in the global lists:
   host_vip         its entry in vip_definitions, {} for none
 localhost and hosts added at run time have none of the four from here; group_vars/all gives them empty ones.
 
-The global lists come from here as well, as variables of the group `all`: every name in NAMES of filter_plugins/definitions.py
-(vm_definitions, container_definitions, ...), worked out from hosts.yaml and the stack files at every load.
+The global lists come from here as well, as variables of the group `all`: every name in NAMES and WITH_DOMAINS of
+filter_plugins/definitions.py (vm_definitions, container_definitions, host_roles, ...), worked out from hosts.yaml and the
+stack files at every load.
 
 It also switches check mode on for a run with dry_run=yes, the "Dry run" field of every job's form in Semaphore. The
 inventory is the last thing Ansible reads before it looks at check mode, so such a run is exactly one with --check.
@@ -103,12 +104,13 @@ class InventoryModule(BaseInventoryPlugin):
             if not built['hosts']:
                 raise AnsibleParserError('homelab_definitions: no hosts in %s' % self.get_option('definitions'))
             stacks = definitions.stack_files(base, lambda file: loader.load_from_file(file, trusted_as_template=True))
-            views = definitions.build_views(model, definitions.join_stacks(stacks, model['hosts']))
+            views = definitions.build_views(model, definitions.join_stacks(stacks, model['hosts']),
+                                            *(str(secrets[name]) for name in DOMAINS))
             entries = _own_entries(views)
         except (KeyError, TypeError, ValueError) as e:
             raise AnsibleParserError('homelab_definitions: %s: %s' % (self.get_option('definitions'), e)) from e
 
-        for name in definitions.NAMES:
+        for name in definitions.NAMES + definitions.WITH_DOMAINS:
             inventory.set_variable('all', name, _trusted(views[name]))
         for group in list(built['groups']) + list(built['children']):
             inventory.add_group(group)

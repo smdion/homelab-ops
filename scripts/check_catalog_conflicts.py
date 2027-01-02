@@ -19,18 +19,19 @@
 
 3. Two containers that only work together on the same version (`same_version_as`, filter_plugins/same_version.py) and
    are pinned to different ones.
+
+4. A proxied service without a dashboard tile (`dashboard: {group: ...}`, or `{hide: true}`), or a tile in a group that
+   homepage_layout (vars/configs/apps/homepage.yaml) does not have. The daily Homepage job stops on either.
 """
 import importlib.util
-import re
 import sys
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parent.parent
-# roles/docker_stacks/templates/env.j2 _global_map (scripts/check_stack_env_refs.py keeps the same copy, pinned by its test).
-GLOBALS = {"mem_limit": "MEM_LIMIT", "restart": "RESTART", "tz": "TZ", "puid": "PUID", "pgid": "PGID",
-           "umask": "UMASK", "appsdir": "APPSDIR"}
-DEFAULT_GLOBALS = list(GLOBALS)
-ENV_LINE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
+sys.path.insert(0, str(ROOT / "scripts"))
+import stack_env  # noqa: E402
 
 
 def _filter_module(name):
@@ -40,20 +41,12 @@ def _filter_module(name):
     return module
 
 
-def _env_extra(text):
-    """KEY=value pairs of an env_extra block (comments and blank lines skipped)."""
-    for line in str(text or "").splitlines():
-        match = ENV_LINE.match(line)   # Jinja tags, comments and blank lines do not match
-        if match:
-            yield match.group(1), match.group(2)
-
-
 def _member_keys(members):
     """(key, value, where) for every key env.j2 writes from the members, in its order: images/tags, then env."""
     for name, cdef in members:
         if "image" not in cdef:   # borrows another member's image_var (authentik_worker)
             continue
-        prefix = (cdef.get("compose") or {}).get("image_var", name.upper().replace("-", "_"))
+        prefix = stack_env.image_prefix(name, cdef)
         yield prefix + "_IMAGE", str(cdef.get("image")), f"container {name}"
         yield prefix + "_TAG", str(cdef.get("tag")), f"container {name}"
     for name, cdef in members:
@@ -63,7 +56,7 @@ def _member_keys(members):
 
 def _stack_conflicts(stack, stack_def, members):
     errors = []
-    globals_ = {GLOBALS[g] for g in stack_def.get("globals", DEFAULT_GLOBALS) if g in GLOBALS}
+    globals_ = stack_env.global_vars(stack_def)
     seen = {}   # key -> (value, where)
     for key, value, where in _member_keys(members):
         if key in globals_:
@@ -75,7 +68,7 @@ def _stack_conflicts(stack, stack_def, members):
             seen.setdefault(key, (value, where))
     # env_extra is raw Jinja: its if/else branches may set one key several ways on purpose (infra's Dozzle
     # block), so it is checked against the member keys and the globals only, never against itself.
-    for key in dict.fromkeys(k for k, _ in _env_extra(stack_def.get("env_extra"))):
+    for key in dict.fromkeys(k for k, _ in stack_env.extra_lines(stack_def)):
         if key in globals_:
             errors.append(f"stack {stack}: env_extra sets {key}, which the stack globals already write")
         elif key in seen:
@@ -109,13 +102,23 @@ def proxy_conflicts(catalog):
     return errors
 
 
+def dashboard_errors(containers, vms, hosts, layout):
+    catalog = _filter_module("service_catalog")
+    return ([f"{entry}: no dashboard: {{group: ...}} or {{hide: true}}"
+             for entry in catalog.dashboard_uncovered(containers, vms, hosts)]
+            + ["dashboard tile " + problem
+               for problem in catalog.dashboard_problems(catalog.dashboard_tiles(containers, vms, hosts), layout)])
+
+
 def main() -> int:
     defs = _filter_module("definitions").load()
     containers, stacks = defs["container_definitions"], defs["stack_definitions"]
     catalog = _filter_module("service_catalog").service_catalog(containers, defs["vm_definitions"],
                                                                 defs["host_definitions"], "")
-    versions = _filter_module("same_version").same_version_problems(containers)
-    for error in versions:
+    layout = yaml.safe_load((ROOT / "vars/configs/apps/homepage.yaml").read_text())["homepage_layout"]
+    others = (_filter_module("same_version").same_version_problems(containers)
+              + dashboard_errors(containers, defs["vm_definitions"], defs["host_definitions"], layout))
+    for error in others:
         print(f"ERROR: {error}")
     errors = env_conflicts(containers, stacks) + proxy_conflicts(catalog)
     for error in errors:
@@ -123,7 +126,7 @@ def main() -> int:
     if errors:
         print("Give each .env key one value per stack and each proxy subdomain/alias one owner "
               "(a container with a proxy: block sets homelab.proxy.complex: \"true\" on its labels).")
-    if errors or versions:
+    if errors or others:
         return 1
     print(f"OK: no .env key conflicts in {len(stacks)} stacks, no duplicate names in {len(catalog)} proxy entries")
     return 0

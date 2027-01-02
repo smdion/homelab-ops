@@ -1,7 +1,7 @@
 ---
-# Derived views and shared values on top of the definitions (loaded for every play as group_vars/all/25_views.yaml).
-# Written by hand, unlike the definitions themselves, which filter_plugins/definitions.py makes from hosts.yaml and the
-# stack files.
+# Shared values on top of the definitions (loaded for every play as group_vars/all/25_views.yaml): the Ledgr versions, and
+# what needs the facts of a running play (docker_vip). Everything that follows from hosts.yaml and the stack files alone
+# is made by filter_plugins/definitions.py.
 
 # ledgr_node_version — the ONE place the Node version for Ledgr work is set (owner decision Q-NODE-PIN, 2026-12-08:
 # every environment that runs Ledgr uses the version in Ledgr's .nvmrc; prod's image and GitHub CI already read it).
@@ -17,66 +17,6 @@ ledgr_node_version: "26.15.1"
 # runners (the ledgr_runner profile's node_runtime.pnpm_version) and the dev container (CODESERVER_PNPM_VERSION ->
 # PNPM_VERSION).
 ledgr_pnpm_version: "10.32.1"
-
-# Derived from vm_definitions + host_definitions — replaces static dicts that were
-# maintained separately. Evaluated lazily by Ansible when accessed.
-# host_definitions | default({}) allows playbooks that don't load host_definitions
-# to still use these derivations (they produce VM-only results).
-
-# stack_roles: role → ordered stack list.
-# Includes all entries with a stacks key from both vm_definitions and host_definitions.
-# Output shape: {"core": ["infra", "databases", "auth", "media"], "apps": ["infra", "apps", "monitoring"], ...}
-stack_roles: >-
-  {{ dict(
-    (vm_definitions | dict2items
-     | selectattr('value.stacks', 'defined') | list
-     + host_definitions | default({}) | dict2items
-     | selectattr('value.stacks', 'defined') | list)
-    | map(attribute='key')
-    | zip(
-      (vm_definitions | dict2items
-       | selectattr('value.stacks', 'defined') | list
-       + host_definitions | default({}) | dict2items
-       | selectattr('value.stacks', 'defined') | list)
-      | map(attribute='value.stacks')
-    )
-  ) }}
-
-# Helper: all host entries with stacks, excluding test VMs (vm_vlan_tag).
-# Used by host_roles below — avoids repeating the filter chain.
-# Output shape: [{"key": "core", "value": {vm_hostname: ..., stacks: [...]}}, {"key": "apps", ...}, ...]
-_host_entries: >-
-  {{ vm_definitions | dict2items
-     | rejectattr('value.vm_vlan_tag', 'defined')
-     | selectattr('value.stacks', 'defined') | list
-     + host_definitions | default({}) | dict2items
-     | selectattr('value.stacks', 'defined') | list }}
-
-# host_roles: hostname → role (replaces vault_vm_roles).
-# Maps both internal (vault_domain_local) and external (vault_domain_ext) FQDNs so hosts
-# work regardless of which domain is used in the inventory.
-# Merges vm_definitions (Proxmox VMs) + host_definitions (VPS, NAS, legacy hosts).
-# Output shape: {"core.home.local": "core", "core.example.com": "core", "apps.home.local": "apps", ...}
-host_roles: >-
-  {{ dict(
-    _host_entries | map(attribute='key')
-    | map('regex_replace', '$', '.' ~ vault_domain_local) | list
-    | zip(_host_entries | map(attribute='key') | list)
-  )
-  | combine(dict(
-    _host_entries | map(attribute='key')
-    | map('regex_replace', '$', '.' ~ vault_domain_ext) | list
-    | zip(_host_entries | map(attribute='key') | list)
-  )) }}
-
-# all_definitions: combined role → definition dict.
-# Merges all definition sources into a single lookup for playbooks that need
-# to resolve a role without knowing which file it came from.
-# Add new definition files here (e.g. cloud_definitions) to extend coverage.
-# Output shape: {"core": {vm_id: 400, vm_name: "core", ...}, "vps": {vm_hostname: ..., stacks: [...]}, ...}
-all_definitions: >-
-  {{ vm_definitions
-     | combine(host_definitions | default({})) }}
 
 # docker_vip: what the vip role needs for this host's Docker VIP (core, apps, dev), passed by its callers
 # (tasks/vm/bootstrap_vm.yaml, roles/docker_stacks/tasks/verify.yaml, tasks/restore/restore_and_deploy.yaml).
@@ -103,37 +43,3 @@ docker_vip:
     {{ 'MASTER' if _role_injected | default(false) or not _docker_vip_priorities
        or vault_docker_vrrp_priorities[inventory_hostname.split('.')[0]] | default(50) == _docker_vip_priorities | max
        else 'BACKUP' }}
-
-# Sonarr and Radarr as scripts on liberty itself reach them: the ports come from liberty's media proxy locations
-# (vars/definitions/hosts.yaml). Used by vars/configs/jobs/user_scripts/download_cleaner.yaml and vars/configs/jobs/alton_brown.yaml.
-# Output shape: {"sonarr": "http://localhost:<port>/sonarr", "radarr": "http://localhost:<port>/radarr"}
-arr_local_urls: >-
-  {%- set media = host_definitions.liberty.proxy | selectattr('subdomain', 'equalto', 'media') | first -%}
-  {%- set out = {} -%}
-  {%- for app in ['sonarr', 'radarr'] -%}
-  {%- set loc = media.locations | selectattr('path', 'equalto', '^~ /' ~ app) | first -%}
-  {%- set _ = out.update({app: 'http://localhost:' ~ loc.port ~ '/' ~ app}) -%}
-  {%- endfor -%}
-  {{ out }}
-
-# ── Dozzle (central log viewer) ──────────────────────────────────────────────────────────────
-# Every Docker host declares `dozzle: { role: hub | agent | none [, address, name] }`. The hub (apps) lists every
-# agent in DOZZLE_REMOTE_AGENT, generated below — so a new Docker host is picked up by adding its block, never by
-# editing a string. Address: dozzle.address, else the role's keepalived VIP (stable across reprovisions), else the
-# host's proxy upstream_ip (unRAID). Sorted by definition key so the value is stable between renders.
-# Name: every hub and agent shows (and alerts) as its inventory FQDN — DOZZLE_HOSTNAME, set by the infra/vpn stack .env
-# and, on unRAID, by tasks/monitoring/dozzle_sync.yaml in the agent's dockerman template. `dozzle.name` overrides it.
-# Needs vip_definitions loaded (deploy_stacks does); the docker-host coverage rule is in scripts/check_monitoring_definitions.py.
-dozzle_agent_port: 7007
-
-# Comma-joined "address:port" list, e.g. "10.10.10.50:7007,10.10.10.52:7007,..." (empty string when no agents)
-dozzle_remote_agent_env: >-
-  {%- set out = [] -%}
-  {%- for e in (all_definitions | dict2items | sort(attribute='key')) if e.value is mapping and (e.value.dozzle | default({})).role | default('none') == 'agent' -%}
-  {%- set vip = ((vip_definitions | default({})).get(e.key, {})).vip | default('', true) -%}
-  {%- set proxy = e.value.proxy | default([]) -%}
-  {%- set proxy = [proxy] if proxy is mapping else proxy -%}
-  {%- set up = proxy | selectattr('upstream_ip', 'defined') | map(attribute='upstream_ip') | list | first | default('', true) -%}
-  {%- set _ = out.append(((e.value.dozzle.address | default('', true)) or vip or up) ~ ':' ~ dozzle_agent_port) -%}
-  {%- endfor -%}
-  {{ out | join(',') }}

@@ -13,6 +13,10 @@ spec = importlib.util.spec_from_file_location('check_container_catalog', ROOT / 
 check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
 uc = check.uc
+import backup  # noqa: E402  (filter_plugins/, which the check puts on the path)
+import guacamole  # noqa: E402
+import same_version  # noqa: E402
+import service_catalog  # noqa: E402
 
 # The hand-kept unraid_containers lists this catalog replaced, and what ran on each host on 2026-12-26.
 PRESENCE = {
@@ -40,6 +44,19 @@ def cat():
 
 def test_repo_catalog_passes():
     assert check.run() == []
+
+
+@pytest.mark.parametrize('compose', [{}, {'service_name': 'svc'}, {'container_name': 'own'},
+                                     {'service_name': 'svc', 'container_name': 'own'}])
+def test_everything_names_a_container_as_compose_does(cat, compose):
+    """Ansible loads each filter file by itself, so the rule is in several of them."""
+    entry = {'stack': 's', 'image': 'i', 'tag': '1', 'compose': {**compose, 'ports': ['8080:80']},
+             'guacamole': {'name': 'n', 'group': 'g', 'port': 8080}}
+    (live,) = check.render_stack('s', {**cat, 'containers': {'my_app': entry}, 'stacks': {'s': {}}})['services'].values()
+    guac = guacamole.guac_container_connections({'my_app': entry}, {'h': ['s']}, {'h': {'vm_hostname': 'h'}}, 'h')
+    assert {live['container_name']} == {
+        uc.container_name('my_app', entry), backup._container_name('my_app', entry), same_version._name('my_app', entry),
+        service_catalog._container_name('my_app', entry), guac[0]['hostname']}
 
 
 def test_unraid_containers_are_the_old_lists():

@@ -61,7 +61,7 @@ Once that works, add more platforms: [Adding a New Platform](CONTRIBUTING.md#add
 | Component | Required? | Purpose |
 |---|---|---|
 | **ansible-core** 2.20 (>= 2.19 required) | Yes | Automation engine. Production (Semaphore v2.20.26) and CI run 2.20.12; the playbooks rely on 2.19+ templating |
-| **Python** >= 3.12 | Yes | Controller (PyMySQL, proxmoxer, jmespath). Production and CI run 3.14 |
+| **Python** >= 3.12 | Yes | Controller (PyMySQL, proxmoxer). Production and CI run 3.14 |
 | **MariaDB** >= 10.5 | Yes | Logging database (`ansible_logging`) |
 | **Semaphore** | No | Scheduling UI — [CLI works too](#running-playbooks). Pin an exact tag (here `v2.20.26`). Its collections (`galaxy-requirements.yaml`) and Python packages (`requirements.txt`) are pinned in this repo and installed once by `maintain_ansible.yaml` into its config dir; health CHECK 39 flags drift |
 | **Grafana** | No | Dashboard (data is in MariaDB regardless) |
@@ -242,8 +242,8 @@ SMBIOS UUID (`hardware/system-uuid.txt`). Full steps: `unraid-system/RESTORE.txt
 | `group_vars/all/42_semaphore.yaml` | Semaphore's address, what its container needs, and which warnings in its runs are harmless |
 | `vars/definitions/hosts.yaml` | **Every machine, defined once** (host model v2: identity, roles, settings, registrations), and which stacks run on it |
 | `vars/definitions/stacks/` | **Every stack, one file each**: its settings, its containers, and what a restore of its apps needs. The same format for Compose and unRAID ([how to write one](vars/definitions/stacks/README.md)) |
-| `filter_plugins/definitions.py` | Makes the lists the playbooks read (`vm_definitions`, `container_definitions` and so on) from the two rows above, at the start of every run: an edit counts by itself. See one with `python3 scripts/show_definitions.py vm_definitions core` |
-| `vars/definitions/definition_views.yaml` | Derived views over the definitions (`stack_roles`, `host_roles`, `all_definitions`, Dozzle agents) and the Ledgr Node/pnpm pins, as `group_vars/all/25_views.yaml` |
+| `filter_plugins/definitions.py` | Makes the lists the playbooks read (`vm_definitions`, `container_definitions`, `host_roles`, `stack_assignments` and so on) from the two rows above, at the start of every run: an edit counts by itself. See one with `python3 scripts/show_definitions.py vm_definitions core` |
+| `vars/definitions/definition_views.yaml` | What the VIP setup needs for the running host (`docker_vip`) and the Ledgr Node/pnpm pins, as `group_vars/all/25_views.yaml` |
 | `vars/definitions/pve_cluster.yaml` | The PVE cluster outside guests and nodes (storage, vzdump jobs, datacenter options, metric servers, HA rules, firewall, SDN, Ceph pools, access by name, notification targets, the standalone node): **report only**, `maintain_pve.yaml` Play 10 lists drift |
 | `group_vars/all/30_pve_platform.yaml` | Proxmox platform settings (API, template, pools, disk flags) |
 | `group_vars/all/70_hardware_resilience.yaml` | Hardware watchdog drivers, crash-capture sysctls and pstore settings for bare-metal hosts (`roles/pve_node`, health CHECK 38) |

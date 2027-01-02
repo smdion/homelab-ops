@@ -83,7 +83,7 @@ def test_repo_pins_are_exact():
     txt = (ROOT / 'requirements.txt').read_text()
     plan = rd.runner_deps_plan(req, txt, '{}', [], SHARED)
     assert plan['unpinned'] == []
-    assert plan['pinned']['collections'] >= 5 and plan['pinned']['pip'] >= 5
+    assert plan['pinned']['collections'] >= 5 and plan['pinned']['pip'] >= 3
 
 
 def test_ansible_mysql_stays_gone():

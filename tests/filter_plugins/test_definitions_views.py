@@ -318,6 +318,41 @@ def test_fqdn_derived_and_override():
     assert v['vm_definitions']['c']['vm_hostname'] == 'c{{ i }}.{{ vault_vm_search_domain }}'
 
 
+def test_something_sets_up_every_role_a_host_lists():
+    """A role nothing applies to that kind of machine would look done. The sets: what tasks/vm/bootstrap_vm.yaml (VMs built
+    here) and tasks/host/bootstrap_host.yaml do, and the roles other playbooks handle."""
+    elsewhere = {'pve_guest', 'pve_lxc', 'pve_hardware', 'pve_node', 'unraid_host', 'docker_stacks'}
+    vm = {'base', 'firewall', 'docker_host', 'nfs', 'vip', 'node_runtime', 'postgres_test', 'iventoy', 'amp'}
+    other = {'base', 'docker_host', 'crowdsec_bouncer'}
+    assert elsewhere | vm | other == set(dv.ROLE_ORDER)
+    for key, host in dv.resolve_profiles(gen.load_model())['hosts'].items():
+        done = elsewhere | (vm if 'pve_guest' in host['roles'] else other)
+        assert set(host['roles']) <= done, key
+
+
+def test_who_runs_what_by_full_host_name():
+    guest = {'platform': 'pve_vm', 'roles': ['pve_guest', 'docker_stacks']}
+    v = dv.definitions_views(_v2(
+        web=dict(guest, hostname='web', pve_guest={'vmid': 1}, docker_stacks={'stacks': ['b', 'a']}),
+        test=dict(guest, hostname='test', pve_guest={'vmid': 2, 'vlan_tag': 9}, docker_stacks={'stacks': ['a']}),
+        nas={'hostname': 'nas', 'platform': 'bare_metal', 'roles': []}), 'lan', 'ext')
+    assert v['stack_roles'] == {'web': ['b', 'a'], 'test': ['a']}
+    assert v['host_roles'] == {'web.lan': 'web', 'web.ext': 'web'}
+    assert v['stack_assignments'] == {'web.lan': ['b', 'a'], 'web.ext': ['b', 'a']}
+
+
+def test_addresses_for_dozzle_and_the_scripts_on_liberty():
+    agent = {'platform': 'bare_metal', 'roles': [], 'dozzle': {'role': 'agent'}}
+    media = {'subdomain': 'media', 'locations': [{'path': '/'}, {'path': '^~ /sonarr', 'port': 1}, {'path': '^~ /radarr', 'port': 2}]}
+    v = dv.definitions_views(_v2(
+        liberty=dict(agent, hostname='liberty', ip='10.0.0.3', proxy=[{'subdomain': 'x'}, media]),
+        cloud=dict(agent, hostname='cloud', dozzle={'role': 'agent', 'address': '10.0.0.1'}),
+        core=dict(agent, hostname='core', vip={'address': '10.0.0.2'}),
+        hub=dict(agent, hostname='hub', dozzle={'role': 'hub'})))
+    assert v['dozzle_remote_agent_env'] == '10.0.0.1:7007,10.0.0.2:7007,10.0.0.3:7007'
+    assert v['arr_local_urls'] == {'sonarr': 'http://localhost:1/sonarr', 'radarr': 'http://localhost:2/radarr'}
+
+
 def test_pool_exclusion_rule():
     node = {'platform': 'bare_metal', 'roles': ['pve_node'], 'pve_node': {}, 'ip': 'x'}
     guest = {'platform': 'pve_vm', 'roles': ['pve_guest']}

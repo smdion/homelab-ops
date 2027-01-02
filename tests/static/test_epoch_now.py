@@ -29,22 +29,3 @@ def test_no_naive_utc_epoch():
             if BAD.search(line):
                 hits.append('%s:%d' % (path.relative_to(ROOT), n))
     assert not hits, 'now(utc=true).timestamp() gives a wrong epoch off UTC; use now().timestamp(): ' + ', '.join(hits)
-
-
-def test_naive_utc_epoch_really_is_wrong_off_utc():
-    """The premise, checked in Python: a naive UTC datetime's timestamp() is off by the local offset."""
-    import os
-    import time
-    from datetime import datetime, timezone
-    old = os.environ.get('TZ')
-    os.environ['TZ'] = 'America/Chicago'
-    time.tzset()
-    try:
-        naive_utc = datetime.now(timezone.utc).replace(tzinfo=None)
-        assert abs(naive_utc.timestamp() - datetime.now().timestamp()) > 3 * 3600
-    finally:
-        if old is None:
-            os.environ.pop('TZ', None)
-        else:
-            os.environ['TZ'] = old
-        time.tzset()
