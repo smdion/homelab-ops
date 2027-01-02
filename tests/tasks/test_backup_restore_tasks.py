@@ -366,7 +366,7 @@ def test_safety_dump_names_differ_within_a_day(env, tmp_path):
                    _safety_dest_dir=str(dest), _safety_ext='sql.gz', _safety_is_postgres=True,
                    _safety_is_mariadb=False)
     pause = {'ansible.builtin.pause': {'seconds': 1}}
-    rc, out = env.run([task, pause, task], env={'DUMP_MODE': 'ok'})
+    rc, out = env.run([task, pause, task], env={'DUMP_MODE': 'ok', 'DATABASES_THERE': 'app'})
     assert rc == 0, out
     files = sorted(p.name for p in dest.iterdir())
     assert len(files) == 2, files
