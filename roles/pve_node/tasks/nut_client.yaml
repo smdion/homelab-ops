@@ -1,6 +1,7 @@
 ---
 # The NUT client (upsmon) of a Proxmox node: it switches the node off cleanly when the UPS runs low. Installed, set up and
 # restarted when its files change, then proven: the UPS can be read, and the server lists this node as a client.
+# A node with pve_node.ups.shutdown_after goes down after that many seconds on battery, to leave the battery to the others.
 # Settings: group_vars/all/72_nut.yaml. Which UPS: pve_node.ups in hosts.yaml. Mode none, or null (undecided), leaves the
 # node alone.
 #
@@ -17,6 +18,7 @@
     _pve_node_nut_ups: "{{ _monitor.partition('@')[0] }}"
     _pve_node_nut_server: "{{ host_ips[_monitor.partition('@')[2]] | default('') }}"
     _pve_node_nut_node_ip: "{{ _node.node_ip }}"
+    _pve_node_nut_shutdown_after: "{{ _ups.shutdown_after | default(0, true) | int }}"
 
 - name: Set up the NUT client
   when: _pve_node_nut_mode == 'netclient'
@@ -62,6 +64,24 @@
         backup: true
       register: _pve_node_nut_conf
       when: _pve_node_nut_dir.stat.exists
+
+    # Only a node with pve_node.ups.shutdown_after. Before upsmon.conf, which names them. Read at each event: no restart.
+    - name: Write the early shutdown (upssched)
+      ansible.builtin.template:
+        src: "{{ item.name }}.j2"
+        dest: "{{ nut_root }}{{ nut_conf_dir }}/{{ item.name }}"
+        owner: "{{ nut_conf_owner }}"
+        group: "{{ nut_conf_group }}"
+        mode: "{{ item.mode }}"
+        backup: true
+      loop:
+        - {name: upssched.conf, mode: "{{ nut_conf_mode }}"}
+        - {name: upssched-cmd, mode: "{{ nut_script_mode }}"}
+      loop_control:
+        label: "{{ item.name }}"
+      when:
+        - _pve_node_nut_dir.stat.exists
+        - _pve_node_nut_shutdown_after | int > 0
 
     # No diff and no log: the file holds the password of the UPS server's account.
     - name: Write upsmon.conf

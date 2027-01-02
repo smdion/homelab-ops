@@ -75,7 +75,7 @@ class FakeUpsd:
 
 
 def run(tmp_path, *, mode='netclient', monitor='Liberty@liberty', check=False, clients=('127.0.0.1',), ups=True,
-        preexisting=None):
+        preexisting=None, shutdown_after=None):
     root = tmp_path / 'root'
     (root / 'etc' / 'nut').mkdir(parents=True)
     for name, text in (preexisting or {}).items():
@@ -99,7 +99,8 @@ def run(tmp_path, *, mode='netclient', monitor='Liberty@liberty', check=False, c
     extra.update({
         'nut_root': str(root), 'nut_become': False, 'nut_conf_owner': me, 'nut_conf_group': grp, 'nut_server_port': server.port,
         'nut_monitor_password': 'test-secret', 'nut_verify_retries': 1, 'nut_verify_delay': 0,
-        'pve_definitions': {'homeone': {'node_ip': '127.0.0.1', 'ups': {'mode': mode, 'monitor': monitor}}},
+        'pve_definitions': {'homeone': {'node_ip': '127.0.0.1', 'ups': {'mode': mode, 'monitor': monitor,
+                                                                      **({'shutdown_after': shutdown_after} if shutdown_after else {})}}},
         'host_ips': {'liberty': '127.0.0.1'},
     })
     (play / 'vars.json').write_text(json.dumps(extra))
@@ -177,6 +178,35 @@ def test_in_sync_node_changes_nothing(tmp_path):
     assert proc2.returncode == 0, proc2.stdout + proc2.stderr
     assert 'changed=0' in proc2.stdout
     assert 'restart' not in log
+
+
+def test_early_shutdown_only_where_it_is_asked_for(tmp_path):
+    proc, etc, log = run(tmp_path, shutdown_after=120, preexisting=OLD)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert body(etc / 'upsmon.conf') == [*rendered(), 'NOTIFYCMD /sbin/upssched', 'NOTIFYFLAG ONBATT SYSLOG+WALL+EXEC',
+                                         'NOTIFYFLAG ONLINE SYSLOG+WALL+EXEC']
+    assert body(etc / 'upssched.conf') == [
+        'CMDSCRIPT /etc/nut/upssched-cmd', 'PIPEFN /run/nut/upssched.pipe', 'LOCKFN /run/nut/upssched.lock',
+        'AT ONBATT * START-TIMER early-shutdown 120', 'AT ONLINE * CANCEL-TIMER early-shutdown']
+    script = etc / 'upssched-cmd'
+    assert script.stat().st_mode & 0o777 == 0o750
+    # Run it with stubs in place of logger and upsmon: only the named timer shuts down
+    calls = tmp_path / 'calls'
+    for name in ('logger', 'upsmon'):
+        (tmp_path / 'bin' / name).write_text('#!/bin/sh\necho "%s $*" >> "%s"\n' % (name, calls))
+        (tmp_path / 'bin' / name).chmod(0o755)
+    text = script.read_text().replace('/sbin/upsmon', 'upsmon')
+    env = dict(os.environ, PATH='%s:%s' % (tmp_path / 'bin', os.environ['PATH']))
+    subprocess.run(['sh', '-c', text, 'sh', 'other'], env=env, check=True)
+    assert 'upsmon' not in calls.read_text()
+    subprocess.run(['sh', '-c', text, 'sh', 'early-shutdown'], env=env, check=True)
+    assert calls.read_text().splitlines()[-1] == 'upsmon -c fsd'
+
+
+def test_without_it_there_is_no_scheduler(tmp_path):
+    proc, etc, _ = run(tmp_path)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert not (etc / 'upssched.conf').exists() and not (etc / 'upssched-cmd').exists()
 
 
 def test_undecided_node_is_left_alone(tmp_path):
