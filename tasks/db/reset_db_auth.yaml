@@ -36,10 +36,11 @@
 - name: Wait for MariaDB to stabilize and reset root password
   ansible.builtin.shell: |
     while IFS= read -r kv; do export "$kv"; done  # DB_PASSWORD, on stdin: sudo logs environment values
-    # LinuxServer MariaDB starts briefly for init, stops, then restarts.
-    # A single mysqladmin ping can catch the first (ephemeral) startup.
-    # Loop until GRANT succeeds — covers both socket readiness and auth reset.
+    # On an empty data folder the LinuxServer image first starts a temporary server that has no network port, and stops
+    # it again with the empty root password. A password set in that one keeps it from being stopped: it stays, looks
+    # healthy through its socket, and no app ever reaches the database. So nothing before the port answers.
     for i in $(seq 1 120); do
+      docker exec "$MARIA_CONTAINER" nc -z localhost 3306 2>/dev/null || { sleep 2; continue; }
       if docker exec "$MARIA_CONTAINER" mariadb -u root --skip-password -e "
         GRANT ALL PRIVILEGES ON *.* TO 'root'@'localhost'
           IDENTIFIED BY '$DB_PASSWORD' WITH GRANT OPTION;
@@ -59,6 +60,7 @@
       fi
       sleep 2
     done
+    docker exec "$MARIA_CONTAINER" nc -z localhost 3306 || { echo "MariaDB has no network port after 4 minutes"; exit 1; }
     echo "MariaDB refused root for 4 minutes, both without a password and with the one from the vault"
     exit 1
   args:
