@@ -28,6 +28,7 @@
 # A changed value is written to the VM config as a PENDING change; the guest only sees it after a restart. With
 # hw_restart the running VM is restarted through the API `status/reboot` call (graceful shutdown, then start; applies
 # pending changes) and the play waits until the pending change is gone. HA-managed VMs stay HA resources throughout.
+# A VM that is off takes the change at once, so nothing waits and its warning clears with the same run.
 #
 # Optional extra vars:
 #   hw_vm_names=amp,core   — vm_definitions keys (or host_definitions keys of LXC guests, e.g. bgw_syslog) to process
@@ -274,9 +275,8 @@
           no_log: "{{ _no_log }}"
 
         # What still differs after this run, per VM: report only (and a dry run) = all drift + pending; apply = the restart-only part
-        # (protection applies at once) + pending; apply + restart = nothing left on the running VMs restarted above.
-        # Until 2026-12-09 VM drift reached only this run's log (no maintenance row), so VMs missing discard=on sat
-        # unnoticed while Ceph filled.
+        # (protection applies at once) + pending; apply + restart = nothing left on the running VMs restarted above; apply on
+        # a VM that is off = nothing left.
         - name: Work out the VM drift left after this run
           ansible.builtin.set_fact:
             _hw_left: >-
@@ -314,7 +314,7 @@
               {{ 'correct hosts.yaml, or change the VM in Proxmox by hand (a disk can only grow)' if not _drift_item.apply_helps
                  else 'maintain_vm_hardware.yaml -e hw_vm_names=' ~ _drift_item.name ~ ' -e hw_apply=true '
                       ~ ('-e hw_restart=true (restarts the VM: pick the time)' if _drift_item.status == 'running'
-                         else '(it is stopped: the change applies at its next start)') }}
+                         else '(it is off: no restart needed)') }}
 
         - name: Log each VM's drift state
           ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
