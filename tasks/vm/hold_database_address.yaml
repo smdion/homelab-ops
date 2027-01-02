@@ -1,15 +1,17 @@
 ---
-# A test VM answers for the addresses of the database servers itself (become): the primary one, and the one of Immich,
-# where its cache and its machine learning listen too.
+# A test VM answers for the address of the primary databases itself (become).
 #
 # The apps reach their databases at a fixed address of the production network, and some keep it in their own files, so
 # a restored copy would look for the live database. The test network blocks that, and the app never gets ready. With
-# the addresses on the loopback of the test VM, everything on it finds the restored databases instead, and no copy can
+# the address on the loopback of the test VM, everything on it finds the restored databases instead, and no copy can
 # reach the live ones. Gone with the next restart of the VM.
+#
+# Never the address of the second database server: Semaphore runs on that host, and the VM would send its answers to
+# itself. Immich, the one app that uses it, gets another address on a test VM (stacks/photos/docker-compose.test.j2).
 #
 # Included by test_backup_restore.yaml, after tasks/vm/verify_network_isolation.yaml. Only on a test slot.
 #
-# Expects: _vm (the definition of the test VM), vault_db_host_primary, vault_db_host_secondary
+# Expects: _vm (the definition of the test VM), vault_db_host_primary
 
 - name: Refuse any machine that is not a test slot
   ansible.builtin.assert:
@@ -17,7 +19,7 @@
     fail_msg: "{{ _vm.vm_name | default('this machine') }} is not a test slot: it must not answer for the address of the live databases."
     quiet: true
 
-- name: Put the addresses of the databases on this test VM
+- name: Put the address of the databases on this test VM
   ansible.builtin.shell: |
     set -eo pipefail
     read -r db_host
@@ -28,7 +30,6 @@
     ufw allow proto tcp to "$ip"
   args:
     executable: /bin/bash
-    stdin: "{{ item }}"   # not in the environment: sudo logs that
-  loop: "{{ [vault_db_host_primary, vault_db_host_secondary] }}"
+    stdin: "{{ vault_db_host_primary }}"   # not in the environment: sudo logs that
   changed_when: true
   no_log: "{{ _no_log }}"
