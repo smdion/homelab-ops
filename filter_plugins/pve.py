@@ -11,7 +11,7 @@ semantics the programs relied on (``default`` fires only on an undefined value,
 ``bool`` / ``int`` coercion, Jinja's case-insensitive ``unique`` and ``sort``).
 
 Usage (Ansible):
-    {{ vm_definitions | vm_hardware_targets(host_definitions, _hw_apis, _hw_names, _hw_cluster.results) }}
+    {{ vm_definitions | vm_hardware_targets(host_definitions, _hw_apis, _hw_names, _hw_cluster.results, pve_cpu_type) }}
 """
 
 import operator
@@ -86,7 +86,7 @@ def _missing_flags(drive, flags):
 # ── maintain_vm_hardware.yaml: VMs ──────────────────────────────────────────────
 
 
-def vm_hardware_targets(vm_definitions, host_definitions, apis, names, cluster_results):
+def vm_hardware_targets(vm_definitions, host_definitions, apis, names, cluster_results, default_cpu):
     """The VMs whose hardware is managed, matched to the live cluster (task "Select target VMs").
 
     Candidates: vm_definitions entries with vm_id + vm_cores (vm_sockets, vm_memory_mb, vm_cpu_type,
@@ -97,8 +97,9 @@ def vm_hardware_targets(vm_definitions, host_definitions, apis, names, cluster_r
                        pve_target_node when that is a key here, else on 'cluster'
     cluster_results -- results of the /cluster/resources?type=vm loop over the apis keys
                        ([{item: <api key>, json: {data: [{vmid, name, node, status}]}}])
+    default_cpu     -- pve_cpu_type: the CPU type of a VM whose definition names none
 
-    Returns [{name, vmname, api, vmid, node, status, want: {cores, sockets, memory[, cpu][, protection]}}],
+    Returns [{name, vmname, api, vmid, node, status, want: {cores, sockets, memory, cpu[, protection]}}],
     one per candidate per matching live VM, in definition order.
     """
     cands = []
@@ -110,14 +111,14 @@ def vm_hardware_targets(vm_definitions, host_definitions, apis, names, cluster_r
         protection = '' if 'vm_protection' not in d else (1 if _to_bool(d['vm_protection']) else 0)
         cands.append({'name': name, 'api': api, 'vmid': d['vm_id'], 'cores': d['vm_cores'],
                       'sockets': d.get('vm_sockets', 1), 'memory': d.get('vm_memory_mb', _UNDEF),
-                      'cpu': d.get('vm_cpu_type', ''), 'protection': protection})
+                      'cpu': d.get('vm_cpu_type', default_cpu), 'protection': protection})
     for name, d in host_definitions.items():
         if not isinstance(d, Mapping) or 'vm_hardware' not in d:
             continue
         hw = d['vm_hardware']
         cands.append({'name': name, 'api': 'cluster', 'vmid': hw.get('vmid', _UNDEF), 'cores': hw.get('cores', _UNDEF),
                       'sockets': hw.get('sockets', 1), 'memory': hw.get('memory_mb', _UNDEF),
-                      'cpu': hw.get('cpu_type', ''), 'protection': ''})
+                      'cpu': hw.get('cpu_type', default_cpu), 'protection': ''})
     out = []
     for c in cands:
         if names and c['name'] not in names:
@@ -128,10 +129,9 @@ def vm_hardware_targets(vm_definitions, host_definitions, apis, names, cluster_r
         for r in res['json']['data']:
             if str(r['vmid']) != str(c['vmid']):
                 continue
-            want = {'cores': _to_int(c['cores']), 'sockets': _to_int(c['sockets']), 'memory': _to_int(c['memory'])}
-            # CPU type and protection are only managed when the definition sets them
-            if len(str(c['cpu'])) > 0:
-                want['cpu'] = str(c['cpu'])
+            want = {'cores': _to_int(c['cores']), 'sockets': _to_int(c['sockets']), 'memory': _to_int(c['memory']),
+                    'cpu': str(c['cpu'])}
+            # protection is only managed when the definition sets it
             if len(str(c['protection'])) > 0:
                 want['protection'] = _to_int(c['protection'])
             out.append({'name': c['name'], 'vmname': r.get('name', c['name']), 'api': c['api'], 'vmid': r['vmid'],

@@ -22,8 +22,9 @@ VM_DEFINITIONS = {
     'apps': {'vm_id': 401, 'vm_cores': 6, 'vm_sockets': 2, 'vm_memory_mb': '16384'},
     'sandbox': {'vm_id': 900, 'vm_cores': 2, 'vm_memory_mb': 4096, 'pve_target_node': 'sentinel',
                 'vm_protection': 'no'},
-    'runner': {'vm_id': 410, 'vm_cores': 8, 'vm_memory_mb': 8192, 'pve_target_node': 'cluster'},
-    'elsewhere': {'vm_id': 420, 'vm_cores': 1, 'vm_memory_mb': 1024, 'pve_target_node': 'unknown-node'},
+    'runner': {'vm_id': 410, 'vm_cores': 8, 'vm_memory_mb': 8192, 'pve_target_node': 'cluster', 'vm_cpu_type': 'kvm64'},
+    'elsewhere': {'vm_id': 420, 'vm_cores': 1, 'vm_memory_mb': 1024, 'pve_target_node': 'unknown-node',
+                  'vm_cpu_type': 'x86-64-v2-AES'},
     'desktop': {'vm_id': 500, 'vm_cores': 2, 'vm_memory_mb': 2048},       # not in the cluster
     'template': {'vm_id': 9000},                                          # no vm_cores: not managed
     'notes': 'a non-mapping entry',
@@ -52,7 +53,7 @@ CLUSTER_RESULTS = [
 
 
 def _targets(names=()):
-    return pve.vm_hardware_targets(VM_DEFINITIONS, HOST_DEFINITIONS, APIS, list(names), CLUSTER_RESULTS)
+    return pve.vm_hardware_targets(VM_DEFINITIONS, HOST_DEFINITIONS, APIS, list(names), CLUSTER_RESULTS, 'host')
 
 
 def _cfg(vmid, data):
@@ -96,31 +97,32 @@ TARGET_NAME_CASES = [[], ['apps', 'pdm'], ['sandbox'], ['desktop'], ['nothing-ma
 @pytest.mark.parametrize('names', TARGET_NAME_CASES)
 def test_vm_hardware_targets(names, frozen):
     variables = {'vm_definitions': VM_DEFINITIONS, 'host_definitions': HOST_DEFINITIONS, '_hw_apis': APIS,
-                 '_hw_names': names, '_hw_cluster': {'results': CLUSTER_RESULTS}}
+                 '_hw_names': names, '_hw_cluster': {'results': CLUSTER_RESULTS}, 'pve_cpu_type': 'host'}
     want = frozen(_targets(names))
     assert as_data(render(call_site('maintain_vm_hardware.yaml', '_hw_targets', 'vm_hardware_targets'),
                           variables)) == want
 
 
 def test_vm_hardware_targets_empty_definitions():
-    assert pve.vm_hardware_targets({}, {}, APIS, [], []) == []
+    assert pve.vm_hardware_targets({}, {}, APIS, [], [], 'host') == []
 
 
 def test_vm_hardware_targets_unit():
     by_name = {t['name']: t for t in _targets()}
     assert sorted(by_name) == ['apps', 'core', 'elsewhere', 'pbs', 'pdm', 'runner', 'sandbox']
     assert by_name['core']['want'] == {'cores': 4, 'sockets': 1, 'memory': 8192, 'cpu': 'host', 'protection': 1}
-    assert by_name['apps']['want'] == {'cores': 6, 'sockets': 2, 'memory': 16384}
+    assert by_name['apps']['want'] == {'cores': 6, 'sockets': 2, 'memory': 16384, 'cpu': 'host'}   # the default type
     assert by_name['sandbox']['api'] == 'sentinel' and by_name['sandbox']['want']['protection'] == 0
     assert by_name['elsewhere']['api'] == 'cluster' and by_name['elsewhere']['vmname'] == 'elsewhere'
-    assert by_name['pbs']['vmid'] == '603' and 'cpu' not in by_name['pbs']['want']
+    assert by_name['pbs']['vmid'] == '603' and by_name['pbs']['want']['cpu'] == 'host'
+    assert by_name['pdm']['want']['cpu'] == 'x86-64-v2-AES'   # its own type wins over the default
 
 
 def test_vm_hardware_targets_missing_memory_fails_only_when_matched():
     defs = {'broken': {'vm_id': 400, 'vm_cores': 2}}
-    assert pve.vm_hardware_targets(defs, {}, APIS, ['other'], CLUSTER_RESULTS) == []
+    assert pve.vm_hardware_targets(defs, {}, APIS, ['other'], CLUSTER_RESULTS, 'host') == []
     with pytest.raises(ValueError):
-        pve.vm_hardware_targets(defs, {}, APIS, [], CLUSTER_RESULTS)
+        pve.vm_hardware_targets(defs, {}, APIS, [], CLUSTER_RESULTS, 'host')
 
 
 # ── vm_hardware_plan / vm_disk_flag_report ─────────────────────────────────────
@@ -157,7 +159,7 @@ def test_vm_hardware_plan_unit():
     assert plan['core']['diff'] == {} and plan['core']['cur']['cpu'] == 'host'
     apps = plan['apps']
     # scsi0's queued pending value already has the flags; scsi1 lacks ssd; virtio0 has ssd=0 and keeps iothread
-    assert apps['diff'] == {'cores': 6, 'scsi1': 'ceph:vm-401-disk-1,size=100G,discard=on,ssd=1',
+    assert apps['diff'] == {'cores': 6, 'cpu': 'host', 'scsi1': 'ceph:vm-401-disk-1,size=100G,discard=on,ssd=1',
                             'virtio0': 'local:vm-401-disk-2,iothread=1,discard=on,ssd=1'}
     assert apps['hw_diff'] == apps['diff']
     assert apps['pending'] == ['cores', 'scsi0']
@@ -217,9 +219,10 @@ def test_vm_hardware_left_unit():
     assert left['apps']['host'] == 'apps.lan'          # not apps-old.lan
     assert left['pdm']['host'] == 'pdm'
     assert left['runner']['host'] == 'runner'          # runner2.lan is another host: falls back to the name
-    assert left['apps']['left'] == ['cores', 'scsi1', 'virtio0', 'scsi0']
+    assert left['apps']['left'] == ['cores', 'cpu', 'scsi1', 'virtio0', 'scsi0']
     assert left['apps']['lines'] == [
         'cores: 4 -> 6 (written, applies at the next restart)',
+        'cpu: kvm64 -> host',
         'scsi1: needs discard=on, ssd=1',
         'virtio0: needs discard=on, ssd=1',
         'scsi0: needs discard=on, ssd=1 (written, applies at the next restart)',
