@@ -212,14 +212,15 @@ def vm_hardware_left(plan, apply, restart, restart_list, inventory_hosts, disk_r
     restart_list    -- the VMs restarted this run (dicts with vmid); only counted when apply and restart
     inventory_hosts -- groups['all']; the VM's inventory host is the first whose short name is its vmname
 
-    Report only = all drift + pending; apply = the restart-only part + pending; restarted = nothing.
+    Report only = all drift + pending; apply = the restart-only part + pending; restarted = nothing. Apply on a VM that
+    is off = nothing either: Proxmox writes its settings at once, there is no restart to wait for.
     Returns each plan entry plus left (keys, unique), lines (one readable line per key) and host.
     """
     restarted = [r['vmid'] for r in restart_list] if apply and restart else []
     flags = _drive_flags(disk_flags)
     out = []
     for p in plan:
-        if p['vmid'] in restarted:
+        if p['vmid'] in restarted or (apply and p['status'] == 'stopped'):
             left = []
         elif apply:
             left = list(p['hw_diff'].keys()) + p['pending']

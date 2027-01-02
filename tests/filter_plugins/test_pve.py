@@ -235,6 +235,14 @@ def test_vm_hardware_left_unit():
     assert [p['left'] for p in restarted if p['name'] == 'apps'] == [[]]
 
 
+@pytest.mark.parametrize('status,apply,waits', [('running', True, True), ('stopped', True, False),
+                                                ('stopped', False, True)])
+def test_a_vm_that_is_off_has_nothing_left_after_the_write(status, apply, waits):
+    plan = [dict(p, status=status) for p in _plan() if p['name'] == 'apps']
+    left = pve.vm_hardware_left(plan, apply, False, [], INVENTORY_ALL, pve.DISK_RE, DISK_FLAGS)[0]
+    assert bool(left['left']) is waits and bool(left['lines']) is waits
+
+
 # ── vm_build_only_drift ─────────────────────────────────────────────────────────
 
 BUILD_DEF = {'vm_id': 410, 'vm_cores': 8, 'vm_mac': '02:00:00:00:00:0a', 'vm_disk_gb': 40, 'vm_onboot': True,
