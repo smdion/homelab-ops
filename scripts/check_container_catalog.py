@@ -14,6 +14,11 @@ ever proves an entry right. This check does what it can without one:
      to a network declared for that host in unraid_docker_networks
   6. each stack rendered through roles/docker_stacks/templates/compose.j2 is valid against the compose-spec schema
 
+And for the Compose containers too:
+
+  7. every homelab.* label is one that something reads, for that kind of container (a misspelled one does nothing, and
+     nobody notices)
+
 scripts/schemas/compose-spec.schema.json is an unmodified copy of schema/compose-spec.json from
 github.com/compose-spec/compose-spec at commit 6b3a2a93e77c (2026-11-17, Apache-2.0).
 
@@ -43,6 +48,14 @@ GLOBALS = {"MEM_LIMIT": "0", "RESTART": "unless-stopped", "TZ": "UTC", "PUID": "
            "APPSDIR": "/mnt/user/appdata"}
 VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 ENTRY_FIELDS = {"image", "tag", "stack", "env", "compose"}
+# The homelab.* labels something reads (vars/definitions/stacks/README.md says what each does)
+SHARED_LABELS = {"backup.paths", "restore.app", "restore.health_url", "restore.health_status"}
+UNRAID_LABELS = SHARED_LABELS | {"backup.keep_running", "update.exclude", "presence"}
+COMPOSE_LABELS = SHARED_LABELS | {
+    "backup.exclude", "health_timeout", "wait_port", "deploy_check", "deploy_check_timeout", "test.skip_health",
+    "test.skip_start"} | {"proxy." + name for name in (
+        "subdomain", "aliases", "auth", "external", "websocket", "buffering", "error_pages", "port", "proto",
+        "upstream_name", "complex")}
 
 
 def load(root=ROOT):
@@ -119,6 +132,17 @@ def entry_problems(key, entry, fields):
         out.append("%s: ${%s} is not in env:" % (key, "}, ${".join(sorted(refs - known))))
     if known - refs:
         out.append("%s: listed but never used: %s" % (key, ", ".join(sorted(known - refs))))
+    return out
+
+
+def label_problems(cat):
+    out = []
+    for containers, known, kind in ((cat["containers"], UNRAID_LABELS, "an unRAID"),
+                                    (cat["compose_containers"], COMPOSE_LABELS, "a Compose")):
+        for key, entry in containers.items():
+            labels = (entry.get("compose") or {}).get("labels") or {}
+            out += ["%s: nothing reads the label %s on %s container" % (key, label, kind) for label in sorted(labels)
+                    if label.startswith("homelab.") and label.removeprefix("homelab.") not in known]
     return out
 
 
@@ -213,7 +237,7 @@ def run(cat=None):
     fields = template_fields()
     for key, entry in cat["containers"].items():
         problems += entry_problems(key, entry, fields)
-    return problems + restore_problems(cat) + host_problems(cat) + compose_problems(cat)
+    return problems + label_problems(cat) + restore_problems(cat) + host_problems(cat) + compose_problems(cat)
 
 
 def main():

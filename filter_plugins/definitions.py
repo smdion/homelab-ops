@@ -116,7 +116,7 @@ def build_views(model, catalog, *domains):
     unraid = catalog['unraid_container_definitions']
     views = dv.definitions_views(uc.with_unraid_containers(dv.resolve_profiles(model), unraid), *domains)
     views.update(catalog)
-    views['backup_exclude_containers'] = uc.names_with_label(unraid, 'homelab.backup.exclude')
+    views['backup_exclude_containers'] = uc.names_with_label(unraid, 'homelab.backup.keep_running')
     views['update_exclude_containers'] = uc.names_with_label(unraid, 'homelab.update.exclude')
     for field in ('stacks', 'user_scripts'):
         views['unraid_host_' + field] = {k: copy.deepcopy(h['unraid_host'][field]) for k, h in model['hosts'].items()
