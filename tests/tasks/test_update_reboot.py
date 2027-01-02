@@ -42,6 +42,8 @@ else:
         f.write(line + '\\n')
     if line == 'record reboot' and (base / 'reboot_fails').exists():
         sys.exit('did not come back')
+    if 'unset' in line and (base / 'cleanup_fails').exists():
+        sys.exit('no answer from the cluster')
 '''
 
 
@@ -67,7 +69,8 @@ def _stand_ins(tasks):
 def run(tmp_path):
     def call(group='pve', auto_reboot=True, flags=()):
         env = Env(tmp_path)
-        env.inventory.write_text(env.inventory.read_text().replace('[docker_stacks]', '[%s]' % group))
+        host = env.inventory.read_text().replace('[docker_stacks]', '[%s]' % group)
+        env.inventory.write_text(host + host.splitlines()[1].replace('localhost', 'second-node') + '\n')
         (tmp_path / 'nodes.json').write_text(json.dumps(nodes()))
         (tmp_path / 'ceph.json').write_text(json.dumps(ceph()))
         for flag in flags:
@@ -121,8 +124,16 @@ def test_a_guest_that_stays_stops_the_reboot(run):
 def test_a_failed_reboot_leaves_no_flags_and_no_maintenance_mode(run):
     rc, out, calls = run(flags=['reboot_fails'])
     assert rc != 0
-    assert 'Reboot machines that require: ' in out
+    assert 'Reboot machines that require: ' in out and 'STILL SET' not in out
     assert calls == [ENTER, *SET, 'record beszel open', 'record reboot', *UNSET, LEAVE]
+    assert 'changed: [localhost -> second-node' in out, out    # the node that did not come back cannot do it
+
+
+def test_what_the_cleanup_could_not_take_off_is_in_the_alert(run):
+    rc, out, calls = run(flags=['reboot_fails', 'cleanup_fails'])
+    assert rc != 0
+    assert 'STILL SET, take it off by hand: the Ceph flags noout, nobackfill and norebalance, or the maintenance mode of node-a' in out
+    assert calls[-4:] == [*UNSET, LEAVE]    # one that fails does not stop the others
 
 
 # ── the choice of the form: reboot=yes, reboot=no, or nothing ────────────────────────────────────────────────────────

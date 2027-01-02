@@ -104,6 +104,8 @@
 
     - name: Reboot machines that require
       ansible.builtin.reboot:
+      vars:
+        ansible_ssh_retries: 0   # the reboot cuts the connection: a retry would send the command to the machine that is back
       become: true
       register: _update_reboot
 
@@ -189,15 +191,21 @@
         beszel_quiet_action: close
 
   rescue:
+    # On another cluster node: this one may be the one that did not come back. The flags and the maintenance mode belong to
+    # the whole cluster, so any node can take them off.
     - name: Best-effort cleanup — unset Ceph flags and disable node maintenance
       ansible.builtin.shell: |
+        left=0
         {% if _ceph_available.rc | default(1) == 0 %}
-        ceph osd unset noout; ceph osd unset nobackfill; ceph osd unset norebalance
+        for flag in noout nobackfill norebalance; do ceph osd unset $flag || left=1; done
         {% endif %}
-        ha-manager crm-command node-maintenance disable {{ ansible_facts.hostname }}
+        ha-manager crm-command node-maintenance disable {{ ansible_facts.hostname }} || left=1
+        exit $left
+      delegate_to: "{{ groups['pve'] | default([]) | difference([inventory_hostname]) | first | default(inventory_hostname) }}"
       become: true
+      register: _reboot_cleanup
       changed_when: true
-      failed_when: false  # best-effort — the step that failed is reported below
+      failed_when: false  # best-effort — the step that failed is reported below, with what this could not take off
       ignore_unreachable: true  # a node that did not come back must still be reported, and halt the later nodes
       when:
         - "'pve' in group_names"
@@ -206,4 +214,7 @@
 
     - name: Reboot step failed   # the name is the first word of the alert: "<this name>: <step>: <reason>"
       ansible.builtin.fail:
-        msg: "{{ ansible_failed_task.name | default('?') }}: {{ ansible_failed_result.msg | default('see log') }}"
+        msg: >-
+          {{ ansible_failed_task.name | default('?') }}: {{ ansible_failed_result.msg | default('see log') }}
+          {{- '. STILL SET, take it off by hand: the Ceph flags noout, nobackfill and norebalance, or the maintenance mode of '
+              ~ ansible_facts.hostname if _reboot_cleanup is not skipped and _reboot_cleanup.rc | default(1) != 0 else '' }}

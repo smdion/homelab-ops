@@ -210,4 +210,4 @@ def test_the_scheduled_appdata_backup_takes_all_apps_and_the_databases_along():
     scheduled = [json.loads(t['arguments']) for t in templates if t.get('playbook') == 'backup_hosts.yaml'
                  and t.get('schedule') and 'backup_set=appdata' in t.get('arguments', '')]
     assert len(scheduled) == 1 and 'with_databases=yes' in scheduled[0], scheduled
-    assert 'hosts_variable=docker_stacks:docker_run' in scheduled[0], scheduled
+    assert 'hosts_variable=docker_run:docker_stacks' in scheduled[0], scheduled    # the VPS, in docker_stacks, comes last
