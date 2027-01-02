@@ -15,6 +15,7 @@ from test_attention_removed_apps import _attention_source
 
 NOW = '2027-01-20 12:00:00'
 NIGHTLY, WEEKLY, ON_COMMIT = '15 0 * * *', '0 3 * * 0', '*/5 * * * *'
+QUARTERLY = '0 10 14 1,4,7,10 *'
 CHECK = 'tasks/health/reboot_pending.yaml'
 
 
@@ -41,6 +42,9 @@ def _substring_index(text, sep, n):
                                       (5, 'Template ID 5 created', '2027-01-20 09:00:00')], True),
     (WEEKLY, '2027-01-14 09:00:00', [], False),
     (WEEKLY, '2027-01-10 09:00:00', [], True),
+    # four times a year: three months without a run are normal
+    (QUARTERLY, '2026-10-20 15:00:00', [], False),
+    (QUARTERLY, '2026-10-14 15:00:00', [], True),
     (ON_COMMIT, '2027-01-10 09:00:00', [], False),   # it waits for a commit, and there was none
 ])
 def test_stale_schedule(cron, last_run, events, listed):

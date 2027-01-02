@@ -459,6 +459,30 @@ def test_the_apps_are_restored_after_the_address_is_set():
 
 
 @needs_ansible
+@pytest.mark.parametrize('state, passed, says', [
+    ('running healthy', True, ''),
+    ('running unhealthy', False, 'crowdsec is running unhealthy'),
+    ('running starting', False, 'crowdsec is running starting'),        # one second after the start this was a pass
+    ('running no-check', False, 'nothing can tell whether it works'),
+], ids=['healthy', 'unhealthy', 'starting', 'no-check'])
+def test_a_restored_app_passes_only_when_its_health_says_so(env, state, passed, says):
+    block = yaml.safe_load((ROOT / 'tasks/restore/restore_app_step.yaml').read_text())[1]
+    names = [t['name'].split(' — ')[0] for t in block['block']]
+    last = block['block'][names.index('Look whether the app runs'):]
+    assert [t['name'].split(' — ')[0] for t in last][-1] == 'Record successful restore for {{ _test_app }}'
+    rc, out = env.run([dict({'vars': {'_app_plan': block['vars']['_app_plan']}}, block=last),
+                       {'debug': {'msg': 'PASSED {{ _app_restore_results | map(attribute="app") | join }}'}}],
+                      play_vars={'_test_app': 'crowdsec', '_app_restore_results': [], 'docker_appsdir': '/opt',
+                                 'docker_health_poll_timeout': 0, '_app_check_delay': 0,
+                                 'app_definitions': {'crowdsec': {'stack': 'proxy'}},
+                                 'container_definitions': {'crowdsec': {'compose': {'labels': {
+                                     'homelab.restore.app': 'crowdsec'}}}}},
+                      env={'APP_STATE': state})
+    assert (rc == 0 and 'PASSED crowdsec' in out) is passed, out
+    assert says in out
+
+
+@needs_ansible
 def test_the_restore_test_names_the_apps_that_ran_out_of_memory(env):
     """A good restore has no 'oom' field at all; the report stopped every run with "No test named 'default'"."""
     task = playbook_task('test_backup_restore.yaml', 'Report OOM-killed apps (if any)')

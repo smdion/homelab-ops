@@ -1,7 +1,7 @@
 """DR rehearsal (plan §6 / B-DR; owner decisions D30, D31).
 
-- The registry: the three quarterly rehearsal schedules exist, are registry-PAUSED (D31: only after the first hand runs
-  pass), run on distinct days at 10:00, and the production DR templates never carry a schedule (CI guard).
+- The registry: the three quarterly rehearsal schedules are on, run on distinct days at 10:00, and the production DR
+  templates never carry a schedule (CI guard). The scheduled restore test takes its apps from a list.
 - stale_proof: the Needs Attention rule (filter_plugins/dr_rehearsal.py stale_proofs, the twin of the SQL source in
   templates/attention/attention.sql.j2) and the rendered SQL itself.
 - skip_start (D30): compose.j2 keeps homelab.test.skip_start services out of a test-mode `up`, never in production.
@@ -47,14 +47,30 @@ REHEARSAL = {
 
 # ── the registry ────────────────────────────────────────────────────────────────────────────────────────────────
 
-def test_rehearsal_schedules_are_quarterly_paused_and_on_distinct_days():
+def test_rehearsal_schedules_are_quarterly_on_and_on_distinct_days():
     for name, day in REHEARSAL.items():
         sched = BY_NAME[name].get('schedule') or []
         assert len(sched) == 1, name
-        s = sched[0]
-        assert s['cron'] == '0 10 %d 1,4,7,10 *' % day, name
-        assert s.get('active') is False, '%s: must stay registry-paused until the first hand runs (D31)' % name
-        assert 'D31' in s.get('paused_reason', ''), name
+        assert sched[0]['cron'] == '0 10 %d 1,4,7,10 *' % day, name
+        assert sched[0].get('active', True), name
+
+
+def test_the_scheduled_restore_test_takes_its_apps_from_the_list():
+    """A schedule fills in no form. Without a list the run would restore every app there is, also ones never tried."""
+    jobs = ROOT / 'vars' / 'configs' / 'jobs' / 'restore_tests.yaml'
+    apps = yaml.safe_load(jobs.read_text())['restore_test_apps']
+    assert apps and len(apps) == len(set(apps))
+    play = yaml.safe_load((ROOT / 'test_backup_restore.yaml').read_text())[0]
+    assert 'vars/configs/jobs/restore_tests.yaml' in play['vars_files']
+    pick = next(t for t in play['tasks'] if t['name'] == 'Resolve test apps list')['ansible.builtin.set_fact']['_test_apps']
+
+    def chosen(**answers):
+        env = jinja2.Environment()
+        env.filters['trim'] = lambda v: str(v).strip()
+        env.tests['ne'] = lambda a, b: a != b
+        return yaml.safe_load(env.from_string(pick).render(restore_test_apps=apps, **answers))
+    assert chosen() == chosen(test_apps='') == apps
+    assert chosen(test_apps='sonarr, radarr') == ['sonarr', 'radarr']
 
 
 def test_rehearsals_run_on_test_slots_only():

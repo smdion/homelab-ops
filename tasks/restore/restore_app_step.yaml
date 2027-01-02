@@ -22,6 +22,7 @@
 
 - vars:
     _db_server: "{{ db_servers[_cur_db_config] }}"  # read only for an app with databases
+    _app_plan: "{{ _test_app | app_restore_plan(app_definitions, container_definitions, docker_appsdir, docker_appsdir) }}"
   block:
     - name: Create restore staging directory for {{ _test_app }}
       ansible.builtin.file:
@@ -102,18 +103,16 @@
           --filter "label=homelab.restore.app={{ _test_app }}")
         [ -z "$ids" ] && exit 0
         echo "$ids" | xargs docker inspect \
-          --format '{% raw %}{{index .Config.Labels "homelab.restore.db_config"}}|{{index .Config.Labels "homelab.restore.db_names"}}|{{index .Config.Labels "homelab.restore.health_url"}}|{{index .Config.Labels "homelab.restore.health_status"}}{% endraw %}'
+          --format '{% raw %}{{index .Config.Labels "homelab.restore.db_config"}}|{{index .Config.Labels "homelab.restore.db_names"}}{% endraw %}'
       register: _app_label_raw
       changed_when: false
 
     - name: Parse app config from labels — {{ _test_app }}
       ansible.builtin.set_fact:
-        _cur_db_config: "{{ (_app_label_raw.stdout_lines[0] | default('|||')).split('|')[0] }}"
+        _cur_db_config: "{{ (_app_label_raw.stdout_lines[0] | default('|')).split('|')[0] }}"
         _cur_db_names: >-
-          {{ ((_app_label_raw.stdout_lines[0] | default('|||')).split('|')[1])
+          {{ ((_app_label_raw.stdout_lines[0] | default('|')).split('|')[1])
              .split(',') | reject('eq', '') | list }}
-        _cur_health_url: "{{ (_app_label_raw.stdout_lines[0] | default('|||')).split('|')[2] }}"
-        _cur_health_status: "{{ (_app_label_raw.stdout_lines[0] | default('|||')).split('|')[3] or '200' }}"
 
     - name: Assert the database server is a known one — {{ _test_app }}
       ansible.builtin.assert:
@@ -148,21 +147,19 @@
       vars:
         _docker_selective_stacks: ["{{ _cur_stack }}"]
 
-    - name: Verify container health — {{ _test_app }}
-      ansible.builtin.include_tasks: tasks/docker/verify_docker_health.yaml
+    # The same look as after a real restore: the app's own containers, and its web page
+    - name: Look whether the app runs — {{ _test_app }}
+      ansible.builtin.include_tasks: tasks/restore/switch_app.yaml
       vars:
-        _test_mode: true
+        _switch_to: check
+        _app_name: "{{ _test_app }}"
 
-    - name: Verify HTTP health — {{ _test_app }}
-      ansible.builtin.include_tasks: tasks/docker/verify_app_http.yaml
-      vars:
-        _health_check_urls:
-          - name: "{{ _test_app }}"
-            url: "{{ _cur_health_url }}"
-            status_code: "{{ _cur_health_status | default('200') }}"
-      when:
-        - _cur_health_url | default('') | length > 0
-        - not ansible_check_mode
+    - name: Refuse a pass that nothing vouches for — {{ _test_app }}
+      ansible.builtin.assert:
+        that: _app_plan.health_url | length > 0 or ' running healthy ' in (_app_check.stdout | default('', true))
+        fail_msg: "It is restored and its containers run, but nothing can tell whether it works: no health check, and no homelab.restore.health_url label."
+        quiet: true
+      when: not ansible_check_mode
 
     - name: Record successful restore for {{ _test_app }}
       ansible.builtin.set_fact:

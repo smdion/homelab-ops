@@ -96,10 +96,11 @@ DROP TABLE IF EXISTS container_watch;
 --                 but one within attention_backup_retired_days (older = the app is gone, not stale), and not removed
 --                 (v_removed_apps: stacks, databases, AMP servers). Per application,
 --                 so the B2 and Synology syncs (both "offline" on redemption) are judged separately.
---   stale_schedule  an active Semaphore schedule whose template has not run within its interval: monthly
---                 (day-of-month set) 32 days, weekly (day-of-week set) 8 days, otherwise 36 hours. Counted from the
---                 last run or the last change of the schedule (Semaphore's event log), whichever is later: one that
---                 was just added or made more frequent has not missed a run yet. Not for one that waits for a commit
+--   stale_schedule  an active Semaphore schedule whose template has not run within its interval: quarterly (months
+--                 set) 93 days, monthly (day-of-month set) 32 days, weekly (day-of-week set) 8 days, otherwise
+--                 36 hours. Counted from the last run or the last change of the schedule (Semaphore's event log),
+--                 whichever is later: one that was just added or made more frequent has not missed a run
+--                 yet. Not for one that waits for a commit
 --   stale_proof   the latest SUCCESS of a DR rehearsal proof (restores rows of attention_proof_operations, per
 --                 application + operation) is older than attention_proof_stale_days (plan §6 / B-DR, owner D31).
 --                 Catches a rehearsal that silently stopped; a proof that never succeeded is not listed.
@@ -260,7 +261,8 @@ FROM (
     CONCAT('scheduled ', sc.cron, ' but last ran ', lr.last_run, ' UTC — is the schedule or Semaphore stuck?'),
     lr.last_run
   FROM (SELECT s.template_id, MIN(s.cron_format) AS cron,
-               MIN(CASE WHEN SUBSTRING_INDEX(SUBSTRING_INDEX(s.cron_format, ' ', 3), ' ', -1) <> '*' THEN 32 * 24
+               MIN(CASE WHEN SUBSTRING_INDEX(SUBSTRING_INDEX(s.cron_format, ' ', 4), ' ', -1) <> '*' THEN 93 * 24
+                        WHEN SUBSTRING_INDEX(SUBSTRING_INDEX(s.cron_format, ' ', 3), ' ', -1) <> '*' THEN 32 * 24
                         WHEN SUBSTRING_INDEX(s.cron_format, ' ', -1) <> '*' THEN 8 * 24
                         ELSE 36 END) AS period_h,
                MAX(ch.changed) AS changed
