@@ -436,7 +436,8 @@ def test_isolation_check_fails_on_an_untagged_slot(env, vm, ok):
 
 @needs_ansible
 @pytest.mark.parametrize('vm_id,host,rc_ok,put', [
-    ('1301', '192.0.2.5', True, 'address replace 192.0.2.5/32 dev lo\nallow proto tcp to 192.0.2.5 port 5432,3306'),
+    ('1301', '192.0.2.5', True, 'address replace 192.0.2.5/32 dev lo\nallow proto tcp to 192.0.2.5\n'
+                                'address replace 192.0.2.6/32 dev lo\nallow proto tcp to 192.0.2.6'),
     ('101', '192.0.2.5', False, ''),                  # a production VM never answers for the live databases
     ('1301', 'no-such-host.invalid', False, ''),
 ])
@@ -446,7 +447,8 @@ def test_only_a_test_slot_holds_the_address_of_the_databases(env, tmp_path, vm_i
         (env.bin / name).write_text('#!/bin/sh\ncase "$*" in "address replace"*|allow*) echo "$*" >> %s;; esac\n' % log)
         (env.bin / name).chmod(0o755)
     rc, out = env.run([include('tasks/vm/hold_database_address.yaml')],
-                      play_vars=dict(SLOTS, _vm={'vm_id': vm_id}, vault_db_host_primary=host))
+                      play_vars=dict(SLOTS, _vm={'vm_id': vm_id}, vault_db_host_primary=host,
+                                     vault_db_host_secondary=host.replace('.5', '.6')))
     assert (rc == 0) is rc_ok, out
     assert (log.read_text().strip() if log.exists() else '') == put, out
 
@@ -470,7 +472,7 @@ def test_a_restored_app_passes_only_when_its_health_says_so(env, state, passed, 
     names = [t['name'].split(' — ')[0] for t in block['block']]
     last = block['block'][names.index('Look whether the app runs'):]
     assert [t['name'].split(' — ')[0] for t in last][-1] == 'Record successful restore for {{ _test_app }}'
-    rc, out = env.run([dict({'vars': {'_app_plan': block['vars']['_app_plan']}}, block=last),
+    rc, out = env.run([dict({'vars': {k: block['vars'][k] for k in ('_app_plan', '_unraid_appsdir')}}, block=last),
                        {'debug': {'msg': 'PASSED {{ _app_restore_results | map(attribute="app") | join }}'}}],
                       play_vars={'_test_app': 'crowdsec', '_app_restore_results': [], 'docker_appsdir': '/opt',
                                  'docker_health_poll_timeout': 0, '_app_check_delay': 0,
@@ -480,6 +482,30 @@ def test_a_restored_app_passes_only_when_its_health_says_so(env, state, passed, 
                       env={'APP_STATE': state})
     assert (rc == 0 and 'PASSED crowdsec' in out) is passed, out
     assert says in out
+
+
+@needs_ansible
+@pytest.mark.parametrize('action, state', [('stop', 'stopped'), ('start', 'present')])
+@pytest.mark.parametrize('named, runs', [({'_docker_selective_stacks': ['mealie']}, True), ({}, False)])
+def test_a_named_stack_is_switched_on_a_host_in_no_group(env, action, state, named, runs):
+    """A test VM is in no group. The stop and the start of a restore test were skipped there, so the files of a backup
+    went under a running app, which then counted as restored."""
+    env.inventory.write_text(env.inventory.read_text().replace('[docker_stacks]', '[test_target]'))
+    path = 'tasks/docker/docker_%s.yaml' % action
+    task = next(t for t in yaml.safe_load((ROOT / path).read_text()) if t['name'].endswith('the Compose stacks'))
+    assert task['community.docker.docker_compose_v2']['state'] == state
+    seen = {'name': 'Switch', 'ansible.builtin.debug': {'msg': 'SWITCHED {{ item }}'}, 'loop': task['loop'], 'when': task['when']}
+    rc, out = env.run([seen], play_vars=dict(named, host_stacks=['other']))
+    assert rc == 0 and ('SWITCHED mealie' in out) is runs and 'SWITCHED other' not in out, out
+
+
+def test_the_restore_test_stops_and_starts_the_app_around_its_data():
+    steps = [t['name'].split(' — ')[0] for t in
+             yaml.safe_load((ROOT / 'tasks/restore/restore_app_step.yaml').read_text())[1]['block']]
+    order = [steps.index(s) for s in ('Stop the app before the restore', 'Restore the databases on the test VM',
+                                      'Restore appdata on test VM', 'Write its config files as they are now',
+                                      'Start the app on what came back', 'Look whether the app runs')]
+    assert order == sorted(order)
 
 
 @needs_ansible

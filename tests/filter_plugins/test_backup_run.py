@@ -159,7 +159,9 @@ def test_the_apps_of_a_run_are_those_whose_files_it_backed_up():
 def plan(app):
     """The plan of a real app, from the real definitions."""
     defs = definitions.load()
-    return backup.app_restore_plan(app, defs['app_definitions'], defs['container_definitions'], '/opt', '/mnt/user/appdata')
+    return backup.app_restore_plan(app, defs['app_definitions'],
+                                   {**defs['container_definitions'], **defs['unraid_container_definitions']},
+                                   '/opt', '/mnt/user/appdata')
 
 
 @pytest.mark.parametrize('app,stack,containers,paths', [
@@ -169,6 +171,7 @@ def plan(app):
     ('dev_ledgr', '', [], []),
     ('sonarr', '', ['sonarr'], ['/mnt/user/appdata/sonarr']),
     ('filerun', '', ['FileRun'], ['/mnt/user/appdata/filerun']),
+    ('immich', '', ['immich', 'immich-machine-learning'], ['/mnt/user/appdata/immich']),    # one folder is in the other
 ])
 def test_what_a_restore_touches(app, stack, containers, paths):
     found = plan(app)
@@ -178,7 +181,27 @@ def test_what_a_restore_touches(app, stack, containers, paths):
 def test_the_health_labels_of_an_app():
     found = plan('authentik')
     assert (found['health_status'], found['health_timeout']) == ('200', 420) and found['health_url'].startswith('http')
-    assert (plan('sonarr')['health_url'], plan('sonarr')['health_timeout']) == ('', 0)
+    assert (plan('immich')['health_url'], plan('immich')['health_timeout']) == ('', 0)    # its containers have a check
+    assert (plan('filerun')['health_url'], plan('filerun')['health_status']) == ('http://localhost:7940/dav.php', '401')
+
+
+def test_every_app_on_unraid_can_be_tried_alone():
+    """Its containers and what they depend on, its host, and something that tells whether it works."""
+    defs = definitions.load()
+    own = [n for n, a in defs['app_definitions'].items() if not a.get('stack') and a.get('containers')]
+    alone = {n: set(backup.app_containers_alone(n, defs['app_definitions'], defs['unraid_container_definitions'])) for n in own}
+    assert alone['zipline'] == {'zipline'} and alone['filerun'] == {'filerun'}
+    assert alone['immich'] == {'immich', 'immich_machine_learning', 'postgres_immich', 'redis'}
+    stack_roles = {'core': ['databases']}
+    for name in own:
+        assert len(backup.app_hosts(name, defs['app_definitions'], stack_roles, defs['host_definitions'])) == 1, name
+        assert len(plan(name)['paths']) == 1, name                       # the restore test takes one folder out of the archive
+        assert plan(name)['health_url'] or name == 'immich', name
+
+
+def test_an_app_whose_container_has_no_definition_is_refused():
+    with pytest.raises(ValueError, match="app needs the container 'gone'"):
+        backup.app_containers_alone('app', {'app': {'containers': ['x']}}, {'x': {'compose': {'depends_on': ['gone']}}})
 
 
 def test_the_scheduled_appdata_backup_takes_all_apps_and_the_databases_along():

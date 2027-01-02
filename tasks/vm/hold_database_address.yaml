@@ -1,14 +1,15 @@
 ---
-# A test VM answers for the address of the primary databases itself (become).
+# A test VM answers for the addresses of the database servers itself (become): the primary one, and the one of Immich,
+# where its cache and its machine learning listen too.
 #
 # The apps reach their databases at a fixed address of the production network, and some keep it in their own files, so
 # a restored copy would look for the live database. The test network blocks that, and the app never gets ready. With
-# the address on the loopback of the test VM, everything on it finds the restored databases instead, and no copy can
+# the addresses on the loopback of the test VM, everything on it finds the restored databases instead, and no copy can
 # reach the live ones. Gone with the next restart of the VM.
 #
 # Included by test_backup_restore.yaml, after tasks/vm/verify_network_isolation.yaml. Only on a test slot.
 #
-# Expects: _vm (the definition of the test VM), vault_db_host_primary
+# Expects: _vm (the definition of the test VM), vault_db_host_primary, vault_db_host_secondary
 
 - name: Refuse any machine that is not a test slot
   ansible.builtin.assert:
@@ -16,16 +17,18 @@
     fail_msg: "{{ _vm.vm_name | default('this machine') }} is not a test slot: it must not answer for the address of the live databases."
     quiet: true
 
-- name: Put the address of the databases on this test VM
+- name: Put the addresses of the databases on this test VM
   ansible.builtin.shell: |
     set -eo pipefail
     read -r db_host
     ip=$(getent ahostsv4 "$db_host" | awk 'NR == 1 { print $1 }')
     ip address replace "$ip/32" dev lo
-    # A container comes from a Docker network, which the firewall of the VM does not let in by itself
-    ufw allow proto tcp to "$ip" port 5432,3306
+    # A container comes from a Docker network, which the firewall of the VM does not let in by itself. Any port: nothing
+    # but this VM reaches the address
+    ufw allow proto tcp to "$ip"
   args:
     executable: /bin/bash
-    stdin: "{{ vault_db_host_primary }}"   # not in the environment: sudo logs that
+    stdin: "{{ item }}"   # not in the environment: sudo logs that
+  loop: "{{ [vault_db_host_primary, vault_db_host_secondary] }}"
   changed_when: true
   no_log: "{{ _no_log }}"
