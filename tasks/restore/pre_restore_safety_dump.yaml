@@ -18,15 +18,41 @@
 #
 # File name: pre_restore_<db>_<YYYY-MM-DD_HHMMSS>.<ext>. The time is part of the name so a second restore on the same
 # day cannot overwrite the first safety dump (which may be the only copy of the pre-restore data).
-# Sets: _safety_dump_files (list of the dump paths written)
+# A database the server does not have yet has nothing to save and gets no dump: on a server that was just built (core from
+# code) a dump of it would fail, and the restore with it.
+# Sets: _safety_dumps {database: dump path}, _safety_dump_files (the same paths as a list)
 
-- name: Set safety dump timestamp
+- name: List the databases the server has
+  ansible.builtin.shell: |
+    while IFS= read -r kv; do export "$kv"; done  # DB_PASSWORD, on stdin: sudo logs environment values
+    {% if _safety_is_postgres | default(false) | bool %}
+    docker exec {{ _safety_container }} psql -U {{ _safety_username }} -tAc "SELECT datname FROM pg_database" postgres
+    {% else %}
+    docker exec -e MYSQL_PWD="$DB_PASSWORD" {{ _safety_container }} mysql -u {{ _safety_username }} -sN -e "SHOW DATABASES"
+    {% endif %}
+  args:
+    executable: /bin/bash
+    stdin: "DB_PASSWORD={{ _safety_password | default('') }}"
+  register: _safety_there
+  changed_when: false
+  become: true
+  delegate_to: "{{ _safety_delegate_host | default(inventory_hostname) }}"
+  no_log: "{{ _no_log | default(true) | bool }}"
+
+- name: Decide what is saved, and under which name
   ansible.builtin.set_fact:
+    _safety_dumps: >-
+      {%- set out = {} -%}
+      {%- for db in _safety_db_list if ansible_check_mode or db in _safety_there.stdout_lines | map('trim') -%}
+      {%- set _ = out.update({db: _safety_dest_dir ~ '/pre_restore_' ~ db ~ '_' ~ _safety_stamp ~ '.' ~ _safety_ext | default('sql.gz')}) -%}
+      {%- endfor -%}
+      {{ out }}
+  vars:
     _safety_stamp: "{{ now(fmt='%Y-%m-%d_%H%M%S') }}"
 
 - name: Create pre-restore safety backup
   ansible.builtin.include_tasks: tasks/db/db_dump.yaml
-  loop: "{{ _safety_db_list }}"
+  loop: "{{ _safety_dumps | list }}"
   loop_control:
     label: "{{ item }}"
   vars:
@@ -34,19 +60,19 @@
     _db_container: "{{ _safety_container }}"
     _db_username: "{{ _safety_username }}"
     _db_password: "{{ _safety_password | default('') }}"
-    _db_dest_file: "{{ _safety_dest_dir }}/pre_restore_{{ item }}_{{ _safety_stamp }}.{{ _safety_ext | default('sql.gz') }}"
+    _db_dest_file: "{{ _safety_dumps[item] }}"
     _db_is_postgres: "{{ _safety_is_postgres | default(false) }}"
     _db_is_mariadb: "{{ _safety_is_mariadb | default(false) }}"
     _db_delegate_host: "{{ _safety_delegate_host | default(omit) }}"
 
 - name: Record safety dump paths
   ansible.builtin.set_fact:
-    _safety_dump_files: >-
-      {{ _safety_db_list
-         | map('regex_replace', '^', _safety_dest_dir ~ '/pre_restore_')
-         | map('regex_replace', '$', '_' ~ _safety_stamp ~ '.' ~ (_safety_ext | default('sql.gz')))
-         | list }}
+    _safety_dump_files: "{{ _safety_dumps.values() | list }}"
 
 - name: Show where the safety dumps are
   ansible.builtin.debug:
-    msg: "Pre-restore safety dumps (on {{ _safety_delegate_host | default(inventory_hostname) }}): {{ _safety_dump_files | join(', ') }}"
+    msg: >-
+      Pre-restore safety dumps (on {{ _safety_delegate_host | default(inventory_hostname) }}):
+      {{ _safety_dump_files | join(', ') or 'none' }}{{ '. New on this server, nothing to save: ' ~ _safety_new | join(', ') if _safety_new else '' }}
+  vars:
+    _safety_new: "{{ _safety_db_list | difference(_safety_dumps | list) }}"

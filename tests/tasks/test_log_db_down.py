@@ -135,4 +135,59 @@ def test_nobody_opts_in_without_failing_the_run_at_the_end():
     for path in ROOT.glob('*.yaml'):
         text = path.read_text()
         if 'log_db_continue: true' in text:
-            assert '_log_db_down' in text, path.name
+            assert '_log_db_down' in text or 'tasks/common/fail_when_not_logged.yaml' in text, path.name
+
+
+@pytest.mark.parametrize('playbook, target', [('build_ubuntu.yaml', 'build_target'), ('dr_rebuild.yaml', 'dr_target')])
+@pytest.mark.parametrize('down', [True, False])
+def test_core_is_built_without_the_logging_database_it_holds(tmp_path, playbook, target, down):
+    """Until 2027-01-02 the log row of the first play ended the run: the new VM was never set up."""
+    plays = yaml.safe_load((ROOT / playbook).read_text())
+    setup = {p['hosts']: p for p in reversed(plays) if 'log_db_continue' in p.get('vars', {})}
+    assert set(setup) == {'localhost', target}
+    machine = next(p for p in plays if p['hosts'] == target)
+    (tmp_path / 'tasks/common').mkdir(parents=True)
+    for name in ('log_mariadb.yaml', 'log_db_down.yaml', 'probe_logging_db.yaml', 'fail_when_not_logged.yaml'):
+        text = (ROOT / 'tasks/common' / name).read_text()
+        for wait in ('retries: 40', 'retries: 5'):
+            text = text.replace(wait, 'retries: 2')
+        (tmp_path / 'tasks/common' / name).write_text(text.replace('delay: 10', 'delay: 0').replace('delay: 5', 'delay: 0'))
+    modules = tmp_path / 'collections/ansible_collections/ansible/mariadb/plugins/modules'
+    modules.mkdir(parents=True)
+    (modules / 'mariadb_query.py').write_text(MODULE % (str(tmp_path), down))
+    log = json.loads(json.dumps(LOG))
+
+    def switches(play):
+        return {k: v for k, v in play['vars'].items() if k in ('log_db_continue', 'skip_db')}
+
+    (tmp_path / 'inventory.yaml').write_text(json.dumps({'all': {
+        'hosts': {'localhost': {}}, 'children': {target: {'hosts': {'new-vm': {}}}},
+        'vars': {'ansible_connection': 'local', 'ansible_python_interpreter': sys.executable, '_no_log': False,
+                 **{'vault_logging_db_%s' % k: 'x' for k in ('host', 'port', 'user', 'password', 'name')}}}}))
+    (tmp_path / 'play.yaml').write_text(json.dumps([
+        {'hosts': 'localhost', 'gather_facts': False, 'vars': switches(setup['localhost']), 'tasks': [*START, log]},
+        {'hosts': target, 'gather_facts': False, 'vars': switches(machine),
+         'tasks': [{'ansible.builtin.debug': {'msg': 'SET UP'}}, log]},
+        plays[-1]]))
+    binary = Path(sys.executable).parent / 'ansible-playbook'
+    if not binary.exists():
+        pytest.skip('ansible-playbook not installed')
+    env = dict(os.environ, ANSIBLE_COLLECTIONS_PATH=str(tmp_path / 'collections'), ANSIBLE_NOCOLOR='1')
+    env.pop('ANSIBLE_CONFIG', None)
+
+    def run(*args):
+        (tmp_path / 'calls').unlink(missing_ok=True)
+        proc = subprocess.run([str(binary), '-i', 'inventory.yaml', 'play.yaml', *args], cwd=tmp_path, env=env,
+                              capture_output=True, text=True, timeout=120, check=False)
+        calls = (tmp_path / 'calls').read_text().split() if (tmp_path / 'calls').exists() else []
+        return proc.returncode, proc.stdout + proc.stderr, calls
+
+    rc, out, calls = run()
+    assert 'SET UP' in out, out
+    if down:
+        assert calls == ['SELECT'] * TRIES, 'asked once, at the start'
+        assert rc != 0 and 'The work is done, but the logging database did not answer' in out, out
+        rc, out, calls = run('-e', 'skip_db=yes')
+        assert rc == 0 and calls == [] and 'SET UP' in out, out
+    else:
+        assert rc == 0 and calls == ['SELECT', 'INSERT', 'INSERT'], out

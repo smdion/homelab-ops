@@ -82,11 +82,12 @@
         - (_stack_service_map[item] | default([])) | difference(update_exclude_services | default([])) | length > 0
         - not ansible_check_mode
 
+    # Under another name first: it replaces the saved versions only when this run changes something (the end of this file)
     - name: Write rollback snapshot per stack
       become: true
       ansible.builtin.copy:
         content: "{{ item.stdout }}"
-        dest: "{{ stacks_base_path }}/{{ item.item }}/.rollback_snapshot.json"
+        dest: "{{ stacks_base_path }}/{{ item.item }}/.rollback_snapshot.new.json"
         mode: '0600'
       loop: "{{ _docker_snapshot_stacks.results | default([]) | selectattr('stdout', 'defined') | list }}"
 
@@ -130,6 +131,34 @@
       when: not ansible_check_mode
 
   always:
+    # A stack where every container still runs the image it ran before keeps its older snapshot. Otherwise the next weekly run
+    # would save the bad version over the good one, and a rollback would "go back" to what runs already.
+    - name: Keep the saved versions of the stacks that changed
+      become: true
+      ansible.builtin.shell: |
+        set -o pipefail
+        changed=no
+        while read -r svc old; do
+          cid=$(docker compose ps -aq "$svc" 2>/dev/null | head -n1)
+          [ -n "$cid" ] && [ "$(docker inspect --format {% raw %}'{{.Image}}'{% endraw %} "$cid")" = "$old" ] || changed=yes
+        done <<'EOF'
+        {% for svc, saved in ((item.stdout | from_json).containers).items() %}
+        {{ svc }} {{ saved.image_id }}
+        {% endfor %}
+        EOF
+        if [ $changed = yes ] || [ ! -f .rollback_snapshot.json ]; then
+          mv -f .rollback_snapshot.new.json .rollback_snapshot.json
+        else
+          rm -f .rollback_snapshot.new.json
+        fi
+      args:
+        chdir: "{{ stacks_base_path }}/{{ item.item }}"
+        executable: /bin/bash
+      loop: "{{ _docker_snapshot_stacks.results | default([]) | selectattr('stdout', 'defined') | list }}"
+      loop_control:
+        label: "{{ item.item }}"
+      changed_when: false
+
     - name: Clean up the Docker update scripts
       ansible.builtin.include_tasks: tasks/update/docker_scripts.yaml
       vars:

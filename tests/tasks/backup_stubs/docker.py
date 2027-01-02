@@ -14,6 +14,8 @@ Plays the database containers the backup / restore tasks talk to and logs every 
   APP_RESTARTS      1: every look finds another start time
   START_FAIL        1: `docker start` fails
   MARIADB_THERE     the accounts and tables db_restore_accounts.yaml finds (default: root only)
+  DATABASES_THERE   the databases the server has, separated by spaces (default: all the tests use)
+  LIST_FAIL         1: the server cannot list its databases
   TABLE_COUNT       what the table count of a PostgreSQL database prints (default 1); 0 for the database EMPTY_DB
 """
 
@@ -53,6 +55,14 @@ def dump(engine, db):
         sys.stderr.write('%s: error: query failed: server closed the connection unexpectedly\n' % engine)
         return 1
     sys.stdout.write('-- dump complete\n')
+    return 0
+
+
+def databases():
+    if os.environ.get('LIST_FAIL'):
+        sys.stderr.write('error: connection to server failed\n')
+        return 1
+    print('\n'.join(os.environ.get('DATABASES_THERE', 'authentik zipline mealie semaphore filerun ansible_logging').split()))
     return 0
 
 
@@ -133,10 +143,14 @@ def main(argv):
         if '-c' in cmd and 'information_schema.tables' in cmd[cmd.index('-c') + 1]:     # db_count.yaml
             print(' %s' % ('0' if cmd[-1] == os.environ.get('EMPTY_DB') else os.environ.get('TABLE_COUNT', '1')))
             return 0
+        if '-tAc' in cmd and 'SELECT datname FROM pg_database' in cmd:          # pre_restore_safety_dump.yaml
+            return databases()
         if '-tAc' in cmd:
             print('1')
         return 0
     if prog == 'mysql':
+        if cmd[-1] == 'SHOW DATABASES':
+            return databases()
         if 'information_schema.tables' in cmd[-1] and 'DROP' in cmd[-1]:     # db_restore.yaml empties the database
             print('DROP TABLE IF EXISTS `left_over`;')
         if 'mysql.user' in cmd[-1]:                                            # db_restore_accounts.yaml looks around
