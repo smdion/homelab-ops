@@ -207,6 +207,21 @@
              'detail': _restore_detail | default('healthy')}] }}
 
   rescue:
+    # The VM goes back to its snapshot at the end, and this with it
+    - name: Read the last log lines of its containers — {{ _test_app }}
+      ansible.builtin.shell: |
+        for name in {{ _app_plan.containers | map('quote') | join(' ') }}; do
+          echo "== $name"; docker logs --tail 20 "$name" 2>&1 | cut -c1-300
+        done
+      register: _app_last_words
+      failed_when: false  # the reason of the failure is known already; this only explains it
+      changed_when: false
+      become: true
+
+    - name: Show them — {{ _test_app }}
+      ansible.builtin.debug:
+        msg: "{{ _app_last_words.stdout_lines | default([]) }}"
+
     - name: Check for OOM kill events — {{ _test_app }}
       ansible.builtin.shell: dmesg | grep -i "out of memory\|oom-kill\|Killed process" | tail -1
       register: _oom_check
