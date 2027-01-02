@@ -1,0 +1,50 @@
+---
+# Write an app's config files: its folders, the files made from templates, and our lines in files the app itself owns.
+# Used by a config deploy (deploy.yaml) and after a restore (tasks/restore/write_app_config.yaml).
+#
+# Expects (each a list as in app_config, described in tasks/config/deploy.yaml):
+#   _write_folders, _write_files, _write_lines
+# Registers: _config_files, _config_lines
+
+- name: Create the folders
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner | default(omit) }}"
+    group: "{{ item.group | default(omit) }}"
+    mode: "{{ item.mode }}"
+  become: true
+  loop: "{{ _write_folders }}"
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Write the files
+  ansible.builtin.template:
+    src: "templates/{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: "{{ item.owner | default(omit) }}"
+    group: "{{ item.group | default(omit) }}"
+    mode: "{{ item.mode }}"
+  become: true
+  loop: "{{ _write_files }}"
+  loop_control:
+    label: "{{ item.dest }}"
+  diff: "{{ not (item.secret | default(false)) }}"
+  register: _config_files
+
+- name: Set our lines in the files the app owns
+  ansible.builtin.lineinfile:
+    path: "{{ item.dest }}"
+    regexp: "{{ item.regexp }}"
+    line: "{{ item.line | default(omit) }}"
+    insertbefore: "{{ item.insertbefore | default(omit) }}"
+    insertafter: "{{ item.insertafter | default(omit) }}"
+    firstmatch: true
+    state: "{{ item.state | default('present') }}"
+  become: true
+  loop: "{{ _write_lines }}"
+  loop_control:
+    label: "{{ item.name | default(item.dest) }}"
+  # A diff shows the lines around a change too, so one secret line hides every change in that file
+  diff: "{{ item.dest not in (_write_lines | selectattr('secret', 'defined') | selectattr('secret') | map(attribute='dest')) }}"
+  register: _config_lines

@@ -7,7 +7,8 @@ restore stop list of each database server (plan Phase 1 PR 6); stack_db_dependen
 backup of one stack. db_server_names and db_servers_in_stacks read the list of database servers
 (vars/definitions/db_servers.yaml). app_backup_parts lists what a restore of one app needs (tasks/restore/find_run.yaml),
 apps_on the same for every app a backup run covered (backup_hosts.yaml),
-app_restore_plan what it touches on the app's host (tasks/restore/restore_one_app.yaml).
+app_restore_plan what it touches on the app's host (tasks/restore/restore_one_app.yaml),
+config_apps whose config files are written again after it (tasks/restore/write_app_config.yaml).
 All have direct unit tests.
 
 Pure Python with no Ansible imports.
@@ -243,6 +244,14 @@ def apps_on(app_definitions, db_servers, hosts):
     return out
 
 
+def config_apps(app_definitions, stacks=(), containers=()):
+    """The apps of these stacks, or with one of these unRAID containers, whose config files the repo writes (config_app in
+    their entry). Their files are written again after a restore: tasks/restore/write_app_config.yaml."""
+    return sorted(name for name, app in (app_definitions or {}).items()
+                  if app.get('config_app')
+                  and (app['stack'] in stacks if app.get('stack') else set(app.get('containers') or []) & set(containers)))
+
+
 def app_restore_plan(app_name, app_definitions, container_definitions, stack_root, unraid_root):
     """What a restore of one app touches on its host, from the definitions: no container has to exist or run.
 
@@ -290,6 +299,7 @@ class FilterModule(object):
             'app_backup_parts': app_backup_parts,
             'apps_on': apps_on,
             'app_restore_plan': app_restore_plan,
+            'config_apps': config_apps,
             'archive_pick': archive_pick,
             'backup_prune_candidates': backup_prune_candidates,
             'share_floor_violations': share_floor_violations,
