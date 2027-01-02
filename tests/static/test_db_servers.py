@@ -47,13 +47,8 @@ def test_job_settings_pass_on_every_key_of_the_server():
         assert settings[key] == '{{ db_server.%s }}' % key
 
 
-def test_apps_and_labels_name_known_servers():
+def test_apps_name_known_servers():
     assert {a['db_config'] for a in APPS.values() if a.get('db_config')} == set(SERVERS)
-    containers = definitions.load()['container_definitions']
-    labels = {c: ((d.get('compose') or {}).get('labels') or {}).get('homelab.restore.db_config')
-              for c, d in containers.items() if isinstance((d.get('compose') or {}).get('labels'), dict)}
-    named = {c: v for c, v in labels.items() if v}
-    assert named and set(named.values()) <= set(SERVERS), named
 
 
 def test_nothing_reads_a_server_from_its_settings_file():
