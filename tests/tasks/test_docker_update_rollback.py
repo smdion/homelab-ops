@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from test_backup_restore_tasks import playbook_task
 
 ROOT = Path(__file__).resolve().parents[2]
 STUBS = Path(__file__).resolve().parent / 'update_stubs'
@@ -383,6 +384,53 @@ def test_rollback_pruned_image_without_digest_fails(tmp_path):
     assert 'no registry' in r.stdout and 'digest' in r.stdout
     assert not [c for c in h.state['calls'] if c[0] == 'pull'], 'nothing may be pulled'
     assert h.state['tags']['example/web:latest'] == NEW
+
+
+def run_tasks(host, tasks, **play_vars):
+    (host.tmp / 'pb.yaml').write_text(json.dumps([{'hosts': 'localhost', 'gather_facts': False,
+                                                   'vars': {'stacks_base_path': str(host.tmp), **play_vars}, 'tasks': tasks}]))
+    env = dict(host.env, ANSIBLE_NOCOLOR='1')
+    env.pop('ANSIBLE_CONFIG', None)
+    r = subprocess.run([PLAYBOOK_BIN, '-i', 'localhost,', '-c', 'local', 'pb.yaml', '-e', 'ansible_become=false',
+                        '-e', 'ansible_python_interpreter=%s' % sys.executable],
+                       cwd=host.tmp, env=env, capture_output=True, text=True, timeout=120)
+    return r.returncode, r.stdout + r.stderr
+
+
+@pytest.mark.skipif(not PLAYBOOK_BIN, reason='ansible-playbook not installed')
+@pytest.mark.parametrize('runs_now, had_one, kept', [
+    (OLD, True, 'older'),      # nothing new this week: the saved version from before the last update stays
+    (NEW, True, 'new'),
+    (OLD, False, 'new'),       # the first run on a machine
+])
+def test_an_update_without_changes_keeps_the_older_saved_versions(tmp_path, runs_now, had_one, kept):
+    """A rollback a week after a bad update "went back" to the bad version: the next weekly run had saved that one."""
+    st = stack_state()
+    st['containers']['c1']['image_id'] = runs_now
+    h = Host(tmp_path, st)
+    saved = {'timestamp': 'new', 'containers': {'web': {'image_id': OLD}, 'db': {'image_id': DB_OLD}}}
+    (h.stack_dir / '.rollback_snapshot.new.json').write_text(json.dumps(saved))
+    if had_one:
+        (h.stack_dir / '.rollback_snapshot.json').write_text('{"timestamp": "older"}')
+    rc, out = run_tasks(h, [playbook_task('tasks/update/docker_stacks.yaml', 'Keep the saved versions of the stacks that changed')],
+                        _docker_snapshot_stacks={'results': [{'item': 'stack', 'stdout': json.dumps(saved)}]})
+    assert rc == 0, out
+    assert json.loads((h.stack_dir / '.rollback_snapshot.json').read_text())['timestamp'] == kept
+    assert not (h.stack_dir / '.rollback_snapshot.new.json').exists()
+
+
+@pytest.mark.skipif(not PLAYBOOK_BIN, reason='ansible-playbook not installed')
+@pytest.mark.parametrize('runs_now, ok', [(OLD, False), (NEW, True)])
+def test_a_rollback_to_what_runs_already_is_refused(tmp_path, runs_now, ok):
+    st = stack_state()
+    st['containers']['c1']['image_id'] = runs_now
+    rc, out = run_tasks(Host(tmp_path, st),
+                        [playbook_task('rollback_docker.yaml', name) for name in (
+                            'Look which image each of them runs now', 'Refuse a rollback to what runs already')],
+                        _rollback_targets=['web'], _service_stack_map={'web': 'stack'},
+                        rollback_snapshot={'timestamp': '2027-01-01', 'containers': {'web': {'image_id': OLD}}})
+    assert (rc == 0) is ok, out
+    assert ok or 'web already runs the version saved on 2027-01-01' in ' '.join(out.split()), out
 
 
 @pytest.mark.skipif(not PLAYBOOK_BIN, reason='ansible-playbook not installed')

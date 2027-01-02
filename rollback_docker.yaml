@@ -165,6 +165,36 @@
              else [] }}
       when: not ansible_check_mode
 
+    - name: Look which image each of them runs now
+      become: true
+      ansible.builtin.shell: |
+        set -o pipefail
+        cid=$(docker compose ps -aq {{ item | quote }} | head -n1)
+        [ -z "$cid" ] || docker inspect --format {% raw %}'{{.Image}}'{% endraw %} "$cid"
+      args:
+        chdir: "{{ stacks_base_path }}/{{ _service_stack_map[item] }}"
+        executable: /bin/bash
+      loop: "{{ _rollback_targets }}"
+      register: _rollback_now
+      changed_when: false
+      check_mode: false
+
+    - name: Refuse a rollback to what runs already
+      ansible.builtin.assert:
+        that: _differs | length > 0
+        fail_msg: >-
+          Nothing was changed: {{ _rollback_targets | join(', ') }} already
+          {{ 'runs' if _rollback_targets | length == 1 else 'run' }} the version saved on {{ rollback_snapshot.timestamp }}.
+          An older one has to come from a backup, or as a fixed tag in the definition.
+        quiet: true
+      vars:
+        _differs: >-
+          {%- set out = [] -%}
+          {%- for r in _rollback_now.results if r.stdout | trim != rollback_snapshot.containers[r.item].image_id -%}
+          {%- set _ = out.append(r.item) -%}
+          {%- endfor -%}
+          {{ out }}
+
   tasks:
     - name: Initialize rollback state
       ansible.builtin.set_fact:
@@ -260,19 +290,24 @@
             chdir: "{{ stacks_base_path }}/{{ item }}"
           loop: "{{ _rollback_target_stacks }}"
 
-        - name: Wait for containers to stabilize
-          ansible.builtin.pause:
-            seconds: 10
-
-        - name: Verify containers are running
+        - name: Find the containers that were put back
           become: true
-          ansible.builtin.shell: >
-            docker compose ps --format json {{ item }}
+          ansible.builtin.shell: |
+            set -o pipefail
+            docker compose ps -a --format {% raw %}'{{.Name}}'{% endraw %} {{ item | quote }} | head -n1
           args:
             chdir: "{{ stacks_base_path }}/{{ _service_stack_map[item] }}"
+            executable: /bin/bash
           loop: "{{ _rollback_targets }}"
-          register: _container_status
+          register: _rollback_names
           changed_when: false
+
+        - name: Wait until they run, and stay up
+          ansible.builtin.include_tasks: tasks/docker/verify_app_containers.yaml
+          vars:
+            _app_check_containers: "{{ _rollback_names.results | map(attribute='stdout') | map('trim') | list }}"
+            _app_check_intro: "The previous version is back, but it does not run"
+          when: not ansible_check_mode
 
         - name: Record rollback detail
           ansible.builtin.set_fact:

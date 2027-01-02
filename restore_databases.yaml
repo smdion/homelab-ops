@@ -15,6 +15,7 @@
 #   restore_date=YYYY-MM-DD — restore from a specific date's backup (default: latest)
 #   skip_pre_backup=yes     — skip pre-restore safety backup
 #   allow_missing=<csv>     — databases that may have no dump; they are left out (default: a missing dump fails)
+#   skip_dbs=<csv>          — databases to leave as they are. Semaphore cannot restore its own one: skip_dbs=semaphore there
 #
 # A rebuilt machine has its databases already: dr_rebuild.yaml restores them before the apps start.
 #
@@ -60,6 +61,17 @@
         _confirm_target: "{{ hosts_variable if restore_db | default('', true) == 'all' else restore_db | default('', true) }}"
         _confirm_scopes: "restore_db=<name> (or restore_db=all, confirmed with {{ hosts_variable }})"
         _confirm_what: "overwrites {{ 'every live database of' if restore_db | default('', true) == 'all' else 'the live database' }}"
+
+    - name: Refuse to restore the database of the Semaphore this runs in
+      ansible.builtin.assert:
+        that: >-
+          ansible_check_mode or not (_is_semaphore | bool)
+          or 'semaphore' not in (db_names if restore_db == 'all' else [restore_db])
+             | difference((skip_dbs | default('')).split(',') | map('trim') | list)
+        fail_msg: >-
+          Nothing was changed. Semaphore keeps its jobs in the database semaphore and would lose track of this run halfway.
+          Start the same restore from a laptop or from dev, or leave that one out with skip_dbs=semaphore.
+        quiet: true
 
     - name: Assert sufficient disk space on target
       ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml

@@ -82,6 +82,17 @@
         _docker_ignore_errors: true
       when: not ansible_check_mode
 
+    # One that failed already keeps its own reason
+    - name: Record a stack that did not start as failed — {{ _restore_stack_item }}
+      ansible.builtin.set_fact:
+        _stack_restore_results: >-
+          {{ _stack_restore_results[:-1] + [_stack_restore_results[-1]
+             | combine({'failed': true, 'reason': ('restored, but it does not start: ' ~ _docker_not_started) | truncate(200)})] }}
+      when:
+        - not ansible_check_mode
+        - _docker_not_started | length > 0
+        - not _stack_restore_results[-1].failed
+
     - name: Clean up temp archive for {{ _restore_stack_item }}
       ansible.builtin.file:
         path: "{{ backup_tmp_dir }}/restore.tar.gz"

@@ -8,6 +8,8 @@
 # Play 4 (localhost): Auto-destroy ephemeral test VMs after successful build.
 # Play 5 (localhost): Post-build registration (tasks/vm/post_build.yaml): monitoring, UniFi, Guacamole, known_hosts,
 #                     inventory check. Fails the run when the VM is missing from inventory.yaml.
+# Without the logging database (core itself is being built) every play goes on, and the run fails at its very end for the
+# missing log rows only; with -e skip_db=yes it does not.
 #
 # It restores nothing on a machine with Docker stacks. Bringing one back, or trying that on a test VM: dr_rebuild.yaml; a
 # restore test of single apps: test_backup_restore.yaml.
@@ -57,6 +59,7 @@
   gather_facts: true
   gather_subset: ['!all', 'date_time']
   vars:
+    log_db_continue: true   # core holds the logging database, and has to be built without it
     maintenance_name: "Ubuntu"
     maintenance_type: "Servers"
     maintenance_subtype: "Build"
@@ -308,6 +311,8 @@
   gather_facts: true
   gather_subset: ['!all', 'date_time']
   vars:
+    log_db_continue: true
+    skip_db: "{{ hostvars['localhost'].skip_db | default(false) }}"   # not asked again when it was down in play 1
     maintenance_name: "Ubuntu"
     maintenance_type: "Servers"
     maintenance_subtype: "Build"
@@ -502,3 +507,12 @@
 
     - name: Post-build registration
       ansible.builtin.include_tasks: tasks/vm/post_build.yaml
+
+- name: Fail the run if its result was not logged
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Look for results that were not logged
+      ansible.builtin.include_tasks: tasks/common/fail_when_not_logged.yaml
+      vars:
+        _logged_hosts: "{{ ['localhost'] + groups['build_target'] | default([]) }}"

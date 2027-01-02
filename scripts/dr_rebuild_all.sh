@@ -51,7 +51,10 @@ for role in "${ROLE_LIST[@]}"; do
   echo "════════════════════════════════════════════════════════════════"
   echo " DR Rebuild: role=$role"
   echo "════════════════════════════════════════════════════════════════"
-  ansible-playbook dr_rebuild.yaml -i inventory.yaml -e "role=$role" -e "vm_name=$role" -e "confirm=$role" "$@"
+  args=(-e "role=$role" -e "vm_name=$role" -e "confirm=$role")
+  # The logging database is on core: without this the run of core would end as failed, and the later roles would not start
+  if [ "$role" = core ]; then args+=(-e skip_db=yes); fi
+  ansible-playbook dr_rebuild.yaml -i inventory.yaml "${args[@]}" "$@"
   echo ""
 done
 
