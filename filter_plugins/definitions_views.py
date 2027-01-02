@@ -1,8 +1,7 @@
 """Host model v2: one entry per machine, and the views that compute today's definitions from it.
 
-Plan Phase 1, PR 4 + PR 5 + PR 6 (homelab-docs tasks/repo-structure-proposal.md §1.1 and §3.2). Since PR 5 the
-stored form is vars/definitions/hosts.yaml (`host_model:`); filter_plugins/definitions.py makes the
-lists the plays read from these views.
+The stored form is vars/definitions/hosts.yaml (`host_model:`); filter_plugins/definitions.py makes the lists the plays
+read from these views.
 
 v2 shape (validated by scripts/schemas/host_model_v2.schema.json, after resolve_profiles):
 

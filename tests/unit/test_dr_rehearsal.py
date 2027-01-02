@@ -1,4 +1,4 @@
-"""DR rehearsal (plan §6 / B-DR; owner decisions D30, D31).
+"""DR rehearsal (owner decisions D30, D31).
 
 - The registry: the three quarterly rehearsal schedules are on, run on distinct days at 10:00, and the production DR
   templates never carry a schedule (CI guard). The scheduled restore test takes its apps from a list.

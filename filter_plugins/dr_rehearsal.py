@@ -1,4 +1,4 @@
-"""DR rehearsal helpers (plan §6 / B-DR; owner decisions D30, D31).
+"""DR rehearsal helpers (owner decisions D30, D31).
 
 - test_egress_findings: judge the test-VLAN egress probes of tasks/vm/test_egress_report.yaml (D30 allow-list).
 - stale_proofs: the Python twin of the `stale_proof` source in templates/attention/attention.sql.j2: the latest

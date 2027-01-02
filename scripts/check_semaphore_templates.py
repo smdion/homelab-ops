@@ -135,8 +135,8 @@ def unscheduled_not_exempt(templates):
 
 def production_dr_scheduled(templates):
     """A dr_rebuild.yaml template that does not pin vm_name=test-vm is a PRODUCTION DR entry point ("DR — Rebuild
-    [VM]", which reuses and restores over the production VM). It must never carry a schedule, paused or not (plan §6 /
-    B-DR). Rehearsals pin vm_name=test-vm (a test-pool slot)."""
+    [VM]", which reuses and restores over the production VM). It must never carry a schedule, paused or not.
+    Rehearsals pin vm_name=test-vm (a test-pool slot)."""
     problems = []
     for t in templates:
         if t["playbook"] != "dr_rebuild.yaml":
