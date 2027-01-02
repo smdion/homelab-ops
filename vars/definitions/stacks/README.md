@@ -40,7 +40,7 @@ or app is in two files, or when no machine runs a stack.
 | `description` | Shown in the docs |
 | `globals` | Shared settings written to `.env` (default all 7): `mem_limit`, `restart`, `tz`, `puid`, `pgid`, `umask`, `appsdir` |
 | `env_extra` | Jinja added to the end of `.env`, for what depends on the host |
-| `role_profiles` | Which profiles run on which machine, for the port check |
+| `profile_from` | The setting in `hosts.yaml` whose value is the Compose profile a machine runs (`dozzle.role`), for the port check |
 | `network` | External network (default `homelab`); `false` for none. On unRAID: the network its containers join |
 | `compose_volumes` | Named volumes to declare |
 | `default_network` | `{subnet, ip_range, gateway}` of the stack's own network. Needed when `network: false` and a container has a `static_ip`. Docker hands out addresses inside `ip_range` only, so a `static_ip` sits outside it |

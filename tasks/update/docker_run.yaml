@@ -29,17 +29,17 @@
       vars:
         _update_script: update_unraid.sh
 
-    - name: Enumerate unRAID containers
+    # A failed listing fails here: an empty list means "nothing to update". No container left after the exclusions is fine
+    # (grep finds nothing: exit code 1).
+    - name: Enumerate unRAID containers  # noqa: risky-shell-pipe docker runs before the pipe and has its own exit
       become: true
       ansible.builtin.shell: |
-        set -o pipefail
-        docker ps --format {% raw %}'{{.Names}}'{% endraw %} {% if update_exclude_containers | length > 0 %}| grep -viE '({{ update_exclude_containers | join("|") }})'{% endif %}
-      args:
-        executable: /bin/bash
+        names=$(docker ps --format {% raw %}'{{.Names}}'{% endraw %}) || exit 2
+        printf '%s\n' "$names" | sed '/^$/d'{% if update_exclude_containers | length > 0 %} | grep -viE '({{ update_exclude_containers | join("|") }})' || [ $? -eq 1 ]{% endif %}
+
       register: _unraid_containers_raw
       changed_when: false
       check_mode: false
-      failed_when: false  # pre-flight probe — Docker may not be running or no containers exist
 
     - name: Stop when the chosen container is not running
       ansible.builtin.assert:

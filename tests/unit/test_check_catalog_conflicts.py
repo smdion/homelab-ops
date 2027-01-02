@@ -1,7 +1,6 @@
 """scripts/check_catalog_conflicts.py (plan B6, remediation #27): silent first-wins / overwrite collisions fail CI."""
 
 import importlib.util
-import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -10,11 +9,6 @@ check = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(check)
 
 STACKS = {'s': {'globals': ['tz']}}
-
-
-def test_globals_match_env_template():
-    pairs = dict(re.findall(r"'(\w+)':\s*\{'env_var':\s*'(\w+)'", (ROOT / 'roles' / 'docker_stacks' / 'templates' / 'env.j2').read_text()))
-    assert pairs == check.GLOBALS
 
 
 def test_same_key_same_value_is_fine():
@@ -75,6 +69,20 @@ def test_cleanuparr_style_double_entry_is_caught_by_the_real_catalog():
     assert check.proxy_conflicts(catalog)
     definition['compose']['labels']['homelab.proxy.complex'] = 'true'
     assert check.proxy_conflicts(module.service_catalog({'app': definition}, {}, {}, '')) == []
+
+
+def test_a_proxied_service_needs_a_tile_in_a_known_group():
+    layout = [{'tab': 't', 'groups': [{'name': 'Web'}]}]
+
+    def problems(**dashboard):
+        site = {'stack': 's', 'image': 'i', 'compose': {'labels': {
+            'homelab.proxy.subdomain': 'site', 'homelab.proxy.port': '80'}}, **dashboard}
+        return check.dashboard_errors({'site': site}, {'apps': {'stacks': ['s']}}, {}, layout)
+
+    assert problems(dashboard={'group': 'Web'}) == problems(dashboard={'hide': True}) == []
+    (missing,) = problems()
+    (unknown,) = problems(dashboard={'group': 'Wbe'})
+    assert 'site (site.*)' in missing and "unknown group 'Wbe'" in unknown
 
 
 def test_repo_has_no_conflicts(capsys):

@@ -15,16 +15,12 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "filter_plugins"))
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "filter_plugins")]
 import definitions  # noqa: E402
+import stack_env  # noqa: E402
 
-# roles/docker_stacks/templates/env.j2 _global_map: stack globals name -> the .env variable it writes.
-GLOBALS = {"mem_limit": "MEM_LIMIT", "restart": "RESTART", "tz": "TZ", "puid": "PUID", "pgid": "PGID",
-           "umask": "UMASK", "appsdir": "APPSDIR"}
-DEFAULT_GLOBALS = list(GLOBALS)
 # A ${NAME} not preceded by another $, with or without an operator; group 2 is the operator part, if any.
 REF = re.compile(r"(?<!\$)\$\{([A-Za-z_][A-Za-z0-9_]*)((?::?[-?+])[^}]*)?\}")
-ENV_LINE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)=")
 
 
 def strings(obj):
@@ -40,16 +36,12 @@ def strings(obj):
             yield from strings(value)
 
 
-def defined_vars(stack, stack_def, members):
-    out = {GLOBALS[g] for g in stack_def.get("globals", DEFAULT_GLOBALS)}
+def defined_vars(stack_def, members):
+    out = stack_env.global_vars(stack_def) | {key for key, _ in stack_env.extra_lines(stack_def)}
     for name, cdef in members.items():
-        prefix = (cdef.get("compose") or {}).get("image_var", name.upper().replace("-", "_"))
+        prefix = stack_env.image_prefix(name, cdef)
         out |= {prefix + "_IMAGE", prefix + "_TAG"}
         out |= set((cdef.get("env") or {}).keys())
-    for line in str(stack_def.get("env_extra", "")).splitlines():
-        match = ENV_LINE.match(line)
-        if match:
-            out.add(match.group(1))
     return out
 
 
@@ -63,7 +55,7 @@ def main() -> int:
     errors = []
     for stack, stack_def in stacks.items():
         members = {n: d for n, d in containers.items() if (d or {}).get("stack") == stack}
-        defined = defined_vars(stack, stack_def, members)
+        defined = defined_vars(stack_def, members)
         for name, cdef in members.items():
             for var in unfed("\n".join(strings(cdef.get("compose") or {})), defined):
                 errors.append(f"stack {stack}: container {name} uses ${{{var}}}, which its .env never defines")

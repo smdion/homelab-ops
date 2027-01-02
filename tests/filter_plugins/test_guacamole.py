@@ -140,10 +140,9 @@ def test_rewrite_self(guac_ip):
 
 
 def _real_sync_vars(repo_vars):
-    """The repo's own definitions and guacamole.yaml (stack_roles/all_definitions are Jinja there: built here)."""
+    """The repo's own definitions and guacamole.yaml."""
     vm, hosts, containers = repo_vars['vm_definitions'], repo_vars['host_definitions'], repo_vars['container_definitions']
-    stack_roles = {role: d['stacks'] for role, d in vm.items() if isinstance(d, dict) and 'stacks' in d}
-    all_definitions = dict(vm, **hosts)
+    stack_roles, all_definitions = repo_vars['stack_roles'], repo_vars['all_definitions']
     return _sync_vars(pve_definitions=repo_vars['pve_definitions'], vm_definitions=vm, host_definitions=hosts,
                       container_definitions=containers, stack_roles=stack_roles, all_definitions=all_definitions,
                       guacamole_extra_connections=repo_vars['guacamole_extra_connections'],

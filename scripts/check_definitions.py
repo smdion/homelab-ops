@@ -11,9 +11,7 @@ from them. This check:
   3. checks the derived views the schema cannot: VRRP router ids and instances are unique, every vip block has a
      test offset, every ha block's guest has a vmid and no vmid is HA twice, and no hand-kept copy of a derived
      variable is left in a group_vars file that loads later (pve_platform.yaml once held pve_pool_exclude_vmids)
-  4. renders the Jinja views in vars/definitions/definition_views.yaml (stack_roles, host_roles, all_definitions)
-     from the machine lists with placeholder domains and compares them with the Python views
-  5. every Guacamole entry (hosts, containers, PiKVM, extra) is in a group of vars/configs/apps/guacamole.yaml and has its
+  4. every Guacamole entry (hosts, containers, PiKVM, extra) is in a group of vars/configs/apps/guacamole.yaml and has its
      own name there
 
 Usage: python3 scripts/check_definitions.py     (exit 1 with the problems listed)
@@ -30,31 +28,11 @@ import definitions  # noqa: E402
 import definitions_views as dv  # noqa: E402
 
 SCHEMA = os.path.join(ROOT, 'scripts/schemas/host_model_v2.schema.json')
-DOMAIN_LOCAL, DOMAIN_EXT = 'home.example', 'example.com'   # placeholders: host_roles is checked structurally
 
 
 def _file(rel):
     with open(os.path.join(ROOT, rel)) as f:
         return yaml.safe_load(f) or {}
-
-
-def _render_views(vm, host):
-    """The Jinja views of definition_views.yaml, rendered from the machine lists with placeholder domains."""
-    from jinja2.nativetypes import NativeEnvironment
-    from ansible.plugins.filter.core import FilterModule as CoreFilters
-    from ansible.plugins.filter.mathstuff import FilterModule as MathFilters
-
-    exprs = _file('vars/definitions/definition_views.yaml')
-    env = NativeEnvironment()
-    env.filters.update(CoreFilters().filters())
-    env.filters.update(MathFilters().filters())
-    ctx = {'vm_definitions': vm, 'host_definitions': host,
-           'vault_domain_local': DOMAIN_LOCAL, 'vault_domain_ext': DOMAIN_EXT}
-    out = {}
-    for name in ('stack_roles', '_host_entries', 'host_roles', 'all_definitions'):
-        out[name] = env.from_string(exprs[name]).render(**ctx)
-        ctx[name] = out[name]
-    return out
 
 
 def guacamole_problems(entries, groups):
@@ -110,7 +88,7 @@ def run(root=ROOT):
         return problems + [str(e)], 0
 
     hosts = resolved['hosts']
-    views = definitions.build_views(model, catalog, DOMAIN_LOCAL, DOMAIN_EXT)
+    views = definitions.build_views(model, catalog)
     for field in ('vrrp_router_id', 'vrrp_instance'):
         seen = {}
         for key, v in views['vip_definitions'].items():
@@ -129,11 +107,6 @@ def run(root=ROOT):
         if key in _file('group_vars/all/30_pve_platform.yaml'):
             problems.append('%s is derived since PR 6: remove it from group_vars/all/30_pve_platform.yaml (it would '
                             'override the derived value)' % key)
-
-    rendered = _render_views(views['vm_definitions'], views['host_definitions'])
-    for name in ('stack_roles', 'host_roles', 'all_definitions'):
-        if rendered[name] != views[name]:
-            problems.append('%s: definition_views.yaml and the Python view disagree' % name)
 
     guac = _file('vars/configs/apps/guacamole.yaml')
     problems += guacamole_problems(_guacamole_entries(hosts, catalog['container_definitions'], guac),

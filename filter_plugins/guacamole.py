@@ -146,7 +146,7 @@ def guac_container_connections(container_definitions, stack_roles, all_definitio
     A container_definitions entry with guacamole + stack runs on the first stack_roles role whose stack list
     holds its stack; the connection goes to that role's vm_hostname (all_definitions). When that host is the
     Guacamole host itself (guac_host), Docker hairpin NAT blocks the mapped port, so the connection uses the
-    container name (compose.container_name, else the key with _ -> -) and the container-side port of the
+    container name (container_name, else service_name, else the key with _ -> -) and the container-side port of the
     compose mapping that publishes guacamole.port.
     """
     out = []
@@ -162,7 +162,8 @@ def guac_container_connections(container_definitions, stack_roles, all_definitio
         guac = d['guacamole']
         compose = d.get('compose')
         same_host = hostname == guac_host
-        container = _attr(compose, 'container_name', key.replace('_', '-')) if same_host else ''
+        service = _attr(compose, 'service_name', key.replace('_', '-'))
+        container = _attr(compose, 'container_name', service) if same_host else ''
         mapped_port = str(guac.get('port', ''))
         internal = _internal_port(_attr(compose, 'ports', []), mapped_port) if same_host and mapped_port else ''
         conn = {'name': guac['name'], 'group': guac['group'], 'protocol': guac.get('protocol', 'ssh'),

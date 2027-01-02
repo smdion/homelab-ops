@@ -34,7 +34,8 @@ NAMES = ('vm_definitions', 'host_definitions', 'stack_definitions', 'container_d
          'unraid_stack_definitions', 'unraid_container_definitions', 'pve_definitions', 'vip_definitions',
          'docker_test_vip_offsets', 'ha_resources', 'pve_pool_exclude_vmids', 'host_ips', 'backup_exclude_containers',
          'update_exclude_containers', 'unraid_host_stacks', 'unraid_host_user_scripts', 'unraid_update_containers',
-         'form_lists')
+         'form_lists', 'stack_roles', 'all_definitions', 'arr_local_urls', 'dozzle_remote_agent_env')
+WITH_DOMAINS = ('host_roles', 'stack_assignments')   # by full host name: only where the two domains are known
 
 
 def _beside(name):
@@ -110,8 +111,7 @@ def load_catalog(root=ROOT):
 def build_views(model, catalog, *domains):
     """Every view: the machines', the stacks', and the lists that need both. `model` may still hold its profiles.
 
-    More than NAMES: also stack_roles, all_definitions and, with the two domains, host_roles, which plays take from
-    vars/definitions/definition_views.yaml (scripts/check_definitions.py compares the two).
+    With the two domains (the inventory plugin has them) the WITH_DOMAINS ones too.
     """
     unraid = catalog['unraid_container_definitions']
     views = dv.definitions_views(uc.with_unraid_containers(dv.resolve_profiles(model), unraid), *domains)

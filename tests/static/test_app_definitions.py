@@ -34,11 +34,6 @@ def test_docker_run_app_containers_are_live_unraid_names():
                 "(case-sensitive) or a known non-web-UI container")
 
 
-def test_immich_and_filerun_use_live_names():
-    assert APPS['immich']['containers'] == ['immich', 'immich-machine-learning']
-    assert APPS['filerun']['containers'] == ['FileRun']
-
-
 def test_db_container_deps_name_real_containers():
     """restore_databases.yaml stops db_container_deps by name, and since plan PR 6 it is derived from app_definitions
     (filter_plugins/backup.py; the rendered values are pinned in tests/filter_plugins/test_backup.py).

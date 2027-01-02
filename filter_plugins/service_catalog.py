@@ -274,7 +274,8 @@ def _container_port(definition, port):
 
 def _container_name(key, definition):
     """The container_name compose gives this service (roles/docker_stacks/templates/compose.j2)."""
-    return (definition.get('compose') or {}).get('container_name') or key.replace('_', '-')
+    compose = definition.get('compose') or {}
+    return compose.get('container_name') or compose.get('service_name') or key.replace('_', '-')
 
 
 def _local_target(key, definition, role, local_role, port):

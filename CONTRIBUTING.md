@@ -56,8 +56,8 @@ tests run in three parts next to the other checks, and the final job `checks` pa
    file parses** (`check_task_parse.py`: a generated stub statically imports each `tasks/**` and role task/handler
    file and syntax-checks it, so a file reached only through `include_tasks` can't hide a parse error)
 5. **`ansible-playbook --syntax-check`** on every top-level playbook
-6. **ansible-lint** (production profile). `.ansible-lint-ignore` is empty: new code lints clean, and a deliberate
-   exception is a targeted `# noqa: <rule> <reason>`
+6. **ansible-lint** (production profile). New code lints clean: `.ansible-lint-ignore` lists older
+   findings only and gets no new lines. A deliberate exception is a targeted `# noqa: <rule> <reason>`
 
 ### The same checks before pushing
 

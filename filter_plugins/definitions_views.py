@@ -37,7 +37,15 @@ Views (definitions_views):
   pve_pool_exclude_vmids  cluster guests (not on a standalone node) with backup.none and no VLAN tag
   host_ips                every host's literal ip by host key (PR 16: pve_cluster.yaml names hosts, not addresses)
   form_lists              the choices of the drop-downs in Semaphore (vars/configs/semaphore_templates.yaml, `survey`)
-  stack_roles, all_definitions, host_roles (the last needs the two domain names)
+  stack_roles             every host with stacks -> its stacks in deploy order
+  all_definitions         vm_definitions and host_definitions in one
+  arr_local_urls          Sonarr and Radarr as scripts on liberty itself reach them, from liberty's media proxy locations
+  dozzle_remote_agent_env "address:7007,..." of every `dozzle: {role: agent}`, for the hub. Address: dozzle.address, else
+                          the VIP (stable when a VM is rebuilt), else the proxy upstream_ip (unRAID)
+With the two domain names also:
+  host_roles              full host name, in either domain -> its key, for hosts with stacks; no test VMs
+  stack_assignments       the same names -> their stacks, for a play that asks about other hosts (which one has this
+                          stack?). A host's own list is host_stacks
 
 PR 5 rules: a host-only entry's proxy entries take its `ip` as upstream_ip unless they set their own (D2); a PVE
 node's node_ip is its `ip`; pve_definitions carries no Guacamole entry (D9: the host's own registration is the one).
@@ -54,6 +62,7 @@ REGISTRATIONS = ['beszel', 'dozzle', 'guacamole', 'unifi', 'proxy', 'backup']
 # What a profile may hold. Not a machine's own name, addresses, state, or its proxy, Guacamole and UniFi entries.
 PROFILE_FIELDS = ['domain', 'platform', 'inventory', 'groups', 'roles', 'thresholds', *ROLE_BLOCKS,
                   'beszel', 'dozzle', 'backup']
+DOZZLE_AGENT_PORT = 7007
 PAGE_ALERTS = {'cpu': 'CPU', 'memory': 'Memory', 'disk': 'Disk'}   # thresholds.<kind>.page -> beszel.alerts.<name>
 
 # vm_definitions field -> v2 path. Identity fields map to a one-element path; role settings to (block, field).
@@ -284,8 +293,33 @@ def container_choices(hosts, containers, unraid_containers):
     }
 
 
+def _proxies(entry):
+    proxy = entry.get('proxy') or []
+    return [proxy] if isinstance(proxy, dict) else proxy
+
+
+def arr_local_urls(hosts):
+    """{'sonarr': 'http://localhost:<port>/sonarr', 'radarr': ...}; an app liberty does not proxy is left out."""
+    media = [p for p in _proxies(hosts.get('liberty') or {}) if p.get('subdomain') == 'media']
+    ports = {loc['path']: loc['port'] for p in media[:1] for loc in p.get('locations') or [] if 'port' in loc}
+    return {app: 'http://localhost:%s/%s' % (ports['^~ /' + app], app)
+            for app in ('sonarr', 'radarr') if '^~ /' + app in ports}
+
+
+def dozzle_agents(definitions, vips):
+    out = []
+    for key, entry in sorted(definitions.items()):
+        dozzle = entry.get('dozzle') or {}
+        if dozzle.get('role') != 'agent':
+            continue
+        upstream = next((p['upstream_ip'] for p in _proxies(entry) if 'upstream_ip' in p), '')
+        address = dozzle.get('address') or (vips.get(key) or {}).get('vip') or upstream
+        out.append('%s:%s' % (address, DOZZLE_AGENT_PORT))
+    return ','.join(out)
+
+
 def definitions_views(v2, domain_local=None, domain_ext=None):
-    """Every legacy definition view, computed from one v2 dict. host_roles only when both domains are given."""
+    """Every view computed from one v2 dict. host_roles and stack_assignments only when both domains are given."""
     hosts = (v2 or {}).get('hosts', {})
     vm = {k: _vm_view(e) for k, e in hosts.items() if 'pve_guest' in e.get('roles', [])}
     host = {k: _host_view(e) for k, e in hosts.items() if 'pve_guest' not in e.get('roles', [])}
@@ -323,6 +357,7 @@ def definitions_views(v2, domain_local=None, domain_ext=None):
         'vm_definitions': vm, 'host_definitions': host, 'pve_definitions': pve, 'vip_definitions': vip,
         'docker_test_vip_offsets': test_offsets, 'ha_resources': ha, 'pve_pool_exclude_vmids': exclude,
         'stack_roles': stack_roles, 'all_definitions': all_defs, 'host_ips': host_ips, 'form_lists': form_lists(hosts),
+        'arr_local_urls': arr_local_urls(host), 'dozzle_remote_agent_env': dozzle_agents(all_defs, vip),
     }
     if domain_local is not None and domain_ext is not None:
         entries = ([(k, v) for k, v in vm.items() if 'vm_vlan_tag' not in v and 'stacks' in v]
@@ -330,6 +365,7 @@ def definitions_views(v2, domain_local=None, domain_ext=None):
         roles = {'%s.%s' % (k, domain_local): k for k, _ in entries}
         roles.update({'%s.%s' % (k, domain_ext): k for k, _ in entries})
         out['host_roles'] = roles
+        out['stack_assignments'] = {name: stack_roles[k] for name, k in roles.items()}
     return out
 
 
