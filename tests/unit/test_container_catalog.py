@@ -129,7 +129,24 @@ def _set(cat, key, field, value):
      'liberty: plex has a static_ip but liberty has no network br0 in unraid_docker_networks'),
     (lambda c: _set(c, 'plex', 'static_ip', '192.0.2.1'), 'liberty: plex static_ip 192.0.2.1 is outside'),
     (lambda c: _set(c, 'redis', 'environment', {'A': '%bad'}), 'stack photos: does not render'),
+    (lambda c: _set(c, 'redis', 'labels', {'homelab.backup.exclude': 'true'}),
+     'redis: nothing reads the label homelab.backup.exclude on an unRAID container'),
+    (lambda c: c['compose_containers']['grafana']['compose']['labels'].update({'homelab.proxy.subdomian': 'x'}),
+     'grafana: nothing reads the label homelab.proxy.subdomian on a Compose container'),
 ])
 def test_each_bad_entry_is_reported(cat, change, expected):
     change(cat)
     assert any(p.startswith(expected) for p in check.run(cat)), check.run(cat)
+
+
+def test_every_known_label_is_read_somewhere():
+    """A label stays on the list only while the code that reads it exists. Comment lines do not count."""
+    readers = [p for folder in ('filter_plugins', 'roles', 'tasks') for p in (ROOT / folder).rglob('*')
+               if p.suffix in ('.py', '.yaml', '.j2')]
+    code = '\n'.join(line for p in readers for line in p.read_text().splitlines() if not line.lstrip().startswith('#'))
+    proxy = (ROOT / 'filter_plugins/service_catalog.py').read_text()
+    for label in check.UNRAID_LABELS | check.COMPOSE_LABELS:
+        if label.startswith('proxy.'):
+            assert "_LBL + '%s'" % label.removeprefix('proxy.') in proxy, label
+        else:
+            assert re.search(r'homelab\.%s\b' % re.escape(label), code), label

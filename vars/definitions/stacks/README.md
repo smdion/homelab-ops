@@ -76,13 +76,21 @@ its hosts file.
 
 ### Labels
 
+CI refuses a label that nothing reads (`scripts/check_container_catalog.py` has the list).
+
 | Label | What it does |
 |---|---|
 | `homelab.backup.paths` | Folders the backup takes, separated by commas |
-| `homelab.backup.exclude` | `"true"`: the unRAID backup never stops it |
-| `homelab.update.exclude` | `"true"`: the unRAID update skips it |
-| `homelab.presence` | `"false"`: health does not expect it to run (unRAID) |
+| `homelab.backup.exclude` | Compose: what the backup leaves out of them, as `tar` patterns separated by commas |
+| `homelab.backup.keep_running` | unRAID, `"true"`: the backup never stops it |
+| `homelab.update.exclude` | unRAID, `"true"`: the update skips it |
+| `homelab.presence` | unRAID, `"false"`: health does not expect it to run |
 | `homelab.restore.app` | The app (below) whose restore stops it |
+| `homelab.restore.health_url`, `.health_status` | The address a restore asks afterwards, and the answers it accepts (default `200`) |
+| `homelab.health_timeout` | Seconds a deploy or restore waits until it is healthy |
+| `homelab.wait_port` | The port a deploy waits for |
+| `homelab.deploy_check`, `.deploy_check_timeout` | A command run inside it after a deploy, and for how many seconds it is tried again |
+| `homelab.test.skip_health`, `.skip_start` | On a test VM: not checked, or not started |
 | `homelab.proxy.subdomain` | Gives it a web address |
 | `homelab.proxy.port`, `.proto` | Port (default: the published one) and `http` or `https` (default `http`) |
 | `homelab.proxy.auth` | Sign in with Authentik (default `true`) |
