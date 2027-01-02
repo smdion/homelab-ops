@@ -48,6 +48,19 @@
         _restore_in_place: "{{ backup_subtype | lower == 'appdata' }}"
         _restore_config_dir: "{{ _restore_tmp_base | default(backup_tmp_dir) | regex_replace('/+$', '') }}/restored_config_{{ ansible_facts.date_time.iso8601_basic_short }}"
 
+    # Docker is stopped as a whole for this. Semaphore would go down with it, and the run with Semaphore: nothing restored,
+    # nothing started again, no alert.
+    - name: Refuse a restore that stops the Semaphore it runs in
+      ansible.builtin.assert:
+        that: >-
+          not (_restore_in_place | bool and _is_semaphore | default(false) | bool
+               and 'semaphore' in (host_definition | default({})).unraid_containers | default([]))
+        fail_msg: >-
+          Nothing was changed. Semaphore runs on {{ inventory_hostname.split('.')[0] }}, and this restore stops every container
+          there. Start the same restore from a laptop or from dev (restore_hosts.yaml; runbook "Run playbooks from a laptop").
+          For one app, Restore — App [Production] works from Semaphore.
+        quiet: true
+
     - name: Say what a real run would restore
       ansible.builtin.debug:
         msg: >-

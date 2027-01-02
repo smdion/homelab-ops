@@ -307,6 +307,56 @@ def test_monolithic_restore_target(env, tmp_path, subtype, extra):
     assert 'tasks/docker/' not in out and not env.docker_calls(), out      # Docker was left running
 
 
+# ── Semaphore runs the restores: none may take it away under itself ─────────────────────────────────────────────
+
+@needs_ansible
+@pytest.mark.parametrize('in_semaphore, in_place, containers, ok', [
+    (True, True, ['plex', 'semaphore'], False),
+    (False, True, ['plex', 'semaphore'], True),       # from a laptop
+    (True, True, ['plex'], True),                     # another machine
+    (True, False, ['plex', 'semaphore'], True),       # a config archive goes into its own folder
+])
+def test_a_restore_that_stops_its_own_semaphore_is_refused(env, in_semaphore, in_place, containers, ok):
+    rc, out = env.run([playbook_task('tasks/restore/restore_monolithic.yaml', 'Refuse a restore that stops the Semaphore it runs in')],
+                      play_vars={'_restore_in_place': in_place, 'host_definition': {'unraid_containers': containers}},
+                      extra={'_is_semaphore': in_semaphore})
+    assert (rc == 0) is ok and (ok or 'Nothing was changed. Semaphore runs on localhost' in out), out
+
+
+@needs_ansible
+@pytest.mark.parametrize('in_semaphore, extra, ok', [
+    (True, {'restore_db': 'semaphore'}, False),
+    (True, {'restore_db': 'all'}, False),
+    (True, {'restore_db': 'all', 'skip_dbs': 'semaphore'}, True),
+    (True, {'restore_db': 'filerun'}, True),
+    (False, {'restore_db': 'all'}, True),
+])
+def test_semaphores_own_database_is_not_restored_from_semaphore(env, in_semaphore, extra, ok):
+    rc, out = env.run([playbook_task('restore_databases.yaml', 'Refuse to restore the database of the Semaphore this runs in')],
+                      play_vars={'db_names': ['filerun', 'semaphore']}, extra={'_is_semaphore': in_semaphore, **extra})
+    assert (rc == 0) is ok and (ok or 'skip_dbs=semaphore' in out), out
+
+
+@needs_ansible
+@pytest.mark.parametrize('before, not_started, failed, says', [
+    (False, '', False, ''),
+    (False, 'web: exited (1)', True, 'restored, but it does not start: web: exited (1)'),
+    (True, 'web: exited (1)', True, 'no archive'),       # keeps its own reason
+])
+def test_a_restored_stack_that_does_not_start_counts_as_failed(env, before, not_started, failed, says):
+    this = {'stack': 'b', 'failed': before, **({'reason': 'no archive'} if before else {})}
+    rc, out = env.run([
+        {'ansible.builtin.set_fact': {'_stack_restore_results': [{'stack': 'a', 'failed': False}, this],
+                                      '_docker_not_started': not_started, '_restore_stack_item': 'b'}},
+        playbook_task('tasks/restore/restore_single_stack.yaml',
+                      'Record a stack that did not start as failed — {{ _restore_stack_item }}'),
+        {'ansible.builtin.assert': {'that': [
+            "_stack_restore_results | map(attribute='stack') | list == ['a', 'b']", 'not _stack_restore_results[0].failed',
+            '_stack_restore_results[1].failed == %s' % failed,
+            "_stack_restore_results[1].reason | default('') == '%s'" % says]}}])
+    assert rc == 0, out
+
+
 # ── G15: temp files are private, one folder per run, gone afterwards; safety dumps stay ─────────────────────────
 
 RESTORE_FILES = sorted(set((ROOT / 'tasks' / 'restore').glob('*.yaml')) | {ROOT / p for p in GUARD}
@@ -602,3 +652,4 @@ def test_dr_rebuild_all_confirms_each_role(tmp_path, args, runs):
     assert len(calls) == runs and (proc.returncode == 0) is bool(runs), proc.stdout + proc.stderr
     if runs:
         assert '-e role=apps -e vm_name=apps -e confirm=apps' in calls[1]
+        assert ['skip_db=yes' in c for c in calls] == [True, False]      # core holds the logging database

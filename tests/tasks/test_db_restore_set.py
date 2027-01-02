@@ -121,6 +121,23 @@ def test_no_restore_without_its_safety_dump(env, tmp_path):
 
 
 @needs_ansible
+@pytest.mark.parametrize('server', [POSTGRES, MARIADB], ids=['postgres', 'mariadb'])
+def test_a_database_the_server_does_not_have_yet_needs_no_safety_dump(env, tmp_path, server):
+    """A core built from code has empty servers: the dump of what is not there ended every restore onto it."""
+    rc, out, keep, _ = restore(env, tmp_path, server, ['authentik', 'zipline'], environment={'DATABASES_THERE': 'authentik'})
+    assert rc == 0, out
+    assert steps(env)[:3] == ['dump authentik', 'copy authentik', 'copy zipline'], env.docker_calls()
+    assert [p.name.split('_2')[0] for p in keep.iterdir()] == ['pre_restore_authentik']
+    assert 'New on this server, nothing to save: zipline' in out, out
+
+
+@needs_ansible
+def test_a_server_that_cannot_say_what_it_has_is_not_an_empty_one(env, tmp_path):
+    rc, out, _, _ = restore(env, tmp_path, POSTGRES, ['authentik'], environment={'LIST_FAIL': '1'})
+    assert rc != 0 and steps(env) == [], out
+
+
+@needs_ansible
 def test_a_failed_restore_stops_and_keeps_the_safety_dumps(env, tmp_path):
     rc, out, keep, _ = restore(env, tmp_path, POSTGRES, ['authentik', 'zipline'], environment={'RESTORE_FAIL': '1'})
     assert rc != 0 and "Restore database 'authentik' failed" in out, out

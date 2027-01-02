@@ -30,6 +30,8 @@
 # Play 2 (new VM):    Bootstrap (Docker, keepalived, security hardening).
 # Play 3 (new VM):    Restore appdata and databases, deploy stacks, health check.
 # Play 4 (localhost): Rehearsal only (test-pool slot): destroy the slot after a successful rebuild.
+# Without the logging database (core itself is being rebuilt) every play goes on, and the run fails at its very end for the
+# missing log rows only; with -e skip_db=yes it does not.
 #
 # Usage:
 #   # Production DR rebuild (vm_name = the role)
@@ -58,6 +60,7 @@
   gather_facts: true
   gather_subset: ['!all', 'date_time']
   vars:
+    log_db_continue: true   # core holds the logging database, and has to be rebuilt without it
     maintenance_name: "{{ role | default('DR') | capitalize }}"
     maintenance_type: "Servers"
     maintenance_subtype: "DR Rebuild"
@@ -236,6 +239,8 @@
   become: true
   gather_facts: false
   vars:
+    log_db_continue: true
+    skip_db: "{{ hostvars['localhost'].skip_db | default(false) }}"   # not asked again when it was down in play 1
     maintenance_name: "{{ role | default('DR') | capitalize }}"
     maintenance_type: "Servers"
     maintenance_subtype: "DR Rebuild"
@@ -332,7 +337,7 @@
           when: bootstrap_failed
 
 # ═══════════════════════════════════════════════════════════════════
-# Play 3 — Restore appdata, deploy stacks, health check (databases: the separate second step)
+# Play 3 — Restore appdata and databases, deploy stacks, health check
 # ═══════════════════════════════════════════════════════════════════
 - name: Restore and deploy stacks
   hosts: dr_target
@@ -340,6 +345,7 @@
   gather_facts: true
   gather_subset: ['!all', 'date_time']
   vars:
+    log_db_continue: true   # asked again here: a rebuild of core has just brought the logging database back
     maintenance_name: "{{ role | default('DR') | capitalize }}"
     maintenance_type: "Servers"
     maintenance_subtype: "DR Rebuild"
@@ -522,3 +528,12 @@
 
     - name: Post-build registration
       ansible.builtin.include_tasks: tasks/vm/post_build.yaml
+
+- name: Fail the run if its result was not logged
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Look for results that were not logged
+      ansible.builtin.include_tasks: tasks/common/fail_when_not_logged.yaml
+      vars:
+        _logged_hosts: "{{ ['localhost'] + groups['dr_target'] | default([]) }}"

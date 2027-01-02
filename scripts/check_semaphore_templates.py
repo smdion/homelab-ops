@@ -275,6 +275,8 @@ NO_FIELD = {
                                   "skip_stacks": "scheduled: every run looks at everything"},
     "apply_role.yaml": {"deploy_ssh_key": "the machine's definition says it"},
     "test_backup_restore.yaml": {"vm_name": "only a test slot is accepted, and that is the default"},
+    "build_ubuntu.yaml": {"skip_db": "only while the database on core is gone, and Semaphore needs that one too"},
+    "dr_rebuild.yaml": {"skip_db": "only while the database on core is gone, and Semaphore needs that one too"},
 }
 OPTION_LINE = re.compile(r"^#\s{2,}([a-z_][a-z0-9_]+)\s*(?:=\S*)?(?:\s+\([^)]*\))?\s+[—-]{1,2} ", re.M)
 OPTION_USED = re.compile(r"-e\s+[\"']?([a-z_][a-z0-9_]+)=")
