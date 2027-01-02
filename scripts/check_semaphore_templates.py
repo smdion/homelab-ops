@@ -254,6 +254,13 @@ NO_FIELD = {
         "debug_no_log": "shows secrets in the log",
         "hosts_variable": "the job's environment sets it",
         "config_file": "the job's environment sets it",
+        # Named only in the files that playbooks share
+        "skip_db": "only while the logging database is down, and Semaphore needs that server too",
+        "restore_extract_root": "an archive of an unknown layout; a wrong folder unpacks it over the running system",
+        "pve_apply": "refused: that check only reports",
+        "beszel_apply": "the playbook sets it", "beszel_oidc_resync": "the playbook sets it", "dozzle_apply": "the playbook sets it",
+        "semaphore_apply_descriptions": "the registry sets it",
+        "unifi_clear": "Retire — VM sets it, for the machine it removes",
     },
     "backup_hosts.yaml": {"app": "another way to name the stack, which has a field",
                           "role": "another way to name the machine, which has a field"},
@@ -275,8 +282,6 @@ NO_FIELD = {
                                   "skip_stacks": "scheduled: every run looks at everything"},
     "apply_role.yaml": {"deploy_ssh_key": "the machine's definition says it"},
     "test_backup_restore.yaml": {"vm_name": "only a test slot is accepted, and that is the default"},
-    "build_ubuntu.yaml": {"skip_db": "only while the database on core is gone, and Semaphore needs that one too"},
-    "dr_rebuild.yaml": {"skip_db": "only while the database on core is gone, and Semaphore needs that one too"},
 }
 OPTION_LINE = re.compile(r"^#\s{2,}([a-z_][a-z0-9_]+)\s*(?:=\S*)?(?:\s+\([^)]*\))?\s+[—-]{1,2} ", re.M)
 OPTION_USED = re.compile(r"-e\s+[\"']?([a-z_][a-z0-9_]+)=")
@@ -323,6 +328,39 @@ def options_without_a_field(reg, playbooks, no_field=None):
     problems += [f"NO_FIELD {playbook} {name}: not needed any more, delete it" for playbook, names in no_field.items()
                  if playbook != ANY for name in names if (playbook, name) not in seen]
     return problems
+
+
+SHARED_FILES = ("tasks/**/*.yaml", "roles/**/*.yaml", "group_vars/**/*.yaml", "vars/**/*.yaml")
+OPTION_IN_COMMENT = re.compile(r"(?<![\w.-])([a-z]+_[a-z0-9_]+)=(?:true|yes)\b")
+
+
+def shared_texts():
+    """The files that playbooks share. The registry itself is left out: it holds the forms."""
+    texts = {}
+    for path in sorted({p for pattern in SHARED_FILES for p in glob.glob(os.path.join(ROOT, pattern), recursive=True)}):
+        if not path.endswith("vars/configs/semaphore_templates.yaml"):
+            with open(path) as f:
+                texts[os.path.relpath(path, ROOT)] = f.read()
+    return texts
+
+
+def shared_options_without_a_field(reg, shared, no_field=None):
+    """The same for an option that only a shared file mentions, as `-e name=` anywhere or as name=yes in a comment: no
+    header has to name it, so the check above cannot see it (update_delay_days, 2027-01-02). Some form has to ask for it."""
+    no_field = NO_FIELD if no_field is None else no_field
+    jobs = reg.get("semaphore_templates") or []
+    known = {f.get("name") for t in jobs for f in t.get("survey") or []} | {n for names in no_field.values() for n in names}
+    known |= {n for t in jobs for n in re.findall(r"([a-z_][a-z0-9_]+)=", t.get("arguments") or "")}
+    known |= {n for e in reg.get("semaphore_environments") or [] if isinstance(e, dict) for n in e.get("json") or {}}
+    found = {}
+    for path, text in shared.items():
+        comments = "\n".join(line for line in text.splitlines() if line.lstrip().startswith("#"))
+        for name in OPTION_USED.findall(text) + OPTION_IN_COMMENT.findall(comments):
+            # A shell or jq line can look like one; our own options of more than one file have a name of several words
+            if "_" in name and name not in known and not name.startswith("vault_"):
+                found.setdefault(name, path)
+    return [f"{path}: {name} can be given with -e, but no form asks for it: add a field to the job that uses it, or a reason "
+            f"to NO_FIELD ({ANY!r}) in scripts/check_semaphore_templates.py" for name, path in sorted(found.items())]
 
 
 FORM_MARK = " ▾"
@@ -489,6 +527,7 @@ def main():
     problems += typed_machine_lists(templates, {name for names in lists.values() for name in names
                                                  if isinstance(name, str)})   # stacks and containers are dicts
     problems += options_without_a_field(reg, playbook_texts(templates))
+    problems += shared_options_without_a_field(reg, shared_texts())
     problems += name_problems(templates)
     problems += own_job_problems(templates)
     problems += form_mark_problems(templates)

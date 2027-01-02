@@ -17,6 +17,7 @@ What exactly changed, for the alerts that know more than the step names:
     {{ entries | alert_lines }}                  one bullet per entry, cut to what a Discord field holds
     {{ apt_result.stdout | apt_upgraded }}       ["curl 8.5.0-2 → 8.5.0-3", "linux-image-6.8.0-90 new", ...]
     {{ update_results | update_lines }}          ["swag: 3.1.0 → 3.2.0", ...] of the containers or plugins that were updated
+    {{ update_results | held_lines(3) }}        ["swag: 3.2.0 waits, 3.1.0 stays: it is less than 3 days old", ...]
     {{ compose_actions | container_changes(restarted) }}   ["swag replaced", "redis started", ...]
     {{ deploy_report | stack_deploy_lines }}     one line per stack: its container changes, then the stacks without any
 """
@@ -91,6 +92,22 @@ def update_lines(results):
     return out
 
 
+def held_lines(results, days):
+    """The new images an update did not install (files/docker/update_common.sh), and why."""
+    out = []
+    for r in results or []:
+        if not r.get('held'):
+            continue
+        reason = r.get('hold_reason') or ''
+        old, new = r.get('tag') or 'unknown version', r.get('held_tag') or ''
+        what = '%s waits, %s stays' % (new, old) if new and new != old else 'a new build of %s waits' % old
+        why = 'it is less than %s days old' % days if reason.startswith('too_new') else 'nobody says how old it is'
+        out.append('%s: %s: %s' % (r['name'], what, why)
+                   + ('. Its tag could not be put back: the next deploy or restart installs it' if reason.endswith('_retag_failed')
+                      else ''))
+    return out
+
+
 # What docker compose did to a container, strongest first: a replaced one is also started.
 _CONTAINER_WORDS = [('recreat', 'replaced'), ('creat', 'created'), ('remov', 'removed'), ('restart', 'restarted'),
                     ('start', 'started')]
@@ -123,6 +140,7 @@ class FilterModule(object):
             'alert_lines': _lines,
             'apt_upgraded': apt_upgraded,
             'update_lines': update_lines,
+            'held_lines': held_lines,
             'container_changes': container_changes,
             'stack_deploy_lines': stack_deploy_lines,
         }

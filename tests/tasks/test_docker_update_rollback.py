@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 import pytest
+import yaml
 from test_backup_restore_tasks import playbook_task
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -192,7 +193,88 @@ def test_both_scripts_report_the_same_fields(tmp_path, script, state):
     assert [(r['name'], r['old_id'], r['new_id'], r['updated'], r['held'], r['state']) for r in res] == [
         ('web', 'a' * 12, 'a' * 12, False, True, 'running'), ('db', 'c' * 12, 'd' * 12, True, False, 'running')]
     assert all(set(r) == {'name', 'image', 'old_id', 'new_id', 'old_tag', 'tag', 'updated', 'pull_failed', 'pull_error',
-                          'up_failed', 'held', 'hold_reason', 'state'} for r in res)
+                          'up_failed', 'held', 'hold_reason', 'state', 'held_tag'} for r in res)
+
+
+@pytest.mark.parametrize('script,state', [('update_unraid.sh', unraid_state), ('update_stack.sh', stack_state)])
+def test_a_held_image_says_which_version_waits(tmp_path, script, state):
+    st = state(web_push_age_days=1)
+    st['images'][NEW] = {'repo_digests': [], 'version': '3.17.0'}
+    _, res = Host(tmp_path, st).run(script, 3, 'web', 'db')
+    assert [(r['name'], r['held_tag']) for r in res] == [('web', '3.17.0'), ('db', '')]
+
+
+# ── tasks/update/report_docker.yaml: what the alert and the log say ─────────────────────────────────────────────────
+
+def _result(name, **over):
+    return {'name': name, 'old_tag': '3.16.0', 'tag': '3.16.0', 'new_id': 'a', 'updated': False, 'pull_failed': False,
+            'held': False, 'hold_reason': '', 'held_tag': '', **over}
+
+
+HELD = _result('airtrail', held=True, hold_reason='too_new', held_tag='3.17.0')
+WAITS = 'airtrail: 3.17.0 waits, 3.16.0 stays: it is less than 3 days old'
+
+
+@pytest.mark.skipif(not PLAYBOOK_BIN, reason='ansible-playbook not installed')
+@pytest.mark.parametrize('results, chosen, status, fields', [
+    ([HELD, _result('db')], {'stack': 'airtrail'}, 'nothing installed', ['⏳ Not installed yet']),
+    ([HELD], {'unraid_container': 'airtrail'}, 'nothing installed', ['⏳ Not installed yet']),
+    ([HELD, _result('db', updated=True, tag='17')], {'stack': 'airtrail'}, 'successful', ['✅ Updated', '⏳ Not installed yet']),
+    ([HELD], {}, None, []),                                                  # the weekly run: nothing happened, no alert
+    ([HELD, _result('db', updated=True, tag='17')], {}, 'successful', ['✅ Updated', '⏳ Not installed yet']),
+    ([_result('db')], {'stack': 'airtrail'}, None, []),
+])
+def test_a_held_image_is_never_reported_as_installed(tmp_path, results, chosen, status, fields):
+    """A run for AirTrail held 3.17.0 and ended green without a word (run 32975, 2027-01-02)."""
+    for folder in ('tasks/update', 'tasks/common', 'tasks/docker'):
+        (tmp_path / folder).mkdir(parents=True)
+    (tmp_path / 'filter_plugins').symlink_to(ROOT / 'filter_plugins')
+    shutil.copy(ROOT / 'tasks/update/report_docker.yaml', tmp_path / 'tasks/update')
+    alert = tmp_path / 'alert.json'
+    sent = {k: '{{ discord_%s }}' % k for k in ('status', 'detail', 'color', 'fields')}
+    (tmp_path / 'tasks/common/notify.yaml').write_text(json.dumps([
+        {'ansible.builtin.copy': {'dest': str(alert), 'content': '{{ %s | to_json }}' % (
+            '{' + ', '.join("'%s': discord_%s" % (k, k) for k in sent) + '}')}}]))
+    for other in ('common/log_mariadb', 'common/clear_attention', 'docker/clear_image_updates'):
+        (tmp_path / 'tasks' / (other + '.yaml')).write_text('[]')
+    (tmp_path / 'pb.yaml').write_text(json.dumps([{'hosts': 'localhost', 'gather_facts': False, 'vars': {
+        'update_failed': False, 'update_name': 'Docker', 'update_delay_days': 3, 'docker_update_results': results,
+        'discord_color_failure': 1, 'discord_color_success': 2, 'discord_color_warning': 3, **chosen},
+        'tasks': [{'ansible.builtin.include_tasks': 'tasks/update/report_docker.yaml'}]}]))
+    env = {k: v for k, v in os.environ.items() if not k.startswith('ANSIBLE_')}
+    r = subprocess.run([PLAYBOOK_BIN, '-i', 'localhost,', '-c', 'local', 'pb.yaml'], cwd=tmp_path, env=env,
+                       capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert ('NOT INSTALLED YET' in r.stdout and WAITS in r.stdout) is (HELD in results), r.stdout
+    got = json.loads(alert.read_text()) if alert.exists() else {'status': None, 'fields': []}
+    assert got['status'] == status and [f['name'] for f in got['fields']] == fields
+    if fields:
+        assert got['fields'][-1]['value'] == '• ' + WAITS
+        assert ('installs it at once' in got['detail']) is (got['color'] in (3, '3')) is (status == 'nothing installed')
+
+
+@pytest.mark.skipif(not PLAYBOOK_BIN, reason='ansible-playbook not installed')
+@pytest.mark.parametrize('extra, ok', [
+    ({}, True),
+    ({'update_delay_days': '0', 'stack': 'airtrail'}, True),
+    ({'update_delay_days': '0', 'unraid_container': 'plex'}, True),
+    ({'update_delay_days': '7'}, True),
+    ({'update_delay_days': '0'}, False),                                     # everything at once
+    ({'update_delay_days': '', 'stack': 'airtrail'}, False),                 # a cleared form field
+])
+def test_the_wait_is_only_skipped_for_what_was_chosen(tmp_path, extra, ok):
+    play = yaml.safe_load((ROOT / 'update_systems.yaml').read_text())[0]
+    play['tasks'] = [t for t in play['tasks'] if t['name'] == 'Refuse to install the newest images of everything at once']
+    assert len(play['tasks']) == 1
+    (tmp_path / 'group_vars/all').mkdir(parents=True)
+    (tmp_path / 'group_vars/all/main.yaml').symlink_to(ROOT / 'group_vars/all/00_main.yaml')      # it defines the wait as well
+    (tmp_path / 'filter_plugins').symlink_to(ROOT / 'filter_plugins')
+    (tmp_path / 'pb.yaml').write_text(json.dumps([play]))
+    env = {k: v for k, v in os.environ.items() if not k.startswith('ANSIBLE_')}
+    r = subprocess.run([PLAYBOOK_BIN, '-i', 'localhost,', '-c', 'local', 'pb.yaml', '-e',
+                        json.dumps({'hosts_variable': 'all', 'config_file': 'docker', **extra})],
+                       cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)
+    assert (r.returncode == 0) is ok and (ok or 'Nothing was changed: update_delay_days' in r.stdout), r.stdout + r.stderr
 
 
 # ── tasks/update/docker_results.yaml: the same judgement for both ───────────────────────────────────────────────────

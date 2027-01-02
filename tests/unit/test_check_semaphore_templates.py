@@ -143,12 +143,25 @@ def test_an_option_needs_a_field_a_fixed_value_or_a_reason():
     assert stale == ['NO_FIELD x.yaml size: not needed any more, delete it']
 
 
+def test_an_option_that_only_a_shared_file_mentions_needs_one_too():
+    """update_delay_days stood in group_vars only, so no form had it and the check said nothing (2027-01-02)."""
+    shared = {'group_vars/all.yaml': '# changed for one run with -e wait_days=0\nx: 1\n',
+              'shared.yaml': '#   prune_up=true   also those\n- shell: jq -e errors=1; run other_thing=yes\n  msg: pass -e vault_a_b=1\n'}
+
+    def left(no_field=None, survey=()):
+        reg = {'semaphore_templates': [{'name': 'Deploy — X', 'playbook': 'x.yaml', 'survey': list(survey)}]}
+        return [p.split(' can be')[0] for p in chk.shared_options_without_a_field(reg, shared, no_field or {})]
+    assert left() == ['shared.yaml: prune_up', 'group_vars/all.yaml: wait_days']
+    assert left({chk.ANY: {'prune_up': 'why'}}, [{'name': 'wait_days'}]) == []
+
+
 def test_every_option_can_be_chosen_in_semaphore():
     import yaml
     reg = yaml.safe_load((ROOT / 'vars' / 'configs' / 'semaphore_templates.yaml').read_text())
     texts = chk.playbook_texts(reg['semaphore_templates'])
     assert 'vm_state' in chk.documented_options(texts['build_ubuntu.yaml'])
     assert chk.options_without_a_field(reg, texts) == []
+    assert chk.shared_options_without_a_field(reg, chk.shared_texts()) == []
     # A field for a test slot offers exactly the slots that exist
     slots = yaml.safe_load((ROOT / 'group_vars/all/30_pve_platform.yaml').read_text())['vm_test_slot_count']
     offered = [f['values'] for t in reg['semaphore_templates'] for f in t.get('survey') or [] if f['name'] == 'vm_index']

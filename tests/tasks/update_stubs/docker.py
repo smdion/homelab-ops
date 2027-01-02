@@ -2,7 +2,7 @@
 
 Plays images, tags, a registry and containers for files/docker/update_stack.sh, files/docker/update_unraid.sh and
 tasks/docker/rollback_images.yaml. State is a JSON file ($DOCKER_STATE), rewritten after every call:
-  images      {image id: {"repo_digests": [...]}}          on disk; a pruned image is absent
+  images      {image id: {"repo_digests": [...], "version"}}  on disk; a pruned image is absent
   tags        {image ref: image id}                        what a tag points at locally
   registry    {image ref or repo@sha256 digest: image id}  what `docker pull` / `compose pull` fetches
   containers  {container id: {"name", "service", "image", "image_id", "status"}}
@@ -143,7 +143,9 @@ def main(argv):
         elif argv[0] == 'inspect':
             fmt, key = argv[2], argv[3]
             _, c = container(s, key)
-            if c is None:
+            if c is None and key in s['images'] and 'image.version' in fmt:
+                print(s['images'][key].get('version', '<no value>'))
+            elif c is None:
                 rc = 1
             else:
                 print(fmt_container(c, fmt))

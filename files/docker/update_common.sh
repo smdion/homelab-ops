@@ -4,7 +4,8 @@
 # Copied to /tmp beside them by tasks/update/docker_scripts.yaml, and sourced.
 #
 # Stdout of both scripts: a JSON list, one object per service or container:
-#   name, image, old_id, new_id, old_tag, tag, updated, pull_failed, pull_error, up_failed, held, hold_reason, state
+#   name, image, old_id, new_id, old_tag, tag, updated, pull_failed, pull_error, up_failed, held, hold_reason, state,
+#   held_tag (the version that waits)
 # Exit of both: 0 = done, 1 = Docker unreachable, 3 = the results are valid, but something was not recreated.
 # Logs go to stderr.
 #
@@ -63,7 +64,10 @@ hold_reason() {  # <image ref>: why its new image must wait; nothing = it may be
   fi
 }
 
+held_tag=""   # set by put_tag_back: the version of the image that waits
 put_tag_back() {  # <name> <reason> <full id of the image that runs> <image ref>
+  # shellcheck disable=SC2034  # the two scripts read it
+  held_tag=$(label_version "$(image_id "$4")" "$4")
   if docker tag "$3" "$4" >&2; then
     echo "[update] $1 held ($2): $4 re-tagged to the running image." >&2
   else
@@ -73,14 +77,14 @@ put_tag_back() {  # <name> <reason> <full id of the image that runs> <image ref>
 }
 
 results_started=false
-result() {  # <name> <image> <old full id> <new full id> <old tag> <tag> <pull_failed> <pull_error> <up_failed> <hold_reason> <state>
+result() {  # <name> <image> <old full id> <new full id> <old tag> <tag> <pull_failed> <pull_error> <up_failed> <hold_reason> <state> <held_tag>
   local updated=false held=false old_id="${3#sha256:}" new_id="${4#sha256:}"
   [ -n "$old_id" ] && [ -n "$new_id" ] && [ "$old_id" != "$new_id" ] && updated=true
   [ -n "${10}" ] && held=true
   if $results_started; then echo ','; else echo '['; fi
   results_started=true
-  printf '{"name":"%s","image":"%s","old_id":"%s","new_id":"%s","old_tag":"%s","tag":"%s","updated":%s,"pull_failed":%s,"pull_error":"%s","up_failed":%s,"held":%s,"hold_reason":"%s","state":"%s"}' \
-    "$1" "$2" "${old_id:0:12}" "${new_id:0:12}" "$5" "$6" "$updated" "$7" "$8" "$9" "$held" "${10}" "${11:-unknown}"
+  printf '{"name":"%s","image":"%s","old_id":"%s","new_id":"%s","old_tag":"%s","tag":"%s","updated":%s,"pull_failed":%s,"pull_error":"%s","up_failed":%s,"held":%s,"hold_reason":"%s","state":"%s","held_tag":"%s"}' \
+    "$1" "$2" "${old_id:0:12}" "${new_id:0:12}" "$5" "$6" "$updated" "$7" "$8" "$9" "$held" "${10}" "${11:-unknown}" "${12:-}"
 }
 
 results_end() {
