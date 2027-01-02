@@ -8,6 +8,7 @@ backup of one stack. db_server_names and db_servers_in_stacks read the list of d
 (vars/definitions/db_servers.yaml). app_backup_parts lists what a restore of one app needs (tasks/restore/find_run.yaml),
 apps_on the same for every app a backup run covered (backup_hosts.yaml),
 app_restore_plan what it touches on the app's host (tasks/restore/restore_one_app.yaml),
+app_hosts and app_containers_alone where an app runs and what it needs beside it (the restore test of an unRAID app),
 config_apps whose config files are written again after it (tasks/restore/write_app_config.yaml).
 All have direct unit tests.
 
@@ -244,6 +245,12 @@ def apps_on(app_definitions, db_servers, hosts):
     return out
 
 
+def app_hosts(app_name, app_definitions, stack_roles, host_definitions):
+    """The host keys an app runs on, sorted. One for nearly every app."""
+    app = app_definitions[app_name]
+    return sorted(_hosts_of(app.get('stack'), app.get('containers') or [], stack_roles, host_definitions))
+
+
 def config_apps(app_definitions, stacks=(), containers=()):
     """The apps of these stacks, or with one of these unRAID containers, whose config files the repo writes (config_app in
     their entry). Their files are written again after a restore: tasks/restore/write_app_config.yaml."""
@@ -252,9 +259,35 @@ def config_apps(app_definitions, stacks=(), containers=()):
                   and (app['stack'] in stacks if app.get('stack') else set(app.get('containers') or []) & set(containers)))
 
 
+def _container_name(key, entry):
+    """The name a container runs under, as roles/docker_stacks/templates/compose.j2 gives it."""
+    compose = (entry or {}).get('compose') or {}
+    return str(compose.get('container_name') or compose.get('service_name') or key.replace('_', '-'))
+
+
+def app_containers_alone(app_name, app_definitions, container_definitions):
+    """{key: definition} of the containers one unRAID app needs to run with nothing else of its stack beside it: its own,
+    and what those name in depends_on. For a restore test, which starts only these (tasks/restore/restore_app_step.yaml).
+    """
+    defs = container_definitions or {}
+    wanted = list(((app_definitions or {}).get(app_name) or {}).get('containers') or [])
+    out = {}
+    while wanted:
+        name = wanted.pop(0)
+        # containers: lists the live names, depends_on the names of the services
+        key = next((k for k, d in defs.items() if name in (_container_name(k, d), k.replace('_', '-'))), None)
+        if key is None:
+            raise ValueError('app_containers_alone: %s needs the container %r, which has no definition' % (app_name, name))
+        if key not in out:
+            out[key] = defs[key]
+            wanted += list((defs[key].get('compose') or {}).get('depends_on') or [])
+    return out
+
+
 def app_restore_plan(app_name, app_definitions, container_definitions, stack_root, unraid_root):
     """What a restore of one app touches on its host, from the definitions: no container has to exist or run.
 
+    container_definitions -- with unraid_container_definitions in it, for the labels of an app on unRAID
     stack_root  -- the folder that holds the app folders of a compose stack (docker_appsdir)
     unraid_root -- the same on unRAID, for an app without a stack
 
@@ -263,19 +296,19 @@ def app_restore_plan(app_name, app_definitions, container_definitions, stack_roo
                     everything in its database: appdata_dir none)
       containers -- the names of its own containers, which must run after the restore
       paths      -- its folders: the homelab.backup.paths labels, else the root and appdata_dir (or the app's name).
-                    Empty with appdata_dir none
+                    Empty with appdata_dir none. Never a folder inside another one of them
       health_*   -- its homelab.restore.health_* labels, and the longest homelab.health_timeout (0 = none)
     """
     app = (app_definitions or {}).get(app_name)
     if not isinstance(app, dict):
         raise ValueError('app_restore_plan: %r is not in app_definitions' % app_name)
-    own = _app_containers(app_name, app, container_definitions)
+    defs = container_definitions or {}
+    live = {_container_name(k, d): k for k, d in defs.items() if isinstance(d, dict)}
     names, labels = [], []
-    for key in own:
-        compose = ((container_definitions or {}).get(key) or {}).get('compose') or {}
-        # as roles/docker_stacks/templates/compose.j2; a container without a definition is an unRAID one, by its name
-        default = key.replace('_', '-') if compose else key
-        names.append(str(compose.get('container_name') or compose.get('service_name') or default))
+    for own in _app_containers(app_name, app, defs):
+        key = own if own in defs else live.get(own)    # an app on unRAID lists the names its containers run under
+        compose = (defs.get(key) or {}).get('compose') or {}
+        names.append(_container_name(key, defs[key]) if compose else own)
         labels.append(compose.get('labels') or {})
 
     def label(name):
@@ -285,6 +318,7 @@ def app_restore_plan(app_name, app_definitions, container_definitions, stack_roo
     if app.get('appdata_dir') != 'none':
         paths = sorted({p.strip() for found in labels
                         for p in str(found.get('homelab.backup.paths') or '').split(',') if p.strip()})
+        paths = [p for p in paths if not any(p.startswith(other.rstrip('/') + '/') for other in paths)]
         root = stack_root if app.get('stack') else unraid_root
         paths = paths or ['%s/%s' % (str(root).rstrip('/'), app.get('appdata_dir') or app_name)]
     return {'stack': app.get('stack', '') if paths else '', 'containers': names, 'paths': paths,
@@ -297,6 +331,8 @@ class FilterModule(object):
     def filters(self):
         return {
             'app_backup_parts': app_backup_parts,
+            'app_containers_alone': app_containers_alone,
+            'app_hosts': app_hosts,
             'apps_on': apps_on,
             'app_restore_plan': app_restore_plan,
             'config_apps': config_apps,

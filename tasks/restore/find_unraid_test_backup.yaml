@@ -1,0 +1,32 @@
+---
+# Find the backup of one unRAID app for its restore test, and add it to what the test restores.
+#
+# unRAID has one archive per host with every app in it, so the app's host decides which one. Files and databases come
+# from the same backup run, as in a real restore (tasks/restore/find_run.yaml).
+#
+# Runs on the controller, once per app (test_backup_restore.yaml, play 1). Changes nothing.
+#
+# Expects:
+#   _unraid_app — the app: a key of app_definitions without a stack
+#   _stack_archive_map, _db_archive_map, _db_roles_map — what was found so far
+# Sets: the same three, with this app in them, and _unraid_disk_gb: the free space its restore needs on the VM
+
+- name: Find the backup run of the app
+  ansible.builtin.include_tasks: tasks/restore/find_run.yaml
+  vars:
+    _run_on: "{{ _unraid_app | app_hosts(app_definitions, stack_roles, host_definitions) | first }}"
+    _run_parts: "{{ _unraid_app | app_backup_parts(app_definitions, db_servers, _run_on) }}"
+    _run_for: "{{ _unraid_app }}"
+
+- name: Add its files and databases to what is restored
+  vars:
+    _dumps: "{{ _run.files.database | default({}) }}"
+    _roles: "{{ _run.files.dbroles | default({}) }}"
+  ansible.builtin.set_fact:
+    _stack_archive_map: "{{ _stack_archive_map | combine({_unraid_app: _run.files.appdata.docker_run.path}) }}"
+    _db_archive_map: "{{ _db_archive_map | combine(dict(_dumps.keys() | zip(_dumps.values() | map(attribute='path')))) }}"
+    _db_roles_map: "{{ _db_roles_map | combine(dict(_roles.keys() | zip(_roles.values() | map(attribute='path')))) }}"
+    # The whole archive comes over, and one app is at most all of it, unpacked to about twice its size
+    _unraid_disk_gb: >-
+      {{ [_unraid_disk_gb | default(0) | int,
+          (_run.files.appdata.docker_run.size | int * 3 / 1073741824) | round(0, 'ceil') | int] | max }}

@@ -4,12 +4,14 @@
 #
 # Expects (from caller loop/scope):
 #   _test_app         — app name (loop_var from test_backup_restore.yaml)
-#   _stack_archive_map — dict: app → stack archive path (set in Play 1)
+#   _stack_archive_map — dict: app → path of the archive its files are in: its stack's, or on unRAID the one of its host
 #   _db_archive_map   — dict: db_name → db archive path (set in Play 1)
 #   _app_restore_results — list to append {app, passed, detail} entries
 # Inherits from play scope:
-#   app_definitions, backup_base_dir, db_servers (the app's homelab.restore.db_config label names its server),
-#   health.yaml vars (controller_fqdn, etc.)
+#   app_definitions, backup_base_dir, db_servers, health.yaml vars (controller_fqdn, etc.)
+#
+# An app on unRAID has no stack there. Here its containers run as a compose project with the name of its stack file,
+# rendered from the same definitions: only its own ones and what they depend on. Its folders keep their unRAID paths.
 # Optional:
 #   _wait_postgres_container  — postgres container name (default: 'postgres')
 #   _wait_postgres_username   — postgres username (default: 'postgres')
@@ -18,11 +20,20 @@
 
 - name: Resolve stack assignment for {{ _test_app }}
   ansible.builtin.set_fact:
-    _cur_stack: "{{ app_definitions[_test_app].stack }}"
+    _cur_on_unraid: "{{ app_definitions[_test_app].stack is not defined }}"
+    _cur_stack: >-
+      {{ app_definitions[_test_app].stack | default((_test_app | app_containers_alone(app_definitions, unraid_container_definitions)
+                                                     ).values() | map(attribute='stack') | first) }}
 
 - vars:
-    _db_server: "{{ db_servers[_cur_db_config] }}"  # read only for an app with databases
-    _app_plan: "{{ _test_app | app_restore_plan(app_definitions, container_definitions, docker_appsdir, docker_appsdir) }}"
+    _cur_db_names: "{{ app_definitions[_test_app].db_names | default([]) }}"
+    _db_server: "{{ db_servers[app_definitions[_test_app].db_config] }}"  # read only for an app with databases
+    # Immich has a database server of its own, which starts with the app
+    _db_in_stack: "{{ app_definitions[_test_app].db_config | default('') in (db_servers | db_servers_in_stacks(['databases'], container_definitions)) }}"
+    _unraid_appsdir: /mnt/user/appdata   # as in group_vars/unraid.yaml: the test VM is not in that group
+    _app_plan: >-
+      {{ _test_app | app_restore_plan(app_definitions, container_definitions | combine(unraid_container_definitions | default({})),
+                                      docker_appsdir, _unraid_appsdir) }}
   block:
     - name: Create restore staging directory for {{ _test_app }}
       ansible.builtin.file:
@@ -41,7 +52,8 @@
         _test_mode: true  # noqa: var-naming[no-role-prefix] deploy_one interface
         _unmanaged_override_auto_move: true  # noqa: var-naming[no-role-prefix] an archived hand-made override moves aside (E-PR1)
       when:
-        - app_definitions[_test_app].db_names | default([]) | length > 0
+        - _cur_db_names | length > 0
+        - _db_in_stack | bool
         - _cur_stack != 'databases'
 
     - name: Reset DB passwords to match vault (restored data may differ)
@@ -52,7 +64,8 @@
         _db_mariadb_container: "{{ _wait_mariadb_container | default('mariadb') }}"
         _db_postgres_container: "{{ _wait_postgres_container | default('postgres') }}"
       when:
-        - app_definitions[_test_app].db_names | default([]) | length > 0
+        - _cur_db_names | length > 0
+        - _db_in_stack | bool
         - _cur_stack != 'databases'
 
     - name: Wait for database containers to be healthy
@@ -83,7 +96,8 @@
       become: true
       changed_when: false
       when:
-        - app_definitions[_test_app].db_names | default([]) | length > 0
+        - _cur_db_names | length > 0
+        - _db_in_stack | bool
         - _cur_stack != 'databases'
 
     - name: Deploy stack for restore — {{ _cur_stack ~ ' / ' ~ _test_app }}
@@ -94,37 +108,53 @@
         _current_stack: "{{ _cur_stack }}"  # noqa: var-naming[no-role-prefix] deploy_one interface
         _test_mode: true  # noqa: var-naming[no-role-prefix] deploy_one interface
         _unmanaged_override_auto_move: true  # noqa: var-naming[no-role-prefix] an archived hand-made override moves aside (E-PR1)
+      when: not (_cur_on_unraid | bool)
 
-    - name: Discover app restore config from container labels — {{ _test_app }}
+    # Some containers name the disk of unRAID that holds the folders, others the share over it
+    - name: Give the test VM the folders of an unRAID server
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        src: "{{ item.src | default(omit) }}"
+        state: "{{ item.state }}"
+        mode: "{{ '0755' if item.state == 'directory' else omit }}"
+      loop:
+        - { path: "{{ _unraid_appsdir }}", state: directory }
+        - { path: /mnt/cache, src: /mnt/user, state: link }
+      loop_control:
+        label: "{{ item.path }}"
       become: true
-      ansible.builtin.shell: |
-        ids=$(docker ps -q \
-          --filter "label=com.docker.compose.project={{ _cur_stack }}" \
-          --filter "label=homelab.restore.app={{ _test_app }}")
-        [ -z "$ids" ] && exit 0
-        echo "$ids" | xargs docker inspect \
-          --format '{% raw %}{{index .Config.Labels "homelab.restore.db_config"}}|{{index .Config.Labels "homelab.restore.db_names"}}{% endraw %}'
-      register: _app_label_raw
-      changed_when: false
+      when:
+        - _cur_on_unraid | bool
+        - not ansible_check_mode
 
-    - name: Parse app config from labels — {{ _test_app }}
-      ansible.builtin.set_fact:
-        _cur_db_config: "{{ (_app_label_raw.stdout_lines[0] | default('|')).split('|')[0] }}"
-        _cur_db_names: >-
-          {{ ((_app_label_raw.stdout_lines[0] | default('|')).split('|')[1])
-             .split(',') | reject('eq', '') | list }}
+    # A task of its own: these definitions take the place of the ones above, which they could not do in one task
+    - name: Deploy the containers of an unRAID app — {{ _test_app }}
+      ansible.builtin.include_role:
+        name: docker_stacks
+        tasks_from: deploy_one
+      vars:   # the deploy_one interface, as above
+        _current_stack: "{{ _cur_stack }}"  # noqa: var-naming[no-role-prefix] deploy_one interface
+        _test_mode: true  # noqa: var-naming[no-role-prefix] deploy_one interface
+        _unmanaged_override_auto_move: true  # noqa: var-naming[no-role-prefix] deploy_one interface
+        container_definitions: "{{ _test_app | app_containers_alone(app_definitions, unraid_container_definitions) }}"  # noqa: var-naming[no-role-prefix]
+        stack_definitions: "{{ {_cur_stack: {'network': false}} }}"  # noqa: var-naming[no-role-prefix] the networks of unRAID are not here
+        docker_appsdir: "{{ _unraid_appsdir }}"  # noqa: var-naming[no-role-prefix]
+      when: _cur_on_unraid | bool
 
-    - name: Assert the database server is a known one — {{ _test_app }}
-      ansible.builtin.assert:
-        that: _cur_db_config in db_servers
-        fail_msg: "The databases of {{ _test_app }} are on '{{ _cur_db_config }}', which is not in db_servers (vars/definitions/db_servers.yaml)."
-        quiet: true
-      when: _cur_db_names | length > 0
-
-    - name: Stop stack before restore — {{ _cur_stack }}
-      ansible.builtin.include_tasks: tasks/docker/docker_stop.yaml
+    - name: Wait for the database server that came with the app — {{ _test_app }}
+      ansible.builtin.include_tasks: tasks/docker/verify_app_containers.yaml
       vars:
-        _docker_selective_stacks: ["{{ _cur_stack }}"]
+        _app_check_containers: ["{{ _db_server.db_container_name }}"]
+        _app_check_intro: "Its database server does not run"
+      when:
+        - _cur_db_names | length > 0
+        - not (_db_in_stack | bool)
+
+    - name: Stop the app before the restore — {{ _test_app }}
+      ansible.builtin.include_tasks: tasks/restore/switch_app.yaml
+      vars:
+        _switch_to: stop
+        _app_name: "{{ _test_app }}"
 
     - name: Restore the databases on the test VM — {{ _test_app }}
       ansible.builtin.include_tasks: tasks/db/db_restore_set.yaml
@@ -133,24 +163,28 @@
         _set_dumps: "{{ dict(_cur_db_names | zip(_cur_db_names | map('extract', _db_archive_map))) }}"
         _set_dir: "/tmp/restore_{{ _test_app }}"
         _set_roles: "{{ (_db_roles_map | default({}))[_db_server.db_container_name] | default('') }}"
-      when: _cur_db_names | default([]) | length > 0
+      when: _cur_db_names | length > 0
 
+    # The archive of an unRAID host holds every app of it: only the folder of this one comes back
     - name: Restore appdata on test VM — {{ _test_app }}
       ansible.builtin.include_tasks: tasks/restore/restore_appdata.yaml
       vars:
         backup_tmp_dir: "/tmp/restore_{{ _test_app }}"
         _restore_archive_path: "{{ _stack_archive_map[_test_app] }}"
         _restore_app_name: "{{ _test_app }}"
+        _restore_extract_path: "{{ (_app_plan.paths | first | regex_replace('^/', '')) if _cur_on_unraid | bool else '' }}"
+      when: _app_plan.paths | length > 0
 
     - name: Write its config files as they are now — {{ _test_app }}
       ansible.builtin.include_tasks: tasks/restore/write_app_config.yaml
       vars:
         _conf_app: "{{ _test_app }}"
 
-    - name: Start stack after restore — {{ _cur_stack }}
-      ansible.builtin.include_tasks: tasks/docker/docker_start.yaml
+    - name: Start the app on what came back — {{ _test_app }}
+      ansible.builtin.include_tasks: tasks/restore/switch_app.yaml
       vars:
-        _docker_selective_stacks: ["{{ _cur_stack }}"]
+        _switch_to: start
+        _app_name: "{{ _test_app }}"
 
     # The same look as after a real restore: the app's own containers, and its web page
     - name: Look whether the app runs — {{ _test_app }}
@@ -173,6 +207,22 @@
              'detail': _restore_detail | default('healthy')}] }}
 
   rescue:
+    # The VM goes back to its snapshot at the end, and this with it
+    - name: Read the last log lines of its containers — {{ _test_app }}
+      ansible.builtin.shell: |
+        docker ps -a --format '{% raw %}{{.Names}}: {{.Status}}{% endraw %}'
+        for name in {{ _app_plan.containers | map('quote') | join(' ') }}; do
+          echo "== $name"; docker logs --tail 20 "$name" 2>&1 | cut -c1-300
+        done
+      register: _app_last_words
+      failed_when: false  # the reason of the failure is known already; this only explains it
+      changed_when: false
+      become: true
+
+    - name: Show them — {{ _test_app }}
+      ansible.builtin.debug:
+        msg: "{{ _app_last_words.stdout_lines | default([]) }}"
+
     - name: Check for OOM kill events — {{ _test_app }}
       ansible.builtin.shell: dmesg | grep -i "out of memory\|oom-kill\|Killed process" | tail -1
       register: _oom_check
@@ -186,12 +236,6 @@
           {{ _app_restore_results + [{'app': _test_app, 'passed': false,
              'oom': _oom_check.stdout | default('') | length > 0,
              'detail': (ansible_failed_result.msg | default('stopped at: ' ~ ansible_failed_task.name)) ~ ((' | ' + (ansible_failed_result.stdout | default('') | trim)) if ansible_failed_result.stdout | default('') | trim | length > 0 else '')}] }}
-
-    - name: Restart stack after failure (best effort) — {{ _test_app }}
-      ansible.builtin.include_tasks: tasks/docker/docker_start.yaml
-      vars:
-        _docker_selective_stacks: ["{{ _cur_stack }}"]
-        _docker_ignore_errors: true
 
   always:
     - name: Clean up restore staging directory for {{ _test_app }}

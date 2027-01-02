@@ -6,6 +6,9 @@
 # the address on the loopback of the test VM, everything on it finds the restored databases instead, and no copy can
 # reach the live ones. Gone with the next restart of the VM.
 #
+# Never the address of the second database server: Semaphore runs on that host, and the VM would send its answers to
+# itself. Immich, the one app that uses it, gets another address on a test VM (stacks/photos/docker-compose.test.j2).
+#
 # Included by test_backup_restore.yaml, after tasks/vm/verify_network_isolation.yaml. Only on a test slot.
 #
 # Expects: _vm (the definition of the test VM), vault_db_host_primary
@@ -22,8 +25,9 @@
     read -r db_host
     ip=$(getent ahostsv4 "$db_host" | awk 'NR == 1 { print $1 }')
     ip address replace "$ip/32" dev lo
-    # A container comes from a Docker network, which the firewall of the VM does not let in by itself
-    ufw allow proto tcp to "$ip" port 5432,3306
+    # A container comes from a Docker network, which the firewall of the VM does not let in by itself. Any port: nothing
+    # but this VM reaches the address
+    ufw allow proto tcp to "$ip"
   args:
     executable: /bin/bash
     stdin: "{{ vault_db_host_primary }}"   # not in the environment: sudo logs that

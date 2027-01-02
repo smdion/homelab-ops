@@ -11,6 +11,9 @@
 #   # Other apps
 #   ansible-playbook test_backup_restore.yaml -e test_apps=authentik,seerr
 #
+# An app that runs on unRAID works too (zipline): its containers run on the VM as a compose project, from the same
+# definitions, and its files and databases come from one backup run. Such a test gets a bigger VM.
+#
 # DR rehearsal: every app writes a restores row (operation "backup_restore_test"; Needs Attention
 # stale_proof watches it), and a test-pool slot is destroyed after a fully successful run (-e keep_test_vm=yes keeps
 # it). A failed run reverts the slot to its pre-test snapshot and keeps it, as before.
@@ -63,10 +66,6 @@
       ansible.builtin.include_tasks: tasks/vm/resolve_test_vm_index.yaml
       when: vm_name == 'test-vm'
 
-    - name: Resolve VM configuration from vm_definitions[{{ vm_name }}]
-      ansible.builtin.set_fact:
-        _vm: "{{ vm_definitions[vm_name] }}"
-
     - name: Resolve test apps list
       ansible.builtin.set_fact:
         _test_apps: >-
@@ -80,35 +79,64 @@
         fail_msg: "'{{ item }}' not found in app_definitions. Valid apps: {{ app_definitions.keys() | list | join(', ') }}"
       loop: "{{ _test_apps }}"
 
+    # An app on unRAID has containers of its own and no stack. An entry without either is a database and no app
+    - name: Tell the apps of a stack from those on unRAID
+      ansible.builtin.set_fact:
+        _stack_apps: "{{ _test_apps | select('in', _with_stack) | list }}"
+        _unraid_apps: "{{ _test_apps | reject('in', _with_stack) | list }}"
+      vars:
+        _with_stack: "{{ app_definitions | dict2items | selectattr('value.stack', 'defined') | map(attribute='key') | list }}"
+
+    - name: Refuse an entry that is only a database
+      ansible.builtin.assert:
+        that: app_definitions[item].containers | default([]) | length > 0
+        fail_msg: "{{ item }} has no stack and no containers: it is a database, which the job Verify — Databases [Dumps] tests."
+        quiet: true
+      loop: "{{ _unraid_apps }}"
+
+    # The archive of an unRAID host holds all its apps and is unpacked beside itself: too much for the usual test VM.
+    # And its apps run on a real processor: on the plain one Proxmox gives a VM, the image of Zipline does not start
+    - name: Resolve VM configuration from vm_definitions[{{ vm_name }}]
+      ansible.builtin.set_fact:
+        _vm: "{{ vm_definitions[vm_name] | combine(_for_unraid if _unraid_apps | length > 0 else {}) }}"
+      vars:
+        _for_unraid: "{{ vm_test_sizes.medium | combine({'vm_cpu_type': 'host'}) }}"
+
     # ===== FIND STACK AND DB ARCHIVES =====
     # Shared discovery (tasks/restore/discover_archives.yaml, plan PR 2): newest archive per stack of the tested apps
     # and per database, "stacks n/n, DBs n/n", fails clearly on any missing one (allow_missing=<csv> to go on).
     - name: Gather all test DB names
       ansible.builtin.set_fact:
         _all_test_db_names: >-
-          {{ _test_apps | map('extract', app_definitions)
+          {{ _stack_apps | map('extract', app_definitions)
              | map(attribute='db_names', default=[]) | flatten | unique | list }}
 
     - name: Discover the stack archives and database dumps (read-only)
       ansible.builtin.include_tasks: tasks/restore/discover_archives.yaml
       vars:
-        discover_stacks: "{{ _test_apps | map('extract', app_definitions) | map(attribute='stack') | unique | list }}"
+        discover_stacks: "{{ _stack_apps | map('extract', app_definitions) | map(attribute='stack') | unique | list }}"
         # No discover_host: the apps can be of any host
         discover_db_names: "{{ _all_test_db_names }}"
         # The roles file of each database server the test apps use: on the fresh test VM an app database owned by its own
-        # role (zipline) needs it to restore, and an app with its own MariaDB account (filerun) to sign in.
+        # role needs it to restore, and an app with its own MariaDB account to sign in.
         discover_roles_containers: >-
-          {{ _test_apps | map('extract', app_definitions) | map(attribute='db_config', default='') | select | unique
+          {{ _stack_apps | map('extract', app_definitions) | map(attribute='db_config', default='') | select | unique
              | map('extract', db_servers) | map(attribute='db_container_name') | list }}
 
     - name: Build the per-app stack archive map and the DB archive map
       ansible.builtin.set_fact:
         _stack_archive_map: >-
           {%- set out = {} -%}
-          {%- for a in _test_apps -%}{%- set _ = out.update({a: _da_stack_map.get(app_definitions[a].stack, '')}) -%}{%- endfor -%}
+          {%- for a in _stack_apps -%}{%- set _ = out.update({a: _da_stack_map.get(app_definitions[a].stack, '')}) -%}{%- endfor -%}
           {{ out }}
         _db_archive_map: "{{ _da_db_map }}"
         _db_roles_map: "{{ _da_roles_map }}"
+
+    - name: Find the backups of the unRAID apps (read-only)
+      ansible.builtin.include_tasks: tasks/restore/find_unraid_test_backup.yaml
+      loop: "{{ _unraid_apps }}"
+      loop_control:
+        loop_var: _unraid_app
 
     # ===== RESOLVE OR PROVISION VM =====
     - name: Resolve or provision test VM
@@ -179,7 +207,7 @@
           ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml
           vars:
             assert_disk_path: /tmp
-            assert_disk_min_gb: 2
+            assert_disk_min_gb: "{{ [2, hostvars['localhost']._unraid_disk_gb | default(0) | int] | max }}"
 
         - name: Assert sufficient disk space on /opt (appdata)
           ansible.builtin.include_tasks: tasks/common/assert_disk_space.yaml
