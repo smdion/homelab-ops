@@ -22,6 +22,9 @@
 #   update_scope=os|docker|software|plugin  — override auto-detected scope (auto-derived from config_file)
 #   stack=<name>                            — Docker update: only this Compose stack, on every host of the run that has it
 #   unraid_container=<name>                 — Docker update: only this unRAID container (tasks/update/docker_choice.yaml)
+#   update_delay_days=0                     — Docker update: install the newest image at once. Without it an image waits until
+#                                             it is 3 days old (vars/configs/jobs/docker.yaml). Only with stack or
+#                                             unraid_container: never for everything at once
 #   only_host=<name>                        — only this machine of the run, by its host name. A name that is empty or not
 #                                             in the run matches nothing, and the run fails (callback_plugins/no_target.py)
 #   reboot=no|yes                           — OS updates. no: never reboot in this run; one that is needed is reported and
@@ -76,6 +79,17 @@
     - name: Refuse a restart choice that is not clear or too wide
       ansible.builtin.include_tasks: tasks/update/check_reboot_choice.yaml
       when: reboot is defined
+
+    # The wait keeps a bad release out until its makers have noticed. Here only an extra var can have set it
+    - name: Refuse to install the newest images of everything at once
+      ansible.builtin.assert:
+        that: update_delay_days | string is match('[0-9]+$') and (update_delay_days | int > 0 or stack is defined or unraid_container is defined)
+        fail_msg: >-
+          Nothing was changed: update_delay_days is '{{ update_delay_days }}'. 0 installs a new image at once, and only for the
+          stack or the unRAID container chosen with it. Leave it out to let new images wait (in Semaphore: close the form and
+          open it again, so a cleared field is not sent).
+        quiet: true
+      when: update_delay_days is defined
 
     - name: Find the parked hosts among the targets
       ansible.builtin.include_tasks: tasks/pve/parked_hosts.yaml

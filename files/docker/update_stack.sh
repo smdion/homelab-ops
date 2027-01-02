@@ -66,10 +66,11 @@ for svc in $target_services; do
     approved="$approved $svc"
     continue
   fi
+  held_tag=""
   if [ -n "$img" ] && ! put_tag_back "$svc" "$reason" "$old_full" "$img"; then
     reason="${reason}_retag_failed"
   fi
-  echo "${svc}|${reason}" >> "$hold_file"
+  echo "${svc}|${reason}|${held_tag}" >> "$hold_file"
 done
 
 # 4. Recreate the approved services only (--no-deps: never a held dependency).
@@ -94,7 +95,8 @@ for svc in $target_services; do
   result "$svc" "$img" "$(before "$svc" 2)" "$(docker inspect --format '{{.Image}}' "$cid")" \
     "$(before "$svc" 4)" "$(label_version "$cid" "$img")" "$pull_failed" "${pull_errors[$svc]:-}" "$up_failed" \
     "$(grep "^${svc}|" "$hold_file" | head -n1 | cut -d'|' -f2)" \
-    "$(docker inspect --format '{{.State.Status}}' "$cid" 2>/dev/null)"
+    "$(docker inspect --format '{{.State.Status}}' "$cid" 2>/dev/null)" \
+    "$(grep "^${svc}|" "$hold_file" | head -n1 | cut -d'|' -f3)"
 done
 results_end
 [ "$up_rc" -eq 0 ] || exit 3

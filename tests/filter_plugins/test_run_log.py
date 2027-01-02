@@ -6,7 +6,7 @@ import pytest
 import yaml
 
 from conftest import render
-from run_log import apt_upgraded, container_changes, stack_deploy_lines, update_lines
+from run_log import apt_upgraded, container_changes, held_lines, stack_deploy_lines, update_lines
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -34,6 +34,18 @@ def test_update_lines_name_the_versions_or_say_it_is_a_new_build():
         {'name': 'odd', 'updated': True},
     ]) == ['swag: 3.1.0 → 3.2.0', 'redis: new build of latest', 'plugin: 2026.11 → 2026.12', 'odd: new build of unknown version']
     assert update_lines(None) == []
+
+
+def test_held_lines_say_what_waits_and_why():
+    assert held_lines([
+        {'name': 'airtrail', 'held': True, 'hold_reason': 'too_new', 'tag': '3.16.0', 'held_tag': '3.17.0'},
+        {'name': 'redis', 'held': True, 'hold_reason': 'push_age_unknown_retag_failed', 'tag': 'latest', 'held_tag': 'latest'},
+        {'name': 'swag', 'held': False, 'tag': '1'},
+        {'name': 'plugin', 'updated': True},
+    ], 3) == ['airtrail: 3.17.0 waits, 3.16.0 stays: it is less than 3 days old',
+              'redis: a new build of latest waits: nobody says how old it is. Its tag could not be put back: the next deploy '
+              'or restart installs it']
+    assert held_lines(None, 3) == []
 
 
 def test_container_changes_give_one_word_per_container():

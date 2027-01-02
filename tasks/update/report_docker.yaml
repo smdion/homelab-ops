@@ -4,30 +4,48 @@
 #
 # Called from the always section of update_systems.yaml.
 #
-# Required vars:  update_failed, docker_update_results (list of {name, old_tag, tag, new_id, updated, pull_failed, pull_error}),
-#                 update_name
+# Required vars:  update_failed, docker_update_results (the results of files/docker/update_common.sh), update_name,
+#                 update_delay_days
 # Optional vars:  stack, unraid_container (the run is for that one only)
+
+# A held image fails nothing, so without these two a run for one app ended green and looked as if it had been installed
+- name: Say which new images were not installed
+  ansible.builtin.debug:
+    msg: "{{ ['NOT INSTALLED YET'] + docker_update_results | held_lines(update_delay_days) }}"
+  when: docker_update_results | selectattr('held', 'defined') | selectattr('held') | list | length > 0
 
 - name: Send Docker update notification
   ansible.builtin.include_tasks: tasks/common/notify.yaml
   when: >-
     update_failed or (docker_update_results | selectattr('updated') | list | length > 0)
     or (docker_update_results | selectattr('pull_failed', 'defined') | selectattr('pull_failed') | list | length > 0)
+    or (_held | length > 0 and (stack is defined or unraid_container is defined))
   vars:
+    _held: "{{ docker_update_results | held_lines(update_delay_days | default(0)) }}"
+    _only_held: "{{ _held | length > 0 and docker_update_results | selectattr('updated') | list | length == 0
+                    and not (update_failed or _pull_failed) }}"
     _pull_failed: "{{ docker_update_results | selectattr('pull_failed', 'defined') | selectattr('pull_failed') | list | length > 0 }}"
     _failed_pulls: "{% for r in docker_update_results if r.pull_failed | default(false) %}{{ r.name }}: {{ r.pull_error | default('no reason given', true) }}{{ '' if loop.last else '\n' }}{% endfor %}"
     discord_name: "{{ update_name }}"
     discord_operation: "Update"
-    discord_status: "{{ 'failed' if update_failed else 'partial' if _pull_failed else 'successful' }}"
-    discord_detail: "{{ 'images may be stale' if _pull_failed and not update_failed else '' }}"
-    discord_color: "{{ discord_color_failure if update_failed or (_pull_failed) else discord_color_success }}"
+    discord_status: "{{ 'failed' if update_failed else 'partial' if _pull_failed else 'nothing installed' if _only_held else 'successful' }}"
+    discord_detail: >-
+      {{ 'images may be stale' if _pull_failed and not update_failed
+         else 'the new image has to wait. "New images" in the form of the job installs it at once' if _only_held else '' }}
+    discord_color: >-
+      {{ discord_color_failure if update_failed or _pull_failed else discord_color_warning if _only_held else discord_color_success }}
     _discord_fields_updated:
       - name: "{{ '❌ ' if update_failed else ('⚠️ ' if _pull_failed else '✅ ') }}Updated"
         value: "{{ docker_update_results | update_lines | alert_lines | default('None', true) }}"
     _discord_fields_pf:
       - name: "⚠️ Pull failed"
         value: "{{ _failed_pulls }}"
-    discord_fields: "{{ _discord_fields_updated + (_discord_fields_pf if _pull_failed else []) }}"
+    _discord_fields_held:
+      - name: "⏳ Not installed yet"
+        value: "{{ _held | alert_lines }}"
+    discord_fields: >-
+      {{ ([] if _only_held else _discord_fields_updated) + (_discord_fields_held if _held else [])
+         + (_discord_fields_pf if _pull_failed else []) }}
 
 - name: Log container versions to MariaDB
   ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml

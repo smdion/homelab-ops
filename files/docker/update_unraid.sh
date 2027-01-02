@@ -42,6 +42,7 @@ for name in $containers; do
   new_full=$(image_id "$img")
   old_version=$(label_version "$name" "$img")
   reason=""
+  held_tag=""
   up_failed=false
   if [ -n "$new_full" ] && [ "$old_full" != "$new_full" ]; then
     reason=$(hold_reason "$img")
@@ -65,7 +66,7 @@ for name in $containers; do
   case " $failed_images " in *" $img "*) pull_failed=true ;; esac
   state=$(docker inspect --format '{{.State.Status}}' "$name" 2>/dev/null)
   result "$name" "$img" "$old_full" "$(docker inspect --format '{{.Image}}' "$name" 2>/dev/null)" \
-    "$old_version" "$(label_version "$name" "$img")" "$pull_failed" "${pull_errors[$img]:-}" "$up_failed" "$reason" "${state:-gone}"
+    "$old_version" "$(label_version "$name" "$img")" "$pull_failed" "${pull_errors[$img]:-}" "$up_failed" "$reason" "${state:-gone}" "$held_tag"
 done
 results_end
 exit "$exit_code"
