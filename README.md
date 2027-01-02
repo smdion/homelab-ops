@@ -187,7 +187,7 @@ ansible-playbook verify_backups.yaml -e hosts_variable=databases
 
 | Category | Playbooks | Key extra vars |
 |---|---|---|
-| **Backup** | `backup_hosts`, `backup_databases`, `backup_offline`, `backup_offsite` | `hosts_variable` |
+| **Backup** | `backup_hosts`, `backup_databases`, `backup_offline`, `backup_offsite`, `backup_home_assistant` | `hosts_variable` |
 | **Verify** | `verify_backups` | `hosts_variable` |
 | **Restore** | `restore_hosts`, `restore_databases`, `restore_app`, `restore_vm` | `confirm=<name>`, `restore_app=`, `stack=`, `amp_instance_filter=`, `restore_db=`, `vm_name=`, `swap_to=` |
 | **Rollback** | `rollback_docker` | `confirm=<name>`, `stack=`, `with_backup=yes` |

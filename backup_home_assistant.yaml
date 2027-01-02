@@ -1,0 +1,170 @@
+---
+# Category: Backup
+# Schedule: daily 2:30AM
+# Copy the live Home Assistant config into its private GitHub repo, as a history to look things up in and undo from.
+# One way: nothing is written to Home Assistant, and nothing is ever deployed from that repo. It is not the backup to
+# rebuild from: passwords, pairings and history are left out, and the weekly stack backup has those.
+# What is copied, and the check for passwords and keys, is the repo's own tools/copy_live.py. When that finds something
+# that looks like a secret, nothing is committed and the alert says where it is.
+#
+# Usage:
+#   ansible-playbook backup_home_assistant.yaml
+
+- name: Copy the Home Assistant config to git
+  hosts: stack_home   # the host that runs Home Assistant (tests/static/test_playbook_hosts.py)
+  gather_facts: true
+  gather_subset: ['!all', 'date_time']
+  vars:
+    maintenance_name: "Home Assistant"
+    maintenance_type: "Servers"
+    maintenance_subtype: "Config Copy"
+    _ha_dir: "{{ docker_appsdir }}/home_assistant"
+
+  pre_tasks:
+    - name: Run standard pre-flight assertions
+      ansible.builtin.include_tasks: tasks/common/pre_task_assertions.yaml
+      vars:
+        pre_playbook: "backup_home_assistant.yaml"
+        pre_hostname: "{{ inventory_hostname }}"
+
+  tasks:
+    - name: Initialize copy state
+      ansible.builtin.set_fact:
+        maintenance_failed: false
+        _copy_detail: ""
+
+    - block:
+        - name: Require the deploy key
+          ansible.builtin.assert:
+            that: vault_home_assistant_config_deploy_key | default('') | trim | length > 0
+            fail_msg: >-
+              vault_home_assistant_config_deploy_key is missing from the vault. It is the GitHub deploy key, with write
+              access, of the private home-assistant-config repo.
+            quiet: true
+
+        # Everything after this works on files a dry run does not have
+        - name: Say what a real run would do
+          ansible.builtin.debug:
+            msg: "Dry run: a real run would copy {{ _ha_dir }} into home-assistant-config, look for secrets, and push when something changed."
+          when: ansible_check_mode
+
+        - name: Stop a dry run here
+          ansible.builtin.meta: end_play
+          when: ansible_check_mode
+
+        - name: Create the private working directory
+          ansible.builtin.tempfile:
+            state: directory
+            suffix: .ha-config
+          register: _work
+
+        - name: Write the deploy key
+          ansible.builtin.copy:
+            content: "{{ vault_home_assistant_config_deploy_key | trim }}\n"
+            dest: "{{ _work.path }}/id_deploy"
+            mode: "0600"
+          no_log: true
+
+        - name: Copy the pinned GitHub host keys
+          ansible.builtin.copy:
+            src: files/ssh/github_known_hosts
+            dest: "{{ _work.path }}/known_hosts"
+            mode: "0600"
+
+        - name: Clone home-assistant-config main
+          ansible.builtin.git:
+            repo: "git@github.com:smdion/home-assistant-config.git"
+            dest: "{{ _work.path }}/repo"
+            version: main
+            depth: 1
+            single_branch: true
+            key_file: "{{ _work.path }}/id_deploy"
+            accept_hostkey: false
+            ssh_opts: "{{ _ssh_opts }}"
+
+        # Exits with an error, and so stops before the commit, when something looks like a secret. It names the place only.
+        - name: Copy the live config and look for secrets
+          ansible.builtin.command:
+            argv: [python3, tools/copy_live.py, --live, "{{ _ha_dir }}"]
+            chdir: "{{ _work.path }}/repo"
+          register: _copy
+          changed_when: false
+          failed_when: false
+
+        - name: Stop when the copy was refused
+          ansible.builtin.fail:
+            msg: "{{ (_copy.stdout_lines + _copy.stderr_lines)[-12:] | join('\n') }}"
+          when: _copy.rc != 0
+
+        - name: Commit what changed  # noqa: command-instead-of-module the git module cannot commit
+          ansible.builtin.shell:
+            cmd: |
+              set -euo pipefail
+              git add -A config house
+              if git diff --cached --quiet; then echo unchanged; exit 0; fi
+              git -c user.name='Nightly copy' -c user.email='nightly-copy@localhost' commit -q \
+                -m "Nightly copy: $(git diff --cached --name-only | wc -l) file(s) changed"
+              git show --stat --format=%h HEAD
+            chdir: "{{ _work.path }}/repo"
+            executable: /bin/bash
+          register: _commit
+          changed_when: _commit.stdout != 'unchanged'
+
+        # A push that is refused because somebody merged in this minute fails the run; the next night has it all.
+        - name: Push to main  # noqa: command-instead-of-module the git module cannot push
+          ansible.builtin.command:
+            argv: [git, push, origin, "HEAD:main"]
+            chdir: "{{ _work.path }}/repo"
+          environment:
+            GIT_SSH_COMMAND: "ssh -i {{ _work.path }}/id_deploy {{ _ssh_opts }}"
+          changed_when: true
+          when: _commit.stdout != 'unchanged'
+
+        - name: Show what was copied
+          ansible.builtin.debug:
+            msg: "{{ _copy.stdout_lines + _commit.stdout_lines }}"
+      vars:
+        _ssh_opts: >-
+          -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile={{ _work.path | default('') }}/known_hosts
+
+      rescue:
+        - name: Record failure
+          ansible.builtin.set_fact:
+            maintenance_failed: true
+            _copy_detail: "{{ ansible_failed_result.msg | default(ansible_failed_task.name | default('unknown')) }}"
+
+      always:
+        - name: Remove the working directory and the key
+          ansible.builtin.file:
+            path: "{{ _work.path }}"
+            state: absent
+          when: _work.path is defined
+
+        - name: Send notification
+          ansible.builtin.include_tasks: tasks/common/notify.yaml
+          vars:
+            discord_name: "{{ maintenance_name }}"
+            discord_operation: "Config Copy"
+            discord_status: "failed"
+            discord_detail: "{{ _copy_detail }}"
+            discord_color: "{{ discord_color_failure }}"
+            discord_author: "{{ controller_fqdn }}"
+          when:   # errors only: a clean copy posts nothing
+            - _is_semaphore | default(false)
+            - maintenance_failed
+
+        - name: Log the copy to MariaDB
+          ansible.builtin.include_tasks: tasks/common/log_mariadb.yaml
+          when: not ansible_check_mode
+          vars:
+            log_table: maintenance
+            log_application: "{{ maintenance_name }}"
+            log_hostname: "{{ inventory_hostname }}"
+            log_type: "{{ maintenance_type }}"
+            log_subtype: "{{ maintenance_subtype }}"
+            log_status: "{{ 'failed' if maintenance_failed else 'success' }}"
+
+        - name: Fail play if the copy failed
+          ansible.builtin.fail:
+            msg: "Config copy failed: {{ _copy_detail }}"
+          when: maintenance_failed
