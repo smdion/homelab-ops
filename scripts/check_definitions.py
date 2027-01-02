@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fail if the host model v2 breaks its schema, or the stack files do not fit it. Static: no vault.
 
-Plan Phase 1, PR 5 + PR 6 (homelab-docs tasks/repo-structure-proposal.md §3.2). vars/definitions/hosts.yaml and the
+vars/definitions/hosts.yaml and the
 stack files (vars/definitions/stacks/) are the source; filter_plugins/definitions.py makes the lists the plays read
 from them. This check:
 

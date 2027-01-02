@@ -1,6 +1,6 @@
 """The unRAID container catalog (the stacks of vars/definitions/stacks/ an unRAID server runs), by host and by label.
 
-Plan PR 20a (homelab-docs tasks/repo-structure-proposal.md 1.4 and 1.6). Used by filter_plugins/definitions.py, which
+Used by filter_plugins/definitions.py, which
 makes the lists the playbooks read, and by scripts/check_container_catalog.py. The lists are made while the inventory
 loads, not by an expression in a play: one that fails behind a `default([])` would turn into an empty exclude list, and
 the appdata backup would then stop the Semaphore container that is running it. A failing inventory stops the run.
