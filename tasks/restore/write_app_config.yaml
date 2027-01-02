@@ -1,0 +1,31 @@
+---
+# Write an app's config files again after its folders came back from a backup, before it starts.
+#
+# A backup holds the files as they were that day. One with a password in it stops working when the password changes, and
+# the restored app cannot sign in to its database. Only files in the app's own folders are written. Nothing is restarted
+# or tested here: the app does not run yet, and the caller looks at it once it does.
+#
+# Expects:
+#   _conf_app — the app (in app_definitions). Nothing happens when its entry has no config_app. A caller that restored
+#               more than one app loops over app_definitions | config_apps(...) (filter_plugins/backup.py)
+
+- name: Write the config files of {{ _conf_app }}
+  when:
+    - app_definitions[_conf_app].config_app is defined
+    - not ansible_check_mode   # a dry run brought no files back
+  vars:
+    _conf_plan: >-
+      {{ _conf_app | app_restore_plan(app_definitions, container_definitions, docker_appsdir,
+                                      (platform_jobs.docker_run.src_raw_files | default(['']))[0]) }}
+    _conf_in: "^({{ _conf_plan.paths | map('regex_replace', '/+$', '') | map('regex_escape') | join('|') }})/"
+  block:
+    - name: Read what its config is
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/vars/configs/apps/{{ app_definitions[_conf_app].config_app }}.yaml"
+
+    - name: Write the files in its folders
+      ansible.builtin.include_tasks: tasks/config/write_files.yaml
+      vars:
+        _write_folders: "{{ app_config.folders | default([]) | selectattr('path', 'match', _conf_in) | list }}"
+        _write_files: "{{ app_config.files | selectattr('dest', 'match', _conf_in) | list }}"
+        _write_lines: "{{ app_config.lines | default([]) | selectattr('dest', 'match', _conf_in) | list }}"

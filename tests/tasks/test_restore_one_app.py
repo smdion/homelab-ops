@@ -7,6 +7,7 @@ import hashlib
 import shutil
 
 import pytest
+import yaml
 from test_backup_restore_tasks import Env, PLAYBOOK_BIN, ROOT, debug, include, make_tar
 
 pytestmark = pytest.mark.skipif(not PLAYBOOK_BIN or not shutil.which('rsync'),
@@ -21,6 +22,7 @@ class App:
     def __init__(self, tmp_path):
         self.env = Env(tmp_path)
         (self.env.dir / 'files').symlink_to(ROOT / 'files')
+        self.entry = {}                                       # more keys for its entry in app_definitions
         self.data, self.work, self.keep = (tmp_path / n for n in ('appdata', 'work', 'keep'))
         self.folder = self.data / 'zipline'
         for path in (self.folder, self.work, self.keep):
@@ -47,7 +49,9 @@ class App:
         rc, out = self.env.run(
             [include('tasks/restore/restore_one_app.yaml', **task_vars),
              debug('RESULT={{ "failed" if _app_result.failed else "ok" }}: {{ _app_result.detail }}')],
-            play_vars={'docker_health_poll_timeout': 0, '_app_check_delay': 0,
+            play_vars={'docker_health_poll_timeout': 0, '_app_check_delay': 0, 'container_definitions': {},
+                       'docker_appsdir': '/nowhere', 'platform_jobs': {'docker_run': {'src_raw_files': [str(self.data)]}},
+                       'app_definitions': {'zipline': {'containers': ['Zipline'], **self.entry}},
                        'docker_maintenance_flag': str(self.work / 'flag')},
             env=dict({'TAR_PASSTHROUGH': '1'}, **(env or {})))
         assert rc == 0, out                       # it never fails itself: the caller reports first
@@ -187,3 +191,24 @@ def test_an_app_with_only_databases(app):
     result, out = app.restore(plan={'paths': [], 'containers': []})
     assert 'ok: ' in result, out
     assert app.steps() == ['dump', 'restore backup'] and app.conf() == 'live'
+
+
+def test_a_password_in_a_restored_file_is_the_one_of_today(app):
+    """CrowdSec came back with the database password of the day of the backup, and could not sign in."""
+    app.entry = {'config_app': 'zip'}
+    (app.env.dir / 'vars').unlink()
+    (app.env.dir / 'vars/configs/apps').mkdir(parents=True)
+    templates = app.env.dir / 'templates'
+    templates.mkdir()
+    (templates / 'login.j2').write_text('password {{ secret_word }}\n')
+    (app.env.dir / 'vars/configs/apps/zip.yaml').write_text(yaml.safe_dump({'secret_word': 'today', 'app_config': {
+        'folders': [{'path': str(app.folder / 'new'), 'mode': '0755'}],
+        'files': [{'src': 'login.j2', 'dest': str(app.folder / 'new/login'), 'mode': '0600', 'secret': True},
+                  {'src': 'login.j2', 'dest': str(app.sibling), 'mode': '0600'}],      # another app's: not touched
+        'lines': [{'dest': str(app.folder / 'conf'), 'regexp': '^content of ', 'line': 'password {{ secret_word }}',
+                   'secret': True}]}}))
+    result, out = app.restore()
+    assert 'ok: ' in result, out
+    assert (app.folder / 'new/login').read_text() == 'password today\n'
+    assert (app.folder / 'conf').read_text() == 'password today\n'
+    assert app.steps() == ['stop', 'dump', 'restore backup', 'start']      # written before the start, no extra restart

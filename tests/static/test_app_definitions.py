@@ -5,6 +5,7 @@ makes a selective restore fail (immich-server against the live `immich`, filerun
 And the Ledgr apps have no files of their own: a restore puts back their databases and nothing else.
 """
 
+import re
 import sys
 from pathlib import Path
 
@@ -12,6 +13,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'filter_plugins'))
+import backup  # noqa: E402
 import definitions  # noqa: E402
 
 DEFS = definitions.load()
@@ -79,3 +81,21 @@ def test_the_ledgr_apps_are_db_only():
         assert app.get('db_names'), f"{name}: a DB-only app needs db_names"
         assert 'db_host' in app, f"{name}: its databases live on core, so it needs db_host"
         assert isinstance(app.get('containers'), list), f"{name}: list its own containers (may be empty)"
+
+
+def test_an_app_with_its_login_in_a_config_file_names_that_config():
+    """Without config_app a restore brings back the password of the day of the backup, and the app cannot sign in."""
+    named = {name: app['config_app'] for name, app in APPS.items() if app.get('config_app')}
+    texts = {p.stem: p.read_text() for p in (ROOT / 'vars/configs/apps').glob('*.yaml')}
+    for path in (ROOT / 'templates').rglob('*.j2'):
+        for stem, text in list(texts.items()):
+            if str(path.relative_to(ROOT / 'templates')) in text:
+                texts[stem] += path.read_text()
+    found = {app: stem for stem, text in texts.items() for app in re.findall(r'app_definitions\.(\w+)\.db_password', text)}
+    assert found == named == {'crowdsec': 'crowdsec', 'sonarr': 'arr', 'radarr': 'arr', 'prowlarr': 'arr'}
+
+
+def test_the_config_apps_of_a_stack_and_of_an_unraid_host():
+    assert backup.config_apps(APPS, stacks=['proxy', 'mealie']) == ['crowdsec']
+    assert backup.config_apps(APPS, containers=['sonarr', 'FileRun']) == ['sonarr']
+    assert backup.config_apps(APPS) == []

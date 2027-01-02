@@ -80,16 +80,12 @@
         _login_dbs: "{{ dict(_login_apps | zip(_login_apps | map('extract', app_definitions))) | app_logins(db_servers) }}"
       when: app_config.db_login | default('') | length > 0 and not ansible_check_mode
 
-    - name: Create the folders
-      ansible.builtin.file:
-        path: "{{ item.path }}"
-        state: directory
-        owner: "{{ item.owner | default(omit) }}"
-        group: "{{ item.group | default(omit) }}"
-        mode: "{{ item.mode }}"
-      loop: "{{ app_config.folders | default([]) }}"
-      loop_control:
-        label: "{{ item.path }}"
+    - name: Write the folders, the files and our lines
+      ansible.builtin.include_tasks: tasks/config/write_files.yaml
+      vars:
+        _write_folders: "{{ app_config.folders | default([]) }}"
+        _write_files: "{{ app_config.files }}"
+        _write_lines: "{{ app_config.lines | default([]) }}"
 
     - name: Copy the assets
       ansible.builtin.copy:
@@ -103,35 +99,6 @@
       loop_control:
         label: "{{ item.name }}"
       register: _config_assets
-
-    - name: Write the files
-      ansible.builtin.template:
-        src: "templates/{{ item.src }}"
-        dest: "{{ item.dest }}"
-        owner: "{{ item.owner | default(omit) }}"
-        group: "{{ item.group | default(omit) }}"
-        mode: "{{ item.mode }}"
-      loop: "{{ app_config.files }}"
-      loop_control:
-        label: "{{ item.dest }}"
-      diff: "{{ not (item.secret | default(false)) }}"
-      register: _config_files
-
-    - name: Set our lines in the files the app owns
-      ansible.builtin.lineinfile:
-        path: "{{ item.dest }}"
-        regexp: "{{ item.regexp }}"
-        line: "{{ item.line | default(omit) }}"
-        insertbefore: "{{ item.insertbefore | default(omit) }}"
-        insertafter: "{{ item.insertafter | default(omit) }}"
-        firstmatch: true
-        state: "{{ item.state | default('present') }}"
-      loop: "{{ app_config.lines | default([]) }}"
-      loop_control:
-        label: "{{ item.name | default(item.dest) }}"
-      # A diff shows the lines around a change too, so one secret line hides every change in that file
-      diff: "{{ item.dest not in (app_config.lines | selectattr('secret', 'defined') | selectattr('secret') | map(attribute='dest')) }}"
-      register: _config_lines
 
     - name: Remove the leftovers
       ansible.builtin.file:
